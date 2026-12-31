@@ -21,19 +21,21 @@ WORKDIR /build
 RUN npm install -g corepack@0.36.0 && corepack enable && corepack prepare pnpm@12.23.0 --activate
 COPY . /build/
 # SMA-634. WORKDIR is /build, which is ts/, so @paigasus/kernel's `file:` specifiers
-# (../../../rs/crates/bindings/…) resolve to /rs/crates/bindings/…. The named context supplies
-# only TRACKED files, named one by one rather than as whole directories, so a local build
-# artifact can never enter the image: this crate directory can hold an untracked, gitignored
-# `paigasus-node-bindings.*.node` left by a prior `napi build`, which does not exist on a fresh
-# CI checkout, and a whole-directory COPY would have picked it up on a machine that has one. NO
-# Rust is compiled here and no compiler is in this stage. paigasus-wasm's five files are exactly
-# its committed, consumer-facing artifacts (its package.json `files` list); paigasus-node-bindings
-# needs only its manifest and loader glue (`index.js`/`index.d.ts`) to let pnpm RESOLVE the
-# `file:` dependency — no console imports the napi entry (`@paigasus/kernel`'s `./napi` export),
-# so the `.node` binary itself is never needed in this image.
+# (../../../rs/crates/bindings/…) resolve to /rs/crates/bindings/…. The named context supplies only
+# TRACKED files, named one by one rather than as whole directories, so a local build artifact can
+# never enter the image: this crate directory can hold an untracked, gitignored
+# `paigasus-node-bindings.*.node` left by a prior `napi build`, which does not exist on a fresh CI
+# checkout, and a whole-directory COPY would have picked it up on a machine that has one. NO Rust is
+# compiled here and no compiler is in this stage. paigasus-wasm's seven files are exactly its
+# package.json `files` list: five generated artifacts and the two hand-written workerd files
+# (SMA-432); paigasus-node-bindings needs only its manifest and loader glue
+# (`index.js`/`index.d.ts`) to let pnpm RESOLVE the `file:` dependency — no console imports the napi
+# entry (`@paigasus/kernel`'s `./napi` export), so the `.node` binary itself is never needed in this
+# image.
 COPY --from=bindings paigasus-wasm/package.json paigasus-wasm/paigasus_wasm.js \
   paigasus-wasm/paigasus_wasm_bg.js paigasus-wasm/paigasus_wasm_bg.wasm \
   paigasus-wasm/paigasus_wasm.d.ts paigasus-wasm/paigasus_wasm_bg.wasm.d.ts \
+  paigasus-wasm/workerd-entry.js paigasus-wasm/workerd-entry.d.ts \
   /rs/crates/bindings/paigasus-wasm/
 COPY --from=bindings paigasus-node-bindings/package.json paigasus-node-bindings/index.js \
   paigasus-node-bindings/index.d.ts \

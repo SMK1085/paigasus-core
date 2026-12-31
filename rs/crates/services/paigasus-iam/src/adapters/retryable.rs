@@ -6,7 +6,7 @@
 use paigasus_iam_core::AuthnError;
 use paigasus_observability::Retryable;
 
-use crate::application::error::ErrorClass;
+use crate::application::error::{ErrorClass, TenancyError};
 
 /// Most `TenancyError` classes are client-actionable failures, so `No`. `Internal` absorbs
 /// `RepositoryError::Backend` alongside genuine bugs with the source erased at conversion — so it
@@ -14,8 +14,14 @@ use crate::application::error::ErrorClass;
 /// compiler semaphore) passes on a later try, so `Yes`; `Unavailable` (a compiler crash or
 /// timeout) may or may not, so `Unknown`; `Aborted` (a stale expected value) fails again until
 /// the caller reads the new value, so `No`.
-pub(crate) fn tenancy_retryable(class: ErrorClass) -> Retryable {
-    match class {
+///
+/// An error with a `retry_after` changed nothing and can pass later, so it is `Yes` in each class
+/// (SMA-1120).
+pub(crate) fn tenancy_retryable(err: &TenancyError) -> Retryable {
+    if err.retry_after().is_some() {
+        return Retryable::Yes;
+    }
+    match err.class() {
         ErrorClass::Exhausted => Retryable::Yes,
         ErrorClass::Internal | ErrorClass::Unavailable => Retryable::Unknown,
         ErrorClass::Validation | ErrorClass::NotFound | ErrorClass::Conflict | ErrorClass::Precondition | ErrorClass::Forbidden | ErrorClass::Aborted | ErrorClass::Gone => Retryable::No,
@@ -91,16 +97,17 @@ mod tests {
     fn every_tenancy_error_maps_to_no_except_internal_and_the_compiler() {
         for err in TenancyError::iter() {
             let want = match err.class() {
+                _ if err == TenancyError::PlatformAccessBusy => Retryable::Yes,
                 ErrorClass::Internal | ErrorClass::Unavailable => Retryable::Unknown,
                 ErrorClass::Exhausted => Retryable::Yes,
                 _ => Retryable::No,
             };
-            assert_eq!(tenancy_retryable(err.class()), want, "{err:?}");
+            assert_eq!(tenancy_retryable(&err), want, "{err:?}");
         }
-        assert_eq!(tenancy_retryable(TenancyError::ToolPolicyCompilerBusy.class()), Retryable::Yes);
-        assert_eq!(tenancy_retryable(TenancyError::ToolPolicyVersionConflict.class()), Retryable::No);
-        assert_eq!(tenancy_retryable(TenancyError::ToolPolicyModeTransitionInvalid.class()), Retryable::No);
-        assert_eq!(tenancy_retryable(TenancyError::ToolPolicyHeldNotAcceptable.class()), Retryable::No);
+        assert_eq!(tenancy_retryable(&TenancyError::ToolPolicyCompilerBusy), Retryable::Yes);
+        assert_eq!(tenancy_retryable(&TenancyError::ToolPolicyVersionConflict), Retryable::No);
+        assert_eq!(tenancy_retryable(&TenancyError::ToolPolicyModeTransitionInvalid), Retryable::No);
+        assert_eq!(tenancy_retryable(&TenancyError::ToolPolicyHeldNotAcceptable), Retryable::No);
     }
 
     /// SMA-700 D10: a quota hit is a rate limit, so it is retryable like `Unavailable`. A bad proof

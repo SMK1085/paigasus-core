@@ -10,7 +10,7 @@ import userEvent from '@testing-library/user-event';
 import type { ReactElement, ReactNode } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ZoneProvider } from '@paigasus/app-shell';
-import { ToastProvider } from '@paigasus/ui';
+import { SectionCard, ToastProvider } from '@paigasus/ui';
 import type { ActionState } from '@paigasus/console-core';
 import type { PaigasusError, Presentation } from '@paigasus/sdk/errors/types';
 import { DEAD_LETTER_GONE, PRESENTATION_COPY } from '../../app/_components/error-copy';
@@ -125,7 +125,7 @@ const rowButtons = (): HTMLButtonElement[] => screen.getAllByRole<HTMLButtonElem
 
 describe('dates of a row (SMA-1112)', () => {
   it('shows the parked time and the occurred time in the shared format', () => {
-    const { container } = render(frame(<DeadLetterTable rows={[row(A, { parkedAt: '2026-09-19T00:00:00.000Z', occurredAt: '2026-09-19T00:00:00.000Z' })]} />, actions()));
+    const { container } = render(frame(<DeadLetterTable rows={[row(A, { parkedAt: '2026-09-19T00:00:00.000Z', occurredAt: '2026-09-19T00:00:00.000Z' })]} pager={null} />, actions()));
     const times = [...container.querySelectorAll('time')];
     expect(times.map((time) => [time.getAttribute('dateTime'), time.textContent])).toEqual([
       ['2026-09-19T00:00:00Z', '19 Sep 2026, 00:00 UTC'],
@@ -138,7 +138,7 @@ describe('a replay success is a toast that survives every refresh (§ 6.4, SMA-1
   it('keeps "Replayed event A." after the row goes, the list empties, and the table becomes an error', async () => {
     const user = userEvent.setup();
     const a = actions();
-    const { rerender } = render(frame(<DeadLetterTable rows={[ROW_A, ROW_B]} />, a));
+    const { rerender } = render(frame(<DeadLetterTable rows={[ROW_A, ROW_B]} pager={null} />, a));
 
     await user.click(within(controlsOf(A)).getByRole('button', { name: 'Replay' }));
     await within(toasts()).findByText(`Replayed event ${A}.`);
@@ -147,7 +147,7 @@ describe('a replay success is a toast that survives every refresh (§ 6.4, SMA-1
     expect(a.replay.mock.calls[0]?.[1].get('id')).toBe(A);
     expect(region().textContent).toBe('');
 
-    await refresh(rerender, frame(<DeadLetterTable rows={[ROW_B]} />, a));
+    await refresh(rerender, frame(<DeadLetterTable rows={[ROW_B]} pager={null} />, a));
     expect(screen.queryByTestId(`dead-letter-controls-${A}`)).toBeNull();
     expect(within(toasts()).getByText(`Replayed event ${A}.`)).toBeDefined();
 
@@ -164,7 +164,7 @@ describe('a replay success is a toast that survives every refresh (§ 6.4, SMA-1
 describe('the runner', () => {
   it('shows a client-built error for a rejected action and does not throw (the frame stays mounted)', async () => {
     const user = userEvent.setup();
-    render(frame(<DeadLetterTable rows={[ROW_A, ROW_B]} />, actions({ replay: () => Promise.reject(new TypeError('Failed to fetch')) })));
+    render(frame(<DeadLetterTable rows={[ROW_A, ROW_B]} pager={null} />, actions({ replay: () => Promise.reject(new TypeError('Failed to fetch')) })));
 
     await user.click(within(controlsOf(A)).getByRole('button', { name: 'Replay' }));
 
@@ -183,7 +183,7 @@ describe('the runner', () => {
             })
           : Promise.resolve({ ok: false, error: errorWith('forbidden') }),
     });
-    render(frame(<DeadLetterTable rows={[ROW_A, ROW_B]} />, a));
+    render(frame(<DeadLetterTable rows={[ROW_A, ROW_B]} pager={null} />, a));
 
     // fireEvent.submit reaches onSubmit although the buttons are disabled while A runs.
     fireEvent.submit(screen.getByRole('form', { name: `Replay event ${A}` }));
@@ -205,7 +205,7 @@ describe('the runner', () => {
     let finish: (state: ActionState) => void = () => undefined;
     render(
       frame(
-        <DeadLetterTable rows={[ROW_A, ROW_B]} />,
+        <DeadLetterTable rows={[ROW_A, ROW_B]} pager={null} />,
         actions({
           replay: () =>
             new Promise<ActionState>((resolve) => {
@@ -243,7 +243,7 @@ describe('discard', () => {
   it('asks first with the exact text; Cancel returns the focus to the button and calls nothing', async () => {
     const user = userEvent.setup();
     const a = actions();
-    render(frame(<DeadLetterTable rows={[ROW_A, ROW_B]} />, a));
+    render(frame(<DeadLetterTable rows={[ROW_A, ROW_B]} pager={null} />, a));
 
     expect(discardConfirmation(A)).toBe(`Discard event ${A}? IAM deletes it from the dead-letter queue, and it is not published again. The audit log keeps a copy of the event.`);
     const button = within(controlsOf(A)).getByRole('button', { name: `Discard event ${A}` });
@@ -261,7 +261,7 @@ describe('discard', () => {
   it('submits the id, closes the dialog and shows the toast', async () => {
     const user = userEvent.setup();
     const a = actions();
-    render(frame(<DeadLetterTable rows={[ROW_A, ROW_B]} />, a));
+    render(frame(<DeadLetterTable rows={[ROW_A, ROW_B]} pager={null} />, a));
 
     await askAndConfirm(user, A);
 
@@ -273,9 +273,25 @@ describe('discard', () => {
     await waitFor(() => expect(document.activeElement).toBe(region()));
   });
 
+  it('moves the focus to the heading of the card after a discard', async () => {
+    const user = userEvent.setup();
+    render(
+      frame(
+        <SectionCard title="Parked events">
+          <DeadLetterTable rows={[ROW_A, ROW_B]} pager={null} />
+        </SectionCard>,
+        actions(),
+      ),
+    );
+
+    await askAndConfirm(user, A);
+
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('heading', { level: 2, name: 'Parked events' })));
+  });
+
   it('keeps the dialog open with DEAD_LETTER_GONE and the correlation id for a not-found answer', async () => {
     const user = userEvent.setup();
-    render(frame(<DeadLetterTable rows={[ROW_A]} />, actions({ discard: () => Promise.resolve({ ok: false, error: errorWith('not-found') }) })));
+    render(frame(<DeadLetterTable rows={[ROW_A]} pager={null} />, actions({ discard: () => Promise.resolve({ ok: false, error: errorWith('not-found') }) })));
 
     const cancelDisabledAtRefusal = readAtFirstShow('form-error', () => screen.getByRole<HTMLButtonElement>('button', { name: 'Cancel' }).disabled);
     const dialog = await askAndConfirm(user, A);
@@ -288,7 +304,7 @@ describe('discard', () => {
 
   it('shows the unknown result in the dialog when the action rejects', async () => {
     const user = userEvent.setup();
-    render(frame(<DeadLetterTable rows={[ROW_A]} />, actions({ discard: () => Promise.reject(new TypeError('Failed to fetch')) })));
+    render(frame(<DeadLetterTable rows={[ROW_A]} pager={null} />, actions({ discard: () => Promise.reject(new TypeError('Failed to fetch')) })));
 
     const cancelDisabledAtRefusal = readAtFirstShow('form-error', () => screen.getByRole<HTMLButtonElement>('button', { name: 'Cancel' }).disabled);
     const dialog = await askAndConfirm(user, A);
@@ -299,9 +315,23 @@ describe('discard', () => {
 });
 
 describe('the table', () => {
+  it('keeps the details of an event open when a refresh removes another event', async () => {
+    const a = actions();
+    const { rerender } = render(frame(<DeadLetterTable rows={[ROW_A, ROW_B]} pager={null} />, a));
+    const detailsOfB = (): HTMLDetailsElement => screen.getByText(`Details of event ${B}`).closest('details') as HTMLDetailsElement;
+    const opened = detailsOfB();
+    opened.open = true;
+
+    await refresh(rerender, frame(<DeadLetterTable rows={[{ ...ROW_B }]} pager={null} />, a));
+
+    expect(screen.queryByText(`Details of event ${A}`)).toBeNull();
+    expect(detailsOfB()).toBe(opened);
+    expect(detailsOfB().open).toBe(true);
+  });
+
   it('renders a hostile payload and last error as text, never as HTML', () => {
     const hostile = '</pre><script>alert(1)</script>';
-    const { container } = render(frame(<DeadLetterTable rows={[row(A, { payload: hostile, lastError: hostile })]} />, actions()));
+    const { container } = render(frame(<DeadLetterTable rows={[row(A, { payload: hostile, lastError: hostile })]} pager={null} />, actions()));
 
     expect(container.querySelector('script')).toBeNull();
     expect(screen.getByTestId('dead-letter-payload').textContent).toBe(hostile);
@@ -309,7 +339,7 @@ describe('the table', () => {
   });
 
   it('shows "—" for IAM’s "none" and keeps IAM’s order', () => {
-    render(frame(<DeadLetterTable rows={[ROW_B, ROW_A]} />, actions()));
+    render(frame(<DeadLetterTable rows={[ROW_B, ROW_A]} pager={null} />, actions()));
 
     const rows = screen.getAllByTestId('dead-letter-row');
     expect(rows.map((element) => element.getAttribute('data-id'))).toEqual([B, A]);
@@ -318,7 +348,7 @@ describe('the table', () => {
   });
 
   it('hides Replay and keeps Discard when canReplay is false (SMA-661 D4)', () => {
-    render(frame(<DeadLetterTable canReplay={false} rows={[ROW_A]} />, actions()));
+    render(frame(<DeadLetterTable canReplay={false} rows={[ROW_A]} pager={null} />, actions()));
 
     expect(within(controlsOf(A)).queryByRole('button', { name: 'Replay' })).toBeNull();
     expect(screen.queryByRole('form', { name: `Replay event ${A}` })).toBeNull();
@@ -340,7 +370,7 @@ describe('bulk replay through the runner (SMA-661 spec § 6.1, § 6.7)', () => {
       frame(
         <>
           <BulkProbe />
-          <DeadLetterTable rows={[ROW_A]} />
+          <DeadLetterTable rows={[ROW_A]} pager={null} />
         </>,
         a,
       ),
@@ -399,7 +429,7 @@ describe('bulk replay through the runner (SMA-661 spec § 6.1, § 6.7)', () => {
       frame(
         <>
           <BulkProbe />
-          <DeadLetterTable rows={[ROW_A]} />
+          <DeadLetterTable rows={[ROW_A]} pager={null} />
         </>,
         a,
       ),
@@ -423,7 +453,7 @@ describe('bulk replay through the runner (SMA-661 spec § 6.1, § 6.7)', () => {
       frame(
         <>
           <BulkProbe />
-          <DeadLetterTable rows={[ROW_A, ROW_B]} />
+          <DeadLetterTable rows={[ROW_A, ROW_B]} pager={null} />
         </>,
         actions({
           bulkReplay: () =>

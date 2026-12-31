@@ -13,6 +13,7 @@ import { NodeStatus } from '@paigasus/sdk/iam/types';
 import type { NodeLevel } from '../../app/(console)/orgs/_members/roles';
 import type { NodeTabId } from '../../app/(console)/orgs/node-tabs';
 import { ToastProvider } from '@paigasus/ui';
+import { tableProps } from '../support/data-table-spy';
 
 type May = (action: string, resourcePrn: string) => Promise<boolean>;
 
@@ -28,6 +29,12 @@ const mocks = vi.hoisted(() => ({
   may: vi.fn<May>(),
   getServiceState: vi.fn(),
 }));
+
+// Not in `mocks`: the `beforeEach` resets each function there, and a reset removes the real table.
+const spies = vi.hoisted(() => ({ dataTable: vi.fn() }));
+
+// The real table renders. The spy records the props that the page gives to it.
+vi.mock('@paigasus/ui/data-table', async (importOriginal) => (await import('../support/data-table-spy')).spyOnDataTable(importOriginal, spies.dataTable));
 
 vi.mock('../../lib/console', () => ({
   iamClients: () =>
@@ -120,13 +127,14 @@ const ROWS: Row[] = [
   { name: 'project tools', page: ProjectToolsPage, current: 'tools', lists: [], ...PROJECT },
 ];
 
-function visit(row: Row): Promise<ReactElement> {
-  return row.page({ params: Promise.resolve(row.params as never), searchParams: Promise.resolve({}) });
+function visit(row: Row, searchParams: Record<string, string> = {}): Promise<ReactElement> {
+  return row.page({ params: Promise.resolve(row.params as never), searchParams: Promise.resolve(searchParams) });
 }
 
 beforeEach(() => {
   const active = { status: NodeStatus.ACTIVE, effectiveStatus: NodeStatus.ACTIVE };
   for (const mock of Object.values(mocks)) mock.mockReset();
+  spies.dataTable.mockClear();
   mocks.may.mockResolvedValue(true);
   mocks.getServiceState.mockResolvedValue({
     state: 'available',
@@ -243,12 +251,16 @@ type ListPage = {
   button: string;
   action: string;
   pager: string;
+  /** The path that each row link starts with. */
+  base: string;
   list: 'listTeams' | 'listProjects';
-  fill: (count: number) => void;
+  fill: (count: number, statuses?: NodeStatuses) => void;
 };
 
-const nodes = (count: number, prn: (id: string) => string) =>
-  Array.from({ length: count }, (_, index) => ({ prn: prn(`0190a1c3-0000-7000-8000-${String(index).padStart(12, '0')}`), slug: `n-${String(index)}`, name: `Node ${String(index)}` }));
+type NodeStatuses = { readonly status?: NodeStatus; readonly effectiveStatus?: NodeStatus };
+
+const nodes = (count: number, prn: (id: string) => string, statuses: NodeStatuses = {}) =>
+  Array.from({ length: count }, (_, index) => ({ prn: prn(`0190a1c3-0000-7000-8000-${String(index).padStart(12, '0')}`), slug: `n-${String(index)}`, name: `Node ${String(index)}`, ...statuses }));
 
 const LIST_PAGES: ListPage[] = [
   {
@@ -258,8 +270,9 @@ const LIST_PAGES: ListPage[] = [
     button: 'Create team',
     action: 'CreateTeam',
     pager: 'Team pages',
+    base: `/iam/orgs/${ORG_ID}/teams`,
     list: 'listTeams',
-    fill: (count) => mocks.listTeams.mockResolvedValue({ teams: nodes(count, (id) => teamPrn(ORG_ID, id)) }),
+    fill: (count, statuses) => mocks.listTeams.mockResolvedValue({ teams: nodes(count, (id) => teamPrn(ORG_ID, id), statuses) }),
   },
   {
     name: 'the projects page',
@@ -268,13 +281,14 @@ const LIST_PAGES: ListPage[] = [
     button: 'Create project',
     action: 'CreateProject',
     pager: 'Project pages',
+    base: `/iam/orgs/${ORG_ID}/teams/${TEAM_ID}/projects`,
     list: 'listProjects',
-    fill: (count) => mocks.listProjects.mockResolvedValue({ projects: nodes(count, (id) => projectPrn(ORG_ID, id)) }),
+    fill: (count, statuses) => mocks.listProjects.mockResolvedValue({ projects: nodes(count, (id) => projectPrn(ORG_ID, id), statuses) }),
   },
 ];
 
-async function framed(page: ListPage): Promise<ReactElement> {
-  const root = await visit(ROWS.find((row) => row.name === page.row) as Row);
+async function framed(page: ListPage, searchParams?: Record<string, string>): Promise<ReactElement> {
+  const root = await visit(ROWS.find((row) => row.name === page.row) as Row, searchParams);
   return (
     <Providers zone="iam" zones={{ iam: '/iam' }} session={null}>
       <ToastProvider>{root}</ToastProvider>
@@ -282,7 +296,7 @@ async function framed(page: ListPage): Promise<ReactElement> {
   );
 }
 
-const markup = async (page: ListPage) => renderToStaticMarkup(await framed(page));
+const markup = async (page: ListPage, searchParams?: Record<string, string>) => renderToStaticMarkup(await framed(page, searchParams));
 
 /** SectionError is an async component, which renderToStaticMarkup cannot wait for. */
 async function streamedMarkup(page: ListPage): Promise<string> {
@@ -346,6 +360,7 @@ describe.each(LIST_PAGES)('$name', (page) => {
     expect(html).toContain('data-testid="section-error"');
     expect(html).toMatch(button(page.button));
     expect(html).not.toContain('data-slot="card-footer"');
+    expect(html).not.toContain(`aria-label="${page.pager}"`);
   });
 
   it('has no card footer for a short list', async () => {
@@ -357,12 +372,45 @@ describe.each(LIST_PAGES)('$name', (page) => {
     expect(html).not.toContain('data-slot="card-footer"');
   });
 
-  it('puts the pager into the card footer for a full list', async () => {
+  it('puts the pager below the table for a full list, not in the card footer', async () => {
     page.fill(50);
 
     const html = await markup(page);
 
+    expect(html).toMatch(new RegExp(`<table[^>]*aria-label="${page.title}"`));
+    expect(html.indexOf(`aria-label="${page.pager}"`)).toBeGreaterThan(html.indexOf('</table>'));
+    expect(html).not.toContain('data-slot="card-footer"');
+  });
+
+  it('shows the empty text for an empty list, with no table and no pager', async () => {
+    page.fill(0);
+
+    const html = await markup(page);
+
+    expect(html).toContain(`No ${page.title.toLowerCase()} yet`);
+    expect(html).not.toContain('<table');
+    expect(html).not.toContain(`aria-label="${page.pager}"`);
+  });
+
+  it('says that there are no more rows for an offset after the end', async () => {
+    const html = await markup(page, { offset: '50' });
+
+    expect(html).toContain('No more rows.');
     expect(html).toContain(`aria-label="${page.pager}"`);
-    expect(html).toContain('data-slot="card-footer"');
+    expect(html).toContain('Previous');
+    // The zone link renders a same-zone href without `/iam`. Next adds that prefix at run time.
+    expect(html).toContain(`href="${page.base.slice('/iam'.length)}?offset=0"`);
+    expect(html).not.toContain('<table');
+    expect(html).not.toContain(`No ${page.title.toLowerCase()} yet`);
+  });
+
+  it('passes only the fields of the view type', async () => {
+    // The two status fields differ, so the label shows that the row reads both of them.
+    page.fill(1, { status: NodeStatus.ACTIVE, effectiveStatus: NodeStatus.ARCHIVED });
+    await markup(page);
+
+    const { prn, ...row } = tableProps(spies.dataTable).rows[0] ?? {};
+    expect(typeof prn).toBe('string');
+    expect(row).toEqual({ href: `${page.base}/0190a1c3-0000-7000-8000-000000000000`, name: 'Node 0', slug: 'n-0', status: 'Archived (parent)' });
   });
 });

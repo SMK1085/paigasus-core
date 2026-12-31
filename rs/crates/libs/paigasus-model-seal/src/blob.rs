@@ -47,6 +47,9 @@ pub enum OpenError {
 }
 
 impl OpenError {
+    /// Each variant one time, for example to start a counter at 0 for each reason.
+    pub const ALL: [Self; 4] = [Self::UnknownKeyId, Self::AadMismatch, Self::Format, Self::Internal];
+
     pub fn as_reason(&self) -> &'static str {
         match self {
             Self::UnknownKeyId => "unknown_key_id",

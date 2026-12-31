@@ -11,6 +11,8 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use uuid::Uuid;
 
+use crate::domain::model_routes::SealedSecret;
+
 /// The protocol of an external agent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AgentProtocol {
@@ -42,8 +44,18 @@ impl EntryPath {
     }
 }
 
+/// The credential of an external agent, as the agent host stores it: a blob that only the gateway can
+/// open (SMA-1045). The bytes can be empty or wrong. That is a credential that does not open, never
+/// "no credential".
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SealedAgentCredential {
+    pub blob: SealedSecret,
+    /// It increases with each write of a blob.
+    pub generation: i64,
+}
+
 /// The route of one external agent. Its `Debug` output does not show the URL, because the path of a
-/// URL can say something about the deployment of the tenant.
+/// URL can say something about the deployment of the tenant. It does not show the credential.
 #[derive(Clone, PartialEq, Eq)]
 pub struct AgentRoute {
     pub agent_id: Uuid,
@@ -59,6 +71,8 @@ pub struct AgentRoute {
     /// The permitted entry paths that this gateway knows. An empty set permits no call.
     pub entry_paths: BTreeSet<EntryPath>,
     pub allow_system_messages: bool,
+    /// `None` for an agent with no credential.
+    pub sealed_credential: Option<SealedAgentCredential>,
 }
 
 impl AgentRoute {
@@ -147,6 +161,7 @@ mod tests {
             generation: 1,
             entry_paths: paths.iter().copied().collect(),
             allow_system_messages: false,
+            sealed_credential: None,
         }
     }
 
@@ -169,6 +184,21 @@ mod tests {
         assert!(!routes.insert(route("support-bot", AgentProtocol::AgUi, &[])));
         assert_eq!(routes.get("SUPPORT-BOT").expect("a route").label, "Support-Bot");
         assert!(routes.get("other").is_none());
+    }
+
+    #[test]
+    fn debug_shows_no_blob() {
+        let sealed = SealedAgentCredential {
+            blob: SealedSecret::new(b"canary-blob".to_vec()),
+            generation: 3,
+        };
+        let mut with_credential = route("a", AgentProtocol::AgUi, &[]);
+        with_credential.sealed_credential = Some(sealed.clone());
+        let bytes = format!("{:?}", sealed.blob.as_bytes());
+        for text in [format!("{:?}", sealed.blob), format!("{sealed:?}"), format!("{with_credential:?}")] {
+            assert!(!text.contains("canary") && !text.contains(&bytes), "{text}");
+        }
+        assert!(format!("{sealed:?}").contains("generation: 3"));
     }
 
     #[test]

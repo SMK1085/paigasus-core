@@ -94,12 +94,9 @@ pub trait SecretResolver: Send + Sync {
     fn retain(&self, key: ScopeKey, routes: &ScopeRoutes);
 }
 
-/// Every open failure reason, to prime the counter.
-const OPEN_FAILURES: [OpenError; 4] = [OpenError::UnknownKeyId, OpenError::AadMismatch, OpenError::Format, OpenError::Internal];
-
 /// Sets `gateway_model_credential_open_failures_total` to 0 for each reason.
 pub fn prime_open_failure_metrics() {
-    for e in OPEN_FAILURES {
+    for e in OpenError::ALL {
         metrics::counter!(names::GATEWAY_MODEL_CREDENTIAL_OPEN_FAILURES_TOTAL, "reason" => e.as_reason()).increment(0);
     }
 }

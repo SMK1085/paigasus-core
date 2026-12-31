@@ -20,10 +20,12 @@ use axum::response::Response;
 use futures::future::BoxFuture;
 use paigasus_gateway::adapters::http::{AppState, router};
 use paigasus_gateway::adapters::iam::{AgentAuthz, CallerCredential, DpopContext, Iam, IamError, IamHealth};
+use paigasus_gateway::application::agent_credential::SealedAgentOpener;
 use paigasus_gateway::application::limits::Limits;
 use paigasus_gateway::config::GatewayConfig;
 use paigasus_gateway::runtime::{AgentRuntime, build_agents};
 use paigasus_gateway::service_info::Capabilities;
+use paigasus_model_seal::{AgentCredentialAad, RecipientPublicKey, seal_agent_credential};
 use paigasus_net_guard::Lookup;
 use paigasus_proto::paigasus::agents::v1 as pb;
 use paigasus_proto::paigasus::iam::v1::{IntrospectApiKeyResponse, IntrospectResponse, RoleGrantRef};
@@ -33,7 +35,7 @@ use tonic::Status;
 use uuid::Uuid;
 
 use super::agent_host::FakeAgentHost;
-use super::model_iam::{TEST_PRIVATE_KEY, org_prn};
+use super::model_iam::{TEST_PRIVATE_KEY, TEST_PUBLIC_KEY, org_prn, test_key_ring};
 
 pub const ORG: Uuid = Uuid::from_u128(0x0190a100_0000_7000_8000_0000000000a1);
 pub const OTHER_ORG: Uuid = Uuid::from_u128(0x0190a100_0000_7000_8000_0000000000b2);
@@ -275,6 +277,23 @@ pub fn agent_prn(org: Uuid, id: u128) -> String {
     format!("prn:pgs:agents::{org}:agent/{}", Uuid::from_u128(id))
 }
 
+/// The credential `secret` of the agent `id`, sealed to the public key of [`TEST_PRIVATE_KEY`].
+pub fn sealed_for(org: Uuid, id: u128, url: &str, generation: i64, secret: &str) -> pb::SealedAgentCredential {
+    sealed_to(TEST_PUBLIC_KEY, org, id, url, generation, secret)
+}
+
+/// [`sealed_for`] with a different public key.
+pub fn sealed_to(public_key: [u8; 32], org: Uuid, id: u128, url: &str, generation: i64, secret: &str) -> pb::SealedAgentCredential {
+    let aad = AgentCredentialAad {
+        org,
+        agent_id: Uuid::from_u128(id),
+        generation,
+        url,
+    };
+    let blob = seal_agent_credential(&RecipientPublicKey::from_bytes(public_key), &aad, secret).expect("seal");
+    pb::SealedAgentCredential { blob: blob.into(), generation }
+}
+
 pub struct Setup {
     /// Lines of the table `[agents]`.
     pub agents: String,
@@ -365,7 +384,7 @@ impl TestGateway {
         let lookup: Arc<dyn Lookup> = names.clone();
         let runtime = Arc::new(build_agents(&config, Arc::clone(&lookup)).await.unwrap().expect("the agents are on"));
         let iam = Arc::new(TestIam::default());
-        let proxy = runtime.proxy(&config, lookup, iam.clone()).unwrap();
+        let proxy = runtime.proxy(&config, lookup, iam.clone(), Arc::new(SealedAgentOpener::new(test_key_ring()))).unwrap();
         let (shutdown, rx) = watch::channel(());
         let task = Arc::clone(&runtime);
         tokio::spawn(async move { task.run(rx).await });

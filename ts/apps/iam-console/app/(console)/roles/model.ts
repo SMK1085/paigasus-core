@@ -6,6 +6,7 @@ import type { PolicyDoc } from '../_access/load';
 import { roleLabel } from '../orgs/_members/roles';
 import { ROLE_SCOPES, scopeText } from './role-catalog';
 import { parseRoleTemplate, type RoleActions } from './role-template';
+import type { RoleTableRow } from './roles-table';
 
 export type RoleView = {
   readonly key: string;
@@ -42,4 +43,22 @@ export function toRoles(policies: readonly PolicyDoc[]): RoleView[] {
 export function actionsText(actions: RoleActions | null): string {
   if (actions === null) return 'Unknown';
   return actions.kind === 'all' ? 'All' : String(actions.actions.length);
+}
+
+/** "All" is the highest number. An unreadable list is null. */
+function actionsRank(actions: RoleActions | null): number | null {
+  if (actions === null) return null;
+  return actions.kind === 'all' ? Number.MAX_SAFE_INTEGER : actions.actions.length;
+}
+
+/** The row of the roles table. It names each field, so the policy text does not go to the browser. */
+export function toRoleTableRow(role: RoleView): RoleTableRow {
+  return {
+    key: role.key,
+    label: role.label,
+    scope: role.scope,
+    description: role.description,
+    actionsText: actionsText(role.actions),
+    actionsRank: actionsRank(role.actions),
+  };
 }

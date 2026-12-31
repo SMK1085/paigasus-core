@@ -166,6 +166,16 @@ describe('/roles/[role]', () => {
     expect(mocks.listRoleGrants).not.toHaveBeenCalled();
   });
 
+  it('says where a role at one agent shows', async () => {
+    mocks.listPolicies.mockResolvedValue({ policies: [template('agent_user', actionList(['InvokeAgent']))] });
+    const view = await mountStreamed(role('agent_user'));
+    expect(region(view, 'Details').getByText('Organization, agent')).toBeTruthy();
+    const holders = region(view, 'Who has this role');
+    expect(holders.getByText('Open the Members page of an organization and filter by this role.')).toBeTruthy();
+    expect(holders.getByText(/^The Members page does not show a role at one agent\./)).toBeTruthy();
+    expect(mocks.listRoleGrants).not.toHaveBeenCalled();
+  });
+
   it('shows "All actions" and the table of the holders of platform_admin', async () => {
     mocks.listRoleGrants.mockResolvedValue({ grants: [grant('g0', USER), grant('g1', ACCOUNT)] });
     mocks.batchGetUsers.mockResolvedValue({ users: [{ prn: USER, email: 'ada@example.com', displayName: 'Ada', status: 'active' }] });

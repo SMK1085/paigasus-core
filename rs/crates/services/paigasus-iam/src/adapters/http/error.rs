@@ -47,8 +47,11 @@ impl IntoResponse for ApiError {
         let mut response = (status, Json(json!({ "error": error }))).into_response();
         response.headers_mut().insert(
             paigasus_observability::correlation::RETRYABLE_HEADER,
-            axum::http::HeaderValue::from_static(crate::adapters::retryable::tenancy_retryable(self.0.class()).as_wire()),
+            axum::http::HeaderValue::from_static(crate::adapters::retryable::tenancy_retryable(&self.0).as_wire()),
         );
+        if let Some(delay) = self.0.retry_after() {
+            response.headers_mut().insert(axum::http::header::RETRY_AFTER, axum::http::HeaderValue::from(delay.as_secs().max(1)));
+        }
         response
     }
 }
@@ -156,5 +159,16 @@ mod tests {
         assert_eq!(resp.headers()["paigasus-retryable"], "false");
         let resp = ApiError(TenancyError::Internal).into_response();
         assert_eq!(resp.headers()["paigasus-retryable"], "unknown", "an internal error erases whether its source was transient");
+    }
+
+    /// SMA-1120: a policy change that waited too long for a lock.
+    #[tokio::test]
+    async fn a_platform_access_lock_timeout_is_503_with_retry_after() {
+        let resp = ApiError(TenancyError::PlatformAccessBusy).into_response();
+        assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(resp.headers()[axum::http::header::RETRY_AFTER], "5");
+        assert_eq!(resp.headers()[paigasus_observability::correlation::RETRYABLE_HEADER], "true");
+        assert_eq!(body_json(resp).await["error"]["code"], "store-unavailable");
+        assert!(ApiError(TenancyError::LastPlatformAdmin).into_response().headers().get(axum::http::header::RETRY_AFTER).is_none());
     }
 }

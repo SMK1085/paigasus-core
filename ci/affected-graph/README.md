@@ -274,6 +274,12 @@ It also runs several checks that the per-case project sets structurally **cannot
   a finer rule would have to model how napi resolves its crate. It reads `--cwd`,
   `--manifest-path`, `-p` and `-o` to do that, and a wrong model passes in silence. A9 and A11
   share `read_workspace_members`, so both raise infra on a missing file or an empty list.
+- **`binding-napi-lock-file`** (a `run_case` in `run.sh`) is the Moon side of A11. `napi build`
+  (@napi-rs/cli 3.13.0) also writes lock files, `.napi-rs-filesystem-reconciliation.<hash>.swp`,
+  directly into `rs/crates/bindings/`. When a project glob matches a file, Moon makes the parent
+  directory a project. So a query during a napi build reported a project `bindings`, and
+  `binding-oneway-wasm` failed at random (CI run 52847773763). `.moon/workspace.yml` excludes
+  `rs/crates/bindings/.*`. The case puts such a file there and needs the usual affected set.
 - **A10** (`check_cargo_config_inputs` in `cargo_moon_parity.py`, SMA-599, findings key `a10`) is
   every Moon task whose cargo subcommand COMPILES or LINKS, with cwd inside `rs/`, keying on
   `rs/.cargo/config.toml`. Scope is a CONJUNCTION: the verb predicate (`CONFIG_SENSITIVE_VERBS`,

@@ -18,6 +18,7 @@ export const CALL_FAILURE_CODES = [
   'input-refused',
   'registry-unavailable',
   'credential-refused',
+  'credential-unavailable',
   'agent-unavailable',
   'rate-limited',
   'timeout',

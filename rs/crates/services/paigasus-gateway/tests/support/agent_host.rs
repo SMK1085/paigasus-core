@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
-//! SMA-1063: a fake agent host. It serves only `AgentRouteService.ListAgentRoutes` on a loopback port,
-//! with a scripted answer, and records each call. The real server is in the crate `paigasus-agent-host`.
+//! SMA-1063: a fake agent host on a loopback port. It serves `AgentRouteService.ListAgentRoutes` and the two
+//! reseal calls of `ExternalAgentService` (SMA-1045), with scripted answers, and records each call. The real
+//! server is in the crate `paigasus-agent-host`.
 #![allow(dead_code)]
 
 use std::net::SocketAddr;
@@ -8,15 +9,26 @@ use std::sync::{Arc, Mutex};
 
 use paigasus_proto::paigasus::agents::v1 as pb;
 use paigasus_proto::paigasus::agents::v1::agent_route_service_server::{AgentRouteService, AgentRouteServiceServer};
+use paigasus_proto::paigasus::agents::v1::external_agent_service_server::{ExternalAgentService, ExternalAgentServiceServer};
 use tonic::transport::Server;
 use tonic::{Request, Response, Status};
 use uuid::Uuid;
+
+use super::model_iam::{ResealListCall, Script, Scripted, play};
 
 /// One recorded call.
 #[derive(Clone, Debug)]
 pub struct RoutesCall {
     pub org_prn: String,
     pub accepts_sealed_credentials: bool,
+    pub authorization: Option<String>,
+}
+
+/// One call that reached `ResealExternalAgentCredential`. The `Debug` of the request hides the blob.
+#[derive(Clone)]
+pub struct AgentResealCall {
+    pub request: pb::ResealExternalAgentCredentialRequest,
+    /// The `authorization` metadata of the request, if any.
     pub authorization: Option<String>,
 }
 
@@ -31,12 +43,20 @@ enum Answer {
 struct Fake {
     answer: Arc<Mutex<Answer>>,
     calls: Arc<Mutex<Vec<RoutesCall>>>,
+    reseal_lists: Arc<Script<pb::ListExternalAgentCredentialsToResealResponse>>,
+    reseals: Arc<Script<pb::ResealExternalAgentCredentialResponse>>,
+    reseal_list_calls: Arc<Mutex<Vec<ResealListCall>>>,
+    reseal_calls: Arc<Mutex<Vec<AgentResealCall>>>,
+}
+
+fn authorization_of<T>(request: &Request<T>) -> Option<String> {
+    request.metadata().get("authorization").and_then(|v| v.to_str().ok()).map(str::to_owned)
 }
 
 #[tonic::async_trait]
 impl AgentRouteService for Fake {
     async fn list_agent_routes(&self, request: Request<pb::ListAgentRoutesRequest>) -> Result<Response<pb::ListAgentRoutesResponse>, Status> {
-        let authorization = request.metadata().get("authorization").and_then(|v| v.to_str().ok()).map(str::to_owned);
+        let authorization = authorization_of(&request);
         let message = request.into_inner();
         self.calls.lock().unwrap().push(RoutesCall {
             org_prn: message.org_prn,
@@ -49,6 +69,62 @@ impl AgentRouteService for Fake {
             Answer::Fail(status) => Err(status),
             Answer::Hang => std::future::pending().await,
         }
+    }
+}
+
+#[tonic::async_trait]
+impl ExternalAgentService for Fake {
+    async fn register_external_agent(&self, _: Request<pb::RegisterExternalAgentRequest>) -> Result<Response<pb::RegisterExternalAgentResponse>, Status> {
+        Err(Status::unimplemented("not part of this test"))
+    }
+
+    async fn get_external_agent(&self, _: Request<pb::GetExternalAgentRequest>) -> Result<Response<pb::GetExternalAgentResponse>, Status> {
+        Err(Status::unimplemented("not part of this test"))
+    }
+
+    async fn list_external_agents(&self, _: Request<pb::ListExternalAgentsRequest>) -> Result<Response<pb::ListExternalAgentsResponse>, Status> {
+        Err(Status::unimplemented("not part of this test"))
+    }
+
+    async fn update_external_agent(&self, _: Request<pb::UpdateExternalAgentRequest>) -> Result<Response<pb::UpdateExternalAgentResponse>, Status> {
+        Err(Status::unimplemented("not part of this test"))
+    }
+
+    async fn set_external_agent_enabled(&self, _: Request<pb::SetExternalAgentEnabledRequest>) -> Result<Response<pb::SetExternalAgentEnabledResponse>, Status> {
+        Err(Status::unimplemented("not part of this test"))
+    }
+
+    async fn archive_external_agent(&self, _: Request<pb::ArchiveExternalAgentRequest>) -> Result<Response<pb::ArchiveExternalAgentResponse>, Status> {
+        Err(Status::unimplemented("not part of this test"))
+    }
+
+    async fn list_agent_changes(&self, _: Request<pb::ListAgentChangesRequest>) -> Result<Response<pb::ListAgentChangesResponse>, Status> {
+        Err(Status::unimplemented("not part of this test"))
+    }
+
+    async fn set_external_agent_credential(&self, _: Request<pb::SetExternalAgentCredentialRequest>) -> Result<Response<pb::SetExternalAgentCredentialResponse>, Status> {
+        Err(Status::unimplemented("not part of this test"))
+    }
+
+    async fn clear_external_agent_credential(&self, _: Request<pb::ClearExternalAgentCredentialRequest>) -> Result<Response<pb::ClearExternalAgentCredentialResponse>, Status> {
+        Err(Status::unimplemented("not part of this test"))
+    }
+
+    async fn list_external_agent_credentials_to_reseal(
+        &self,
+        request: Request<pb::ListExternalAgentCredentialsToResealRequest>,
+    ) -> Result<Response<pb::ListExternalAgentCredentialsToResealResponse>, Status> {
+        let authorization = authorization_of(&request);
+        let cursor = request.into_inner().cursor;
+        self.reseal_list_calls.lock().unwrap().push(ResealListCall { cursor, authorization });
+        play(&self.reseal_lists).await
+    }
+
+    async fn reseal_external_agent_credential(&self, request: Request<pb::ResealExternalAgentCredentialRequest>) -> Result<Response<pb::ResealExternalAgentCredentialResponse>, Status> {
+        let authorization = authorization_of(&request);
+        let request = request.into_inner();
+        self.reseal_calls.lock().unwrap().push(AgentResealCall { request, authorization });
+        play(&self.reseals).await
     }
 }
 
@@ -66,17 +142,32 @@ impl FakeAgentHost {
     }
 
     pub async fn start_at(addr: SocketAddr) -> Self {
+        Self::serve_at(addr, true).await
+    }
+
+    /// An agent host of an old release: it has the routes and no `ExternalAgentService`.
+    pub async fn start_with_routes_only() -> Self {
+        Self::serve_at(SocketAddr::from(([127, 0, 0, 1], 0)), false).await
+    }
+
+    async fn serve_at(addr: SocketAddr, external_agents: bool) -> Self {
         let listener = tokio::net::TcpListener::bind(addr).await.expect("bind");
         let addr = listener.local_addr().expect("addr");
         let fake = Fake {
             answer: Arc::new(Mutex::new(Answer::Routes(Vec::new()))),
             calls: Arc::default(),
+            reseal_lists: Arc::default(),
+            reseals: Arc::default(),
+            reseal_list_calls: Arc::default(),
+            reseal_calls: Arc::default(),
         };
         let svc = AgentRouteServiceServer::new(fake.clone());
+        let external = external_agents.then(|| ExternalAgentServiceServer::new(fake.clone()));
         let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
         let task = tokio::spawn(async move {
             Server::builder()
                 .add_service(svc)
+                .add_optional_service(external)
                 .serve_with_incoming_shutdown(tokio_stream::wrappers::TcpListenerStream::new(listener), async {
                     let _ = stopped.await;
                 })
@@ -100,6 +191,26 @@ impl FakeAgentHost {
 
     pub fn calls(&self) -> Vec<RoutesCall> {
         self.fake.calls.lock().unwrap().clone()
+    }
+
+    /// Set the answers of `ListExternalAgentCredentialsToReseal`, in order. The last answer repeats.
+    pub fn script_reseal_lists(&self, answers: Vec<Scripted<pb::ListExternalAgentCredentialsToResealResponse>>) {
+        *self.fake.reseal_lists.lock().unwrap() = answers.into();
+    }
+
+    /// The `ListExternalAgentCredentialsToReseal` calls so far, oldest first.
+    pub fn reseal_list_calls(&self) -> Vec<ResealListCall> {
+        self.fake.reseal_list_calls.lock().unwrap().clone()
+    }
+
+    /// Set the answers of `ResealExternalAgentCredential`, in order. The last answer repeats.
+    pub fn script_reseals(&self, answers: Vec<Scripted<pb::ResealExternalAgentCredentialResponse>>) {
+        *self.fake.reseals.lock().unwrap() = answers.into();
+    }
+
+    /// The `ResealExternalAgentCredential` calls so far, oldest first.
+    pub fn reseal_calls(&self) -> Vec<AgentResealCall> {
+        self.fake.reseal_calls.lock().unwrap().clone()
     }
 
     pub async fn stop(self) {

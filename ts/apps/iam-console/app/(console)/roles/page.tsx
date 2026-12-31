@@ -6,13 +6,15 @@ import type { ReactElement } from 'react';
 import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
 import { ConsolePage } from '@paigasus/app-shell';
-import { EmptyState, PageHeader, SectionCard } from '@paigasus/ui';
+import { PageHeader, SectionCard } from '@paigasus/ui';
+import { DataTable } from '@paigasus/ui/data-table';
 import { PageError } from '../../_components/page-error';
+import { LIST_ROW_CAP } from '../../../lib/bounded-read';
 import { discovery, iamClients, sessionToken } from '../../../lib/console';
 import { AccessDegraded } from '../_access/degraded';
 import { accessGate, readPolicies } from '../_access/load';
-import { toRoles } from './model';
-import { RolesTable } from './roles-table';
+import { toRoles, toRoleTableRow } from './model';
+import { rolesTable } from './roles-table';
 
 export const metadata: Metadata = { title: 'Roles' };
 
@@ -34,8 +36,14 @@ export default async function RolesPage(): Promise<ReactElement> {
       <SectionCard title="System roles" description="Paigasus defines these roles. You cannot change them.">
         <div className="flex flex-col gap-3">
           {data.value.truncated ? <p className="text-muted-foreground text-sm">IAM has more than 1000 policies. A role can be missing here.</p> : null}
-          {/* A cut list with no role does not show that IAM has no role. The notice above is sufficient. */}
-          {roles.length > 0 ? <RolesTable roles={roles} /> : data.value.truncated ? null : <EmptyState headingLevel={3} title="No roles" />}
+          <DataTable
+            table={rolesTable}
+            rows={roles.map(toRoleTableRow)}
+            label="System roles"
+            mode={{ kind: 'complete', truncated: data.value.truncated, pageSize: LIST_ROW_CAP, filterLabel: 'Filter roles' }}
+            // A cut list with no role does not show that IAM has no role. The notice above is sufficient.
+            {...(data.value.truncated ? {} : { empty: { title: 'No roles' } })}
+          />
         </div>
       </SectionCard>
     </ConsolePage>

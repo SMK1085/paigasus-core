@@ -28,6 +28,11 @@ allowBuilds:
   protobufjs: false
   sharp: true
   ssh2: false
+  # miniflare (SMA-432) depends on workerd, and workerd declares a postinstall. Measured (SMA-432
+  # spec §4, S3): without this entry pnpm stops with ERR_PNPM_IGNORED_BUILDS. With `false`, the
+  # install passes and workerd runs, because the binary comes from a per-platform optional package.
+  # The script is not necessary.
+  workerd: false
 
 # Make the `engines.node` floor a hard error instead of a warning. Every workspace
 # package declares `engines.node: >=26` (Active LTS, matching the 26.13.1 pin in
@@ -92,10 +97,11 @@ overrides:
   # GHSA-h67p-54hq-rp68 / GHSA-52cp-r559-cp3m / GHSA-5p4m-2wfm-xmqj / GHSA-2883-xcg3-v3hh
   # (CVE-2026-84375) — js-yaml quadratic-complexity DoS in merge-key handling, plus three
   # later parser advisories. Reaches the graph via cosmiconfig (under @commitlint/cli +
-  # semantic-release) and @napi-rs/cli. The floor has moved twice: the first three were
+  # semantic-release) and @napi-rs/cli. The floor has moved three times: the first three were
   # fixed in 4.3.1, and GHSA-2883-xcg3-v3hh (CVSS 7.5) then landed AGAINST 4.3.1 itself
-  # and is fixed in 4.3.2 on the 4.x line.
-  'js-yaml@>=4.0.0 <4.3.2': '>=4.3.2 <5'
+  # and is fixed in 4.3.2 on the 4.x line. GHSA-2xrw-5p2q-h55j (CVE-2026-162278, CVSS 7.5) then
+  # landed against 4.3.2 and is fixed in 4.3.3. The 5.x line is not in its range.
+  'js-yaml@>=4.0.0 <4.3.3': '>=4.3.3 <5'
   # GHSA-28wg-ghj8-5hjv / GHSA-2v37-7h3g-55p8 — nanoid. Pulled in by postcss, so it needs
   # its own floor even after postcss is bumped: postcss@8.5.23 still ships nanoid@3.3.17.
   'nanoid@>=3.0.0 <3.3.18': '>=3.3.18 <4'
@@ -114,6 +120,10 @@ overrides:
   # fixed in 6.29.1 / 7.30.1.
   'undici@>=6.0.0 <6.29.1': '>=6.29.1 <7'
   'undici@>=7.0.0 <7.30.1': '>=7.30.1 <8'
+  # GHSA-rx28-c24h-x234 / GHSA-w7p6-25gg-jppr (CVE-2026-162252, CVE-2026-162253) — ws: two denial
+  # of service faults. Fixed in 8.23.2 on the 8.x line. Reaches the graph only
+  # through miniflare (@paigasus/kernel-workerd-smoke, a devDependency), which pins 8.23.1 exactly.
+  'ws@>=8.0.0 <8.23.2': '>=8.23.2 <9'
   # GHSA-mrhx-c7xc-m3w5 (CVE-2023-54404) — zod, fixed in 4.6.6. The catalog already asks for
   # ^4.6.7, but @eslint-react/shared and eslint-plugin-react-hooks (via zod-validation-error)
   # accept ^3.25.0 || ^4.0.0, and the lockfile kept their copy at 4.6.5 as a second version.
@@ -152,6 +162,8 @@ catalog:
   # SSR-render a real-Chromium fixture — pinned to the version vitest already resolves, so this
   # adds no new package to the lockfile, only a direct dependency edge onto one already there.
   vite: ^8.4.6
+  # SMA-432: runs the kernel on the real workerd binary, in @paigasus/kernel-workerd-smoke only.
+  miniflare: ^5.20261217.1
   # Runtime env validation for @paigasus/next-config (SMA-502). zod 4 semantics are assumed
   # throughout that package: unknown object keys are stripped by default, z.record takes
   # (keyType, valueType), and errors surface as error.issues[]. The runtime formats messages from
@@ -228,7 +240,7 @@ catalog:
   '@playwright/test': ^1.66.1
   # Starts Keycloak and Redis for the E2E tier. The Rust side uses testcontainers-modules; this is
   # the TS equivalent. GitHub Actions `services:` cannot do the cert copy and realm import.
-  testcontainers: ^12.2.3
+  testcontainers: ^12.2.4
   # SMA-641: runs ts/tooling/dev-stack.ts. The dev stack imports @paigasus/console-core/testing,
   # whose exports map points at TypeScript source with EXTENSIONLESS relative imports. Node 26
   # strips types but resolves specifiers literally, so plain `node` cannot load it.
@@ -244,7 +256,7 @@ catalog:
   # pins exactly ("1.1.23") where cmdk uses a caret ("^1.1.6"), so a bump past cmdk's range
   # splits them silently. @paigasus/ui therefore never composes across Radix copies (cmdk's
   # Command.Dialog is banned; see src/components/command.tsx).
-  radix-ui: ^1.10.0
+  radix-ui: ^1.10.1
   cmdk: ^1.1.1
   clsx: ^2.1.1
   'tailwind-merge': ^3.7.3

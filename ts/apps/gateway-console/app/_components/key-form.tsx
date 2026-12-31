@@ -106,7 +106,8 @@ export function KeyForm({ scopePrn, target, busy, saving = false, failure, onSub
       </Field>
       {hydrated ? (
         <Field label={MODELS_COPY.secretLabel} htmlFor={`${id}-secret`} {...errorAt('secret')}>
-          <Input name="secret" type="password" required autoComplete="off" readOnly={busy} />
+          {/* A browser ignores "off" on a password field. A saved password must not go to a vendor unseen. */}
+          <Input name="secret" type="password" required autoComplete="new-password" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" readOnly={busy} />
         </Field>
       ) : null}
       <div className="flex flex-wrap gap-2">

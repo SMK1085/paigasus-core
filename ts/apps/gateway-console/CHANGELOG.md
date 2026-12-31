@@ -8,6 +8,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 A maintainer writes this file by hand. The version source is the `version` field of this app's
 `package.json`. release-plz does not process this app (SMA-688, spec D1).
 
+## [0.10.1] - 2026-12-31
+
+### Fixed
+
+- The controls of a form or a dialog work as soon as it shows a refusal: vendor keys, models, model access and service
+  accounts (SMA-1113, #803).
+- The browser does not put a saved password into the field of a vendor key (#821).
+- A confirm dialog that is taller than the screen scrolls (#818).
+
+### Changed
+
+- Dependency updates, with radix-ui 1.10.1 (#809).
+
 ## [0.10.0] - 2026-12-30
 
 ### Added

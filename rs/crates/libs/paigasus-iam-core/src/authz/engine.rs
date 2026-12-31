@@ -13,7 +13,7 @@
 //! equal to that role's `key` for grants to link correctly.
 
 use super::model::{AccessRequest, AuthzError, ContextValue, Decision, Effect, EntitySlice, GrantScope, PolicyDocument, PolicyKind, RoleGrant, SliceEntity};
-use super::schema::schema;
+use super::schema::{schema, validate_policy_set};
 use cedar_policy::entities_errors::EntitiesError;
 use cedar_policy::{
     Authorizer, Context, Decision as CedarDecision, Entities, Entity, EntityId, EntityTypeName, EntityUid, ParseErrors, Policy, PolicyId, PolicySet, Request, RestrictedExpression, SlotId, Template,
@@ -31,6 +31,11 @@ pub const DEFAULT_DENY_MARKER: &str = "default-deny (no matching permit)";
 /// never returns `Err`; this marker is how it reports the failure to the caller, who logs
 /// it (this module does not).
 const EVALUATION_ERROR_MARKER: &str = "evaluation-error";
+
+/// The id prefix of a linked role grant ([`link_grant`]). No policy document can have it (SMA-1120): a
+/// document with the id `grant:<uuid>` takes the place of the linked policy of that grant, and the
+/// policy load then fails.
+pub const GRANT_POLICY_ID_PREFIX: &str = "grant:";
 
 /// A compiled, ready-to-evaluate policy set: every static policy, every template, and
 /// every grant's template-linked policy, all folded into one `cedar_policy::PolicySet`.
@@ -96,6 +101,24 @@ impl PolicyEngine {
             r#gen: 0,
             content_hash: content_hash(policies, grants),
         })
+    }
+
+    /// Whether a load with this document compiles (SMA-1120): the id prefix, the parse for its kind and
+    /// its id, and the strict schema validation. It parses with [`PolicyEngine::compile`], so the check
+    /// and the load cannot accept different text.
+    ///
+    /// # Errors
+    /// [`AuthzError::PolicyParse`] for a reserved id, or for a document that `compile` refuses.
+    /// [`AuthzError::SchemaValidation`] for a document that does not agree with the schema. Each one
+    /// becomes `policy-invalid` at the API.
+    pub fn check_document(doc: &PolicyDocument) -> Result<(), AuthzError> {
+        if doc.policy_id.starts_with(GRANT_POLICY_ID_PREFIX) {
+            return Err(AuthzError::PolicyParse(format!(
+                "a policy id cannot start with \"{GRANT_POLICY_ID_PREFIX}\"; IAM uses these ids for role grants"
+            )));
+        }
+        let compiled = Self::compile(std::slice::from_ref(doc), &[])?;
+        validate_policy_set(&compiled.policy_set)
     }
 
     /// Decide one [`AccessRequest`] against `policies`, given the [`EntitySlice`] needed
@@ -181,7 +204,7 @@ pub fn link_grant(pset: &mut PolicySet, template_id: &str, grant: &RoleGrant) ->
     let resource_uid = scope_entity_uid(&grant.scope).map_err(|e| AuthzError::TemplateLink(e.to_string()))?;
 
     let vals: HashMap<SlotId, EntityUid> = HashMap::from([(SlotId::principal(), principal_uid), (SlotId::resource(), resource_uid)]);
-    let new_id = PolicyId::new(format!("grant:{}", grant.id));
+    let new_id = PolicyId::new(format!("{GRANT_POLICY_ID_PREFIX}{}", grant.id));
 
     pset.link(PolicyId::new(template_id), new_id, vals).map_err(|e| AuthzError::TemplateLink(e.to_string()))
 }
@@ -350,6 +373,7 @@ mod tests {
     use super::*;
     use crate::authz::action::Action;
     use crate::authz::model::{ROOT_ENTITY, RequestContext};
+    use crate::authz::roles::starter_policies;
     use crate::tenancy::{OrganizationId, ProjectId, TeamId, TenancyNodeRef};
     use crate::value::PrincipalId;
     use chrono::Utc;
@@ -697,6 +721,83 @@ mod tests {
             scope: GrantScope::Root,
             linked_policy_id: format!("grant:{id}"),
             created_at: chrono::Utc::now(),
+        }
+    }
+
+    /// One harmless statement.
+    const PERMIT: &str = r#"permit(principal, action == Pgs::Iam::Action::"GetTeam", resource);"#;
+
+    /// Each row of the design table that says "fails", and the reserved id (SMA-1120).
+    #[test]
+    fn check_document_refuses_what_the_load_cannot_compile() {
+        let two = format!("{PERMIT}\n{PERMIT}");
+        for (name, id, kind, source) in [
+            ("two statements", "p", PolicyKind::Static, two.as_str()),
+            (
+                "two templates",
+                "p",
+                PolicyKind::Template,
+                "permit(principal == ?principal, action, resource); permit(principal == ?principal, action, resource);",
+            ),
+            ("empty", "p", PolicyKind::Static, ""),
+            ("an empty template", "p", PolicyKind::Template, ""),
+            ("only a comment", "p", PolicyKind::Static, "// nothing"),
+            ("a slot in a static policy", "p", PolicyKind::Static, "permit(principal == ?principal, action, resource);"),
+            ("a template with no slot", "p", PolicyKind::Template, PERMIT),
+            ("a grant id", "grant:00000000-0000-0000-0000-000000000001", PolicyKind::Static, PERMIT),
+            ("a grant id of a template", "grant:x", PolicyKind::Template, "permit(principal == ?principal, action, resource);"),
+            ("only the prefix", "grant:", PolicyKind::Static, PERMIT),
+            ("an unknown action", "p", PolicyKind::Static, r#"permit(principal, action == Pgs::Iam::Action::"Nope", resource);"#),
+        ] {
+            let err = PolicyEngine::check_document(&policy_doc(id, kind, source)).expect_err(name);
+            assert!(matches!(err, AuthzError::PolicyParse(_) | AuthzError::SchemaValidation(_)), "{name}: {err:?}");
+        }
+    }
+
+    #[test]
+    fn check_document_names_the_reserved_prefix() {
+        let err = PolicyEngine::check_document(&policy_doc("grant:x", PolicyKind::Static, PERMIT)).unwrap_err();
+        assert!(matches!(&err, AuthzError::PolicyParse(text) if text.contains("grant:")), "{err:?}");
+    }
+
+    /// The linked id of a real grant is in the reserved space. If `link_grant` used another prefix,
+    /// the check would protect nothing.
+    #[test]
+    fn a_linked_grant_has_the_reserved_prefix() {
+        let grant = platform_admin_grant();
+        let compiled = PolicyEngine::compile(&starter_policies(), std::slice::from_ref(&grant)).unwrap();
+        let linked: Vec<String> = compiled.policy_set.policies().filter(|p| p.template_id().is_some()).map(|p| p.id().to_string()).collect();
+        assert_eq!(linked, [format!("{GRANT_POLICY_ID_PREFIX}{}", grant.id)]);
+    }
+
+    fn platform_admin_grant() -> RoleGrant {
+        let holder = PrincipalId::from_prn(principal_prn(1));
+        role_grant(u(0xa1), &holder, "platform_admin", GrantScope::Root)
+    }
+
+    /// The property that this check gives: an accepted document never stops the policy load.
+    #[test]
+    fn an_accepted_document_compiles_with_the_starter_policies_and_a_grant() {
+        let grant = platform_admin_grant();
+        for candidate in [
+            policy_doc("custom-a", PolicyKind::Static, PERMIT),
+            policy_doc("custom-b", PolicyKind::Static, "forbid(principal, action, resource);"),
+            policy_doc("custom-c", PolicyKind::Template, "permit(principal == ?principal, action, resource in ?resource);"),
+            policy_doc("custom-d", PolicyKind::Template, "permit(principal == ?principal, action, resource);"),
+            policy_doc("grants:x", PolicyKind::Static, PERMIT),
+            policy_doc("custom-e", PolicyKind::Static, &format!("// a comment\n@id(\"grant:{}\")\n{PERMIT}", grant.id)),
+        ] {
+            PolicyEngine::check_document(&candidate).unwrap();
+            let mut docs = starter_policies();
+            docs.push(candidate);
+            PolicyEngine::compile(&docs, std::slice::from_ref(&grant)).unwrap();
+        }
+    }
+
+    #[test]
+    fn every_starter_policy_passes_the_check() {
+        for doc in starter_policies() {
+            PolicyEngine::check_document(&doc).unwrap_or_else(|e| panic!("{}: {e}", doc.policy_id));
         }
     }
 }

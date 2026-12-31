@@ -79,6 +79,10 @@ on:
   # is the "build anyway" lever for the state where release-plz has already cut the tags but a
   # registry is still missing the artifact (the SMA-580 npm half, published by hand the first
   # time because a fresh dispatch found the tags already present and skipped every publish step).
+  # For the image chains it is the recovery path: a push builds an image only when that push changed
+  # the version, and a dispatch builds every version that has no tag. A dispatch builds the current
+  # `main`, not the release commit, so prefer a re-run of the release run
+  # (docs/ops/RUNBOOK-containers.md, "If a release run failed or was cancelled").
   # Removing the trigger would remove that lever with no replacement.
   #
   # This does NOT touch the authorization argument above: the boundary is still the environments
@@ -431,6 +435,11 @@ jobs:
   # This job is the ONLY holder of the literal flag gate now. `wheels`, `prebuild`, `proto-dist`
   # and `verify-crates` gate transitively through `needs: [plan]` — with the flag off this job skips,
   # and a job whose needs: dependency skipped is itself skipped.
+  #
+  # THE IMAGE CHAINS HAVE A SECOND TEST. A tag exists only after the approval, so the tag test alone
+  # built every push between a release merge and its approval: the same version from other content.
+  # So on a push, skip_<key> is also 'true' when the push did not change that chain's version. An
+  # unknown before-commit runs, with a warning on the run page. See ci/release-plan/README.md.
   plan:
     name: decide whether anything is releasable
     if: vars.PAIGASUS_RELEASE_ENABLED == 'true'
@@ -468,7 +477,8 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
-          # LOAD-BEARING. The tags ARE the signal, and a shallow checkout has none.
+          # LOAD-BEARING. The tags ARE the signal, and a shallow checkout has none. The image
+          # chains also read the before-commit of the push from this history.
           fetch-depth: 0
           persist-credentials: false
 
@@ -1231,7 +1241,10 @@ jobs:
 
       # Assert the TARBALL, not the working tree: `files` membership is what npm actually ships.
       # A wasm-less package installs cleanly and fails at import.
-      - name: Assert the wasm tarball carries its binary
+      # SMA-432: a package without the workerd entry also installs cleanly. The import of
+      # `@paigasus/wasm/workerd-entry.js` then fails. prebuild.yml has the same check on the staged
+      # directory.
+      - name: Assert the wasm tarball carries its binary, its glue and the workerd entry
         if: steps.npmstate.outputs.wasm == 'publish'
         working-directory: wasm-dist
         run: |
@@ -1240,10 +1253,16 @@ jobs:
           python3 - <<'PY'
           import json, sys
           files = {f["path"] for f in json.load(open("/tmp/pack.json"))[0]["files"]}
-          if "paigasus_wasm_bg.wasm" not in files:
-              print("::error::the wasm tarball ships no binary:", sorted(files))
+          required = [
+              "paigasus_wasm.js", "paigasus_wasm.d.ts", "paigasus_wasm_bg.js", "paigasus_wasm_bg.wasm",
+              "paigasus_wasm_bg.wasm.d.ts", "workerd-entry.js", "workerd-entry.d.ts", "README.md",
+          ]
+          missing = [name for name in required if name not in files]
+          if missing:
+              print("::error::the wasm tarball does not contain:", ", ".join(missing))
+              print("the tarball contains:", sorted(files))
               sys.exit(1)
-          print("OK: tarball carries paigasus_wasm_bg.wasm")
+          print("OK: the wasm tarball contains", ", ".join(required))
           PY
 
       - name: Publish @paigasus/wasm

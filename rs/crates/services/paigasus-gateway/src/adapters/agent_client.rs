@@ -5,9 +5,12 @@
 //! It is built with [`EgressGuard`], as the MCP client is: no proxy, no redirect, `https` to global
 //! addresses only, and private addresses only through `[[agents.private_target]]`. It refuses each address
 //! of the [`DenyList`], and it makes no call before that list is complete. It keeps no idle connection, so
-//! each call makes a new connection and the address check runs each time.
+//! each call makes a new connection and the address check runs each time. It never sends a call again: by
+//! default, `reqwest` does this for some HTTP/2 errors.
 //!
-//! The request holds only what [`AgentClients::start`] sets. No value of an answer header leaves this file.
+//! The request holds only what [`AgentClients::start`] sets. The `authorization` header holds the credential of
+//! the agent from the registry (SMA-1045), and an agent with no credential gets no such header. The header goes
+//! over plain `http` too, when a private target permits `http`. No value of an answer header leaves this file.
 //! An error holds a class only: no address, no URL and no text of the agent.
 
 use std::net::IpAddr;
@@ -18,13 +21,14 @@ use bytes::Bytes;
 use futures::stream::BoxStream;
 use futures::{StreamExt, TryStreamExt};
 use paigasus_net_guard::{Lookup, literal_ip};
-use reqwest::header::{ACCEPT, CONTENT_TYPE, USER_AGENT};
+use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, USER_AGENT};
 use reqwest::{StatusCode, Url};
 use uuid::Uuid;
 
 use crate::adapters::deny_list::DenyList;
 use crate::adapters::egress_guard::{EgressGuard, GuardedClients, refused_by_resolver};
 use crate::adapters::upstream::{ExtraCaError, build_extra_ca_client};
+use crate::application::agent_credential::AgentBearer;
 use crate::config::AgentsConfig;
 
 /// The config key of the CA bundle, for the error text of a failed build.
@@ -33,11 +37,12 @@ const CA_KEY: &str = "agents.extra_ca_bundle_path";
 const GATEWAY_USER_AGENT: &str = "paigasus-gateway";
 const EVENT_STREAM: &str = "text/event-stream";
 
-/// Why a call to an agent gave no stream. The client of the gateway sees two reasons only:
-/// `agent-credential-refused` and `agent-unavailable`.
+/// Why a call to an agent gave no stream. The client of the gateway sees three reasons only.
+/// `agent-credential-refused` and `agent-unavailable` come from this type. `agent-credential-unavailable` comes
+/// before the call, when the credential of the agent does not open.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AgentCallError {
-    /// The scheme or the address is not permitted for the org.
+    /// The scheme or the address is not permitted for the org, or the URL has user info.
     Address,
     Connect,
     /// No answer headers in `agents.first_byte_timeout_ms`.
@@ -88,7 +93,9 @@ impl AgentClients {
         let connect = Duration::from_millis(cfg.connect_timeout_ms);
         let no_deps: Vec<IpAddr> = Vec::new();
         let clients = EgressGuard::new(no_deps, lookup).with_deny_list(Some(Arc::clone(&denied))).build(&cfg.private_target, |guard| {
-            build_extra_ca_client(CA_KEY, cfg.extra_ca_bundle_path.as_deref(), connect, |b| guard(b).pool_max_idle_per_host(0))
+            build_extra_ca_client(CA_KEY, cfg.extra_ca_bundle_path.as_deref(), connect, |b| {
+                guard(b).pool_max_idle_per_host(0).retry(reqwest::retry::never())
+            })
         })?;
         Ok(Self {
             clients,
@@ -98,12 +105,16 @@ impl AgentClients {
         })
     }
 
-    /// Send `body` to the agent at `url` and return its event stream.
+    /// Send `body` to the agent at `url`, with its credential when it has one, and return its event stream.
     ///
     /// # Errors
     /// The class of the failure.
-    pub async fn start(&self, org: Uuid, url: &str, body: Vec<u8>) -> Result<AgentStream, AgentCallError> {
+    pub async fn start(&self, org: Uuid, url: &str, bearer: Option<&AgentBearer>, body: Vec<u8>) -> Result<AgentStream, AgentCallError> {
         let url = Url::parse(url).map_err(|_| AgentCallError::Address)?;
+        // `reqwest` makes a second `Authorization` header of the user info.
+        if !url.username().is_empty() || url.password().is_some() {
+            return Err(AgentCallError::Address);
+        }
         let (guarded, _) = self.clients.pick(org, url.scheme()).map_err(|_| AgentCallError::Address)?;
         // The route checks this first. An incomplete list must refuse here too.
         if !self.denied.ready() {
@@ -113,13 +124,16 @@ impl AgentClients {
         if literal_ip(&url).is_some_and(|ip| !guarded.permits(ip)) {
             return Err(AgentCallError::Address);
         }
-        let request = guarded
+        let mut request = guarded
             .client
             .post(url)
             .header(CONTENT_TYPE, "application/json")
             .header(ACCEPT, EVENT_STREAM)
             .header(USER_AGENT, GATEWAY_USER_AGENT)
             .body(body);
+        if let Some(bearer) = bearer {
+            request = request.header(AUTHORIZATION, bearer.header_value());
+        }
         let answer = match tokio::time::timeout(self.first_byte, request.send()).await {
             Err(_) => return Err(AgentCallError::Timeout),
             Ok(Err(e)) if refused_by_resolver(&e) => return Err(AgentCallError::Address),

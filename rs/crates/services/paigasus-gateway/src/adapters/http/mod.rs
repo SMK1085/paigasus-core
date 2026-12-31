@@ -117,8 +117,8 @@ pub struct AppState {
     /// SMA-986: the model routes of each caller scope, cached from IAM. `main` always sets it. It does
     /// not depend on `[tool_policy] enabled`.
     pub model_routes: Option<Arc<crate::application::model_routes::ModelRouteCache>>,
-    /// SMA-986: opens the sealed vendor key of a route. It holds the gateway's key ring (ruling
-    /// F13). `main` always sets it.
+    /// SMA-986: opens the sealed vendor key of a route. It shares the gateway's key ring (ruling F13)
+    /// with the opener of the agent credentials (SMA-1045). `main` always sets it.
     pub secrets: Option<Arc<dyn crate::application::model_routes::SecretResolver>>,
     /// SMA-1122: the capture of the usage records, or `None` when usage is off. `None` keeps the
     /// request path exactly as it was: no answer is parsed for usage, and no record is made.

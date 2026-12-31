@@ -25,6 +25,33 @@ describe('Field', () => {
     expect(input).toHaveAccessibleDescription(/Name is required\./);
   });
 
+  it('keeps inline elements of the description in the accessible description', () => {
+    render(
+      <Field
+        label="Key name"
+        htmlFor="key-name"
+        description={
+          <>
+            Shown in the audit log. <span>The name is public.</span>
+          </>
+        }
+      >
+        <Input />
+      </Field>,
+    );
+    expect(screen.getByLabelText('Key name')).toHaveAccessibleDescription('Shown in the audit log. The name is public.');
+  });
+
+  it.each([undefined, null, false])('has no description element for %s', (description) => {
+    render(
+      <Field label="Key name" htmlFor="key-name" description={description}>
+        <Input />
+      </Field>,
+    );
+    expect(document.querySelector('#key-name-description')).toBeNull();
+    expect(screen.getByLabelText('Key name')).not.toHaveAttribute('aria-describedby');
+  });
+
   it('has no axe violations', async () => {
     render(
       <Field label="Key name" htmlFor="key-name" description="Shown in the audit log.">

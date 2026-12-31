@@ -18,7 +18,8 @@ export default createNextConfig({
   // EXPERIMENTAL in Next 16. Without it forbidden() throws, and the page answers 500.
   //
   // logging.serverFunctions is true by default in Next 16.5. Then `next dev` prints the arguments of each
-  // Server Action to stdout. The memory actions have a path and a file content as arguments, so it would
-  // print them. It is off here.
+  // Server Action to stdout. The memory actions have a path and a file content as arguments. The actions that
+  // register an external agent, change it and set its credential have the clear credential as an argument
+  // (SMA-1045). So it would print them. It is off here.
   extend: { experimental: { authInterrupts: true }, logging: { serverFunctions: false } },
 });

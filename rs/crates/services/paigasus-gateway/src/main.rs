@@ -12,6 +12,7 @@ use std::time::Duration;
 use paigasus_gateway::adapters::http::{AppState, MessagesSettings, ResponsesSettings, router};
 use paigasus_gateway::adapters::iam::IamClient;
 use paigasus_gateway::adapters::limits::build_limits;
+use paigasus_gateway::application::agent_credential::SealedAgentOpener;
 use paigasus_gateway::application::model_routes::{FanOut, ModelRouteObserver, SealedResolver, SecretResolver};
 use paigasus_gateway::application::tool_policy::Invalidate;
 use paigasus_gateway::config::GatewayConfig;
@@ -81,9 +82,10 @@ fn decisions(args: &[String]) -> std::process::ExitCode {
     }
 }
 
-/// `model-credentials reseal` (SMA-994 § 5.5): seal the vendor keys in IAM to a new gateway key. Exit codes:
-/// 0 the last list of IAM was empty, 1 bad arguments or bad configuration, 2 the command stopped early because of
-/// an answer of IAM, 3 credentials remain. `--help` alone prints the usage with 0.
+/// `model-credentials reseal` (SMA-994 § 5.5, SMA-1045 § 8.1): seal the vendor keys in IAM and the credentials of the
+/// external agents in the agent host to a new gateway key. Exit codes: 0 the last list of each store was empty, or the
+/// operator said that no agent host exists; 1 bad arguments or bad configuration; 2 the run over a store stopped early,
+/// or nobody checked the agent host; 3 credentials remain. `--help` alone prints the usage with 0.
 fn model_credentials(args: &[String]) -> std::process::ExitCode {
     use paigasus_gateway::application::model_reseal::{Exit, USAGE};
     // Only `--help` alone. Exit code 0 of a run means that no candidate remains, so `--help` with
@@ -140,11 +142,12 @@ async fn serve() -> anyhow::Result<()> {
     for setting in paigasus_gateway::config::removed_key_settings() {
         tracing::warn!(setting, "the gateway ignores this setting of gateway.toml; vendor keys come from IAM");
     }
-    // SMA-986: the HPKE private keys of the model credentials. A key that does not load fails the boot. The
-    // ring lives in the secret resolver only (ruling F13).
+    // SMA-986: the HPKE private keys of the model credentials. A key that does not load fails the boot.
+    // The secret resolver and the opener of the agent credentials share the ring (SMA-1045).
     let model_keys = paigasus_model_seal::KeyRing::load(&config.model_credentials.private_key_files).map_err(|e| anyhow::anyhow!("model_credentials.private_key_files: {e}"))?;
+    let model_keys = Arc::new(model_keys);
     tracing::info!(key_ids = ?model_keys.ids(), "model credential keys loaded");
-    let secrets = Arc::new(SealedResolver::new(Arc::new(model_keys)));
+    let secrets = Arc::new(SealedResolver::new(Arc::clone(&model_keys)));
     tracing::info!(tls = %paigasus_tls::describe(), "the TLS provider");
 
     // Metrics (SMA-446 Unit 2): install the global Prometheus recorder only when `[metrics]` is
@@ -213,7 +216,10 @@ async fn serve() -> anyhow::Result<()> {
     // connection in the background, so a broker that is down does not block the boot.
     // SMA-1040: the agent routes, only with `[agents] enabled = true`.
     let agent_proxy = match &agents {
-        Some(agents) => Some(agents.proxy(&config, Arc::new(paigasus_net_guard::SystemLookup), Arc::new(iam.clone()))?),
+        Some(agents) => {
+            let credentials = Arc::new(SealedAgentOpener::new(model_keys));
+            Some(agents.proxy(&config, Arc::new(paigasus_net_guard::SystemLookup), Arc::new(iam.clone()), credentials)?)
+        }
         None => None,
     };
     let iam: Arc<dyn paigasus_gateway::adapters::iam::Iam> = Arc::new(iam);
@@ -523,11 +529,11 @@ fn describe_gateway_metrics() {
     );
     describe_counter!(
         names::GATEWAY_AGENT_RUNS_TOTAL,
-        "Calls to external agents that ended, labeled by outcome (completed, agent_error, client_closed, address, connect, timeout, redirect, credential, status, not_sse, broken, stream_limit, event_refused, idle_limit, route_changed, registry_unavailable) (SMA-1040)."
+        "Calls to external agents that ended. The metric also counts the calls that the gateway did not send, with credential_unavailable or address. The label outcome is one of: completed, agent_error, client_closed, address, connect, timeout, redirect, credential, status, not_sse, broken, stream_limit, event_refused, idle_limit, route_changed, registry_unavailable, credential_unavailable (SMA-1040, SMA-1045)."
     );
     describe_histogram!(
         names::GATEWAY_AGENT_RUN_DURATION_SECONDS,
-        "Seconds from the start of a call to an external agent to its end, with the event stream, labeled by outcome (SMA-1040)."
+        "Seconds from the start of a call to an external agent to its end, with the event stream, labeled by outcome. A call with credential_unavailable adds a sample of almost 0 s (SMA-1040, SMA-1045)."
     );
     describe_gauge!(
         names::GATEWAY_AGENT_STREAMS_OPEN,
@@ -536,6 +542,10 @@ fn describe_gateway_metrics() {
     describe_counter!(
         names::GATEWAY_AGENT_EVENTS_TOTAL,
         "Events that the gateway read from external agents, labeled by result (passed, dropped) (SMA-1043)."
+    );
+    describe_counter!(
+        names::GATEWAY_AGENT_CREDENTIAL_OPEN_FAILURES_TOTAL,
+        "Sealed credentials of external agents that did not open, labeled by reason (unknown_key_id, aad_mismatch, format, internal) (SMA-1045)."
     );
     describe_counter!(
         names::GATEWAY_TOOL_HISTORY_STORE_ERRORS_TOTAL,

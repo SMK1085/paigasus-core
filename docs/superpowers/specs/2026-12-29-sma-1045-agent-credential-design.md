@@ -272,9 +272,11 @@ different keys (8.3). A default render does not change.
 - With an `http://` URL, a hint says that the credential goes over the network with no encryption.
 - With no capability of 5.5, the field does not show, and the page says that the operator did not set
   up credentials. "Remove" stays available when a credential is set.
-- The secret input follows `key-form.tsx` of the gateway console **[Read]**: it exists only after
-  hydration, it is uncontrolled, it has no value from the server, `autoComplete="off"`, and the
-  submit handler empties it. No result, log line or URL holds the value.
+- The secret input follows `key-form.tsx` of the gateway console **[Read]**, except for
+  `autoComplete`: it exists only after hydration, it is uncontrolled, it has no value from the server,
+  and the submit handler empties it. It has `autoComplete="new-password"` and not the `off` of that
+  file, because a browser ignores `off` on a password field and can fill a saved password. No result,
+  log line or URL holds the value.
 - After a failed save, the credential field is empty and the other fields keep their values. The page
   says that the credential must be entered again.
 
@@ -343,7 +345,8 @@ real call sends it.
 
 `paigasus-gateway model-credentials reseal` first does the model credentials in IAM, then the agent
 credentials in the agent host. It gets two new arguments: `--agent-host-credential-file` and
-`--no-agent-host`. Only one credential file can be `-` (standard input).
+`--no-agent-host`. Both credential files can be `-` (standard input). Then standard input holds two
+lines in any order, `iam <token>` and `agent-host <token>`. With one `-`, it holds only the token.
 
 Alternatives: a second command `agent-credentials reseal` is simpler to build, but an operator who
 forgets it gets exit 0 from the first command and then removes the key that the agents still need.
@@ -498,6 +501,14 @@ The planning found these points. They do not change the design.
 - The review of PR 1 found that "never called without the credential" was wrong for the time in which
   the gateway still has the old route (30 s, or 300 s). The text of 2, 5.2 and 12 now says this. The
   limits are the ones of ADR-0034 for each change of an agent.
+
+- **Both tokens of the reseal command can come from standard input** (Sven, 2026-12-30). The first text
+  permitted this for one file only. The gateway image has no shell, so the second token would then need
+  a Secret in the cluster. The labels prevent that a token goes to the wrong service.
+- **Step 8 of the runbook has a wait of 300 s after the last empty list** (plan of PR 3, item G11).
+  Section 8.4 says that no extra wait is necessary, because step 8 restarts each gateway. The runbook
+  keeps the wait, because the request for PR 3 asked to keep it. The cost is five minutes in a
+  rotation.
 
 ## 15. Left to the builder
 

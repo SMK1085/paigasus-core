@@ -764,9 +764,15 @@ static DPOP_QUOTA_EXCEEDED: LazyLock<String> = LazyLock::new(|| {
 /// string — and with no log line. For `Unauthenticated` and `ResourceExhausted` (SMA-700), where a
 /// status with no `ErrorInfo` is ordinary and must not write the SMA-504 skew warning.
 pub(crate) fn iam_reason_quiet(status: &Status) -> Option<String> {
+    reason_quiet(status, &paigasus_proto::error::IAM_DOMAIN)
+}
+
+/// The `ErrorInfo` reason of a `Status`, read only on `domain`: the domain of the service that
+/// answered. The reseal command also reads the reasons of the agent host with it (SMA-1045).
+pub(crate) fn reason_quiet(status: &Status, domain: &str) -> Option<String> {
     let details = status.get_error_details();
     let info = details.error_info()?;
-    (info.domain == *paigasus_proto::error::IAM_DOMAIN).then(|| info.reason.clone())
+    (info.domain == domain).then(|| info.reason.clone())
 }
 
 /// [`iam_reason_quiet`] for a `PermissionDenied`: a status with no `ErrorInfo` there is version

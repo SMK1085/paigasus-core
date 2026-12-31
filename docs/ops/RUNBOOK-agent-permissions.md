@@ -19,6 +19,13 @@ The roles `org_admin`, `org_member`, `gateway_user` and `mcp_user` do not hold `
 Grant it with `POST /v1/authz/role-grants` (`GrantRole`). The caller must hold `GrantRole` at the agent.
 An `org_admin` of the organization holds it. A grant at one agent also needs the setting of section 2.
 
+**In the console.** The page of an external agent in the agents console has the card **Who can call this
+agent**. It shows who has the role at this agent and at the organization. **Give access** grants the role at
+this agent to a person of the organization or to a service account. **Remove** revokes it. A role at the
+organization changes on the Members page of the IAM console. The page of a user in the IAM console shows each
+agent of that person. The consoles have no such card for a hosted agent, and no list of the grants at agents
+that do not exist. Use the API for these.
+
 **Find the grants.** The list by scope is an exact match, so `scope_prn=<organization>` does not show a
 grant at an agent. Use `GET /v1/authz/role-grants?agent_org_prn=<organization>`, or the field
 `agent_org_prn` of `ListRoleGrants`. It shows each grant at an agent of the organization, also when the
@@ -72,7 +79,8 @@ A grant at one agent needs a setting. The default is off.
 
 When the setting is off, IAM refuses a grant at one agent with the code `agent-grants-disabled` (HTTP 409,
 gRPC `FAILED_PRECONDITION`). A grant at an organization works. The setting does not change a grant that
-exists. You can list it, revoke it and use it.
+exists. You can list it, revoke it and use it. No capability reports the setting. The agents console shows
+**Give access** also when it is off, and then says that nothing is changed.
 
 > **WARNING: do not turn the setting on before each IAM pod runs the new version.** A pod of a version
 > before this one cannot read a grant at an agent. One such grant has these effects on that pod:
@@ -112,7 +120,7 @@ version 'm0027_role_grant_agent_scope' is missing`.
 First turn the setting of section 2 off, and wait until each IAM pod has the change. Then nobody makes a
 new grant at an agent.
 
-**You lose the grants at an agent.** The older IAM cannot read them. The grants at an organization stay.
+**You lose the grants at an agent**, also the grants of the agents console. The older IAM cannot read them. The grants at an organization stay.
 After the next upgrade, an administrator must make the lost grants again. No agent becomes callable by
 the rollback, because the older IAM does not know `InvokeAgent`.
 

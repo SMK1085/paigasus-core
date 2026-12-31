@@ -19,6 +19,7 @@ use tokio::time::{Instant, timeout_at};
 
 use super::prompt::{SYSTEM_PROMPT, answer_schema, user_message};
 use crate::adapters::upstream::{ExtraCaError, build_extra_ca_client};
+use crate::application::bearer::bearer_header;
 use crate::config::JudgeConfig;
 use crate::domain::judge::{Category, JudgeError, JudgeFailure, JudgeInput, JudgeModel, TokenUsage, Verdict};
 
@@ -148,8 +149,10 @@ impl OpenAiJudge {
         connect_timeout: Duration,
     ) -> Result<Self, JudgeBuildError> {
         // The key is checked before anything else, so a bad key never reaches a request.
-        let mut auth = HeaderValue::from_str(&format!("Bearer {}", key.expose_secret())).map_err(|_| JudgeBuildError::InvalidKey)?;
-        auth.set_sensitive(true);
+        let auth = Some(key.expose_secret())
+            .filter(|k| k.is_ascii())
+            .and_then(|k| bearer_header(k).ok())
+            .ok_or(JudgeBuildError::InvalidKey)?;
         drop(key);
         // D15: no redirects (the shared builder), a pool bounded by `max_in_flight`, and no env
         // proxy unless the config asks for one: a proxy sees the message text.
@@ -816,7 +819,7 @@ mod tests {
 
     #[test]
     fn an_invalid_key_fails_at_build_time() {
-        for bad in ["sk-judge\nCANARYKEY", "sk-judge\rx", "sk\u{0}x", "sk-\u{7f}x"] {
+        for bad in ["sk-judge\nCANARYKEY", "sk-judge\rx", "sk\u{0}x", "sk-\u{7f}x", "sk-ä"] {
             let err = OpenAiJudge::new(
                 reqwest::Url::parse("http://127.0.0.1:9/v1").unwrap(),
                 MODEL.to_owned(),

@@ -105,6 +105,15 @@ updates:
         update-types:
           - minor
           - patch
+      # SMA-432: miniflare pins its own workerd, sharp and undici, and it releases often. Its own
+      # group keeps a red miniflare bump off the shared npm-minor-patch PR.
+      miniflare:
+        applies-to: version-updates
+        patterns:
+          - "miniflare"
+        update-types:
+          - minor
+          - patch
       # SMA-1123, ADR-0037: an upgrade of the chart library needs its own tests and new screenshots
       # in light and in dark. So it has its own group.
       tanstack-charts:
@@ -129,6 +138,7 @@ updates:
         applies-to: version-updates
         exclude-patterns:
           - "@napi-rs/cli"
+          - "miniflare"
           - "@tanstack/charts"
           - "@tanstack/react-table"
           - "@tanstack/table-core"

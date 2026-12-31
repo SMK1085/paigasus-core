@@ -11,6 +11,7 @@ import { ZoneProvider } from '@paigasus/app-shell';
 import { ToastProvider } from '@paigasus/ui';
 import { BindInbox } from '../../app/_components/bind-inbox';
 import { ExternalAgentActions } from '../../app/_components/external-agent-actions';
+import { ExternalAgentCredential } from '../../app/_components/external-agent-credential';
 import { MemoryPanel } from '../../app/_components/memory-panel';
 import { TimerPanel } from '../../app/_components/timer-panel';
 import type { TimerView } from '../../lib/operator-view';
@@ -218,5 +219,86 @@ describe('a second try in a dialog', () => {
     });
     fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
     await checkSecondTry('Bind inbox', 'dialog');
+  });
+});
+
+describe('Cancel in a dialog whose button went away', () => {
+  it('moves the focus to the button that is left', async () => {
+    const card = (credentialSet: boolean) =>
+      zoned(
+        <ExternalAgentCredential
+          setAction={vi.fn()}
+          clearAction={vi.fn()}
+          agentPrn="prn:pgs:agents::o:agent/a"
+          label="triage"
+          url="https://agent.example.com/run"
+          version="1"
+          canSet
+          credentialSet={credentialSet}
+          archived={false}
+          returnTo="/agents/orgs/o"
+        />,
+      );
+    const { rerender } = render(card(true));
+    fireEvent.click(screen.getByTestId('external-credential-remove'));
+    // A refresh of an earlier removal arrives while the dialog is open.
+    rerender(card(false));
+    fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => {
+      expect(document.activeElement).toBe(screen.getByTestId('external-credential-set'));
+    });
+  });
+
+  it('moves the focus to the heading when an archived agent has no button left', async () => {
+    const card = (archived: boolean) =>
+      zoned(
+        <section data-testid="external-agent-registration">
+          <h2>Registration</h2>
+          <ExternalAgentActions
+            setEnabledAction={vi.fn()}
+            archiveAction={vi.fn()}
+            agentPrn="prn:pgs:agents::o:agent/a"
+            label="triage"
+            version="1"
+            enabled
+            archived={archived}
+            returnTo="/agents/orgs/o"
+          />
+        </section>,
+      );
+    const { rerender } = render(card(false));
+    fireEvent.click(screen.getByTestId('external-agent-disable'));
+    rerender(card(true));
+    fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => {
+      expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Registration' }));
+    });
+  });
+});
+
+describe('the dialog that enables an external agent', () => {
+  it('sends the version from the moment when it opened', async () => {
+    const setEnabled = vi.fn(() => Promise.resolve(FAILURE));
+    const card = (version: string) =>
+      zoned(
+        <ExternalAgentActions
+          setEnabledAction={setEnabled}
+          archiveAction={vi.fn()}
+          agentPrn="prn:pgs:agents::o:agent/a"
+          label="triage"
+          version={version}
+          enabled={false}
+          archived={false}
+          returnTo="/agents/orgs/o"
+        />,
+      );
+    const { rerender } = render(card('1'));
+    fireEvent.click(screen.getByTestId('external-agent-enable'));
+    rerender(card('2'));
+    fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Enable' }));
+    await waitFor(() => {
+      expect(dialogAlerts()).not.toBe('');
+    });
+    expect(setEnabled).toHaveBeenCalledExactlyOnceWith({ agentPrn: 'prn:pgs:agents::o:agent/a', enabled: true, version: '1' });
   });
 });

@@ -6,10 +6,11 @@
 //! a model that needs no network.
 //!
 //! The agent has the parts of the Helikon example `agui_server`: the tool `add`, the tool `reset` that
-//! needs an approval, a permission policy and the interrupt store in memory. **It differs in one point.**
-//! The example demands a bearer value. The gateway sends none until SMA-1045. So the runs here use the
-//! server with no authentication layer, and
-//! `the_server_with_the_bearer_layer_of_the_example_refuses_the_gateway` keeps the difference visible.
+//! needs an approval, a permission policy and the interrupt store in memory. The example also demands a
+//! bearer value. Two tests use that bearer layer:
+//! `the_server_with_the_bearer_layer_of_the_example_accepts_the_sealed_credential` (SMA-1045) and
+//! `the_server_with_the_bearer_layer_of_the_example_refuses_the_gateway`, whose route has no credential.
+//! The other two tests use the server with no authentication layer.
 
 mod support;
 
@@ -29,8 +30,9 @@ use paigasus_helikon_core::{
 };
 use paigasus_helikon_runtime_agentcore::{AgUiInterrupts, AgentCoreServer};
 use paigasus_helikon_runtime_axum::{BearerAuth, ContextProvider, ServerError};
+use paigasus_proto::paigasus::agents::v1 as pb;
 use serde_json::{Value, json};
-use support::agent_proxy::{AGENT_NAME, ORG, Setup, TestGateway, Who, agent_prn, route_to};
+use support::agent_proxy::{AGENT_NAME, ORG, Setup, TestGateway, Who, agent_prn, route_to, sealed_for};
 use support::limits::Sent;
 use support::model_iam::org_prn;
 use tower::ServiceExt;
@@ -227,10 +229,14 @@ impl Helikon {
         Self { app, url, bodies, resets }
     }
 
-    /// The gateway with this agent, and the key with a right on it.
-    async fn behind_the_gateway(&self) -> TestGateway {
+    /// The gateway with this agent, and the key with a right on it. The route has `credential` as its sealed
+    /// value.
+    async fn behind_the_gateway(&self, credential: Option<&str>) -> TestGateway {
         let gateway = TestGateway::start(Setup::default()).await;
-        gateway.host.serve(vec![route_to(ORG, "helikon", 1, &self.url)]);
+        gateway.host.serve(vec![pb::AgentRoute {
+            sealed_credential: credential.map(|value| sealed_for(ORG, 1, &self.url, 1, value)),
+            ..route_to(ORG, "helikon", 1, &self.url)
+        }]);
         gateway.iam.caller(KEY, Who::Key(10, "key-helikon", org_prn(ORG)));
         gateway.iam.grant(10, &agent_prn(ORG, 1));
         gateway
@@ -301,7 +307,7 @@ fn text(events: &[Value]) -> String {
 #[tokio::test]
 async fn a_run_with_a_tool_call_streams_through_the_gateway_with_the_thread_id_of_the_caller() {
     let agent = Helikon::start(None).await;
-    let gateway = agent.behind_the_gateway().await;
+    let gateway = agent.behind_the_gateway(None).await;
 
     let sent = run(&gateway, &input("run-1", user("What is 2 + 3?"))).await;
     let got = events(&sent);
@@ -338,7 +344,7 @@ async fn a_run_with_a_tool_call_streams_through_the_gateway_with_the_thread_id_o
 #[tokio::test]
 async fn a_tool_approval_reaches_the_client_and_the_gateway_refuses_the_resume() {
     let agent = Helikon::start(None).await;
-    let gateway = agent.behind_the_gateway().await;
+    let gateway = agent.behind_the_gateway(None).await;
 
     let got = events(&run(&gateway, &input("run-1", user("Please reset."))).await);
     let finished = got.last().expect("an event");
@@ -376,9 +382,30 @@ async fn a_tool_approval_reaches_the_client_and_the_gateway_refuses_the_resume()
 }
 
 #[tokio::test]
+async fn the_server_with_the_bearer_layer_of_the_example_accepts_the_sealed_credential() {
+    let agent = Helikon::start(Some("helikon-canary-credential")).await;
+    let gateway = agent.behind_the_gateway(Some("helikon-canary-credential")).await;
+
+    let got = events(&run(&gateway, &input("run-1", user("What is 2 + 3?"))).await);
+
+    assert_eq!(kinds(&got).last(), Some(&"RUN_FINISHED"), "{got:?}");
+    assert_eq!(text(&got), "I add the numbers. The result is 5.");
+    assert_eq!(agent.bodies().len(), 1);
+
+    let gateway = agent.behind_the_gateway(Some("a-different-value")).await;
+    let sent = run(&gateway, &input("run-2", user("What is 2 + 3?"))).await;
+    assert_eq!(
+        (sent.status, sent.json()["error"]["code"].as_str(), sent.json()["error"]["message"].as_str()),
+        (StatusCode::BAD_GATEWAY, Some("agent-credential-refused"), Some("The agent refused the authentication of the gateway.")),
+        "{}",
+        sent.text()
+    );
+}
+
+#[tokio::test]
 async fn the_server_with_the_bearer_layer_of_the_example_refuses_the_gateway() {
     let agent = Helikon::start(Some("canary-helikon-bearer")).await;
-    let gateway = agent.behind_the_gateway().await;
+    let gateway = agent.behind_the_gateway(None).await;
 
     let sent = run(&gateway, &input("run-1", user("What is 2 + 3?"))).await;
 

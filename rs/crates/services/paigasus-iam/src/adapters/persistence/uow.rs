@@ -53,18 +53,24 @@
 //! [`RepositoryError::Backend`] — these are infrastructure failures, never a domain conflict
 //! (unlike the row-level `map_err` its sibling repository adapters use).
 
+use super::pg_platform_access::{map_record_err, set_commit_lock_timeout};
 use async_trait::async_trait;
 use paigasus_iam_core::{RepositoryError, Savepoint, Transaction, UnitOfWork};
 use sea_orm::{DatabaseConnection, DatabaseTransaction, DbErr, TransactionTrait};
 use std::any::Any;
+use std::sync::atomic::{AtomicBool, Ordering};
 
-/// Maps a SeaORM `DbErr` from a unit-of-work lifecycle operation to
-/// [`RepositoryError::Backend`]. `begin`/`commit`/`savepoint`/`rollback` failures are always
-/// infrastructure errors (a dropped connection, a protocol fault) — never a uniqueness or FK
-/// conflict, which only the row-level writes B2/B4 run can raise — so this deliberately does
-/// not attempt the constraint-name attribution that `persistence::map_err` does.
-fn map_uow_err(e: DbErr) -> RepositoryError {
-    RepositoryError::Backend(Box::new(e))
+/// Maps a SeaORM `DbErr` from a unit-of-work lifecycle operation. `begin`/`commit`/`savepoint`/
+/// `rollback` failures are infrastructure errors — never a uniqueness or FK conflict, which only
+/// the row-level writes B2/B4 run can raise — so this deliberately does not attempt the
+/// constraint-name attribution that `persistence::map_err` does.
+///
+/// One case is not [`RepositoryError::Backend`]: a `lock_timeout` is
+/// [`RepositoryError::LockTimeout`], which the client can try again (SMA-1120). A COMMIT can
+/// wait for a lock too: after a `NOTIFY` it takes the lock of the notification queue, which all
+/// databases of the server share.
+pub(super) fn map_uow_err(e: DbErr) -> RepositoryError {
+    map_record_err(e)
 }
 
 /// Opens one atomic unit of work backed by a single SeaORM transaction. Cloning is cheap:
@@ -86,7 +92,7 @@ impl SeaOrmUnitOfWork {
 impl UnitOfWork for SeaOrmUnitOfWork {
     async fn begin(&self) -> Result<Box<dyn Transaction>, RepositoryError> {
         let txn = self.db.begin().await.map_err(map_uow_err)?;
-        Ok(Box::new(SeaOrmTransaction { txn }))
+        Ok(Box::new(SeaOrmTransaction::new(txn)))
     }
 }
 
@@ -97,11 +103,35 @@ pub struct SeaOrmTransaction {
     /// after a downcast (the documented recovery pattern); out-of-crate callers use
     /// [`recover_txn`].
     pub(crate) txn: DatabaseTransaction,
+    /// True after `lock_platform_access` (SMA-1120). The transaction then has a short
+    /// `lock_timeout`, which `commit` replaces before the COMMIT.
+    holds_platform_access: AtomicBool,
+}
+
+impl SeaOrmTransaction {
+    pub(super) fn new(txn: DatabaseTransaction) -> Self {
+        SeaOrmTransaction {
+            txn,
+            holds_platform_access: AtomicBool::new(false),
+        }
+    }
+
+    /// Records that this transaction holds the platform access lock. Only `lock_platform_access`
+    /// calls it, so each path that takes the lock also gets the right limit at COMMIT.
+    pub(super) fn mark_platform_access(&self) {
+        self.holds_platform_access.store(true, Ordering::Relaxed);
+    }
 }
 
 #[async_trait]
 impl Transaction for SeaOrmTransaction {
     async fn commit(self: Box<Self>) -> Result<(), RepositoryError> {
+        // The short limit is for the row locks of the writes. COMMIT can wait for the
+        // notification queue, which each other commit with a `NOTIFY` holds for a short time.
+        // If this statement fails, nothing is committed: the drop of `self` is a rollback.
+        if self.holds_platform_access.load(Ordering::Relaxed) {
+            set_commit_lock_timeout(&self.txn).await?;
+        }
         self.txn.commit().await.map_err(map_uow_err)
     }
 

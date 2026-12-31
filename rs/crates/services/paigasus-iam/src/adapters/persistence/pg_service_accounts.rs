@@ -158,7 +158,7 @@ impl ServiceAccountRepository for PgServiceAccountRepository {
         // Thin one-shot-`UnitOfWork` wrapper (module docs), mirroring `PgRoleGrantStore::
         // grant`/`grant_in`: open a `SeaOrmTransaction`, insert via `create_in`, commit.
         let txn = self.db.begin().await.map_err(map_err)?;
-        let tx: Box<dyn Transaction> = Box::new(SeaOrmTransaction { txn });
+        let tx: Box<dyn Transaction> = Box::new(SeaOrmTransaction::new(txn));
         self.create_in(&*tx, principal, sa).await?;
         tx.commit().await?;
         Ok(())
@@ -238,7 +238,7 @@ impl ServiceAccountRepository for PgServiceAccountRepository {
     async fn set_principal_status(&self, id: &PrincipalId, status: PrincipalStatus) -> Result<(), RepositoryError> {
         // Thin one-shot-`UnitOfWork` wrapper (module docs), mirroring `create` above.
         let txn = self.db.begin().await.map_err(map_err)?;
-        let tx: Box<dyn Transaction> = Box::new(SeaOrmTransaction { txn });
+        let tx: Box<dyn Transaction> = Box::new(SeaOrmTransaction::new(txn));
         self.set_principal_status_in(&*tx, id, status).await?;
         tx.commit().await?;
         Ok(())

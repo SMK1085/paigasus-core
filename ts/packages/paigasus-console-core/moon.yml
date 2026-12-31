@@ -49,6 +49,8 @@ tasks:
       - '/rs/crates/bindings/paigasus-wasm/paigasus_wasm.js'
       - '/rs/crates/bindings/paigasus-wasm/paigasus_wasm.d.ts'
       - '/rs/crates/bindings/paigasus-wasm/paigasus_wasm_bg.wasm.d.ts'
+      # SMA-432: the typings of the hand-written workerd entry. A12 demands them (the wasm `files` list).
+      - '/rs/crates/bindings/paigasus-wasm/workerd-entry.d.ts'
       - '/rs/crates/bindings/paigasus-wasm/package.json'
       # testing/ is a published subpath, not test-only scaffolding: both apps import it. It is
       # outside src/, so @group(sources) does not cover it.
@@ -90,6 +92,10 @@ tasks:
       - '/rs/crates/bindings/paigasus-wasm/paigasus_wasm.js'
       - '/rs/crates/bindings/paigasus-wasm/paigasus_wasm.d.ts'
       - '/rs/crates/bindings/paigasus-wasm/paigasus_wasm_bg.wasm.d.ts'
+      # SMA-432: the two hand-written workerd files. Check 4 of the drift gate (testing/installed-wasm.ts
+      # in console-core) compares their installed copies with these files.
+      - '/rs/crates/bindings/paigasus-wasm/workerd-entry.js'
+      - '/rs/crates/bindings/paigasus-wasm/workerd-entry.d.ts'
       - '/rs/crates/bindings/paigasus-wasm/package.json'
       # The parity corpus and the Rust constant the PRN reader is held to.
       - '/rs/crates/libs/paigasus-kernel-parity/vectors/**/*'
@@ -120,6 +126,8 @@ tasks:
       # ts/apps/* directory with a package.json, so a third console zone must re-key this task too.
       - '/ts/packages/paigasus-kernel/vitest.config.ts'
       - '/ts/packages/paigasus-kernel/tests/committed-wasm.test.ts'
+      # SMA-432: the same pin for the static check of the workerd glue.
+      - '/ts/packages/paigasus-kernel/tests/workerd-entry-exports.test.ts'
       - '/ts/apps/*/vitest.config.ts'
       - '/ts/apps/*/tests/support/setup.ts'
       - '/ts/apps/*/package.json'
@@ -173,6 +181,8 @@ tasks:
       - '/rs/crates/bindings/paigasus-wasm/paigasus_wasm.js'
       - '/rs/crates/bindings/paigasus-wasm/paigasus_wasm.d.ts'
       - '/rs/crates/bindings/paigasus-wasm/paigasus_wasm_bg.wasm.d.ts'
+      # SMA-432: the hand-written workerd glue. A13 demands it (the wasm `files` list).
+      - '/rs/crates/bindings/paigasus-wasm/workerd-entry.js'
       - '/rs/crates/bindings/paigasus-wasm/package.json'
       # SMA-736 (A13): the rest of the package.json closure, the napi binding's runtime files and
       # the tsconfig chain. So an auth, sdk or proto edit now selects this Docker tier (spec R2,

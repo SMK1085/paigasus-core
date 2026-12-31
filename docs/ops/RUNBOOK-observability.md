@@ -184,10 +184,11 @@ own bounded `route` template) so scrape/health traffic doesn't dominate the RED 
 | `gateway_mcp_streams_open` | gauge | — | SMA-756. The MCP streams that are open now, over every org and principal. Primed at 0. |
 | `gateway_agent_route_loads_total` | counter | `result` | SMA-1063. Loads of the external agent routes of one org from the agent host. `result` ∈ `ok` / `unavailable` (no connection, a refusal, a failure, or no credential file) / `unresolved` (the name in `agents.host.grpc_addr` does not resolve) / `unsupported` (the agent host is older than the gateway) / `decode` / `timeout`. No label holds an org or an agent. Primed at 0 for all six values with `[agents] enabled = true`. |
 | `gateway_agent_routes_oldest_entry_age_seconds` | gauge | — | SMA-1063. The age in seconds of the oldest agent route entry in the cache, set after each refresh pass (30 s). A value above 60 means that refreshes fail. From 300 the gateway does not serve the entry, and an agent call for that org gives a 503. The age goes on in a longer outage. An entry that no lookup reads for 3600 s goes away. It is 0 with no entry, also when the agent host is down since the start of the gateway. So look also at the failed loads in `gateway_agent_route_loads_total`. The log line `the agent routes could not be loaded` holds the cause, for example `PermissionDenied` when the role `agent_gateway` is missing. |
-| `gateway_agent_runs_total` | counter | `outcome` | SMA-1040. Calls that the gateway sent to an external agent and that ended. `outcome` is `completed`, `agent_error` (the agent ended the run with `RUN_ERROR`), `client_closed`, `address`, `connect`, `timeout`, `redirect`, `credential`, `status`, `not_sse`, `broken`, `stream_limit`, `event_refused`, `idle_limit` (no event of the agent for `sse_idle_timeout_ms`), `route_changed` (the agent was disabled or changed) or `registry_unavailable` (the last three: SMA-1043). All are at 0 from the start. `client_closed` means that the client went away before the end of the run. A refusal before the call is not in it. The log line `agent run ended` has the label, the caller and the run id. |
-| `gateway_agent_run_duration_seconds` | histogram | `outcome` | SMA-1040. Seconds from the start of a call to an external agent to its end, with the event stream. The buckets go to 3600 s. |
+| `gateway_agent_runs_total` | counter | `outcome` | SMA-1040. Calls to external agents that ended. The metric also counts the calls that the gateway did not send, with `credential_unavailable` (SMA-1045: the credential of the agent did not open) or `address` (the scheme or the address is not permitted, or the URL has user info). `outcome` has 17 values: `completed`, `agent_error` (the agent ended the run with `RUN_ERROR`), `client_closed`, `address`, `connect`, `timeout`, `redirect`, `credential`, `status`, `not_sse`, `broken`, `stream_limit`, `event_refused`, `idle_limit` (no event of the agent for `sse_idle_timeout_ms`), `route_changed` (the agent was disabled or changed), `registry_unavailable` (the last three: SMA-1043) or `credential_unavailable`. All are at 0 from the start. `client_closed` means that the client went away before the end of the run. A refusal by the authorization, by the route, by the body check or by the stream cap is not in it. The log line `agent run ended` has the label, the caller and the run id. |
+| `gateway_agent_run_duration_seconds` | histogram | `outcome` | SMA-1040. Seconds from the start of a call to an external agent to its end, with the event stream. A call with `credential_unavailable` adds a sample of almost 0 s, because the gateway does not send it. The buckets go to 3600 s. |
 | `gateway_agent_streams_open` | gauge | — | SMA-1043. Runs of external agents that hold a place in the stream caps now, over every org and principal. A client that does not read holds its place after the end of the run. Primed at 0. |
 | `gateway_agent_events_total` | counter | `result` | SMA-1043. Events that the gateway read from external agents. `result` ∈ `passed` / `dropped` (a `RAW` event, a reserved `CUSTOM` event, or an event after the end of the run). A comment is not an event. Primed at 0 for both. |
+| `gateway_agent_credential_open_failures_total` | counter | `reason` | SMA-1045. Stored credentials of external agents that the gateway could not open. `reason` ∈ `unknown_key_id` / `aad_mismatch` / `format` / `internal`. One count for each call. No label holds an org or an agent. Primed at 0 for all four values with `[agents] enabled = true`. `GatewayAgentCredentialOpenFailure` reads it. |
 | `gateway_mcp_tool_exports_total` | counter | `outcome` | SMA-756. Tool exports of `GET /mcp/{label}/tools`. `outcome` ∈ `ok` / `unauthorized` / `limit` / `too_many` / `unavailable`. Primed at 0 for all five values. |
 | `gateway_usage_records_total` | counter | `kind` | SMA-1122. Usage records that the capture made. `kind` ∈ `model` / `judge`. Primed at 0. The four usage families exist only when usage is on. |
 | `gateway_usage_written_total` | counter | `sink` | SMA-1122. Usage records that a backend accepted. `sink` = `store`. Primed at 0. |
@@ -343,6 +344,7 @@ below are **starting points** — tune `for:` durations and numeric thresholds p
 | `GatewayJudgeFailing` | `sum(rate(gateway_tool_policy_judge_calls_total{outcome=~"timeout\|deadline\|transport\|overloaded\|status\|shape\|refused\|no_text\|not_configured\|too_large\|panicked"}[5m])) / sum(rate(gateway_tool_policy_judge_calls_total[5m])) > 0.2` for 10m | warning |
 | `GatewayMcpAddressRefusals` | `sum(increase(gateway_mcp_upstream_refusals_total{reason="address"}[10m])) > 5` for 5m | warning |
 | `GatewayMcpUpstreamUnavailableHigh` | `sum(rate(gateway_mcp_messages_total{direction="to_client",class="tools_call",outcome="upstream_unavailable"}[5m])) / sum(rate(gateway_mcp_messages_total{direction="to_server",class="tools_call"}[5m])) > 0.05` for 10m | warning |
+| `GatewayAgentCredentialOpenFailure` | `sum by (job, reason) (increase(gateway_agent_credential_open_failures_total[10m])) > 0` | warning |
 | `TargetDown` | `up == 0` for 2m | critical |
 
 ### `IamDenialAuditDrops` — denial-audit rows being dropped
@@ -1798,7 +1800,9 @@ emails. Also know these facts:
   must not hold `platform_admin`.
 - `UnlinkExternalIdentity` alone can lock out any user. An unlink of the last identity of a user
   locks that user out until a new link exists. A repeated unlink gives `404`. An unlinked user
-  still counts as an admin of its nodes. See
+  still counts as an admin of its nodes. This is not true at Root: an unlinked user does not count
+  as a platform administrator there. IAM permits the unlink of the last platform administrator.
+  Then nobody can sign in as `platform_admin`, except through a `bootstrapAdmins` key. See
   [Replace or contain the last admin of a node](#replace-or-contain-the-last-admin-of-a-node-sma-932).
 - An unlink of a `bootstrapAdmins` key does not revoke the `platform_admin` grant that the key
   seeded. A new link of that key gives a second user the grant.
@@ -1890,6 +1894,19 @@ belongs to the last active admin of a node. The rule covers `org_admin` at an or
 `platform_admin`. A disabled holder, such as an archived service account, does not count. An
 admin of a higher node does not count.
 
+**At Root (SMA-1120).** The rule also covers `platform_admin` at Root, with the same code. The text of
+the error is "no other active user with a linked identity holds platform_admin; grant it to one
+first". The count is stricter there. Another holder counts only when it is a **user**, is active, and
+has a linked identity. A service account does not count, also when it holds `platform_admin`. The count
+does not read custom policies: a `forbid` policy can take the rights of a holder who counts.
+
+**Rotate a service account that holds `platform_admin`.** If no person holds the role, IAM refuses the
+revoke with `last-admin`, also when a second service account holds the role. First grant
+`platform_admin` to a user with a linked identity. Then revoke the grant of the service account. Use the
+steps of "Replace an admin" below. To stop a compromised service account at once, archive it: IAM
+permits the archive, and then also the revoke, because a disabled holder does not count. A rotation of
+only the API key needs no revoke.
+
 The first direct `team_admin` or `project_admin` can be replaced, not removed. While that holder
 is active, IAM refuses the revoke until another active principal holds the role.
 
@@ -1898,7 +1915,8 @@ is active, IAM refuses the revoke until another active principal holds the role.
 
 **Replace an admin:**
 1. List the admins of the node. Note the `id` of the old grant. For a team use `team_admin`, and
-   for a project use `project_admin`, here and in step 2.
+   for a project use `project_admin`, here and in step 2. For Root use `platform_admin`, and use the
+   Root PRN `prn:pgs:iam:::root/00000000-0000-0000-0000-000000000000` as `<node-prn>`.
 
    ```bash
    curl -sS -G "$IAM/v1/authz/role-grants" -H "Authorization: Bearer $TOKEN" \
@@ -1912,9 +1930,10 @@ is active, IAM refuses the revoke until another active principal holds the role.
      -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
      --data '{"principal_prn": "<new-admin-prn>", "role_key": "org_admin", "scope_prn": "<node-prn>"}'
    ```
-3. Make sure that the new admin can sign in. IAM does not check this. A user with no linked
-   identity still counts as an admin. A service account with no valid API key also counts. So IAM
-   can permit the revoke of the last admin who can sign in.
+3. Make sure that the new admin can sign in. At Root, IAM checks only that a linked identity exists.
+   At a node, IAM does not check this. A user with no linked identity still counts as an admin there. A
+   service account with no valid API key also counts there. So IAM can permit the revoke of the last
+   admin who can sign in.
 4. Revoke the old grant (`RevokeRole`).
 
    ```bash
@@ -1923,6 +1942,13 @@ is active, IAM refuses the revoke until another active principal holds the role.
    ```
 
    Make sure that the status is `204`. Any other status means that the grant can still exist.
+
+**Contain a compromised platform administrator.** The steps below also apply at Root. Do them in this
+order: remove the `bootstrapAdmins` key of the user and restart IAM, unlink its identities, grant
+`platform_admin` to another user with a linked identity, then revoke the old grant. IAM refuses the
+revoke until the other user holds the role. If the compromised user is the only platform administrator,
+do not unlink before a second person can act: after the unlink, nobody can grant the role, and only a
+`bootstrapAdmins` key gives it again.
 
 **Contain a compromised last admin.** Stop the access **before** you grant the role to another
 principal. Otherwise the compromised admin can revoke the new grant first. Your revoke then gives
@@ -1972,6 +1998,58 @@ principal. Otherwise the compromised admin can revoke the new grant first. Your 
 4. Remove the other grants and the memberships of the compromised user in the organization. An
    unlinked user stays active. While it has a membership or a grant there, an agent run for that
    user still passes the principal check at its start.
+
+### A policy that IAM refuses (SMA-1120)
+
+IAM compiles all stored policies together. So `PutPolicy` and `DeletePolicy` refuse a change that would
+stop IAM, or that would take away the control from its caller. A refusal changes nothing.
+
+| Code | HTTP and gRPC | Meaning | What to do |
+|---|---|---|---|
+| `policy-invalid` | `400`, `INVALID_ARGUMENT` | The policy load cannot compile the text. Examples: two statements in one policy, an empty text, a syntax error, or an id of the form `grant:<uuid>`, which IAM keeps for role grants. | Send one statement in each policy. Use a different id. |
+| `policy-self-lockout` | `409`, `FAILED_PRECONDITION` | After the change, **you** could not call `PutPolicy` or `DeletePolicy` at Root. Examples: a `forbid` that covers you, or the delete of the only `permit` that gives you the right. | Make the `forbid` narrower, or ask another platform administrator to make the change. |
+| `system-immutable` | `409`, `FAILED_PRECONDITION` | The stored policy is a system policy, or `PutPolicy` names an id that IAM keeps for its own policies. | Do not change it. For a new policy, use a different id. `DeletePolicy` can delete a row at such an id when the row has `system = false`. |
+| `store-unavailable` | `503`, `UNAVAILABLE`, with a retry time of 5 s | A different transaction holds a lock that the change needs. IAM waits up to 5 s for a different policy change or revoke that runs now. Then it waits only 100 ms for each other lock, for example the row of the policy. At COMMIT it waits up to 5 s again, for example for the notification queue of the database server. `RevokeRole` of `platform_admin` at Root can give it too. | Send the request again. If the error stays, look for a database session with an open transaction. |
+
+The check protects only the caller. A policy can still lock out all **other** platform administrators.
+Then the author of the policy is the only one who can delete it.
+
+If two callers create one policy id at the same time, the second call is an update. Before SMA-1120 it
+gave `policy-conflict` when the text was different.
+
+**Recover when a `forbid` stops everyone.** A policy of an older version, or a row written with SQL, can
+do this. No API call can then delete it.
+
+1. Find the policy. `system = false` leaves out the policies that IAM owns:
+
+   ```sql
+   SELECT policy_id, source, updated_at FROM policy WHERE system = false ORDER BY updated_at DESC;
+   ```
+2. Save the row. Then delete exactly this one: `DELETE FROM policy WHERE policy_id = '<policy-id>';`.
+   Commit at once: while your transaction is open, a policy write of the same row fails after 100 ms
+   with the retryable error `store-unavailable`. It does not delay a write of a different policy or a
+   revoke.
+3. Restart IAM. The change with SQL does not tell a running IAM to load the policies again.
+
+#### Before the upgrade to the version with these guards
+
+The new version does not repair a stored row that does not compile. Look for such a row first:
+
+- The log line `policy_snapshot: reload failed; keeping the last-good snapshot` shows one. It can also
+  show a database fault, so read its error.
+- An IAM process that started with the current rows has no such row, because a failed first load stops
+  the start.
+- An id of the reserved form is one of the causes:
+
+  ```sql
+  SELECT policy_id FROM policy WHERE policy_id LIKE 'grant:%';
+  ```
+
+  Such a row stops the load only while the grant with that id exists. Delete the row first. Do not
+  revoke the grant first: without the grant, the row is a policy that IAM applies, also a `forbid`.
+
+A `platform_admin` can delete such a row with `DeletePolicy` while IAM still runs with its last-good
+snapshot. A second bad row does not stop the delete. After a failed start, delete the row with SQL.
 
 ### `IamRedisBreakerOpen` — Redis circuit breaker is not closed (warning)
 
@@ -2557,6 +2635,30 @@ plan for the token cost (`RUNBOOK-tool-policies.md` section 12). You can also re
 from `judge.always_tools`. This stops only the calls that `always_tools` alone selects. A call
 whose highest earlier finding is in the band (by default `low` to `medium`) still goes to the
 judge and can still give `too_large`. For such calls, increase `judge.max_argument_bytes`.
+
+### `GatewayAgentCredentialOpenFailure` — the gateway cannot open the credential of an external agent (warning)
+
+**Meaning.** In the last 10 minutes the gateway could not open the stored credential of an external
+agent (SMA-1045). The gateway opens the credential for each call. When this fails, it does not call
+the agent, and the caller gets `502 agent-credential-unavailable`. The run has the outcome
+`credential_unavailable`. The alert stops after 10 minutes with no failed call. This does not show
+that the credential is good again.
+
+**Confirm.** Read the `warn` line `the agent credential could not be opened` of the gateway. It has
+`org`, `agent` and `reason`. For `unknown_key_id` it also has `key_id`, the key id of the stored
+credential. The label `reason` of the alert is the same word.
+
+**Remediation:**
+
+| Reason | Cause | What to do |
+|---|---|---|
+| `unknown_key_id` | This gateway does not have the private key. | Do not make a new key while a copy of the missing key exists. Do ["Add a missing private key to a gateway"](./RUNBOOK-model-credentials.md#add-a-missing-private-key-to-a-gateway). It also says when a reseal is necessary, and what to do when no copy of the key exists. |
+| `aad_mismatch` | The blob is not for this organization, agent, URL or generation. A normal write cannot cause it: look for a manual change in the database or a wrong restore. | An admin sets the credential again. |
+| `format` | The blob or its value is not valid. | An admin sets the credential again. |
+| `internal` | The cryptographic library failed. | Call again. If it occurs again, report it. |
+
+To set a credential again, do "To set an agent credential again" in
+[`RUNBOOK-model-credentials.md`, step 5](./RUNBOOK-model-credentials.md#step-5-handle-each-credential-that-failed).
 
 ### `TargetDown` — a scrape target is unreachable (critical)
 

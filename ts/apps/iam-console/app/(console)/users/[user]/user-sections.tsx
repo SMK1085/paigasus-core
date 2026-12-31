@@ -4,11 +4,14 @@
 // the result of its own read, so a failed read shows its error in that card only.
 import type { ReactElement, ReactNode } from 'react';
 import { ZoneLink } from '@paigasus/app-shell';
-import { DateTime, EmptyState, SectionCard, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@paigasus/ui';
+import { DateTime, EmptyState, SectionCard } from '@paigasus/ui';
+import { DataTable } from '@paigasus/ui/data-table';
 import { SectionError } from '../../../_components/section-error';
 import { LIST_ROW_CAP } from '../../../../lib/bounded-read';
 import type { UserRow } from '../../../../lib/users';
 import { MEMBERS_COPY, userStatusLabel } from '../../orgs/_members/roles';
+import { identitiesTable } from './identities-table';
+import { membershipsTable, type MembershipTableRow } from './memberships-table';
 import { groupRoles, nodeCells } from './model';
 import type { UserPageData } from './load';
 
@@ -51,34 +54,14 @@ export function ProfileSection({ user, identities }: { readonly user: UserRow; r
 function identitiesBody(identities: UserPageData['identities']): ReactElement {
   if (!identities.ok) return <SectionError error={identities.error} />;
   if (identities.value === null) return <Muted>{NOT_AVAILABLE}</Muted>;
-  const rows = identities.value.identities;
-  if (rows.length === 0) return <EmptyState headingLevel={3} title="No external identity. This person cannot sign in." />;
   return (
-    <Table>
-      <TableHeader>
-        <TableRow>
-          <TableHead>Issuer</TableHead>
-          <TableHead>Subject</TableHead>
-          <TableHead>Linked</TableHead>
-        </TableRow>
-      </TableHeader>
-      <TableBody>
-        {rows.map((identity) => (
-          <TableRow key={identity.id}>
-            {/* The issuer and the subject come from an identity provider: isolate their text direction. */}
-            <TableCell className="break-all">
-              <bdi dir="ltr">{identity.issuer}</bdi>
-            </TableCell>
-            <TableCell className="break-all">
-              <bdi dir="ltr">{identity.subject}</bdi>
-            </TableCell>
-            <TableCell>
-              <DateTime value={identity.linkedAt} />
-            </TableCell>
-          </TableRow>
-        ))}
-      </TableBody>
-    </Table>
+    <DataTable
+      table={identitiesTable}
+      rows={identities.value.identities}
+      label="External identities"
+      mode={{ kind: 'complete', truncated: false, pageSize: LIST_ROW_CAP, filterLabel: 'Filter identities' }}
+      empty={{ title: 'No external identity. This person cannot sign in.' }}
+    />
   );
 }
 
@@ -140,40 +123,23 @@ export function RolesSection({ grants, orgNames }: { readonly grants: UserPageDa
 
 function membershipsBody(memberships: UserPageData['memberships'], orgNames: UserPageData['orgNames']): ReactElement {
   if (!memberships.ok) return <SectionError error={memberships.error} />;
-  const { rows, truncated } = memberships.value;
-  if (rows.length === 0) return <EmptyState headingLevel={3} title="No memberships" />;
+  const { truncated } = memberships.value;
   const names = orgNames.ok ? orgNames.value : NO_NAMES;
+  const rows = memberships.value.rows.map((membership): MembershipTableRow => {
+    const cells = nodeCells(membership.nodePrn, names);
+    return { id: membership.id, nodePrn: membership.nodePrn, orgId: cells.orgId, organization: cells.organization, node: cells.node, since: membership.since };
+  });
   return (
     <div className="flex flex-col gap-3">
       {truncated ? <Muted>{`The list shows the first ${String(LIST_ROW_CAP)} memberships.`}</Muted> : null}
-      <Table>
-        <TableHeader>
-          <TableRow>
-            <TableHead>Organization</TableHead>
-            <TableHead>Node</TableHead>
-            <TableHead>Since</TableHead>
-          </TableRow>
-        </TableHeader>
-        <TableBody>
-          {rows.map((membership) => {
-            const cells = nodeCells(membership.nodePrn, names);
-            return (
-              <TableRow key={membership.id}>
-                <TableCell>
-                  <bdi>{cells.organization}</bdi>
-                </TableCell>
-                <TableCell>
-                  <span title={membership.nodePrn}>{cells.node}</span>
-                </TableCell>
-                <TableCell>
-                  <DateTime value={membership.since} />
-                </TableCell>
-              </TableRow>
-            );
-          })}
-        </TableBody>
-      </Table>
-      {orgNames.ok ? null : <Muted>{NAMES_NOT_AVAILABLE}</Muted>}
+      <DataTable
+        table={membershipsTable}
+        rows={rows}
+        label="Memberships"
+        mode={{ kind: 'complete', truncated, pageSize: LIST_ROW_CAP, filterLabel: 'Filter memberships' }}
+        empty={{ title: 'No memberships' }}
+      />
+      {!orgNames.ok && rows.length > 0 ? <Muted>{NAMES_NOT_AVAILABLE}</Muted> : null}
     </div>
   );
 }

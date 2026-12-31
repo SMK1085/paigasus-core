@@ -328,6 +328,7 @@ impl AgentRouteCache {
             changes.borrow_and_update();
             let entry = lock(&inner.entries).get_mut(&org).map(|entry| {
                 entry.last_read = Instant::now();
+                // A reseal changes the blob of the credential and not the route generation, so it ends no stream.
                 let same = entry.routes.get(&route.label).is_some_and(|r| r.agent_id == route.agent_id && r.generation == route.generation);
                 (same, entry.loaded_at + inner.settings.max_stale)
             });
@@ -445,6 +446,7 @@ mod tests {
                             generation: 1,
                             entry_paths: BTreeSet::from([EntryPath::Interactive]),
                             allow_system_messages: false,
+                            sealed_credential: None,
                         }));
                     }
                     Ok(routes)
