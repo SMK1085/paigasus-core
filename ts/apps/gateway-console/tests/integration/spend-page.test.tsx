@@ -121,8 +121,8 @@ describe('SpendPage', () => {
 
   it.each([
     ['refused', () => denial()],
-    ['failed', () => iamError(Code.Unavailable, 'unavailable')],
-    ['refused as not signed in', () => iamError(Code.Unauthenticated, 'unauthenticated')],
+    ['failed', () => iamError(Code.Unavailable, 'unavailable', 'IAM is down')],
+    ['refused as not signed in', () => iamError(Code.Unauthenticated, 'unauthenticated', 'the token is not valid')],
   ])('shows the page with each PRN when BatchGetUsers is %s', async (_name, error) => {
     // A PRN with a bidi mark: it shows as a code, not as the character.
     const hidden = 'prn:pgs:iam:::principal/a\u202Eb';
