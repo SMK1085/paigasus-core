@@ -214,7 +214,25 @@ pub async fn build_agents(config: &GatewayConfig, lookup: Arc<dyn paigasus_net_g
     }))
 }
 
+/// SMA-1148: the refused addresses of the model and MCP clients when no agent runtime exists: the address of the
+/// usage store. `None` with usage off, with agents on (the lists of the agent runtime hold the store then), and
+/// for a Unix socket. The name resolves in the background, so a name that does not resolve stops no start.
+pub fn build_usage_deny_list(config: &GatewayConfig, lookup: Arc<dyn paigasus_net_guard::Lookup>) -> Option<Arc<DenyList>> {
+    if config.agents.enabled {
+        return None;
+    }
+    let store = config.usage.store_dependency()?;
+    let name = DenyName {
+        host: store.host,
+        port: store.port,
+        origin: store.origin,
+    };
+    Some(Arc::new(DenyList::new(vec![name], Vec::new(), lookup)))
+}
+
 /// The refused addresses of the agent client, and those that the MCP and model clients add (spec section 8.6).
+/// Both lists hold the usage store (SMA-1148). The agent client waits until each name of its list resolved, the
+/// store name included.
 fn agent_deny_lists(config: &GatewayConfig, lookup: &Arc<dyn paigasus_net_guard::Lookup>) -> anyhow::Result<(Arc<DenyList>, Arc<DenyList>)> {
     let name = |d: DependencyHost| DenyName {
         host: d.host,
@@ -222,6 +240,7 @@ fn agent_deny_lists(config: &GatewayConfig, lookup: &Arc<dyn paigasus_net_guard:
         origin: d.origin,
     };
     let mut names: Vec<DenyName> = config.agent_dependency_hosts().map_err(anyhow::Error::msg)?.into_iter().map(name).collect();
+    names.extend(config.usage.store_dependency().map(name));
     let mut nets = Vec::new();
     for (i, entry) in config.agents.denied_targets.iter().enumerate() {
         if entry.contains('/') {
@@ -234,7 +253,7 @@ fn agent_deny_lists(config: &GatewayConfig, lookup: &Arc<dyn paigasus_net_guard:
             });
         }
     }
-    let host: Vec<DenyName> = config.agents.host_dependency().into_iter().map(name).collect();
+    let host: Vec<DenyName> = config.agents.host_dependency().into_iter().chain(config.usage.store_dependency()).map(name).collect();
     Ok((Arc::new(DenyList::new(names, nets, Arc::clone(lookup))), Arc::new(DenyList::new(host, Vec::new(), Arc::clone(lookup)))))
 }
 
@@ -1042,6 +1061,71 @@ mod mcp_tests {
             attempts: 3,
             backoff: Duration::from_millis(1),
         }
+    }
+
+    /// Answers `10.0.0.1` for each name, and `10.9.9.9` for `db.example.test` while `store` is true.
+    #[derive(Default)]
+    struct StoreName {
+        store: std::sync::atomic::AtomicBool,
+    }
+
+    impl paigasus_net_guard::Lookup for StoreName {
+        fn lookup(&self, host: &str, port: u16) -> futures::future::BoxFuture<'static, std::io::Result<Vec<SocketAddr>>> {
+            let ip = if host == "db.example.test" {
+                self.store.load(std::sync::atomic::Ordering::SeqCst).then(|| IpAddr::from([10, 9, 9, 9]))
+            } else {
+                Some(IpAddr::from([10, 0, 0, 1]))
+            };
+            Box::pin(async move { ip.map(|ip| vec![SocketAddr::new(ip, port)]).ok_or_else(|| std::io::Error::other("no such name")) })
+        }
+    }
+
+    fn store_config(usage: bool, agents: bool) -> GatewayConfig {
+        let mut toml = format!("[usage]\nenabled = {usage}\n[usage.store]\nkind = \"postgres\"\ndatabase_url = \"postgres://u:p@db.example.test/usage\"\n");
+        if agents {
+            toml.push_str(
+                "[agents]\nenabled = true\n[agents.host]\ngrpc_addr = \"https://agent-host.example.test:9096\"\n\
+                 service_credential_file = \"/k\"\n[agents.host.tls]\nmode = \"tls\"\n",
+            );
+        }
+        load(&toml)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_usage_store_is_a_refused_address_with_and_without_agents() {
+        let store: IpAddr = IpAddr::from([10, 9, 9, 9]);
+        let spawn = |list: &Arc<DenyList>| {
+            let list = Arc::clone(list);
+            tokio::spawn(async move { list.run(DenyRules::default()).await });
+        };
+
+        // Agents off: a list for the store alone.
+        let lookup = Arc::new(StoreName::default());
+        lookup.store.store(true, std::sync::atomic::Ordering::SeqCst);
+        let cfg = store_config(true, false);
+        let list = build_usage_deny_list(&cfg, lookup.clone()).expect("a list");
+        spawn(&list);
+        list.wait_ready().await;
+        assert!(list.denies(store));
+        assert!(cfg.model_dependency_hosts().unwrap().iter().all(|h| h.host != "db.example.test"));
+        assert!(build_usage_deny_list(&store_config(false, false), lookup).is_none());
+
+        // Agents on: both lists of the agent runtime hold the store, and there is no third list.
+        let lookup = Arc::new(StoreName::default());
+        let cfg = store_config(true, true);
+        assert!(build_usage_deny_list(&cfg, lookup.clone()).is_none());
+        assert!(cfg.model_dependency_hosts().unwrap().iter().all(|h| h.host != "db.example.test"));
+        let dyn_lookup: Arc<dyn paigasus_net_guard::Lookup> = lookup.clone();
+        let (denied, host_denied) = agent_deny_lists(&cfg, &dyn_lookup).expect("lists");
+        spawn(&denied);
+        spawn(&host_denied);
+        tokio::time::sleep(Duration::from_secs(40)).await;
+        // The agent client waits for each name of its list, the store name included.
+        assert!(!denied.ready() && !denied.denies(store));
+        lookup.store.store(true, std::sync::atomic::Ordering::SeqCst);
+        tokio::time::timeout(Duration::from_secs(60), denied.wait_ready()).await.expect("ready");
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        assert!(denied.denies(store) && host_denied.denies(store));
     }
 
     fn dep(host: &str, port: u16, origin: &str) -> DependencyHost {
