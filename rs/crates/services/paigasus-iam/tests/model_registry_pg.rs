@@ -331,6 +331,7 @@ fn model_row(n: u32, owner: OwnerScope, name: &str, credential: u32, state: Reco
         context_window_tokens: 8000,
         prices: Prices::default(),
         api_support: None,
+        ask_stream_usage: false,
         created_at: now,
         updated_at: now,
         created_by: "creator".to_string(),
@@ -1138,6 +1139,53 @@ async fn scope_route_set_reads_only_the_rows_of_the_organization() {
     }
 }
 
+/// The value of the column `model.ask_stream_usage`, read with raw SQL.
+async fn stored_ask_stream_usage(db: &DatabaseConnection, model_id: Uuid) -> bool {
+    let stmt = Statement::from_sql_and_values(DbBackend::Postgres, "SELECT ask_stream_usage FROM model WHERE id = $1", [model_id.into()]);
+    db.query_one_raw(stmt).await.unwrap().unwrap().try_get("", "ask_stream_usage").unwrap()
+}
+
+#[tokio::test]
+async fn the_ask_stream_usage_column_round_trips() {
+    let Some((_node, db)) = support::start_migrated_postgres().await else {
+        return;
+    };
+    seed_tenancy(&db).await;
+    let repo = PgModelRegistryRepository::new(db.clone());
+    put_credential(&db, &repo, &cred_row(0xc1, OwnerScope::Org, "Main", RecordState::Active)).await;
+    // The first write inserts `true`. The second write updates the row to `false`.
+    for value in [true, false] {
+        let mut m = model_row(0xa1, OwnerScope::Org, "fast", 0xc1, RecordState::Active);
+        m.ask_stream_usage = value;
+        put_model(&db, &repo, &m).await;
+        let listed = repo.models(org_id(), OwnerScope::Org).await.unwrap();
+        let (routed, _) = scoped(&repo, org_id(), CallerScope::Org).await;
+        assert_eq!(
+            (stored_ask_stream_usage(&db, id(0xa1)).await, listed[0].row.ask_stream_usage, routed.models[0].ask_stream_usage),
+            (value, value, value)
+        );
+    }
+}
+
+/// A row that an IAM from before m0028 wrote reads `false`. The column default also keeps the
+/// insert of such a pod valid during a rolling update.
+#[tokio::test]
+async fn a_row_of_an_older_version_reads_false() {
+    let Some((_node, db)) = support::start_migrated_postgres().await else {
+        return;
+    };
+    Migrator::down(&db, Some(support::steps_down_to("m0027_role_grant_agent_scope"))).await.expect("m0028 down");
+    seed_org_credential(&db).await;
+    ok(&db, &model(&uid(0xa1), "fast", CRED, 1000, 8000, ORG_SCOPE)).await;
+    Migrator::up(&db, None).await.expect("m0028 up again");
+    // The older pod writes a second model after the migration.
+    ok(&db, &model(&uid(0xa2), "slow", CRED, 1000, 8000, ORG_SCOPE)).await;
+    let repo = PgModelRegistryRepository::new(db.clone());
+    for n in [0xa1, 0xa2] {
+        assert!(!repo.model_by_id(id(n)).await.unwrap().unwrap().ask_stream_usage, "{n:x}");
+    }
+}
+
 /// `[model_grant_team_idx, model_grant_project_idx]`: true when the index exists.
 async fn grantee_indexes(db: &DatabaseConnection) -> [bool; 2] {
     let mut out = [false; 2];
@@ -1471,7 +1519,10 @@ async fn the_api_support_migration_keeps_the_rows_of_a_populated_model_table() {
     ok(&db, &model(&uid(0xa1), "a-gpt", &cred, 1000, 8000, ORG_SCOPE)).await;
     ok(&db, &model(&uid(0xa2), "b-gpt", &cred, 2000, 9000, ORG_SCOPE)).await;
     let rows = || async {
-        let stmt = Statement::from_string(DbBackend::Postgres, "SELECT string_agg((to_jsonb(model) - 'api_support')::text, ',' ORDER BY name) AS rows FROM model");
+        let stmt = Statement::from_string(
+            DbBackend::Postgres,
+            "SELECT string_agg((to_jsonb(model) - 'api_support' - 'ask_stream_usage')::text, ',' ORDER BY name) AS rows FROM model",
+        );
         db.query_one_raw(stmt).await.unwrap().expect("one row").try_get::<String>("", "rows").unwrap()
     };
     let before = rows().await;

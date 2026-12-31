@@ -65,3 +65,4 @@ export { assertInstalledWasmMatchesCommitted } from './installed-wasm';
 export { describeUnread, errorNameOf, type UnreadFacts } from './unread';
 export { testTls, type TlsMaterial } from './tls';
 export { startTlsTerminator, type TerminatorRoute } from './tls-terminator';
+export { startFakeUsage, usageError, type FakeUsage, type FakeUsageCall, type FakeUsageHandlers } from './fake-usage';

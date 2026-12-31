@@ -15,6 +15,8 @@ const TITLES: Readonly<Record<string, string>> = {
   '(console)/users/[user]/page.tsx': 'User',
   '(console)/roles/page.tsx': 'Roles',
   '(console)/roles/[role]/page.tsx': 'Role',
+  '(console)/policies/page.tsx': 'Policies',
+  '(console)/policies/detail/page.tsx': 'Policy',
   '(console)/audit/page.tsx': 'Audit',
   '(console)/dead-letters/page.tsx': 'Dead letters',
   '(console)/orgs/[org]/page.tsx': 'Organization',

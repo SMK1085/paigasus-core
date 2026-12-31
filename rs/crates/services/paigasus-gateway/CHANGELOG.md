@@ -8,6 +8,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 A maintainer writes this file by hand. release-plz does not process this crate, because its Cargo
 manifest sets `publish = false` (SMA-658, spec § 3.1).
 
+## [0.14.0] - 2026-12-31
+
+### Added
+
+- The capture of one usage record for each model request, with the tokens, the cost and the outcome (SMA-1122, #815).
+  **It is off, and this version cannot turn it on: it has no usage store, so `[usage] enabled = true` stops the start.**
+  With the capture off, the gateway makes no record, and the four metrics `gateway_usage_*` do not exist.
+- The setting `usage.enabled` (`GATEWAY_USAGE__ENABLED`), default `false`.
+
+### Upgrade notes
+
+- There is no migration and no setting to change. Do not set `usage.enabled` to `true`.
+- The answers and the charge of the token budget do not change.
+- A rollback to 0.13.0 needs no change. Version 0.13.0 ignores the setting `usage.enabled`. A rollback was not tested.
+
 ## [0.13.0] - 2026-12-31
 
 ### Added

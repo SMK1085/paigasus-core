@@ -1,0 +1,145 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// The loader of the usage pages (SMA-1149), against the fake UsageService and a real client. Exactly
+// one report call and one facets call, and no call at all when the head of the page stops it.
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Code } from '@connectrpc/connect';
+import { organizationPrn, projectPrn, teamPrn } from '@paigasus/console-core';
+import { startFakeUsage, usageError, type FakeUsage } from '@paigasus/console-core/testing';
+import { createUsageClient, disposeTransports } from '@paigasus/sdk/usage';
+import { UsageCalls, UsageDimension } from '@paigasus/sdk/usage/types';
+import { breakdownsOf, loadUsage, type UsageLoadDeps, type UsageScope } from '../../app/(console)/usage/load';
+import { IDS } from './support';
+import { usageAnswers } from '../support/usage-handlers';
+
+const ORG: UsageScope = { kind: 'organization', orgId: IDS.orgA };
+const NOW = new Date('2026-12-31T23:30:00Z');
+
+let usage: FakeUsage;
+
+beforeAll(async () => {
+  usage = await startFakeUsage();
+});
+
+afterAll(async () => {
+  disposeTransports();
+  await usage.close();
+});
+
+beforeEach(() => {
+  usage.calls.length = 0;
+  usage.setHandlers(usageAnswers());
+  vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+});
+
+const deps = (): UsageLoadDeps => ({ state: 'available', client: createUsageClient({ baseUrl: usage.grpcUrl }, { bearer: 'tok' }), options: {}, now: NOW });
+
+describe('loadUsage', () => {
+  it('makes one report call and one facets call', async () => {
+    const loaded = await loadUsage(deps(), ORG, { team: IDS.teamA1, model: 'gpt', calls: 'all' });
+    expect(loaded.kind).toBe('ok');
+    expect(usage.calls.map((call) => [call.method, call.request.scopePrn]).sort()).toEqual([
+      ['GetUsageReport', teamPrn(IDS.orgA, IDS.teamA1)],
+      ['ListUsageFacets', organizationPrn(IDS.orgA)],
+    ]);
+    expect(usage.calls.find((call) => call.method === 'GetUsageReport')?.request).toMatchObject({
+      filter: { calls: UsageCalls.ALL, modelName: 'gpt', teamId: IDS.teamA1 },
+      breakdowns: [UsageDimension.MODEL, UsageDimension.API_KEY, UsageDimension.PROJECT],
+      breakdownLimit: 0,
+    });
+    expect(usage.calls.find((call) => call.method === 'ListUsageFacets')?.request).toMatchObject({ calls: UsageCalls.ALL });
+  });
+
+  it('sends the range as UTC seconds and the call options', async () => {
+    await loadUsage({ ...deps(), options: { headers: { 'paigasus-correlation-id': 'c-1' } } }, ORG, {});
+    const request = usage.calls.find((call) => call.method === 'GetUsageReport')?.request;
+    expect(request).toMatchObject({ since: { seconds: BigInt(Date.parse('2026-12-25T00:00:00Z') / 1000) }, until: { seconds: BigInt(Date.parse('2027-01-01T00:00:00Z') / 1000) } });
+    expect(usage.calls.map((call) => call.correlationId)).toEqual(['c-1', 'c-1']);
+  });
+
+  it('asks for the project when both a team and a project are set', async () => {
+    await loadUsage(deps(), ORG, { team: IDS.teamA1, project: IDS.projectA1 });
+    const report = usage.calls.find((call) => call.method === 'GetUsageReport')?.request;
+    expect(report).toMatchObject({ scopePrn: projectPrn(IDS.orgA, IDS.projectA1), filter: { teamId: IDS.teamA1 }, breakdowns: [UsageDimension.MODEL, UsageDimension.API_KEY] });
+  });
+
+  it('asks a node page for its own scope', async () => {
+    await loadUsage(deps(), { kind: 'team', orgId: IDS.orgA, teamId: IDS.teamA1 }, {});
+    expect(usage.calls.map((call) => call.request.scopePrn)).toEqual([teamPrn(IDS.orgA, IDS.teamA1), teamPrn(IDS.orgA, IDS.teamA1)]);
+  });
+
+  it('gives each name one time in the model list, and labels a key with its prefix', async () => {
+    const loaded = await loadUsage(deps(), ORG, {});
+    expect(loaded).toMatchObject({
+      kind: 'ok',
+      facets: {
+        failed: false,
+        models: [{ value: 'gpt', label: 'gpt' }],
+        keys: [{ value: 'k1', label: 'seeded-bot (pgs_1a2b)' }],
+        teams: [{ value: 't1', label: 'Team one' }],
+        projects: [{ value: 'p1', label: 'p1' }],
+      },
+    });
+  });
+
+  it.each([
+    ['no capability', { state: 'absent' as const }, {}, 'unavailable'],
+    ['no address', { client: null }, {}, 'unavailable'],
+  ])('makes no usage call for %s', async (_name, change, raw, kind) => {
+    expect((await loadUsage({ ...deps(), ...change }, ORG, raw)).kind).toBe(kind);
+    expect(usage.calls).toEqual([]);
+  });
+
+  it('runs the facets call only for a bad filter, and no report', async () => {
+    expect(await loadUsage(deps(), ORG, { team: 'x' })).toMatchObject({ kind: 'refused', facets: { view: 'scope', teams: [{ value: 't1' }] } });
+    expect(usage.calls.map((call) => [call.method, call.request.scopePrn])).toEqual([['ListUsageFacets', organizationPrn(IDS.orgA)]]);
+  });
+
+  it('makes both calls for a degraded discovery state', async () => {
+    expect((await loadUsage({ ...deps(), state: 'degraded' }, ORG, {})).kind).toBe('ok');
+    expect(usage.calls).toHaveLength(2);
+  });
+
+  it.each([
+    [Code.PermissionDenied, 'forbidden', 'page-error'],
+    [Code.NotFound, 'not-found', 'page-error'],
+    [Code.Unauthenticated, 'invalid-token', 'page-error'],
+    [Code.Unavailable, 'store-unavailable', 'section-error'],
+    [Code.DeadlineExceeded, 'x', 'section-error'],
+    [Code.InvalidArgument, 'invalid-query-parameter', 'refused'],
+    [Code.Unimplemented, 'x', 'unavailable'],
+  ])('maps the code %s (%s) to %s', async (code, reason, kind) => {
+    usage.setHandlers(
+      usageAnswers({
+        getUsageReport: () => {
+          throw usageError(code, reason);
+        },
+      }),
+    );
+    expect((await loadUsage(deps(), ORG, {})).kind).toBe(kind);
+  });
+
+  it('keeps the report when the facets fail, and keeps the selected model in its list', async () => {
+    usage.setHandlers(
+      usageAnswers({
+        listUsageFacets: () => {
+          throw usageError(Code.Unavailable, 'store-unavailable');
+        },
+      }),
+    );
+    expect(await loadUsage(deps(), ORG, { model: 'gpt' })).toMatchObject({ kind: 'ok', facets: { failed: true, models: [{ value: 'gpt', label: 'gpt' }], keys: [] } });
+  });
+
+  it('adds a selected value that is not in its list', async () => {
+    const loaded = await loadUsage(deps(), ORG, { team: IDS.teamA1 });
+    expect(loaded).toMatchObject({ kind: 'ok', facets: { teams: [{ value: 't1' }, { value: IDS.teamA1, label: IDS.teamA1 }] } });
+  });
+});
+
+describe('breakdownsOf', () => {
+  it('has the dimensions of the scope, and adds the principals on request', () => {
+    expect(breakdownsOf(ORG, false)).toEqual([UsageDimension.MODEL, UsageDimension.API_KEY, UsageDimension.TEAM, UsageDimension.PROJECT]);
+    expect(breakdownsOf({ kind: 'team', orgId: IDS.orgA, teamId: IDS.teamA1 }, false)).toEqual([UsageDimension.MODEL, UsageDimension.API_KEY, UsageDimension.PROJECT]);
+    expect(breakdownsOf({ kind: 'project', orgId: IDS.orgA, projectId: IDS.projectA1 }, true)).toEqual([UsageDimension.MODEL, UsageDimension.API_KEY, UsageDimension.PRINCIPAL]);
+  });
+});

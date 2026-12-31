@@ -22,6 +22,7 @@ import { buildConsoleEntries, buildNavEntries, GATEWAY_BASE_PATH } from '../../l
 import { getPublicConfig } from '../../lib/config';
 import { currentSession, discovery, myScopes } from '../../lib/console';
 import { switcherOrgs } from '@paigasus/console-core';
+import { usageGrpcUrl } from '../../lib/usage';
 import { Providers } from '../providers';
 
 export default async function ConsoleLayout({ children }: { children: ReactNode }): Promise<ReactElement> {
@@ -37,7 +38,7 @@ export default async function ConsoleLayout({ children }: { children: ReactNode 
     probe.getServiceState('agents', session.accessToken),
     myScopes(),
   ]);
-  const nav = buildNavEntries({ iam, gateway });
+  const nav = buildNavEntries({ iam, gateway, usageConfigured: usageGrpcUrl() !== null });
   const consoles = buildConsoleEntries({ iam, gateway, agents, zones });
   return (
     <Providers zone={zone} zones={zones} session={toSessionView(session)}>

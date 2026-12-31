@@ -20,6 +20,7 @@ import { chartHeight } from './frame';
 import { isolatedIndexes } from './isolated-indexes';
 import { MARGIN } from './margin';
 import { TimeChartFrame, timeTooltip } from './time-chart';
+import { TOOLTIP_CARD_CLASS } from './tooltip-card';
 import { fittingAxisLabels, prepareTimeSeries, type PreparedTimeSeries, type TimeRow } from './time-series';
 import type { ChartFormat, TimeSeriesProps } from './types';
 import { lineDomain } from './value-domain';
@@ -121,7 +122,7 @@ function definitionOf({ data, bucket, format, valueLabel }: DefinitionInput) {
       };
     },
     // No library ring: it shows also on the "No value" mark. The marks above draw the ring.
-    { ...column, focus: valuesFirst(column.focus), focusRing: false, keyboard: false, tooltip: { use: tooltip, sticky: false } },
+    { ...column, focus: valuesFirst(column.focus), focusRing: false, keyboard: false, tooltip: { use: tooltip, sticky: false, className: TOOLTIP_CARD_CLASS } },
   );
 }
 

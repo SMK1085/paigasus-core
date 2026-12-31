@@ -33,7 +33,7 @@ describe('buildNavEntries', () => {
   });
 
   it('lists Home and the five organization entries in order', () => {
-    const entries = buildNavEntries({ iam: iamWith(['iam.models']), gateway: GATEWAY_UP });
+    const entries = buildNavEntries({ iam: iamWith(['iam.models']), gateway: GATEWAY_UP, usageConfigured: false });
     expect(entries.map((e) => [e.label, e.group, e.href, e.orgSuffix])).toEqual([
       ['Home', undefined, '/gateway/overview', undefined],
       ['Overview', 'Organization', '/gateway/orgs', ''],
@@ -45,12 +45,12 @@ describe('buildNavEntries', () => {
   });
 
   it('gives each entry the zone "gateway", and the nav holds no other console (SMA-783)', () => {
-    const entries = buildNavEntries({ iam: iamWith(['iam.models']), gateway: GATEWAY_UP });
+    const entries = buildNavEntries({ iam: iamWith(['iam.models']), gateway: GATEWAY_UP, usageConfigured: false });
     expect(entries.map((e) => e.zone)).toEqual(Array<string>(6).fill('gateway'));
   });
 
   it('hides only "Models" for an IAM without iam.models', () => {
-    expect(statesOf(buildNavEntries({ iam: iamWith([]), gateway: GATEWAY_UP }))).toEqual({
+    expect(statesOf(buildNavEntries({ iam: iamWith([]), gateway: GATEWAY_UP, usageConfigured: false }))).toEqual({
       Home: 'available',
       Overview: 'available',
       Models: 'absent',
@@ -61,7 +61,7 @@ describe('buildNavEntries', () => {
   });
 
   it('shows the IAM entries as degraded for a degraded IAM', () => {
-    expect(statesOf(buildNavEntries({ iam: degraded('iam'), gateway: GATEWAY_UP }))).toEqual({
+    expect(statesOf(buildNavEntries({ iam: degraded('iam'), gateway: GATEWAY_UP, usageConfigured: false }))).toEqual({
       Home: 'available',
       Overview: 'degraded',
       Models: 'degraded',
@@ -72,7 +72,7 @@ describe('buildNavEntries', () => {
   });
 
   it('shows the gateway entries as degraded for a degraded gateway', () => {
-    expect(statesOf(buildNavEntries({ iam: iamWith(['iam.models']), gateway: degraded('gateway') }))).toEqual({
+    expect(statesOf(buildNavEntries({ iam: iamWith(['iam.models']), gateway: degraded('gateway'), usageConfigured: false }))).toEqual({
       Home: 'degraded',
       Overview: 'available',
       Models: 'available',
@@ -82,9 +82,26 @@ describe('buildNavEntries', () => {
     });
   });
 
+  it('adds Usage after API keys, with the state of gateway.usage (SMA-1149)', () => {
+    const entries = buildNavEntries({ iam: iamWith(['iam.models']), gateway: available('gateway', ['gateway.usage']), usageConfigured: true });
+    expect(entries.map((entry) => entry.label)).toEqual(['Home', 'Overview', 'Models', 'API keys', 'Usage', 'Playground', 'Decision trace']);
+    expect(byLabel(entries)['Usage']).toMatchObject({ href: '/gateway/orgs', orgSuffix: '/usage', group: 'Organization', state: { state: 'available' } });
+  });
+
+  it.each([
+    ['a gateway without the capability', available('gateway'), 'absent'],
+    ['a degraded gateway', degraded('gateway'), 'degraded'],
+  ])('gives Usage the correct state for %s', (_name, gateway, state) => {
+    expect(byLabel(buildNavEntries({ iam: iamWith([]), gateway, usageConfigured: true }))['Usage']?.state.state).toBe(state);
+  });
+
+  it('has no Usage entry with no address', () => {
+    expect(byLabel(buildNavEntries({ iam: iamWith([]), gateway: available('gateway', ['gateway.usage']), usageConfigured: false }))['Usage']).toBeUndefined();
+  });
+
   it('takes EVERY entry’s state from navStateOf()', () => {
     navStateOf.mockClear();
-    const entries = buildNavEntries({ iam: iamWith(['iam.models']), gateway: GATEWAY_UP });
+    const entries = buildNavEntries({ iam: iamWith(['iam.models']), gateway: GATEWAY_UP, usageConfigured: false });
     expect(entries).toHaveLength(6);
     expect(navStateOf).toHaveBeenCalledTimes(entries.length);
     expect(navStateOf.mock.results.map((r) => r.value as unknown)).toEqual(entries.map((e) => e.state));

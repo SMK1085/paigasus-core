@@ -27,9 +27,10 @@ export function buildNavEntries(input: { iam: ServiceState; auditAllowed: boolea
     entries.push({ zone: 'iam', href: `${IAM_BASE_PATH}/users`, label: 'Users', state: navStateOf(input.iam), group: 'Directory' });
   }
   // ListPolicies is Root-only, so the layout asks mayI('ListPolicies', ROOT_PRN) (SMA-1117). The pages
-  // read the Cedar policies, so the entry is absent without `iam.authz.cedar`.
+  // read the Cedar policies, so the two entries are absent without `iam.authz.cedar`.
   if (input.accessAllowed) {
     entries.push({ zone: 'iam', href: `${IAM_BASE_PATH}/roles`, label: 'Roles', state: navStateOf(input.iam, 'iam.authz.cedar'), group: 'Access' });
+    entries.push({ zone: 'iam', href: `${IAM_BASE_PATH}/policies`, label: 'Policies', state: navStateOf(input.iam, 'iam.authz.cedar'), group: 'Access' });
   }
   // ListAuditEntries is Root-only (rs/crates/services/paigasus-iam/src/application/audit.rs:36-38),
   // so the layout asks mayI('ListAuditLog', ROOT_PRN) and omits the entry on a clear "no". The

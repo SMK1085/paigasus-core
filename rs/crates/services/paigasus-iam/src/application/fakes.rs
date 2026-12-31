@@ -3793,6 +3793,7 @@ fn route_model(m: &ModelRow) -> RouteModel {
         context_window_tokens: m.context_window_tokens,
         prices: m.prices.clone(),
         api_support: m.api_support,
+        ask_stream_usage: m.ask_stream_usage,
         created_at: m.created_at,
     }
 }

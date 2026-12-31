@@ -270,6 +270,7 @@ fn model_json(m: &pb::Model) -> Value {
         "max_output_tokens": m.max_output_tokens,
         "context_window_tokens": m.context_window_tokens,
         "prices": prices_json(m.prices.as_ref()),
+        "ask_stream_usage": m.ask_stream_usage,
         "created_at": time(&m.created_at),
         "updated_at": time(&m.updated_at),
     });
@@ -327,6 +328,7 @@ fn route_model_json(m: &pb::RouteModel) -> Value {
         "max_output_tokens": m.max_output_tokens,
         "context_window_tokens": m.context_window_tokens,
         "state": state_name(m.state),
+        "ask_stream_usage": m.ask_stream_usage,
     });
     with_api_support(object, m.api_support)
 }
@@ -461,6 +463,7 @@ async fn put_model<L: ScopeLevel>(
         context_window_tokens: b.context_window_tokens,
         prices: prices_from_body(b.prices),
         api_support: api_support_from_text(b.api_support.as_deref())?,
+        ask_stream_usage: b.ask_stream_usage,
     };
     let out = svc.put_model(&actor_prn(&ctx), &scope, input).await?;
     Ok(Json(json!({"model": model_json(&model_to_pb(&out.record)), "created": out.created})))

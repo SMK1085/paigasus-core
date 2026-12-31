@@ -109,6 +109,24 @@ async fn routes_maps_the_resolved_models_and_their_credentials() {
     assert!(!format!("{routes:?}").contains("[1, 2, 3]"), "the Debug output shows no bytes");
 }
 
+/// SMA-1124: the route carries `ask_stream_usage` of the model. No gateway code acts on it yet.
+#[tokio::test]
+async fn routes_maps_ask_stream_usage_of_each_model() {
+    let iam = FakeModelIam::start().await;
+    let mut r = RoutesBuilder::new(org());
+    r.credential_raw(id(1), OwnerScope::Org, ModelProvider::OpenAi, None, 1, Some(vec![1]));
+    let asks = r.model(OwnerScope::Org, "asks", "vendor-asks", id(1));
+    r.model(OwnerScope::Org, "plain", "vendor-plain", id(1));
+    r.ask_stream_usage(asks);
+    iam.set_routes(org(), r);
+    let (source, _dir) = source_over(&iam).await;
+
+    let routes = source.routes(org_key()).await.expect("routes");
+
+    assert!(routes.models["asks"].model.ask_stream_usage);
+    assert!(!routes.models["plain"].model.ask_stream_usage);
+}
+
 /// SMA-1122: the team and the names of the scope. An older IAM sends none, and a `team_id` that is
 /// no uuid does not fail the routes.
 #[tokio::test]
