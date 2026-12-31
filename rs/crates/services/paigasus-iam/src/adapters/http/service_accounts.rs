@@ -31,6 +31,7 @@ use super::path::{ServiceAccountId, UuidPath};
 use super::query::EnvelopeQuery;
 use crate::adapters::auth::AuthContext;
 use crate::application::error::TenancyError;
+use crate::application::list_args::ListArgs;
 use crate::application::pagination::Page;
 
 pub fn router() -> Router<AppState> {
@@ -70,7 +71,7 @@ async fn list(State(s): State<AppState>, Extension(ctx): Extension<AuthContext>,
     let owner_prn = q.owner_prn.filter(|s| !s.trim().is_empty()).ok_or(TenancyError::MissingRequiredField("owner_prn"))?;
     let owner = parse_node_prn(&owner_prn)?;
     let page = Page::new(q.limit, q.offset)?;
-    let accounts = s.service_accounts.list(&actor, &owner, page).await?;
+    let accounts = s.service_accounts.list(&actor, &owner, page, &ListArgs::default()).await?;
     Ok(Json(accounts.into_iter().map(ServiceAccountDto::from).collect()))
 }
 

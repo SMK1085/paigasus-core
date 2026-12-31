@@ -852,7 +852,8 @@ async fn boot_reverts_an_out_of_band_edit_and_records_it_in_the_audit_log() {
             limit: 50,
         })
         .await
-        .unwrap();
+        .unwrap()
+        .entries;
 
     let ours: Vec<_> = entries.iter().filter(|e| e.detail["source"] == serde_json::json!("starter_policy_reconcile")).collect();
     assert_eq!(ours.len(), 1, "exactly one reconciliation audit row");
@@ -875,7 +876,8 @@ async fn boot_reverts_an_out_of_band_edit_and_records_it_in_the_audit_log() {
             limit: 50,
         })
         .await
-        .unwrap();
+        .unwrap()
+        .entries;
     assert_eq!(
         after.iter().filter(|e| e.detail["source"] == serde_json::json!("starter_policy_reconcile")).count(),
         1,

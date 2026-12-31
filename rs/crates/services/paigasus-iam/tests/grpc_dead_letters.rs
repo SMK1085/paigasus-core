@@ -100,6 +100,7 @@ fn list_req() -> ListDeadLettersRequest {
         parked_to: None,
         cursor: String::new(),
         limit: 0,
+        ..Default::default()
     }
 }
 
@@ -363,6 +364,92 @@ async fn outbox_rpcs_not_exempt() {
 
     let err = client.bulk_replay_dead_letters(bulk_req(10)).await.unwrap_err();
     assert_eq!(err.code(), Code::Unauthenticated, "{err:?}");
+
+    server.abort();
+}
+
+/// The authorization runs before the check of the cursor and the sort.
+#[tokio::test]
+async fn a_denied_caller_gets_the_permission_error_for_a_bad_cursor_or_sort() {
+    let Some((_node, db)) = support::start_migrated_postgres().await else {
+        return;
+    };
+    let idp = support::start_mock_idp().await;
+    let state = AppState::new(db, &support::test_config(&idp)).await.unwrap();
+    let token = idp.bearer("grpc-dlq-sort-nonadmin", Some("grpc-dlq-sort-nonadmin@example.com"), "paigasus", 3600);
+    support::provision(&state, &token).await;
+    let (addr, server) = spawn_server(state).await;
+    let mut client = OutboxServiceClient::new(channel(addr).await);
+
+    let bad_cursor = ListDeadLettersRequest {
+        cursor: "nope".to_string(),
+        ..list_req()
+    };
+    let bad_sort = ListDeadLettersRequest {
+        order_by: 99,
+        order_direction: 1,
+        ..list_req()
+    };
+    for req in [bad_cursor, bad_sort] {
+        let err = client.list_dead_letters(authed(req, &token)).await.unwrap_err();
+        assert_eq!(err.code(), Code::PermissionDenied, "{err:?}");
+    }
+
+    server.abort();
+}
+
+/// `PARKED_AT` ascending, one row for each page.
+#[tokio::test]
+async fn list_dead_letters_sorts_by_park_time_and_pages() {
+    let Some((_node, db)) = support::start_migrated_postgres().await else {
+        return;
+    };
+    let idp = support::start_mock_idp().await;
+    let seed_db = db.clone();
+    let state = AppState::new(db, &support::test_config(&idp)).await.unwrap();
+    let token = idp.bearer("grpc-dlq-sort-admin", Some("grpc-dlq-sort-admin@example.com"), "paigasus", 3600);
+    support::provision_platform_admin(&state, &token).await;
+    let mut seeded = Vec::new();
+    for id in 1..=3 {
+        seeded.push(seed_parked(&seed_db, id, "iam.principal.created").await.to_string());
+    }
+    let (addr, server) = spawn_server(state).await;
+    let mut client = OutboxServiceClient::new(channel(addr).await);
+
+    let ascending = ListDeadLettersRequest {
+        order_by: 2,
+        order_direction: 1,
+        limit: 1,
+        ..list_req()
+    };
+    let mut cursor = String::new();
+    let mut first_cursor = String::new();
+    let mut got = Vec::new();
+    for _ in 0..3 {
+        let req = ListDeadLettersRequest { cursor, ..ascending.clone() };
+        let resp = client.list_dead_letters(authed(req, &token)).await.unwrap().into_inner();
+        assert_eq!(resp.entries.len(), 1);
+        got.push(resp.entries[0].id.clone());
+        cursor = resp.next_cursor;
+        if first_cursor.is_empty() {
+            first_cursor.clone_from(&cursor);
+        }
+    }
+    // Each row has a later park time than the row before it.
+    assert_eq!(got, seeded);
+    let req = ListDeadLettersRequest { cursor, ..ascending.clone() };
+    let after_last = client.list_dead_letters(authed(req, &token)).await.unwrap().into_inner();
+    assert!(after_last.entries.is_empty(), "{:?}", after_last.entries);
+    assert_eq!(after_last.next_cursor, "");
+
+    let opposite = ListDeadLettersRequest {
+        order_direction: 2,
+        cursor: first_cursor,
+        ..ascending
+    };
+    let err = client.list_dead_letters(authed(opposite, &token)).await.unwrap_err();
+    assert_eq!(err.code(), Code::InvalidArgument, "{err:?}");
+    assert_eq!(support::reason_of(&err), "invalid-cursor");
 
     server.abort();
 }

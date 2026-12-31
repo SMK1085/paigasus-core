@@ -19,7 +19,7 @@ mod support;
 use paigasus_iam::adapters::clock::SystemClock;
 use paigasus_iam::adapters::persistence::entities::{api_key, principal};
 use paigasus_iam::adapters::persistence::{PgApiKeyRepository, PgServiceAccountRepository};
-use paigasus_iam_core::{Action, ApiKeyRepository, ApiKeyStatus, Clock, ConflictKind, PrincipalStatus, RepositoryError, ServiceAccountRepository};
+use paigasus_iam_core::{Action, ApiKeyRepository, ApiKeyStatus, Clock, ConflictKind, ListQuery, PrincipalStatus, RepositoryError, ServiceAccountRepository, Sort};
 use sea_orm::{ConnectionTrait, DbBackend, EntityTrait, PaginatorTrait, Statement};
 
 /// Querying the empty `api_key` table through its SeaORM entity succeeds — proves the table
@@ -259,7 +259,7 @@ async fn list_by_owner_scopes_and_paginates() {
     repo.create(&pa2, &saa2).await.unwrap();
     repo.create(&pb1, &sab1).await.unwrap();
 
-    let page = repo.list_by_owner(&owner_a, 10, 0).await.unwrap();
+    let page = repo.list_by_owner(&owner_a, &ListQuery::page(10, 0)).await.unwrap();
     assert_eq!(page.len(), 2, "only owner_a's accounts");
     assert!(page.iter().all(|sa| sa.account.owner == owner_a));
     assert!(page.iter().all(|sa| sa.status == PrincipalStatus::Active));
@@ -269,14 +269,14 @@ async fn list_by_owner_scopes_and_paginates() {
     // Archiving one account changes only ITS status — the paginated list reflects it, and the
     // sibling account's own status is untouched.
     repo.set_principal_status(&saa1.principal_id, PrincipalStatus::Disabled).await.unwrap();
-    let after_archive = repo.list_by_owner(&owner_a, 10, 0).await.unwrap();
+    let after_archive = repo.list_by_owner(&owner_a, &ListQuery::page(10, 0)).await.unwrap();
     assert_eq!(after_archive[0].status, PrincipalStatus::Disabled, "a-one is now disabled");
     assert_eq!(after_archive[1].status, PrincipalStatus::Active, "a-two is untouched");
 
-    let first_page = repo.list_by_owner(&owner_a, 1, 0).await.unwrap();
+    let first_page = repo.list_by_owner(&owner_a, &ListQuery::page(1, 0)).await.unwrap();
     assert_eq!(first_page.len(), 1);
     assert_eq!(first_page[0].account.name, "a-one");
-    let second_page = repo.list_by_owner(&owner_a, 1, 1).await.unwrap();
+    let second_page = repo.list_by_owner(&owner_a, &ListQuery::page(1, 1)).await.unwrap();
     assert_eq!(second_page.len(), 1);
     assert_eq!(second_page[0].account.name, "a-two");
 }
@@ -372,7 +372,7 @@ async fn list_by_service_account_returns_keys_no_secret_leakage() {
     repo.issue(&key2, &hash2).await.unwrap();
     repo.issue(&other_key, &other_hash).await.unwrap();
 
-    let listed = repo.list_by_service_account(&sa1.principal_id, 10, 0).await.unwrap();
+    let listed = repo.list_by_service_account(&sa1.principal_id, Sort::default(), 10, 0).await.unwrap();
     assert_eq!(listed.len(), 2, "only sa1's keys");
     assert!(listed.iter().all(|k| k.service_account_id == sa1.principal_id));
     assert!(listed.contains(&key1));
