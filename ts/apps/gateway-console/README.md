@@ -56,17 +56,17 @@ new each run. On shutdown the command restores `next-env.d.ts` and removes the
 
 The image reads these variables at the first request. A parse failure stops every request.
 
-| Group     | Variables                                                                                                                                                                                                                                              |
-| --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Zone      | `PAIGASUS_ZONE=gateway`, `PAIGASUS_ZONES` (JSON, the same in every zone)                                                                                                                                                                               |
-| Auth      | the `authEnvShape` keys (`ts/packages/paigasus-auth/README.md`). `PAIGASUS_SESSION_STORE=redis` is **mandatory** in a multi-zone deployment: `@paigasus/auth`'s `createAuthRuntime` throws on `memory` when `PAIGASUS_ZONES` names more than one zone. |
-| Discovery | `PAIGASUS_SERVICES` (JSON; must carry **both** an `iam` and a `gateway` entry — `lib/config.ts` refuses a map missing either one), optional `PAIGASUS_DISCOVERY_*_MS`                                                                                  |
-| IAM       | `PAIGASUS_IAM_GRPC_URL` (IAM's gRPC address: absolute `http:` or `https:`, no credentials, no query, no fragment)                                                                                                                                      |
-| IAM CA    | optional `PAIGASUS_IAM_GRPC_CA_PATH`: an absolute path to a PEM file with the CA of IAM's gRPC certificate. Read the section below.                                                                                                                    |
-| Agents    | `PAIGASUS_AGENTS_GRPC_URL` (optional; the agent host gRPC address of ApprovalService: absolute `http:` or `https:`, no credentials, no query, no fragment. Unset: the approval page says that approvals are not available)                             |
-| Agents CA | optional `PAIGASUS_AGENTS_GRPC_CA_PATH`: an absolute path to a PEM file with the CA of the agent host's gRPC certificate. Read the section below.                                                                                                      |
-| Usage     | optional `PAIGASUS_GATEWAY_GRPC_URL` (the gRPC address of the gateway `UsageService`: absolute `http:` or `https:`, no credentials, no query, no fragment. Unset: no menu entry "Usage", and the usage page says that usage is not available)          |
-| Usage CA  | optional `PAIGASUS_GATEWAY_GRPC_CA_PATH`: an absolute path to a PEM file with the CA of the gateway's gRPC certificate. Read the section below.                                                                                                        |
+| Group     | Variables                                                                                                                                                                                                                                                                   |
+| --------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Zone      | `PAIGASUS_ZONE=gateway`, `PAIGASUS_ZONES` (JSON, the same in every zone)                                                                                                                                                                                                    |
+| Auth      | the `authEnvShape` keys (`ts/packages/paigasus-auth/README.md`). `PAIGASUS_SESSION_STORE=redis` is **mandatory** in a multi-zone deployment: `@paigasus/auth`'s `createAuthRuntime` throws on `memory` when `PAIGASUS_ZONES` names more than one zone.                      |
+| Discovery | `PAIGASUS_SERVICES` (JSON; must carry **both** an `iam` and a `gateway` entry — `lib/config.ts` refuses a map missing either one), optional `PAIGASUS_DISCOVERY_*_MS`                                                                                                       |
+| IAM       | `PAIGASUS_IAM_GRPC_URL` (IAM's gRPC address: absolute `http:` or `https:`, no credentials, no query, no fragment)                                                                                                                                                           |
+| IAM CA    | optional `PAIGASUS_IAM_GRPC_CA_PATH`: an absolute path to a PEM file with the CA of IAM's gRPC certificate. Read the section below.                                                                                                                                         |
+| Agents    | `PAIGASUS_AGENTS_GRPC_URL` (optional; the agent host gRPC address of ApprovalService: absolute `http:` or `https:`, no credentials, no query, no fragment. Unset: the approval page says that approvals are not available)                                                  |
+| Agents CA | optional `PAIGASUS_AGENTS_GRPC_CA_PATH`: an absolute path to a PEM file with the CA of the agent host's gRPC certificate. Read the section below.                                                                                                                           |
+| Usage     | optional `PAIGASUS_GATEWAY_GRPC_URL` (the gRPC address of the gateway `UsageService`: absolute `http:` or `https:`, no credentials, no query, no fragment. Unset: no menu entries "Usage" and "Spend", no tab "Usage", and the usage pages say that usage is not available) |
+| Usage CA  | optional `PAIGASUS_GATEWAY_GRPC_CA_PATH`: an absolute path to a PEM file with the CA of the gateway's gRPC certificate. Read the section below.                                                                                                                             |
 
 ### `PAIGASUS_IAM_GRPC_CA_PATH`
 
@@ -96,15 +96,33 @@ Set it when the gateway serves gRPC over TLS with a certificate of a private CA.
 
 See `.env.local.example` for a working set of values for `next dev`.
 
-## The usage page
+## The usage and spend pages
 
-`/gateway/orgs/<org>/usage` shows the requests and the tokens of an organization. It needs a gateway that advertises `gateway.usage` and `PAIGASUS_GATEWAY_GRPC_URL`. Without one of them, the page says that usage is not available, and it makes no usage call.
+`/gateway/orgs/<org>/usage` shows the requests and the tokens of an organization. `/gateway/orgs/<org>/spend` shows the cost of them. A team and a project have the tab "Usage" (`…/teams/<team>/usage`, `…/projects/<project>/usage`), which shows both for that scope. All four need a gateway that advertises `gateway.usage` and `PAIGASUS_GATEWAY_GRPC_URL`. Without one of them, the menu has no entry, a team and a project have no tab, and a direct URL says that usage is not available and makes no usage call.
 
-- The head makes one `GetOrganization` call to IAM. Then one render makes these usage calls:
-  - Usually one `GetUsageReport` call and one `ListUsageFacets` call for the organization.
-  - A filter that the console refuses: the `ListUsageFacets` call only. A refused date range has the lists of the last 90 days.
-  - A team or a project in the URL, when the caller has only the own view of the organization: a second `ListUsageFacets` call for that team or project.
-- The gateway selects the view. A member sees their own calls only. The page asks no `mayI()`. When no answer tells the view, the page shows the filter bar of the own view, without the line of a member.
+### Calls of one render
+
+| Page                                        | IAM calls (the head)                         | Usage calls                         | More                 |
+| ------------------------------------------- | -------------------------------------------- | ----------------------------------- | -------------------- |
+| `/orgs/<org>/usage`                         | `GetOrganization` 1                          | `GetUsageReport`, `ListUsageFacets` | none                 |
+| `/orgs/<org>/spend`                         | `GetOrganization` 1                          | the same two                        | `BatchGetUsers` 0, 1 |
+| `/orgs/<org>/teams/<team>/usage`            | `GetTeam` 1, `GetOrganization` 1             | the same two                        | none                 |
+| `/orgs/<org>/projects/<project>/usage`      | `GetProject`, `GetTeam`, `GetOrganization` 1 | the same two                        | none                 |
+| Head refused or missing, or no usage at all | as above, or less                            | none                                | none                 |
+
+The layout makes its own calls (the organization switcher and the principal). Two cases change the usage calls of the table:
+
+- A filter that the console refuses: the `ListUsageFacets` call only. A refused date range has the lists of the last 90 days.
+- A team or a project in the query of an organization page, when the caller has only the own view of the organization: a second `ListUsageFacets` call for that team or project.
+
+`BatchGetUsers` gives the email of each person in the table "By user" of the Spend page. The page makes no call when each row has a name, in the own view, and when there are no requests. When the call fails, the row shows the PRN.
+
+### Rules
+
+- The gateway selects the view. A member sees their own calls only. The pages ask no `mayI()`, and the tab asks none either: a member of a team sees the tab and gets the 403 view there. When no answer tells the view, the page shows the filter bar of the own view, without the line of a member.
+- A missing price is never $0. A value is a sum of priced requests only. A bucket of the chart with requests and no price has no value, and when no request of the period has a price the chart says "No price".
+- The tab has no table by user, and a project has no table by project: a call of a signed-in person has no team and no project.
+- The Spend page has no ranking chart of the models: the table "By model" shows the same numbers.
 - The filter bar is a GET form, so each view has a URL. All times are UTC.
 
 ## The approval page
