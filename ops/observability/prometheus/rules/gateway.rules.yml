@@ -115,3 +115,15 @@ groups:
         for: 10m
         labels: { severity: warning }
         annotations: { summary: "Gateway MCP upstream unavailable for > 5% of tool calls", description: "For 10m, more than 5 percent of the MCP tools/call requests got the answer mcp-upstream-unavailable (an upstream connect failure, a time limit, a 5xx status, a redirect, a refused address, a malformed answer outside enforce mode or a stream that ended before its response; a tools/call answer over the cap gets the notice result, and the gateway does not count it here). Read gateway_mcp_upstream_duration_seconds by outcome and gateway_mcp_upstream_refusals_total by reason. See RUNBOOK-observability.md, section \"GatewayMcpUpstreamUnavailableHigh\"." }
+      - alert: GatewayUsageStoreDrops
+        # SMA-1148. The series are primed at 0, so increase() sees the first loss. The loss of a shutdown is expected.
+        expr: sum by (job, reason) (increase(gateway_usage_dropped_total{sink="store",reason!="shutdown"}[15m])) > 0
+        for: 0m
+        labels: { severity: warning }
+        annotations: { summary: "Gateway usage records are lost (reason {{ $labels.reason }})", description: "In the last 15m the gateway lost usage records. The requests got their answers, and the usage data of these records is not in the store. See RUNBOOK-observability.md, section \"GatewayUsageStoreDrops\".", runbook_url: "docs/ops/RUNBOOK-observability.md#gatewayusagestoredrops--usage-records-are-lost-warning" }
+      - alert: GatewayUsageStoreDown
+        # SMA-1148. Each replica sets the gauge. The series exists only when usage is on.
+        expr: min by (job) (gateway_usage_store_up) == 0
+        for: 5m
+        labels: { severity: warning }
+        annotations: { summary: "Gateway usage store is down", description: "For 5m at least one gateway replica had no usable usage store: the migration is not done, the ping failed or the last write failed. Requests are not affected. The records wait in a bounded queue, and a full queue loses them. See RUNBOOK-observability.md, section \"GatewayUsageStoreDown\".", runbook_url: "docs/ops/RUNBOOK-observability.md#gatewayusagestoredown--the-usage-store-is-down-warning" }

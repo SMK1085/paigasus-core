@@ -742,3 +742,69 @@ tests:
       - eval_time: 14m
         alertname: GatewayAgentCredentialOpenFailure
         exp_alerts: []
+
+  # GatewayUsageStoreDrops: one loss fires at once. The loss of a shutdown does not count.
+  - interval: 1m
+    input_series:
+      - series: 'gateway_usage_dropped_total{job="paigasus-gateway",sink="store",reason="queue_full"}'
+        values: '0 0 0 1 1 1 1'
+      - series: 'gateway_usage_dropped_total{job="paigasus-gateway",sink="store",reason="shutdown"}'
+        values: '0 0 0 5 5 5 5'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: GatewayUsageStoreDrops
+        exp_alerts: []
+      - eval_time: 4m
+        alertname: GatewayUsageStoreDrops
+        exp_alerts:
+          - exp_labels: { severity: warning, job: paigasus-gateway, reason: queue_full }
+            exp_annotations:
+              summary: "Gateway usage records are lost (reason queue_full)"
+              description: 'In the last 15m the gateway lost usage records. The requests got their answers, and the usage data of these records is not in the store. See RUNBOOK-observability.md, section "GatewayUsageStoreDrops".'
+              runbook_url: "docs/ops/RUNBOOK-observability.md#gatewayusagestoredrops--usage-records-are-lost-warning"
+
+  # GatewayUsageStoreDown: one of two replicas is down for more than 5m.
+  - interval: 1m
+    input_series:
+      - series: 'gateway_usage_store_up{job="paigasus-gateway",instance="a"}'
+        values: '1x10'
+      - series: 'gateway_usage_store_up{job="paigasus-gateway",instance="b"}'
+        values: '1 1 0x8'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: GatewayUsageStoreDown
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: GatewayUsageStoreDown
+        exp_alerts:
+          - exp_labels: { severity: warning, job: paigasus-gateway }
+            exp_annotations:
+              summary: "Gateway usage store is down"
+              description: 'For 5m at least one gateway replica had no usable usage store: the migration is not done, the ping failed or the last write failed. Requests are not affected. The records wait in a bounded queue, and a full queue loses them. See RUNBOOK-observability.md, section "GatewayUsageStoreDown".'
+              runbook_url: "docs/ops/RUNBOOK-observability.md#gatewayusagestoredown--the-usage-store-is-down-warning"
+
+  # GatewayUsageStoreDown quiet: down for 3m only, as at a boot.
+  - interval: 1m
+    input_series:
+      - series: 'gateway_usage_store_up{job="paigasus-gateway",instance="a"}'
+        values: '0 0 0 1x10'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: GatewayUsageStoreDown
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: GatewayUsageStoreDown
+        exp_alerts: []
+
+  # Both usage alerts quiet: usage is off, so no series exists.
+  - interval: 1m
+    input_series:
+      - series: 'gateway_http_requests_total{status_class="2xx"}'
+        values: '0+1x20'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: GatewayUsageStoreDown
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: GatewayUsageStoreDrops
+        exp_alerts: []
