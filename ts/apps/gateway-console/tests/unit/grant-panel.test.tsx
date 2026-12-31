@@ -693,3 +693,82 @@ describe('the fields of the grant form during a save', () => {
     expect(prn.value).toBe(NAMELESS.prn);
   });
 });
+
+describe('the open panel in a table that changes', () => {
+  const OTHER: ModelRowView = { ...ROW, id: 'm2', name: 'gpt-main', provider: 'openai' };
+  const ANTHROPIC_GROUP = 'Provider: Anthropic (1)';
+
+  /** Opens the panel of `claude-main` and waits until it has the focus. */
+  async function openInTable(user: User, wrap: (node: ReactNode) => ReactNode = (node) => node) {
+    const load = vi.fn<GrantActions['load']>(() => Promise.resolve(data()));
+    // `claude-main` is second, so a sort by name moves its record.
+    render(wrap(zoned(<ModelPanel scopePrn={SCOPE} rows={[OTHER, ROW]} keys={[]} canHaveGrants actions={MODEL_ACTIONS} grants={grantActions({ load })} />)));
+    await user.click(button(GRANTS));
+    await focusOnList();
+    return load;
+  }
+
+  const list = (): HTMLSelectElement => screen.getByLabelText<HTMLSelectElement>('Team or project');
+  const focusOnList = () =>
+    waitFor(() => {
+      expect(focusedElement()).toBe(list());
+    });
+
+  it('stays mounted after a sort', async () => {
+    const user = userEvent.setup();
+    const load = await openInTable(user);
+    await user.selectOptions(list(), TEAM.prn);
+    const before = list();
+
+    await user.click(button('Name'));
+
+    expect(screen.getAllByRole('rowheader').map((cell) => cell.textContent)).toEqual(['claude-main', 'gpt-main']);
+    expect(list()).toBe(before);
+    expect(list().value).toBe(TEAM.prn);
+    expect(load).toHaveBeenCalledTimes(1);
+  });
+
+  it('leaves the focus on the group control, and "Close" goes to the "Grants" button in the document', async () => {
+    const user = userEvent.setup();
+    const load = await openInTable(user);
+    const group = screen.getByLabelText('Group models by');
+
+    await user.selectOptions(group, 'Provider');
+    await waitFor(() => {
+      expect(load).toHaveBeenCalledTimes(2);
+    });
+    await screen.findByLabelText('Team or project');
+    await tick();
+    expect(focusedElement()).toBe(group);
+
+    await user.click(button('Close'));
+    expect(focusedElement()).toBe(button(GRANTS));
+    expect(button(GRANTS).isConnected).toBe(true);
+  });
+
+  it('comes back after its group closes and opens', async () => {
+    const user = userEvent.setup();
+    const load = await openInTable(user);
+    await user.selectOptions(screen.getByLabelText('Group models by'), 'Provider');
+    await screen.findByLabelText('Team or project');
+
+    await user.click(button(ANTHROPIC_GROUP));
+    expect(screen.queryByRole('region', { name: 'Grants of "claude-main"' })).toBeNull();
+    await user.click(button(ANTHROPIC_GROUP));
+    await screen.findByLabelText('Team or project');
+    await tick();
+
+    expect(load).toHaveBeenCalledTimes(3);
+    expect(focusedElement()).toBe(button(ANTHROPIC_GROUP));
+    await user.click(button('Close'));
+    expect(focusedElement()).toBe(button(GRANTS));
+    expect(button(GRANTS).isConnected).toBe(true);
+  });
+
+  it('takes the focus in StrictMode after the click', async () => {
+    const user = userEvent.setup();
+    const load = await openInTable(user, (node) => <StrictMode>{node}</StrictMode>);
+    expect(load).toHaveBeenCalledTimes(2);
+    expect(focusedElement()).toBe(list());
+  });
+});

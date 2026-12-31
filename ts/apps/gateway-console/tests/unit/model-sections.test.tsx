@@ -8,6 +8,7 @@ import userEvent from '@testing-library/user-event';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it } from 'vitest';
 import { AvailableSection, GrantedSection, KeysSection, ModelsSection } from '../../app/_components/model-sections';
+import { MODELS_COPY } from '../../app/(console)/models/copy';
 import type { KeyRow, ModelRowView } from '../../app/(console)/models/view';
 
 const KEY: KeyRow = { id: 'k1', name: 'anthropic-main', provider: 'anthropic', baseUrl: null, hint: 'x4Qz', active: true, generation: '1', usedBy: ['a', 'b'] };
@@ -176,6 +177,7 @@ describe('the tables', () => {
     const filter = screen.getByRole('searchbox', { name: 'Filter models' });
     await user.type(filter, 'model-10');
     expect(names()).toEqual(['model-10']);
+    expect(screen.getByText('1 of 11 match')).toBeDefined();
     await user.clear(filter);
     await user.type(filter, 'no such model');
     expect(screen.queryByRole('table')).toBeNull();
@@ -245,5 +247,39 @@ describe('the vendor keys table', () => {
     render(<KeysSection rows={Array.from({ length: 60 }, (_, index) => key(`k${String(index)}`))} showUsedBy />);
     expect(records()).toHaveLength(60);
     expect(screen.queryByRole('navigation')).toBeNull();
+  });
+});
+
+describe('the models table', () => {
+  const model = (id: string, over: Partial<ModelRowView> = {}): ModelRowView => ({ ...MODEL, id, name: id, ...over });
+
+  it('sorts the models by API', async () => {
+    const user = userEvent.setup();
+    render(<ModelsSection rows={[model('none'), model('resp', { apiSupport: 'responses' }), model('chat', { apiSupport: 'chat_completions' })]} />);
+    const header = () => screen.getByRole('button', { name: MODELS_COPY.columnApi });
+    await user.click(header());
+    expect(names()).toEqual(['chat', 'resp', 'none']);
+    await user.click(header());
+    expect(names()).toEqual(['resp', 'chat', 'none']);
+  });
+
+  it('groups the models by provider, API, key and status', async () => {
+    const user = userEvent.setup();
+    render(<ModelsSection rows={[model('a'), model('b', { provider: null })]} />);
+    const select = screen.getByLabelText<HTMLSelectElement>('Group models by');
+    expect([...select.options].map((option) => option.textContent)).toEqual(['No grouping', MODELS_COPY.columnProvider, MODELS_COPY.columnApi, MODELS_COPY.columnKey, MODELS_COPY.columnStatus]);
+    await user.selectOptions(select, MODELS_COPY.columnProvider);
+    expect(screen.getByRole('button', { name: 'Provider: None (1)' })).toBeDefined();
+  });
+
+  it('shows more than 50 models on one page', () => {
+    render(<ModelsSection rows={models(60)} />);
+    expect(screen.getAllByTestId('model-row')).toHaveLength(60);
+    expect(screen.queryByRole('navigation')).toBeNull();
+  });
+
+  it('has the name of its card', () => {
+    render(<ModelsSection rows={[MODEL]} />);
+    expect(screen.getByRole('table', { name: 'Models' })).toBeDefined();
   });
 });

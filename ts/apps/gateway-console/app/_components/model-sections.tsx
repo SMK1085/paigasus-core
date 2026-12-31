@@ -9,16 +9,18 @@
 // long list (SMA-1107 spec § 8, § 9). One record is one <TableBody>: the facts, and below them the
 // price and limit line, the base URL and the controls of the record. The body has the key of the
 // record, so a sort keeps the state of the controls. CLIENT module, because of useTableView.
-// The vendor keys use DataTable, with the definition in ./model-key-table.tsx (SMA-1138).
+// The vendor keys and the models use DataTable, with the definitions in ./model-key-table.tsx and
+// ./model-table.tsx (SMA-1138). The text above is about the other two sections.
 'use client';
 
 import type { ReactElement, ReactNode } from 'react';
-import { EmptyState, SortableTableHead, Table, TableBody, TableCell, TableFilter, TableHead, TableHeader, TableRow, useTableView, type TableView } from '@paigasus/ui';
+import { EmptyState, SortableTableHead, Table, TableBody, TableCell, TableFilter, TableHeader, TableRow, useTableView, type TableView } from '@paigasus/ui';
 import { DataTable } from '@paigasus/ui/data-table';
 import { MODELS_COPY, type NodeKindWord } from '../(console)/models/copy';
-import { API_SUPPORT_LABEL, type AvailableRow, type GrantedRow, type KeyRow, type ModelRowView } from '../(console)/models/view';
+import type { AvailableRow, GrantedRow, KeyRow, ModelRowView } from '../(console)/models/view';
 import { modelKeyTable } from './model-key-table';
-import { count, plural, priceLine, providerText, statusText } from './model-table-text';
+import { modelTable } from './model-table';
+import { providerText } from './model-table-text';
 
 /** The text of an empty section. One sentence with no heading, so not the EmptyState of @paigasus/ui. */
 function Empty({ text }: { readonly text: string }): ReactElement {
@@ -107,8 +109,6 @@ export function KeysSection({
   );
 }
 
-const modelStatus = (row: ModelRowView): string => row.notUsable ?? statusText(row.active);
-
 export function ModelsSection({
   rows,
   controls,
@@ -117,59 +117,15 @@ export function ModelsSection({
   /** The controls of one row. Absent for a person who cannot change a model. */
   readonly controls?: (row: ModelRowView) => ReactNode;
 }): ReactElement {
-  const view = useTableView(rows, {
-    columns: {
-      name: (row) => row.name,
-      provider: (row) => providerText(row.provider),
-      vendorModel: (row) => row.vendorModel,
-      key: (row) => row.keyName,
-      status: modelStatus,
-    },
-    filterText: (row) => `${row.name} ${providerText(row.provider)} ${row.vendorModel}`,
-  });
   if (rows.length === 0) return <Empty text={MODELS_COPY.noModels} />;
   return (
-    <SectionTable
-      view={view}
-      total={rows.length}
-      filterLabel={MODELS_COPY.filterModels}
-      head={
-        <>
-          <SortableTableHead label={MODELS_COPY.columnName} {...view.sortProps('name')} />
-          <SortableTableHead label={MODELS_COPY.columnProvider} {...view.sortProps('provider')} />
-          <SortableTableHead label={MODELS_COPY.columnVendorModel} {...view.sortProps('vendorModel')} />
-          <TableHead>{MODELS_COPY.columnApi}</TableHead>
-          <SortableTableHead label={MODELS_COPY.columnKey} {...view.sortProps('key')} />
-          <SortableTableHead label={MODELS_COPY.columnStatus} {...view.sortProps('status')} />
-        </>
-      }
-    >
-      {view.rows.map((row) => (
-        <Record
-          key={row.id}
-          testId="model-row"
-          columns={6}
-          extra={
-            <div className="flex flex-col gap-1">
-              <p className="text-muted-foreground flex flex-wrap gap-x-3">
-                <span>{priceLine(row.prices)}</span>
-                <span>{`max output ${count(row.maxOutputTokens)}`}</span>
-                <span>{`context ${count(row.contextWindowTokens)}`}</span>
-                {row.grantCount === null ? null : <span>{plural(row.grantCount, 'grant')}</span>}
-              </p>
-              {controls?.(row)}
-            </div>
-          }
-        >
-          <NameCell name={row.name} />
-          <Cell>{providerText(row.provider)}</Cell>
-          <Cell>{row.vendorModel}</Cell>
-          <Cell>{row.apiSupport === null ? '' : API_SUPPORT_LABEL[row.apiSupport]}</Cell>
-          <Cell>{row.keyName ?? ''}</Cell>
-          <Cell>{modelStatus(row)}</Cell>
-        </Record>
-      ))}
-    </SectionTable>
+    <DataTable
+      table={modelTable}
+      rows={rows}
+      label={MODELS_COPY.modelsTitle}
+      context={{ controls }}
+      mode={{ kind: 'complete', truncated: false, pageSize: rows.length, filterLabel: MODELS_COPY.filterModels, groupLabel: 'Group models by' }}
+    />
   );
 }
 
