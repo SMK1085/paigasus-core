@@ -7,6 +7,7 @@ export const USAGE_COPY = {
   unavailable: 'Usage is not available on this deployment.',
   member: 'You see your own calls. Calls of API keys are not included.',
   subtitle: 'Requests and tokens.',
+  spendSubtitle: 'Calculated from the prices in Models. It is not an invoice.',
   empty: 'No requests in this period.',
   removeFilters: 'Remove all filters',
   refused: 'The gateway refused this filter. Change it and try again.',

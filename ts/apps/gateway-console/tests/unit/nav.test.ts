@@ -82,21 +82,26 @@ describe('buildNavEntries', () => {
     });
   });
 
-  it('adds Usage after API keys, with the state of gateway.usage (SMA-1149)', () => {
+  it('adds Usage and Spend after API keys, with the state of gateway.usage (SMA-1150)', () => {
     const entries = buildNavEntries({ iam: iamWith(['iam.models']), gateway: available('gateway', ['gateway.usage']), usageConfigured: true });
-    expect(entries.map((entry) => entry.label)).toEqual(['Home', 'Overview', 'Models', 'API keys', 'Usage', 'Playground', 'Decision trace']);
+    expect(entries.map((entry) => entry.label)).toEqual(['Home', 'Overview', 'Models', 'API keys', 'Usage', 'Spend', 'Playground', 'Decision trace']);
     expect(byLabel(entries)['Usage']).toMatchObject({ href: '/gateway/orgs', orgSuffix: '/usage', group: 'Organization', state: { state: 'available' } });
+    expect(byLabel(entries)['Spend']).toMatchObject({ href: '/gateway/orgs', orgSuffix: '/spend', group: 'Organization', state: { state: 'available' } });
   });
 
   it.each([
     ['a gateway without the capability', available('gateway'), 'absent'],
     ['a degraded gateway', degraded('gateway'), 'degraded'],
-  ])('gives Usage the correct state for %s', (_name, gateway, state) => {
-    expect(byLabel(buildNavEntries({ iam: iamWith([]), gateway, usageConfigured: true }))['Usage']?.state.state).toBe(state);
+  ])('gives Usage and Spend the correct state for %s', (_name, gateway, state) => {
+    const entries = byLabel(buildNavEntries({ iam: iamWith([]), gateway, usageConfigured: true }));
+    expect(entries['Usage']?.state.state).toBe(state);
+    expect(entries['Spend']?.state.state).toBe(state);
   });
 
-  it('has no Usage entry with no address', () => {
-    expect(byLabel(buildNavEntries({ iam: iamWith([]), gateway: available('gateway', ['gateway.usage']), usageConfigured: false }))['Usage']).toBeUndefined();
+  it('has no Usage and no Spend entry with no address', () => {
+    const entries = byLabel(buildNavEntries({ iam: iamWith([]), gateway: available('gateway', ['gateway.usage']), usageConfigured: false }));
+    expect(entries['Usage']).toBeUndefined();
+    expect(entries['Spend']).toBeUndefined();
   });
 
   it('takes EVERY entry’s state from navStateOf()', () => {
