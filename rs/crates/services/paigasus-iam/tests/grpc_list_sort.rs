@@ -313,11 +313,14 @@ async fn a_valid_sort_and_query_reach_the_store() {
     let mut tenancy = connect(addr).await;
     let mut accounts = connect_accounts(addr).await;
 
+    // The slug order of each node list differs from its name order and from its creation order.
+    // The text filter reads the slug too, so no slug adds a match to a query below.
+    let nodes = [("Bravo", "mm"), ("Alpha", "zz"), ("Charlie", "aa")];
     // Organizations. The creation order is Bravo, Alpha, Charlie.
     let mut orgs = Vec::new();
-    for name in ["Bravo", "Alpha", "Charlie"] {
+    for (name, slug) in nodes {
         let request = CreateOrganizationRequest {
-            slug: name.to_lowercase(),
+            slug: slug.to_string(),
             name: name.to_string(),
         };
         let org = tenancy
@@ -331,19 +334,19 @@ async fn a_valid_sort_and_query_reach_the_store() {
     }
     // Teams of the first organization. Its default team, "Default", is the first one.
     let mut teams = Vec::new();
-    for name in ["Mike", "Kilo", "November"] {
+    for (name, slug) in [("Mike", "mm"), ("Kilo", "zz"), ("November", "aa")] {
         let request = CreateTeamRequest {
             org_prn: orgs[0].clone(),
-            slug: name.to_lowercase(),
+            slug: slug.to_string(),
             name: name.to_string(),
         };
         let team = tenancy.create_team(authed(request, &token)).await.expect("create team").into_inner().team.expect("team");
         teams.push(team.prn);
     }
-    for name in ["Bravo", "Alpha", "Charlie"] {
+    for (name, slug) in nodes {
         let request = CreateProjectRequest {
             team_prn: teams[0].clone(),
-            slug: name.to_lowercase(),
+            slug: slug.to_string(),
             name: name.to_string(),
         };
         tenancy.create_project(authed(request, &token)).await.expect("create project");
@@ -409,11 +412,36 @@ async fn a_valid_sort_and_query_reach_the_store() {
         assert_eq!(got, want, "ListServiceAccounts ({order_by}, {order_direction}, {query:?})");
     }
 
+    // Sort by slug. Service accounts have no slug.
+    for (order_direction, want) in [(1, ["Charlie", "Bravo", "Alpha"]), (2, ["Alpha", "Bravo", "Charlie"])] {
+        let request = ListOrganizationsRequest {
+            order_by: 3,
+            order_direction,
+            ..Default::default()
+        };
+        let got = tenancy.list_organizations(authed(request, &token)).await.expect("ListOrganizations").into_inner();
+        let got: Vec<&str> = got.organizations.iter().map(|o| o.name.as_str()).collect();
+        assert_eq!(got, want, "ListOrganizations (slug, {order_direction})");
+
+        let request = ListProjectsRequest {
+            team_prn: teams[0].clone(),
+            order_by: 3,
+            order_direction,
+            ..Default::default()
+        };
+        let got = tenancy.list_projects(authed(request, &token)).await.expect("ListProjects").into_inner();
+        let got: Vec<&str> = got.projects.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(got, want, "ListProjects (slug, {order_direction})");
+    }
+
+    // The slug of the default team is "default".
     for (order_by, order_direction, query, want) in [
         (0, 0, none, ["Default", "Mike", "Kilo", "November"].as_slice()),
         (2, 1, none, &["Default", "Kilo", "Mike", "November"]),
         (1, 2, none, &["November", "Kilo", "Mike", "Default"]),
         (0, 0, "i", &["Mike", "Kilo"]),
+        (3, 1, none, &["November", "Default", "Mike", "Kilo"]),
+        (3, 2, none, &["Kilo", "Mike", "Default", "November"]),
     ] {
         let request = ListTeamsRequest {
             org_prn: orgs[0].clone(),
