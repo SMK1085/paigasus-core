@@ -1,18 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // The selected service account (SMA-636 spec § 4.6, D14): "Can call models", "Allow model calls",
-// the issue-key form, the keys list with its pager, and "Archive". CLIENT component. It holds NO
+// the issue-key form, the keys table with its pager, and "Archive". CLIENT component. It holds NO
 // result: every control hands its form to the section, whose frame shows every result. "Revoke" and
 // "Archive" ask the frame for its ConfirmDialog first (SMA-1107 spec § 5).
 // The loader decided which controls show (PanelControls); this component only renders them.
 'use client';
 
-import { ZoneLink } from '@paigasus/app-shell';
 import { useId, type FormEvent, type ReactElement } from 'react';
-import { Button, DateTime, EmptyState, SectionCard, SubmitButton, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@paigasus/ui';
-import { EXPIRY_CHOICES, EXPIRY_LABEL, KEY_STATUS_LABEL, type KeysView, type KeyToolsView, type ModelCallState, type SelectedView } from '../(console)/service-accounts/view';
+import { Button, SectionCard, SubmitButton } from '@paigasus/ui';
+import { DataTable } from '@paigasus/ui/data-table';
+import { EXPIRY_CHOICES, EXPIRY_LABEL, type KeysView, type KeyToolsView, type ModelCallState, type SelectedView } from '../(console)/service-accounts/view';
+import { apiKeyTable } from './api-key-table';
 import { FormError } from './form-error';
-import { Pager } from '@paigasus/ui';
 import { linkHref, offsetPagerHrefs } from '../../lib/paging';
 import { ToolGrantPanel, type ToolGrantActions } from './tool-grant-panel';
 
@@ -130,40 +130,6 @@ export function ArchiveServiceAccountButton({
   );
 }
 
-export function RevokeKeyButton({
-  saPrn,
-  keyId,
-  prefix,
-  disabled,
-  onAsk,
-}: {
-  readonly saPrn: string;
-  readonly keyId: string;
-  readonly prefix: string;
-  readonly disabled: boolean;
-  readonly onAsk: (ask: Ask, opener: HTMLButtonElement) => void;
-}): ReactElement {
-  return (
-    <Button
-      disabled={disabled}
-      onClick={(event) => {
-        onAsk(
-          {
-            testId: `revoke-key-${keyId}`,
-            title: 'Revoke API key',
-            description: `Revoke the key ${prefix}? A client that sends it can no longer call models.`,
-            confirmLabel: 'Revoke',
-            form: fields({ saPrn, keyId }),
-          },
-          event.currentTarget,
-        );
-      }}
-    >
-      Revoke
-    </Button>
-  );
-}
-
 type KeysListProps = {
   readonly keys: KeysView;
   readonly saPrn: string;
@@ -175,7 +141,7 @@ type KeysListProps = {
   readonly onRevoke: (ask: Ask, opener: HTMLButtonElement) => void;
 };
 
-/** § 5.7: IAM's order, with the pager. Columns: prefix, status, created, expires, last used. */
+/** § 5.7: IAM's order, with the pager. ./api-key-table.tsx defines the columns. */
 function KeysList({ keys, saPrn, path, saOffset, sa, revoke, disabled, onRevoke }: KeysListProps): ReactElement | null {
   if (keys.kind === 'hidden') return null;
   if (keys.kind === 'error') {
@@ -187,73 +153,18 @@ function KeysList({ keys, saPrn, path, saOffset, sa, revoke, disabled, onRevoke 
   }
   // The column shows only when a row has the Tools link.
   const showTools = keys.rows.some((row) => row.tools);
+  const pages = offsetPagerHrefs(path, 'keyOffset', keys.page.offset, keys.page.nextOffset, { saOffset, sa });
   return (
     <div data-testid="api-keys" className="flex flex-col gap-2">
       <h3 className="text-sm font-medium">API keys</h3>
-      {keys.rows.length === 0 && keys.page.offset === 0 ? (
-        <EmptyState headingLevel={3} title="No API keys yet" />
-      ) : (
-        <Table>
-          <TableHeader>
-            <TableRow>
-              <TableHead>Prefix</TableHead>
-              <TableHead>Status</TableHead>
-              <TableHead>Created</TableHead>
-              <TableHead>Expires</TableHead>
-              <TableHead>Last used</TableHead>
-              {showTools ? (
-                <TableHead>
-                  <span className="sr-only">Tools</span>
-                </TableHead>
-              ) : null}
-              <TableHead>
-                <span className="sr-only">Revoke</span>
-              </TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {keys.rows.map((key) => (
-              <TableRow key={key.id} data-testid="api-key-row" data-status={key.status}>
-                <TableCell>
-                  <code>{key.prefix}</code>
-                  {key.otherScope === null ? null : (
-                    <p data-testid="api-key-scope" className="text-muted-foreground text-xs">
-                      {`Scope: ${key.otherScope}. The gateway checks model calls against this scope.`}
-                    </p>
-                  )}
-                </TableCell>
-                <TableCell>{KEY_STATUS_LABEL[key.status]}</TableCell>
-                <TableCell>
-                  <DateTime dateOnly value={key.created} fallback="" />
-                </TableCell>
-                <TableCell>
-                  <DateTime dateOnly value={key.expires} fallback="Never" />
-                </TableCell>
-                <TableCell>
-                  <DateTime dateOnly value={key.lastUsed} fallback="Never" />
-                </TableCell>
-                {showTools ? (
-                  <TableCell>
-                    {key.tools ? (
-                      // The ONLY link that sets `tools`. The pagers, the select links and the frame links drop it.
-                      <ZoneLink
-                        prefetch={false}
-                        href={linkHref(path, { saOffset, sa, keyOffset: keys.page.offset, tools: key.id })}
-                        aria-label={`Tools of key ${key.prefix}`}
-                        className="hover:underline"
-                      >
-                        Tools
-                      </ZoneLink>
-                    ) : null}
-                  </TableCell>
-                ) : null}
-                <TableCell>{revoke && key.status === 'active' ? <RevokeKeyButton saPrn={saPrn} keyId={key.id} prefix={key.prefix} disabled={disabled} onAsk={onRevoke} /> : null}</TableCell>
-              </TableRow>
-            ))}
-          </TableBody>
-        </Table>
-      )}
-      <Pager label="API key pages" prefetch={false} {...offsetPagerHrefs(path, 'keyOffset', keys.page.offset, keys.page.nextOffset, { saOffset, sa })} />
+      <DataTable
+        table={apiKeyTable}
+        rows={keys.rows}
+        label="API keys"
+        context={{ showTools, toolsHref: (id) => linkHref(path, { saOffset, sa, keyOffset: keys.page.offset, tools: id }), saPrn, disabled, onRevoke: revoke ? onRevoke : undefined }}
+        empty={{ title: 'No API keys yet' }}
+        mode={{ kind: 'server', pager: pages.previousHref === null && pages.nextHref === null ? null : { label: 'API key pages', prefetch: false, ...pages } }}
+      />
     </div>
   );
 }

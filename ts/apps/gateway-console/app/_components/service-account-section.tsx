@@ -10,35 +10,15 @@
 'use client';
 
 import { useId, useState, type ReactElement } from 'react';
-import { ZoneLink } from '@paigasus/app-shell';
-import {
-  Button,
-  DateTime,
-  Dialog,
-  DialogContent,
-  DialogHeader,
-  DialogTitle,
-  DialogTrigger,
-  EmptyState,
-  Field,
-  Input,
-  Pager,
-  SectionCard,
-  SubmitButton,
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-  useHydrated,
-} from '@paigasus/ui';
+import { Button, Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger, Field, Input, SectionCard, SubmitButton, useHydrated } from '@paigasus/ui';
+import { DataTable } from '@paigasus/ui/data-table';
 import { linkHref } from '../../lib/paging';
 import { PARENT_ARCHIVED_NOTE } from '../(console)/node-status';
-import { SECTION_TITLE, type OwnerKind, type ReadOnlyView, type SectionOk, type ServiceAccountActions, type ServiceAccountRowView } from '../(console)/service-accounts/view';
+import { SECTION_TITLE, type OwnerKind, type ReadOnlyView, type SectionOk, type ServiceAccountActions } from '../(console)/service-accounts/view';
 import { offsetPagerHrefs } from '../../lib/paging';
 import { useSectionRunner } from './service-account-frame';
 import { ServiceAccountPanel } from './service-account-panel';
+import { serviceAccountTable } from './service-account-table';
 
 export type ServiceAccountSectionProps = {
   readonly ownerKind: OwnerKind;
@@ -129,66 +109,6 @@ function CreateServiceAccountDialog({
   );
 }
 
-export function ServiceAccountRow({
-  row,
-  path,
-  saOffset,
-  selected,
-}: {
-  readonly row: ServiceAccountRowView;
-  readonly path: string;
-  readonly saOffset: number;
-  readonly selected: boolean;
-}): ReactElement {
-  return (
-    <TableRow data-testid="sa-row" data-selected={String(selected)}>
-      <TableCell>{row.name}</TableCell>
-      <TableCell>
-        <DateTime dateOnly value={row.created} fallback="" />
-      </TableCell>
-      <TableCell>
-        {row.active ? (
-          'Active'
-        ) : (
-          <span data-testid="sa-row-archived" className="border-input text-muted-foreground rounded-pgs border px-2 py-0.5 text-xs font-medium">
-            Archived
-          </span>
-        )}
-      </TableCell>
-      <TableCell>
-        {row.id === null ? null : (
-          <ZoneLink prefetch={false} href={linkHref(path, { saOffset, sa: row.id })} aria-label={`Select ${row.name}`} className="hover:underline">
-            Select
-          </ZoneLink>
-        )}
-      </TableCell>
-    </TableRow>
-  );
-}
-
-function ServiceAccountList({ view, path }: { readonly view: SectionOk; readonly path: string }): ReactElement {
-  if (view.rows.length === 0 && view.saOffset === 0) return <EmptyState headingLevel={3} title="No service accounts yet" />;
-  return (
-    <Table>
-      <TableHeader>
-        <TableRow>
-          <TableHead>Name</TableHead>
-          <TableHead>Created</TableHead>
-          <TableHead>Status</TableHead>
-          <TableHead>
-            <span className="sr-only">Select</span>
-          </TableHead>
-        </TableRow>
-      </TableHeader>
-      <TableBody>
-        {view.rows.map((row) => (
-          <ServiceAccountRow key={row.prn} row={row} path={path} saOffset={view.saOffset} selected={row.id !== null && row.id === view.sa} />
-        ))}
-      </TableBody>
-    </Table>
-  );
-}
-
 export function ServiceAccountSection({ ownerKind, path, view, actions }: ServiceAccountSectionProps): ReactElement {
   const hydrated = useHydrated();
   const runner = useSectionRunner();
@@ -218,14 +138,20 @@ export function ServiceAccountSection({ ownerKind, path, view, actions }: Servic
             />
           ) : null
         }
-        footer={pages.previousHref === null && pages.nextHref === null ? null : <Pager label="Service account pages" prefetch={false} {...pages} />}
       >
         {note === null ? null : (
           <p data-testid="sa-read-only" className="text-muted-foreground text-sm">
             {note}
           </p>
         )}
-        <ServiceAccountList view={view} path={path} />
+        <DataTable
+          table={serviceAccountTable}
+          rows={view.rows}
+          label={SECTION_TITLE}
+          context={{ selectedId: view.sa, selectHref: (id) => linkHref(path, { saOffset: view.saOffset, sa: id }) }}
+          empty={{ title: 'No service accounts yet' }}
+          mode={{ kind: 'server', pager: pages.previousHref === null && pages.nextHref === null ? null : { label: 'Service account pages', prefetch: false, ...pages } }}
+        />
       </SectionCard>
       <ServiceAccountPanel
         selected={view.selected}
