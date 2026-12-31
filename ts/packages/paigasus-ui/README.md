@@ -251,8 +251,12 @@ import { RankingChart } from '@paigasus/ui/charts';
 - A chart of 4 or more items has a tooltip. The card is in the top layer of the page (the `portal`
   option of the chart library), so it can extend below the chart. It opens below the hovered row, or
   above it if the viewport has no room below. It does not cover the hovered row.
-- The left side of the card is at one place, 14 px from the left side of the drawing. The card is at
-  most as wide as the drawing less 24 px. The card covers labels and bars of other rows.
+- The left side of the card is at one place, 14 px from the left side of the drawing. If that side is
+  out of the viewport (a scrolled or a zoomed page), the card starts at the left side of the viewport.
+  The card is at most as wide as the drawing less 24 px, and it stays in the viewport. It covers labels
+  and bars of other rows.
+- A row can be partly visible, with its centre out of the viewport. Then the card opens at the side of
+  the row that is visible. A scroll does not move the anchor point. The next pointer move does.
 - A card above its row can be at a wrong height for one frame, when its heading gets more or fewer
   lines. This occurs only if the viewport has no room below the row.
 - `itemLabel` is the head of the item column in the table. The item axis has no text.

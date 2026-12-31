@@ -14,7 +14,7 @@ import { scaleBand } from '@tanstack/charts/scales/band';
 import { scaleLinear } from '@tanstack/charts/scales/linear';
 import { tooltip } from '@tanstack/charts/tooltip';
 import { portal } from '@tanstack/charts/tooltip/portal';
-import { useMemo, type ReactElement } from 'react';
+import { useId, useMemo, type ReactElement } from 'react';
 import { NO_VALUE_COLOR } from './colors';
 import { rowFocus } from './column-focus';
 import { BAND_PADDING, focusBand } from './focus-band';
@@ -24,6 +24,7 @@ import { MARGIN } from './margin';
 import { fitLabel, prepareRanking, rankingHeight, ROW, textWidth, type RankingRow } from './ranking-items';
 import { TOOLTIP_TOP_LAYER_CARD_CLASS, TooltipCard } from './tooltip-card';
 import type { ChartFormat, ItemChartProps } from './types';
+import { cardAnchor } from './tooltip-anchor';
 import { stackDomain } from './value-domain';
 
 /** The smallest number of items with a tooltip. */
@@ -51,16 +52,29 @@ const GAP = 4;
  * can extend below a low chart, and it does not change the scroll width of the page. It opens a half row
  * below the centre of the row. Only if the viewport has no room there, it opens above the row.
  *
- * Its left side is a half row from the left side of the drawing. The library places a card before React
- * draws the new content, so it uses the old width. A left side does not depend on the width. The card
- * class limits the width to the drawing, so the library never has to move the card to the left.
+ * Its left side is a half row from the left side of the drawing, or of the visible part of the drawing
+ * (`cardAnchor`). The library places a card before React draws the new content, so it uses the old
+ * width. A left side does not depend on the width. The card class limits the width to the drawing and to
+ * the space in the viewport, so the library never has to move the card to the left.
  */
-const TOOLTIP_PLACE = {
-  portal,
-  anchor: (points: readonly { readonly y: number }[]) => ({ x: 0, y: points[0]!.y }),
-  placement: ['bottom-right', 'top-right'],
-  offset: ROW / 2,
-} as const;
+function tooltipPlace(containerId: string) {
+  return {
+    portal,
+    anchor: (points: readonly { readonly y: number }[], { surface }: { readonly surface: { readonly width: number; readonly height: number } }) => {
+      const { y } = points[0]!;
+      // Not a React ref: the definition is made during a render, and this code runs on a pointer event.
+      const box = document.getElementById(containerId);
+      const drawing = box?.querySelector('svg.ts-chart');
+      if (!box || !drawing) return { x: 0, y };
+      const anchor = cardAnchor({ drawing: drawing.getBoundingClientRect(), surface, y, offset: ROW / 2 });
+      // The card is a child of this element in the document, so the card class can read the value.
+      box.style.setProperty('--ranking-card-room', `${String(anchor.room)}px`);
+      return anchor;
+    },
+    placement: ['bottom-right', 'top-right'],
+    offset: ROW / 2,
+  } as const;
+}
 
 /**
  * The value axis of a plot of `pixels` pixels. If two value texts would be too near, only zero and the
@@ -79,9 +93,11 @@ interface DefinitionInput {
   readonly rows: readonly RankingRow[];
   readonly format: ChartFormat;
   readonly valueLabel: string;
+  /** The id of the element around the drawing. */
+  readonly containerId: string;
 }
 
-function definitionOf({ rows, format, valueLabel }: DefinitionInput) {
+function definitionOf({ rows, format, valueLabel, containerId }: DefinitionInput) {
   const ids = rows.map((row) => String(row.index));
   const stacks = rows.map((row) => [row.value ?? 0]);
   const missing: Datum[] = rows.filter((row) => row.value === null).map((row) => ({ index: row.index, drawn: 0 }));
@@ -123,7 +139,12 @@ function definitionOf({ rows, format, valueLabel }: DefinitionInput) {
       };
     },
     // No focus ring: it hides the mark of a missing value. A bar needs no point marker.
-    { ...rowFocus(), focusRing: false, keyboard: false, tooltip: rows.length < TOOLTIP_MIN_ITEMS ? false : { use: tooltip, sticky: false, className: TOOLTIP_TOP_LAYER_CARD_CLASS, ...TOOLTIP_PLACE } },
+    {
+      ...rowFocus(),
+      focusRing: false,
+      keyboard: false,
+      tooltip: rows.length < TOOLTIP_MIN_ITEMS ? false : { use: tooltip, sticky: false, className: TOOLTIP_TOP_LAYER_CARD_CLASS, ...tooltipPlace(containerId) },
+    },
   );
 }
 
@@ -131,7 +152,8 @@ export function RankingChart(props: ItemChartProps): ReactElement {
   const { items, itemLabel, ...frame } = props;
   const { title, valueLabel, format = 'number' } = frame;
   const rows = useMemo(() => prepareRanking(items), [items]);
-  const definition = useMemo(() => definitionOf({ rows, format, valueLabel }), [rows, format, valueLabel]);
+  const containerId = useId();
+  const definition = useMemo(() => definitionOf({ rows, format, valueLabel, containerId }), [rows, format, valueLabel, containerId]);
   const isEmpty = rows.every((row) => row.value === null);
   // Not `chartHeight()`: its limit of 120 px is for a chart over time. One item needs only 80 px.
   const height = isEmpty ? Math.max(rankingHeight(rows.length), MIN_CHART_HEIGHT) : rankingHeight(rows.length);
@@ -147,7 +169,7 @@ export function RankingChart(props: ItemChartProps): ReactElement {
       rows={rows.map((row) => ({ name: row.label, values: [row.value] }))}
     >
       {/* A container: the card class reads the width of the drawing from it. */}
-      <div className="@container">
+      <div id={containerId} className="@container">
         <Chart
           definition={definition}
           ariaLabel={title}

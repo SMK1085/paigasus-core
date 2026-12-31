@@ -33,9 +33,10 @@ export const TOOLTIP_CARD_CLASS = 'w-max! max-w-[min(30rem,calc(100%-1rem))]!';
 /*
  * The same rule for a card in the top layer of the page. There "100%" is the viewport, so the limit is a
  * unit of the nearest container: the chart puts one around its drawing. The limit is the drawing less
- * 24 px, so that a card which starts 14 px from the left side of the drawing ends inside it.
+ * 24 px, so that a card which starts 14 px from the left side of the drawing ends inside it. The chart
+ * writes `--ranking-card-room`: the space in the viewport at the right of the left side of the card.
  */
-export const TOOLTIP_TOP_LAYER_CARD_CLASS = 'w-max! max-w-[min(30rem,calc(100cqw-1.5rem))]!';
+export const TOOLTIP_TOP_LAYER_CARD_CLASS = 'w-max! max-w-[min(30rem,calc(100cqw-1.5rem),var(--ranking-card-room,30rem))]!';
 
 /*
  * The card carries its own colours: with a custom body, the chart library makes its own card

@@ -521,8 +521,110 @@ describe('RankingChart, the place of the tooltip', () => {
     const { tooltip } = await place(container, 0, 4, { width: 0, height: 0 });
     expect(tooltip.style.position).toBe('fixed');
     // A container query unit: the width of the drawing, also in the top layer.
-    expect(tooltip).toHaveClass('w-max!', 'max-w-[min(30rem,calc(100cqw-1.5rem))]!');
+    expect(tooltip).toHaveClass('w-max!', 'max-w-[min(30rem,calc(100cqw-1.5rem),var(--ranking-card-room,30rem))]!');
     expect(container.querySelector('svg.ts-chart')!.closest('.\\@container')).not.toBeNull();
+  });
+});
+
+/*
+ * A part of the drawing can be out of the viewport: a scrolled page or container, or a zoomed page. The
+ * library hides a card in the top layer if its anchor point is out of the viewport. So the anchor point
+ * must stay in the visible part (SMA-1130).
+ */
+describe('RankingChart, a drawing that is partly out of the viewport', () => {
+  const original = { width: window.innerWidth, height: window.innerHeight };
+  const ROW_HALF = 14;
+
+  afterEach(() => {
+    window.innerWidth = original.width;
+    window.innerHeight = original.height;
+    delete (window as { visualViewport?: unknown }).visualViewport;
+    delete (HTMLElement.prototype as { offsetWidth?: number }).offsetWidth;
+    delete (HTMLElement.prototype as { offsetHeight?: number }).offsetHeight;
+  });
+
+  function sizeCard(width: number, height: number): void {
+    Object.defineProperty(HTMLElement.prototype, 'offsetWidth', { configurable: true, get: () => width });
+    Object.defineProperty(HTMLElement.prototype, 'offsetHeight', { configurable: true, get: () => height });
+  }
+
+  const eight: ChartItem[] = Array.from({ length: 8 }, (_, index) => ({ label: index % 2 === 1 ? LONG : `model-${String(index)}`, value: 100 - index }));
+
+  /** Hovers one row of a chart of 640 pixels at `origin`. `dy` is the distance from the centre of the row. */
+  async function open(origin: { left: number; top: number }, position = 2, dy = 0) {
+    restoreWidth = stubWidth(640);
+    const view = render(chart({ items: eight }));
+    const center = num(itemTexts(view.container)[position]!, 'y');
+    await movePointer(view.container, 600, center + dy, origin);
+    const tooltip = openTooltip(view.container);
+    const card = tooltip === null ? null : { left: Number.parseFloat(tooltip.style.left), top: Number.parseFloat(tooltip.style.top) };
+    const room = drawing(view.container).closest<HTMLElement>('.\\@container')!.style.getPropertyValue('--ranking-card-room');
+    return { ...view, tooltip, card, room, center: origin.top + center };
+  }
+
+  it('opens the card at the visible left side when the drawing starts left of the viewport', async () => {
+    const found = new Set<number>();
+    for (const width of [144, 460]) {
+      sizeCard(width, 58);
+      const { card, unmount } = await open({ left: -300, top: 0 });
+      expect(card).not.toBeNull();
+      found.add(card!.left);
+      unmount();
+    }
+    // A half pixel inside the viewport, and the offset of the card.
+    expect([...found]).toEqual([0.5 + ROW_HALF]);
+  });
+
+  it('follows the visual viewport of a zoomed page', async () => {
+    Object.defineProperty(window, 'visualViewport', {
+      configurable: true,
+      value: { offsetLeft: 400, offsetTop: 0, width: 500, height: 400, addEventListener: () => undefined, removeEventListener: () => undefined },
+    });
+    sizeCard(200, 58);
+    const { card, room } = await open({ left: 32, top: 0 });
+    expect(card!.left).toBeCloseTo(400.5 + ROW_HALF);
+    // From the left side of the card to 8 px before the right side of the viewport.
+    expect(room).toBe(`${String(900 - 8 - 400.5 - ROW_HALF)}px`);
+  });
+
+  // Without this limit, the library moves a wide card to the left, by an amount that depends on its width.
+  it('limits the card to the space at the right of its left side', async () => {
+    window.innerWidth = 500;
+    sizeCard(200, 58);
+    const { card, room, tooltip } = await open({ left: 32, top: 0 });
+    expect(card!.left).toBe(32 + ROW_HALF);
+    expect(room).toBe(`${String(500 - 8 - 32 - ROW_HALF)}px`);
+    expect(tooltip).toHaveClass('max-w-[min(30rem,calc(100cqw-1.5rem),var(--ranking-card-room,30rem))]!');
+  });
+
+  it('keeps a card of 160 pixels in the viewport when only a narrow part of the drawing is visible', async () => {
+    window.innerWidth = 500;
+    sizeCard(160, 58);
+    const { card, room } = await open({ left: 450, top: 0 });
+    expect(card!.left).toBe(500 - 8 - 160);
+    expect(room).toBe('160px');
+  });
+
+  it('opens the card below a row whose centre is above the viewport', async () => {
+    sizeCard(200, 58);
+    const probe = await open({ left: 0, top: 0 });
+    const top = -probe.center - 6;
+    probe.unmount();
+    // The centre of the row is at -6. The pointer is in the visible part of the row.
+    const { card, center } = await open({ left: 0, top }, 2, 10);
+    expect(center).toBeCloseTo(-6);
+    expect(card).not.toBeNull();
+    expect(card!.top).toBeGreaterThanOrEqual(center + ROW_HALF - 0.5);
+  });
+
+  it('opens the card above a row whose centre is below the viewport', async () => {
+    sizeCard(200, 58);
+    const probe = await open({ left: 0, top: 0 });
+    const top = window.innerHeight + 6 - probe.center;
+    probe.unmount();
+    const { card, center } = await open({ left: 0, top }, 2, -10);
+    expect(card).not.toBeNull();
+    expect(card!.top + 58).toBeLessThanOrEqual(center - ROW_HALF + 0.5);
   });
 });
 

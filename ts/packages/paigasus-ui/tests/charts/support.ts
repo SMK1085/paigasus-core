@@ -34,13 +34,16 @@ export function axisTexts(container: HTMLElement): string[] {
   return [...drawing(container).querySelectorAll('text')].filter((node) => node.closest('.ts-chart__marks') === null).map((node) => node.textContent ?? '');
 }
 
-/** Gives the drawing a rectangle of the size of its viewBox, and moves the pointer in scene pixels. */
-export async function movePointer(container: HTMLElement, x: number, y: number): Promise<void> {
+/**
+ * Gives the drawing a rectangle of the size of its viewBox, and moves the pointer in scene pixels.
+ * `origin` is the position of the drawing in the viewport.
+ */
+export async function movePointer(container: HTMLElement, x: number, y: number, origin = { left: 0, top: 0 }): Promise<void> {
   const svg = drawing(container);
   const [, , width, height] = (svg.getAttribute('viewBox') ?? '').split(' ').map(Number) as [number, number, number, number];
-  svg.getBoundingClientRect = () => new DOMRect(0, 0, width, height);
+  svg.getBoundingClientRect = () => new DOMRect(origin.left, origin.top, width, height);
   await act(async () => {
-    fireEvent.pointerMove(svg, { clientX: x, clientY: y });
+    fireEvent.pointerMove(svg, { clientX: origin.left + x, clientY: origin.top + y });
     await new Promise((resolve) => setTimeout(resolve, 0));
   });
 }
