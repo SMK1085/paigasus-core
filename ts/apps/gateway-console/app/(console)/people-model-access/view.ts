@@ -49,5 +49,4 @@ export const PEOPLE_COPY = {
   revoked: 'Model access revoked.',
   columnPerson: 'Person',
   filter: 'Filter people',
-  noMatch: 'Nothing matches this filter.',
 } as const;

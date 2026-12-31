@@ -161,7 +161,7 @@ describe('peopleModelAccessBlock', () => {
   it('grants the chosen candidate at the org', async () => {
     const user = userEvent.setup();
     render(await block(ok()));
-    await user.click(screen.getByRole('combobox'));
+    await user.click(within(screen.getByTestId('people-grant-form')).getByRole('combobox'));
     await user.click(await screen.findByRole('option', { name: CANDIDATE }));
     await user.click(screen.getByRole('button', { name: PEOPLE_COPY.grant }));
     expect(actions.grant).toHaveBeenCalledTimes(1);
@@ -208,21 +208,65 @@ describe('peopleModelAccessBlock', () => {
     expect(people()).toEqual(['prn:p10']);
   });
 
-  it('has no sort and no filter for a cut list', async () => {
-    render(await block(ok({ holders: holders(11), flags: { canGrant: true, canRevoke: true, grantsTruncated: true, membersTruncated: false } })));
+  it('groups and sorts by membership, and says "Not known" for a cut member list', async () => {
+    const user = userEvent.setup();
+    const member = (principalPrn: string, value: boolean | null) => ({ grantId: principalPrn, principalPrn, member: value });
+    render(await block(ok({ holders: [member('prn:unknown', null), member('prn:outside', false), member('prn:member', true)] })));
+    const header = () => screen.getByRole('button', { name: 'Membership' });
+    await user.click(header());
+    expect(people()).toEqual(['prn:member', 'prn:outside', 'prn:unknown']);
+    await user.click(header());
+    expect(people()).toEqual(['prn:outside', 'prn:member', 'prn:unknown']);
+
+    const select = screen.getByLabelText<HTMLSelectElement>('Group people by');
+    expect([...select.options].map((option) => option.textContent)).toEqual(['No grouping', 'Membership']);
+    await user.selectOptions(select, 'Membership');
+    for (const group of ['Member', PEOPLE_COPY.notMember, 'Not known']) expect(screen.getByRole('button', { name: `Membership: ${group} (1)` })).toBeDefined();
+    expect(screen.queryByText(/Membership: None/)).toBeNull();
+  });
+
+  it('has no sort, no filter and no group control for a cut list', async () => {
+    render(await block(ok({ holders: holders(60), flags: { canGrant: true, canRevoke: true, grantsTruncated: true, membersTruncated: false } })));
     expect(screen.queryByRole('searchbox')).toBeNull();
     expect(screen.queryByRole('button', { name: PEOPLE_COPY.columnPerson })).toBeNull();
+    expect(screen.queryByLabelText('Group people by')).toBeNull();
+    expect(screen.getAllByTestId('people-holder-row')).toHaveLength(60);
+    expect(screen.queryByRole('navigation')).toBeNull();
+  });
+
+  it('disables each Revoke while a revoke runs', async () => {
+    const user = userEvent.setup();
+    let end: (state: ActionState) => void = () => undefined;
+    actions.revoke.mockReturnValueOnce(
+      new Promise<ActionState>((resolve) => {
+        end = resolve;
+      }),
+    );
+    render(await block(ok()));
+    await revoke(user, screen.getAllByTestId('people-holder-row')[0] as HTMLElement);
+    // The open dialog hides the page from the accessibility tree.
+    for (const person of [HOLDER, OUTSIDER]) expect(screen.getByRole<HTMLButtonElement>('button', { name: `${PEOPLE_COPY.revoke} ${person}`, hidden: true }).disabled).toBe(true);
+    // An action that stays open also holds the transitions of the later tests.
+    await act(async () => {
+      end({ ok: true });
+      await Promise.resolve();
+    });
+  });
+
+  it('has the name of its card', async () => {
+    render(await block(ok()));
+    expect(screen.getByRole('table', { name: 'Model access for people' })).toBeDefined();
   });
 
   it('keeps the chosen person after a refused grant', async () => {
     const user = userEvent.setup();
     actions.grant.mockResolvedValueOnce({ ok: false, error: ERROR });
     render(await block(ok()));
-    await user.click(screen.getByRole('combobox'));
+    await user.click(within(screen.getByTestId('people-grant-form')).getByRole('combobox'));
     await user.click(await screen.findByRole('option', { name: CANDIDATE }));
     await user.click(screen.getByRole('button', { name: PEOPLE_COPY.grant }));
     await screen.findByTestId('form-error');
-    expect(screen.getByRole<HTMLInputElement>('combobox').value).toBe(CANDIDATE);
+    expect(within(screen.getByTestId('people-grant-form')).getByRole<HTMLInputElement>('combobox').value).toBe(CANDIDATE);
     await user.click(screen.getByRole('button', { name: PEOPLE_COPY.grant }));
     expect(actions.grant.mock.calls[1]?.[1].get('principalPrn')).toBe(CANDIDATE);
   });
@@ -239,7 +283,7 @@ describe('peopleModelAccessBlock', () => {
     const user = userEvent.setup();
     actions.grant.mockResolvedValueOnce({ ok: false, error: { ...ERROR, message: 'MARKER-GRANT-DO-NOT-SHOW' } });
     render(await block(ok()));
-    await user.click(screen.getByRole('combobox'));
+    await user.click(within(screen.getByTestId('people-grant-form')).getByRole('combobox'));
     await user.click(await screen.findByRole('option', { name: CANDIDATE }));
     await user.click(screen.getByRole('button', { name: PEOPLE_COPY.grant }));
     expect(await screen.findByTestId('form-error')).toBeDefined();
@@ -259,7 +303,7 @@ describe('peopleModelAccessBlock', () => {
     const user = userEvent.setup();
     actions.grant.mockResolvedValueOnce({ ok: false, error: ERROR });
     const { rerender } = render(await block(ok()));
-    await user.click(screen.getByRole('combobox'));
+    await user.click(within(screen.getByTestId('people-grant-form')).getByRole('combobox'));
     await user.click(await screen.findByRole('option', { name: CANDIDATE }));
     await user.click(screen.getByRole('button', { name: PEOPLE_COPY.grant }));
     expect(await screen.findByTestId('form-error')).toBeDefined();
