@@ -24,7 +24,7 @@ function rowOf(orgId: string, agent: Agent): AgentTableRow {
   };
 }
 
-export function AgentTable({ orgId, agents, pager = null }: { readonly orgId: string; readonly agents: readonly Agent[]; readonly pager?: PagerProps | null }): ReactElement {
+export function AgentTable({ orgId, agents, pager }: { readonly orgId: string; readonly agents: readonly Agent[]; readonly pager: PagerProps | null }): ReactElement {
   return (
     <DataTable
       table={agentsTable}

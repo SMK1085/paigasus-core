@@ -48,24 +48,20 @@ describe('AgentTable', () => {
   const plain = { agentPrn: 'prn:pgs:agents::o:agent/a', name: 'billing', model: 'claude-sonnet-5-5', version: 0n, archiveTime: T } as unknown as Agent;
 
   it('sends exactly the fields of the view row', () => {
-    expect(dataTableProps(AgentTable({ orgId: ORG, agents: [linked, plain] })).rows).toStrictEqual([
+    expect(dataTableProps(AgentTable({ orgId: ORG, agents: [linked, plain], pager: null })).rows).toStrictEqual([
       { prn: agentPrn(ORG, AGENT), href: `/agents/orgs/${ORG}/agents/${AGENT}`, name: 'support', model: 'claude-sonnet-5-5', version: '4', archived: false, updated: ISO },
       { prn: 'prn:pgs:agents::o:agent/a', href: null, name: 'billing', model: 'claude-sonnet-5-5', version: '0', archived: true, updated: null },
     ]);
   });
 
   it('has its name, its test id, its columns and its cells', () => {
-    const html = renderToStaticMarkup(<AgentTable orgId={ORG} agents={[linked, plain]} />);
+    const html = renderToStaticMarkup(<AgentTable orgId={ORG} agents={[linked, plain]} pager={null} />);
     expect(html).toMatch(/<table [^>]*data-testid="agent-table"[^>]*aria-label="Agents"/);
     expect(headers(html)).toEqual(['Name', 'Model', 'Version', 'Updated']);
     expect(html).toContain(`<a href="/agents/orgs/${ORG}/agents/${AGENT}"><bdi>support</bdi></a>`);
     expect(html.match(/<a /g)).toHaveLength(1);
     expect(html.match(/Archived/g)).toHaveLength(1);
     expect(html).not.toContain('—');
-  });
-
-  it('has no pager by default', () => {
-    expect(dataTableProps(AgentTable({ orgId: ORG, agents: [] })).mode).toStrictEqual({ kind: 'server', pager: null });
   });
 });
 
@@ -83,14 +79,14 @@ describe('ExternalAgentTable', () => {
   const unknown = { ...EXTERNAL, id: '0190a100-0000-7000-8000-0000000000b2', label: 'old', origin: null, enabled: false, archived: true };
 
   it('sends exactly the fields of the view row, also when the input has more fields', () => {
-    expect(dataTableProps(ExternalAgentTable({ orgId: ORG, agents: [wide, unknown] })).rows).toStrictEqual([
+    expect(dataTableProps(ExternalAgentTable({ orgId: ORG, agents: [wide, unknown], pager: null })).rows).toStrictEqual([
       { ...EXTERNAL, href: `/agents/orgs/${ORG}/agents/external/${EXTERNAL.id}` },
       { ...unknown, href: `/agents/orgs/${ORG}/agents/external/${unknown.id}` },
     ]);
   });
 
   it('has its name, its test id, its columns and its cells', () => {
-    const html = renderToStaticMarkup(<ExternalAgentTable orgId={ORG} agents={[EXTERNAL, unknown]} />);
+    const html = renderToStaticMarkup(<ExternalAgentTable orgId={ORG} agents={[EXTERNAL, unknown]} pager={null} />);
     expect(html).toMatch(/<table [^>]*data-testid="external-agent-table"[^>]*aria-label="External agents"/);
     expect(headers(html)).toEqual(['Label', 'URL', 'Protocol', 'State', 'Framework', 'Health']);
     expect(html).toContain(`<bdi>${RTL}</bdi></a>`);
@@ -138,7 +134,7 @@ describe('InboxTable', () => {
 
   it('sends exactly the fields of the view row, and links only an inbox that the caller may open', () => {
     const openable = { all: false, prns: [own.inboxPrn] };
-    expect(dataTableProps(InboxTable({ inboxes: [own, foreign], linkOrgId: ORG, openable })).rows).toStrictEqual([
+    expect(dataTableProps(InboxTable({ inboxes: [own, foreign], linkOrgId: ORG, openable, pager: null })).rows).toStrictEqual([
       { inboxPrn: own.inboxPrn, principalPrn: 'prn:own', href: `/agents/orgs/${ORG}/inboxes/${OWN}`, created: ISO },
       { inboxPrn: foreign.inboxPrn, principalPrn: 'prn:foreign', href: null, created: null },
     ]);
@@ -147,12 +143,12 @@ describe('InboxTable', () => {
   it('links no inbox of a different organization, no text that is not a PRN, and nothing on a host with no operations', () => {
     const all = { all: true, prns: [] };
     const hrefs = (node: ReactElement): unknown[] => dataTableProps(node).rows.map((row) => (row as InboxTableRow).href);
-    expect(hrefs(InboxTable({ inboxes: [otherOrg, inbox('junk', 'p')], linkOrgId: ORG, openable: all }))).toEqual([null, null]);
-    expect(hrefs(InboxTable({ inboxes: [own], openable: all }))).toEqual([null]);
+    expect(hrefs(InboxTable({ inboxes: [otherOrg, inbox('junk', 'p')], linkOrgId: ORG, openable: all, pager: null }))).toEqual([null, null]);
+    expect(hrefs(InboxTable({ inboxes: [own], openable: all, pager: null }))).toEqual([null]);
   });
 
   it('has its name, its test id, its columns and its cells', () => {
-    const html = renderToStaticMarkup(<InboxTable inboxes={[own, foreign]} linkOrgId={ORG} openable={{ all: true, prns: [] }} />);
+    const html = renderToStaticMarkup(<InboxTable inboxes={[own, foreign]} linkOrgId={ORG} openable={{ all: true, prns: [] }} pager={null} />);
     expect(html).toMatch(/<table [^>]*data-testid="inbox-table"[^>]*aria-label="Inboxes"/);
     expect(headers(html)).toEqual(['Principal', 'Created']);
     expect(html).toContain(`<a href="/agents/orgs/${ORG}/inboxes/${OWN}">prn:own</a>`);
@@ -174,7 +170,7 @@ describe('AttentionTable', () => {
   const LIVE: AttentionRow = { ...ROW, inboxId: '0190a1e0-0000-7000-8000-0000000000b2', agentName: 'billing', agentArchived: false };
   const path = `/agents/orgs/${ORG}/inboxes/${ROW.inboxId}`;
   const livePath = `/agents/orgs/${ORG}/inboxes/${LIVE.inboxId}`;
-  const NAMES = { label: 'Inboxes that need attention', emptyTitle: 'No inbox needs attention.' };
+  const NAMES = { label: 'Inboxes that need attention', emptyTitle: 'No inbox needs attention.', pager: null };
 
   it('sends exactly the fields of the view row, with the label of the principal and no PRN', () => {
     const rowsWith = (labels: ReadonlyMap<string, string>): readonly unknown[] => dataTableProps(AttentionTable({ orgId: ORG, rows: [ROW, LIVE], labels, ...NAMES })).rows;
@@ -215,10 +211,6 @@ describe('AttentionTable', () => {
     expect(html).toContain('Archived');
     expect(renderToStaticMarkup(<AttentionTable orgId={ORG} rows={[LIVE]} labels={new Map()} {...NAMES} />)).not.toContain('Archived');
   });
-
-  it('has no pager by default', () => {
-    expect(dataTableProps(AttentionTable({ orgId: ORG, rows: [], labels: new Map(), ...NAMES })).mode).toStrictEqual({ kind: 'server', pager: null });
-  });
 });
 
 describe('RunTable', () => {
@@ -239,7 +231,7 @@ describe('RunTable', () => {
   };
 
   it('has its name, its test id, its columns and its cells', () => {
-    const html = renderToStaticMarkup(<RunTable runs={[RUN]} />);
+    const html = renderToStaticMarkup(<RunTable runs={[RUN]} pager={null} />);
     expect(html).toMatch(/<table [^>]*data-testid="run-table"[^>]*aria-label="Runs of the inbox"/);
     expect(headers(html)).toEqual(['Started', 'Finished', 'Status', 'Error class', 'Tokens', 'Report', 'Output and error']);
     expect(html).toMatch(/<td [^>]*id="run-started-r1"[^>]*><time /);
@@ -253,7 +245,7 @@ describe('RunTable', () => {
   });
 
   it('keeps the time cell empty when the host gives no start time', () => {
-    const html = renderToStaticMarkup(<RunTable runs={[{ ...RUN, startedAt: null }]} />);
+    const html = renderToStaticMarkup(<RunTable runs={[{ ...RUN, startedAt: null }]} pager={null} />);
     expect(html).toMatch(/<td [^>]*id="run-started-r1"[^>]*><\/td>/);
     expect(html).not.toContain('<time ');
     expect(html).not.toContain('—');
@@ -282,6 +274,7 @@ describe('EventTable', () => {
     labels: new Map([['prn:p1', 'owner@example.test']]),
     reloadHref: '/reload',
     replay: { inboxPrn: 'prn:inbox', owner: true, archived: false, canApprove: true },
+    pager: null,
   };
   const path = `/agents/orgs/${ORG}/inboxes/i1`;
   const rows = (events: readonly EventSummaryView[]): EventTableRow[] => dataTableProps(EventTable({ ...PROPS, events })).rows as EventTableRow[];

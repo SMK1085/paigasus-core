@@ -42,7 +42,7 @@ export function EventTable({
   labels,
   replay,
   reloadHref,
-  pager = null,
+  pager,
 }: {
   readonly orgId: string;
   readonly inboxId: string;
@@ -55,7 +55,7 @@ export function EventTable({
   readonly replay: { readonly inboxPrn: string; readonly owner: boolean; readonly archived: boolean; readonly canApprove: boolean };
   /** The link to this very page, with its page token, for the Reload links of the replay. */
   readonly reloadHref: string;
-  readonly pager?: PagerProps | null;
+  readonly pager: PagerProps | null;
 }): ReactElement {
   return (
     <DataTable
