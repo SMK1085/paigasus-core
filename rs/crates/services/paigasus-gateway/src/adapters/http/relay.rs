@@ -435,7 +435,8 @@ mod tests {
     /// The usage record of [`USAGE_STREAM`].
     const USAGE_ONLY: &str = "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":2,\"total_tokens\":12}}\n\n";
 
-    async fn collect(relay: impl Stream<Item = Result<Bytes, Infallible>>) -> Vec<Bytes> {
+    // A generic bound, not an `impl` argument: `repo:http-extractor-envelope` reads parameter lists.
+    async fn collect<S: Stream<Item = Result<Bytes, Infallible>>>(relay: S) -> Vec<Bytes> {
         relay.map(|r| r.expect("infallible")).collect().await
     }
 
