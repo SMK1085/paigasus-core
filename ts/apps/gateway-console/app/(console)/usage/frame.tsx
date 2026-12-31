@@ -61,8 +61,8 @@ export function UsageUnavailable(): ReactElement {
 export async function UsageFrame({ load, path, page, children }: UsageFrameProps): Promise<ReactElement> {
   const { query, facets } = load;
   const ok = load.kind === 'ok' ? load : null;
-  // The report tells the view. With no report, the answer of the lists tells it. An unknown view is
-  // the own view (D6).
+  // The report tells the view. With no report, the answer of the lists tells it. An unknown view gets
+  // the bar of the own view (D6), but not its line, which can be false for an administrator.
   const view = ok === null ? facets.view : ok.report.visibility;
   const own = view !== 'scope';
   // A link with no prefetch: each usage view costs two calls.
@@ -74,7 +74,7 @@ export async function UsageFrame({ load, path, page, children }: UsageFrameProps
     );
   return (
     <>
-      {own ? <p className="text-sm">{USAGE_COPY.member}</p> : null}
+      {view === 'own' ? <p className="text-sm">{USAGE_COPY.member}</p> : null}
       <FilterBar path={path} query={query} facets={facets} own={own} unknown={view === null} node={page === 'node'} message={load.kind === 'refused' ? load.message : null} />
       {ok === null || own ? null : (
         <p data-testid="calls-line" className="text-muted-foreground text-sm">

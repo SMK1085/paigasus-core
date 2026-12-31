@@ -107,7 +107,7 @@ type Row = readonly [State, Role, Url, Expected];
 /** The team or the project of the URL: an unknown view keeps the field of a value that is set. */
 const kept = (url: Url): string[] => (url === 'none' ? [] : [url]);
 const view = (kind: UsageLoad['kind'], calls: string, admin: boolean, lists = false): Expected => ({ kind, calls, fields: admin ? ADMIN : [], member: !admin, lists });
-const unknown = (url: Url): Expected => ({ kind: 'section-error', calls: 'FR', fields: kept(url), member: true, lists: true });
+const unknown = (url: Url): Expected => ({ kind: 'section-error', calls: 'FR', fields: kept(url), member: false, lists: true });
 const error = (calls: string): Expected => ({ kind: 'page-error', calls });
 
 const URLS: readonly Url[] = ['none', 'team', 'project'];
