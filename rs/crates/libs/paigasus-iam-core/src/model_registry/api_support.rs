@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! Which OpenAI routes a model supports. IAM, the gateway and the agent host use this one rule.
+//! Which OpenAI routes a model supports, and if the gateway asks it for stream usage. IAM, the
+//! gateway and the agent host use these rules.
 
 use paigasus_proto::paigasus::iam::v1::ModelApiSupport;
 
@@ -53,6 +54,15 @@ pub fn effective_api_support(provider: ModelProvider, stored: Option<ApiSupport>
     }
 }
 
+/// The value of `ask_stream_usage` that applies to a model (SMA-1124). It is always `false` for
+/// `anthropic`, which reports its usage anyway.
+pub fn effective_ask_stream_usage(provider: ModelProvider, stored: bool) -> bool {
+    match provider {
+        ModelProvider::Anthropic => false,
+        ModelProvider::OpenAi | ModelProvider::OpenAiCompatible => stored,
+    }
+}
+
 /// A `ModelApiSupport` wire value, as read.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum WireApiSupport {
@@ -98,6 +108,16 @@ mod tests {
             for provider in [ModelProvider::OpenAi, ModelProvider::OpenAiCompatible] {
                 assert_eq!(effective_api_support(provider, value), Some(value.unwrap_or(ApiSupport::Both)), "{provider:?} {value:?}");
             }
+        }
+    }
+
+    #[test]
+    fn ask_stream_usage_is_never_on_for_anthropic() {
+        assert!(!effective_ask_stream_usage(ModelProvider::Anthropic, true));
+        assert!(!effective_ask_stream_usage(ModelProvider::Anthropic, false));
+        for provider in [ModelProvider::OpenAi, ModelProvider::OpenAiCompatible] {
+            assert!(effective_ask_stream_usage(provider, true));
+            assert!(!effective_ask_stream_usage(provider, false));
         }
     }
 

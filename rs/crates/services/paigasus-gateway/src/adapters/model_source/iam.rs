@@ -317,6 +317,7 @@ pub(crate) fn routes_from_response(key: ScopeKey, r: pb::GetScopeModelRoutesResp
             context_window_tokens: m.context_window_tokens,
             prices: prices_of(m.prices.as_ref())?,
             api_support: None,
+            ask_stream_usage: m.ask_stream_usage,
             created_at: time_of(m.created_at.as_ref())?,
         };
         if !names.insert(model.name.clone()) {
@@ -397,6 +398,7 @@ mod tests {
             context_window_tokens: 1,
             state: pb::ModelState::Active as i32,
             api_support: 0,
+            ..Default::default()
         }
     }
 

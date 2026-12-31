@@ -324,6 +324,7 @@ mod tests {
                     context_window_tokens: 200_000,
                     prices: PriceInput::default(),
                     api_support: ApiSupportInput::Absent,
+                    ask_stream_usage: None,
                 },
             )
             .await
@@ -393,6 +394,7 @@ mod tests {
                 context_window_tokens: 200_000,
                 prices: PriceInput::default(),
                 api_support,
+                ask_stream_usage: None,
             };
             h.svc.put_model(&h.actor, &h.org_prn(), input).await.unwrap();
         }
@@ -555,6 +557,7 @@ mod tests {
                     context_window_tokens: 200_000,
                     prices: PriceInput::default(),
                     api_support: ApiSupportInput::Absent,
+                    ask_stream_usage: None,
                 },
             )
             .await

@@ -189,6 +189,7 @@ mod tests {
             context_window_tokens: 10_000,
             prices: Prices::default(),
             api_support: None,
+            ask_stream_usage: false,
             created_at: Utc::now(),
         }
     }

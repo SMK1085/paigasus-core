@@ -804,6 +804,7 @@ mod tests {
                 context_window_tokens: 10,
                 prices: Default::default(),
                 api_support: None,
+                ask_stream_usage: false,
                 created_at: Default::default(),
             };
             Ok(ScopeRoutes {

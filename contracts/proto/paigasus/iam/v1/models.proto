@@ -122,6 +122,9 @@ message Model {
   // `UNSPECIFIED`, also if IAM keeps a value from an earlier provider. A reader treats
   // `UNSPECIFIED` on an OpenAI-family model as `BOTH`: an older IAM sends it.
   ModelApiSupport api_support = 12;
+  // True when the gateway adds `stream_options.include_usage` to a chat stream of this model. It is
+  // the value that applies: always false for an `anthropic` credential. An older IAM sends false.
+  bool ask_stream_usage = 13;
 }
 
 message ModelGrant {
@@ -194,6 +197,11 @@ message PutModelRequest {
   // value (not `UNSPECIFIED`) with an `anthropic` credential, and an unknown number:
   // `model-field-invalid`, field `api_support` (D15).
   optional ModelApiSupport api_support = 9;
+  // The gateway adds `stream_options.include_usage` to a chat stream of this model. Absent keeps the
+  // stored value on an update and gives false on a create. IAM refuses true with an `anthropic`
+  // credential: `model-field-invalid`, field `ask_stream_usage`. So the value that applies is always
+  // false for an `anthropic` credential.
+  optional bool ask_stream_usage = 10;
 }
 
 message PutModelResponse {
@@ -319,6 +327,9 @@ message RouteModel {
   // `UNSPECIFIED`, also if IAM keeps a value from an earlier provider. A reader treats
   // `UNSPECIFIED` on an OpenAI-family model as `BOTH`: an older IAM sends it.
   ModelApiSupport api_support = 11;
+  // True when the gateway adds `stream_options.include_usage` to a chat stream of this model. It is
+  // the value that applies: always false for an `anthropic` credential. An older IAM sends false.
+  bool ask_stream_usage = 12;
 }
 
 message ProjectParent {

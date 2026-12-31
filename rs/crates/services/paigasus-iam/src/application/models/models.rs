@@ -58,6 +58,8 @@ pub struct ModelInput {
     pub context_window_tokens: u32,
     pub prices: PriceInput,
     pub api_support: ApiSupportInput,
+    /// `None` keeps the stored value on an update and stores `false` on a create (SMA-1124).
+    pub ask_stream_usage: Option<bool>,
 }
 
 fn parse_one(raw: Option<&str>, field: &'static str) -> Result<Option<Decimal>, TenancyError> {
@@ -84,6 +86,7 @@ fn audit_detail(row: &ModelRow) -> serde_json::Value {
         "max_output_tokens": row.max_output_tokens,
         "context_window_tokens": row.context_window_tokens,
         "api_support": row.api_support.map(ApiSupport::as_str),
+        "ask_stream_usage": row.ask_stream_usage,
         "prices": {
             "input": price(&row.prices.input),
             "output": price(&row.prices.output),
@@ -107,7 +110,7 @@ impl<I: IdGenerator, C: Clock> ModelRegistryService<I, C> {
     /// at `scope`. The credential must exist in the organization (`model-credential-not-found`)
     /// and have the same owner scope (`model-credential-scope-mismatch`). A new name when the
     /// scope holds `max_models` models is `model-limit-exceeded`. A set `api_support` with an
-    /// `anthropic` credential is `model-field-invalid`.
+    /// `anthropic` credential is `model-field-invalid`, and so is `ask_stream_usage` = `true`.
     pub async fn put_model(&self, actor: &Prn, scope: &Prn, input: ModelInput) -> Result<PutOutcome<ModelView>, TenancyError> {
         let owner = self.owner_of(actor, scope, Action::ManageModels, "PutModel").await?;
         validate_model_name(&input.name).map_err(|_| TenancyError::ModelNameInvalid)?;
@@ -149,6 +152,13 @@ impl<I: IdGenerator, C: Clock> ModelRegistryService<I, C> {
             }
             ApiSupportInput::Set(value) => Some(value),
         };
+        let ask_stream_usage = match input.ask_stream_usage {
+            None => existing.is_some_and(|m| m.ask_stream_usage),
+            Some(true) if credential.provider == ModelProvider::Anthropic => {
+                return Err(TenancyError::ModelFieldInvalid { field: "ask_stream_usage" });
+            }
+            Some(value) => value,
+        };
         let (row, created) = match existing {
             Some(m) => {
                 check_owner(m, &owner)?;
@@ -160,6 +170,7 @@ impl<I: IdGenerator, C: Clock> ModelRegistryService<I, C> {
                     context_window_tokens: input.context_window_tokens,
                     prices,
                     api_support,
+                    ask_stream_usage,
                     updated_at: now,
                     updated_by: actor.canonical(),
                     ..m.clone()
@@ -182,6 +193,7 @@ impl<I: IdGenerator, C: Clock> ModelRegistryService<I, C> {
                     context_window_tokens: input.context_window_tokens,
                     prices,
                     api_support,
+                    ask_stream_usage,
                     created_at: now,
                     updated_at: now,
                     created_by: actor.canonical(),
@@ -349,7 +361,36 @@ mod tests {
             context_window_tokens: 200_000,
             prices: PriceInput::default(),
             api_support: ApiSupportInput::Absent,
+            ask_stream_usage: None,
         }
+    }
+
+    fn asking(name: &str, credential_id: Uuid, value: bool) -> ModelInput {
+        ModelInput {
+            ask_stream_usage: Some(value),
+            ..input(name, credential_id)
+        }
+    }
+
+    /// One credential of each OpenAI-family provider.
+    async fn openai_family(h: &H) -> [Uuid; 2] {
+        let compatible = h
+            .svc
+            .put_credential(
+                &h.actor,
+                &h.org_prn(),
+                None,
+                "oc",
+                ModelProvider::OpenAiCompatible,
+                Some("https://llm.example.test"),
+                RecordState::Active,
+                Some(SecretInput::Value(Zeroizing::new(SECRET.to_owned()))),
+            )
+            .await
+            .unwrap()
+            .record
+            .id;
+        [openai_credential(h).await, compatible]
     }
 
     fn input_with(name: &str, credential_id: Uuid, api_support: ApiSupportInput) -> ModelInput {
@@ -463,6 +504,78 @@ mod tests {
         let unset = input_with("m", cred, ApiSupportInput::Unset);
         h.svc.put_model(&h.actor, &h.org_prn(), unset).await.unwrap();
         assert_eq!(last_detail().get("api_support"), Some(&serde_json::Value::Null));
+    }
+
+    /// SMA-1124: the four inputs on each OpenAI-family provider.
+    #[tokio::test]
+    async fn ask_stream_usage_on_an_openai_family_credential() {
+        let h = harness();
+        for (n, cred) in openai_family(&h).await.into_iter().enumerate() {
+            let put = |input: ModelInput| {
+                let h = &h;
+                async move {
+                    let got = h.svc.put_model(&h.actor, &h.org_prn(), input).await.unwrap().record;
+                    (got.row.ask_stream_usage, got.ask_stream_usage())
+                }
+            };
+            let (absent, set) = (format!("absent-{n}"), format!("set-{n}"));
+            assert_eq!(put(input(&absent, cred)).await, (false, false), "absent, create");
+            assert_eq!(put(asking(&set, cred, true)).await, (true, true), "Some(true), create");
+            assert_eq!(put(input(&set, cred)).await, (true, true), "absent, update keeps true");
+            assert_eq!(put(asking(&set, cred, false)).await, (false, false), "Some(false), update");
+            assert_eq!(put(input(&set, cred)).await, (false, false), "absent, update keeps false");
+            assert_eq!(put(asking(&set, cred, true)).await, (true, true), "Some(true), update");
+        }
+    }
+
+    #[tokio::test]
+    async fn ask_stream_usage_on_an_anthropic_credential() {
+        let h = harness();
+        let cred = credential_in(&h, &h.org_prn(), "k").await;
+        for (name, input) in [("absent", input("absent", cred)), ("off", asking("off", cred, false))] {
+            let got = h.svc.put_model(&h.actor, &h.org_prn(), input).await.unwrap().record;
+            assert_eq!((got.row.ask_stream_usage, got.ask_stream_usage()), (false, false), "{name}");
+        }
+        let commits = h.uow.commits();
+        for name in ["new", "off"] {
+            assert_eq!(
+                h.svc.put_model(&h.actor, &h.org_prn(), asking(name, cred, true)).await,
+                Err(TenancyError::ModelFieldInvalid { field: "ask_stream_usage" }),
+                "{name}"
+            );
+        }
+        assert_eq!(h.uow.commits(), commits, "nothing is written");
+        let listed = h.svc.list_models(&h.actor, &h.org_prn()).await.unwrap();
+        assert_eq!(
+            listed.iter().map(|m| (m.row.name.as_str(), m.row.ask_stream_usage)).collect::<Vec<_>>(),
+            [("absent", false), ("off", false)]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_provider_change_hides_and_keeps_the_setting() {
+        let h = harness();
+        let openai = openai_credential(&h).await;
+        let anthropic = credential_in(&h, &h.org_prn(), "k").await;
+        h.svc.put_model(&h.actor, &h.org_prn(), asking("m", openai, true)).await.unwrap();
+
+        let moved = h.svc.put_model(&h.actor, &h.org_prn(), input("m", anthropic)).await.unwrap().record;
+        assert!(moved.row.ask_stream_usage, "the stored value stays");
+        assert!(!moved.ask_stream_usage(), "an Anthropic model reads false");
+
+        let back = h.svc.put_model(&h.actor, &h.org_prn(), input("m", openai)).await.unwrap().record;
+        assert!(back.ask_stream_usage());
+    }
+
+    #[tokio::test]
+    async fn the_audit_row_holds_the_ask_stream_usage_setting() {
+        let h = harness();
+        let cred = openai_credential(&h).await;
+        let last_detail = || h.audit.0.lock().unwrap().last().unwrap().detail.clone();
+        h.svc.put_model(&h.actor, &h.org_prn(), asking("m", cred, true)).await.unwrap();
+        assert_eq!(last_detail()["ask_stream_usage"], serde_json::json!(true));
+        h.svc.put_model(&h.actor, &h.org_prn(), asking("m", cred, false)).await.unwrap();
+        assert_eq!(last_detail()["ask_stream_usage"], serde_json::json!(false));
     }
 
     #[tokio::test]
