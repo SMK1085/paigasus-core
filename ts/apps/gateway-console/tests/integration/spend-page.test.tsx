@@ -7,8 +7,9 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ZoneProvider } from '@paigasus/app-shell';
 import { organizationPrn, resetDiscoveryForTest } from '@paigasus/console-core';
-import { denial, startFakeUsage, type FakeIamHandlers, type FakeUsage, type FakeUsageHandlers } from '@paigasus/console-core/testing';
+import { denial, iamError, startFakeUsage, type FakeIamHandlers, type FakeUsage, type FakeUsageHandlers } from '@paigasus/console-core/testing';
 import { disposeTransports } from '@paigasus/sdk/usage';
+import { Code } from '@connectrpc/connect';
 import { NodeStatus } from '@paigasus/sdk/iam/types';
 import { UsageDimension, UsageVisibility } from '@paigasus/sdk/usage/types';
 import { usageAnswers } from '../support/usage-handlers';
@@ -118,17 +119,29 @@ describe('SpendPage', () => {
     expect(html).toContain('service account');
   });
 
-  it('shows the id when IAM does not name the user', async () => {
+  it.each([
+    ['refused', () => denial()],
+    ['failed', () => iamError(Code.Unavailable, 'unavailable')],
+    ['refused as not signed in', () => iamError(Code.Unauthenticated, 'unauthenticated')],
+  ])('shows the page with each PRN when BatchGetUsers is %s', async (_name, error) => {
+    // A PRN with a bidi mark: it shows as a code, not as the character.
+    const hidden = 'prn:pgs:iam:::principal/a\u202Eb';
+    usage.setHandlers(principals(UsageVisibility.SCOPE, [USER_PRN, hidden]));
     env.iam.setHandlers(
       world({
         'users.batchGetUsers': () => {
-          throw denial();
+          throw error();
         },
       }),
     );
+    const calls = callsSince(env.iam);
     const html = render(await page());
-    expect(html).toContain(USER_PRN);
+    expect(calls('users.batchGetUsers')).toHaveLength(1);
+    expect(html).toMatch(/<h1[^>]*>Spend<\/h1>/);
     expect(html).toContain('By user');
+    expect(html).toContain(USER_PRN);
+    expect(html).toContain('prn:pgs:iam:::principal/a[U+202E]b');
+    expect(html).not.toContain(hidden);
   });
 
   it('makes no call when each row has a name', async () => {
