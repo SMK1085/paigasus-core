@@ -17,4 +17,9 @@ export const USAGE_COPY = {
   estimate: 'A part of this value is an estimate.',
   lastDay: 'The last day is not complete.',
   lastHour: 'The last hour is not complete.',
+  userCalls: 'User calls.',
+  systemCalls: 'Calls of the tool policy judge. No user asked for them.',
+  systemSpend: 'The operator pays for these calls.',
+  allCalls: 'User calls and system calls.',
+  allSpend: 'System calls have no price and are not in the sum.',
 } as const;

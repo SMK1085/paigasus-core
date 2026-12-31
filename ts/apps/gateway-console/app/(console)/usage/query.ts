@@ -62,6 +62,11 @@ function dayStart(text: string): number | null {
   return new Date(at).toISOString().startsWith(text) ? at : null;
 }
 
+/** Whether a date field can show `text` as a date. */
+export function isDateText(text: string): boolean {
+  return dayStart(text) !== null;
+}
+
 /** The range of a preset. Each preset asks for whole buckets (D1). */
 function presetRange(range: Exclude<RangePreset, 'custom'>, now: number): UsageRange {
   if (range === '24h') {

@@ -95,6 +95,14 @@ Set it when the gateway serves gRPC over TLS with a certificate of a private CA.
 
 See `.env.local.example` for a working set of values for `next dev`.
 
+## The usage page
+
+`/gateway/orgs/<org>/usage` shows the requests and the tokens of an organization. It needs a gateway that advertises `gateway.usage` and `PAIGASUS_GATEWAY_GRPC_URL`. Without one of them, the page says that usage is not available, and it makes no usage call.
+
+- One render makes one `GetUsageReport` call and one `ListUsageFacets` call. The head makes one `GetOrganization` call to IAM.
+- The gateway selects the view. A member sees their own calls only. The page asks no `mayI()`.
+- The filter bar is a GET form, so each view has a URL. All times are UTC.
+
 ## The approval page
 
 A human decides a deferred agent tool call on `/gateway/approvals/<token>`. The agent host sends the link.
