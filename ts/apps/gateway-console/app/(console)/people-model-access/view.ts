@@ -38,6 +38,7 @@ export const PEOPLE_COPY = {
   readOnly: 'This organization is not active. IAM refuses changes to its role grants.',
   noHolders: 'No person holds model access.',
   noCandidates: 'No other person to grant model access to.',
+  member: 'Member',
   notMember: 'Not a member',
   grantsTruncated: 'Showing the first 1000 role grants at this organization.',
   membersTruncated: 'Showing the first 1000 members of this organization.',
@@ -48,6 +49,8 @@ export const PEOPLE_COPY = {
   revokeQuestion: (person: string): string => `Revoke model access of ${person}? The person loses the gateway_user role at this organization.`,
   revoked: 'Model access revoked.',
   columnPerson: 'Person',
+  columnMembership: 'Membership',
   filter: 'Filter people',
-  noMatch: 'Nothing matches this filter.',
+  groupPeople: 'Group people by',
+  notKnown: 'Not known',
 } as const;

@@ -3,12 +3,13 @@
 //
 // The tables of the Models tab (SMA-1019 spec § 5.2, SMA-1107 spec § 8). The sections are read only
 // here: the only buttons are the sort headers and no control.
-import { cleanup, render, screen } from '@testing-library/react';
+import { cleanup, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it } from 'vitest';
 import { AvailableSection, GrantedSection, KeysSection, ModelsSection } from '../../app/_components/model-sections';
-import type { KeyRow, ModelRowView } from '../../app/(console)/models/view';
+import { MODELS_COPY } from '../../app/(console)/models/copy';
+import type { AvailableRow, GrantedRow, KeyRow, ModelRowView } from '../../app/(console)/models/view';
 
 const KEY: KeyRow = { id: 'k1', name: 'anthropic-main', provider: 'anthropic', baseUrl: null, hint: 'x4Qz', active: true, generation: '1', usedBy: ['a', 'b'] };
 
@@ -176,6 +177,7 @@ describe('the tables', () => {
     const filter = screen.getByRole('searchbox', { name: 'Filter models' });
     await user.type(filter, 'model-10');
     expect(names()).toEqual(['model-10']);
+    expect(screen.getByText('1 of 11 match')).toBeDefined();
     await user.clear(filter);
     await user.type(filter, 'no such model');
     expect(screen.queryByRole('table')).toBeNull();
@@ -193,5 +195,238 @@ describe('the tables', () => {
       </>,
     );
     for (const name of ['Filter keys', 'Filter granted models', 'Filter available models']) expect(screen.getByRole('searchbox', { name })).toBeDefined();
+  });
+});
+
+describe('the vendor keys table', () => {
+  const key = (id: string, over: Partial<KeyRow> = {}): KeyRow => ({ ...KEY, id, name: id, ...over });
+  const records = (): HTMLElement[] => screen.getAllByTestId('model-key-row');
+
+  it('has the name of its card', () => {
+    render(<KeysSection rows={[KEY]} showUsedBy />);
+    expect(screen.getByRole('table', { name: 'Vendor keys' })).toBeDefined();
+  });
+
+  it('gives a detail row only to a key with a base URL or with controls', () => {
+    render(<KeysSection rows={[key('a', { baseUrl: 'https://vendor.example.com' }), key('b')]} showUsedBy />);
+    expect(records().map((body) => body.tagName)).toEqual(['TBODY', 'TBODY']);
+    expect(records().map((body) => body.querySelectorAll('tr').length)).toEqual([2, 1]);
+    expect(screen.getByText('https://vendor.example.com').classList.contains('break-all')).toBe(true);
+    cleanup();
+    render(<KeysSection rows={[key('a'), key('b')]} showUsedBy controls={(row) => (row.id === 'a' ? <span>x</span> : null)} />);
+    expect(records().map((body) => body.querySelectorAll('tr').length)).toEqual([2, 1]);
+  });
+
+  it('spans the detail area over the visible columns', () => {
+    const rows = [key('a', { baseUrl: 'https://vendor.example.com' })];
+    const span = (): number | undefined => screen.getByText('https://vendor.example.com').closest('td')?.colSpan;
+    const { rerender } = render(<KeysSection rows={rows} showUsedBy />);
+    expect(span()).toBe(5);
+    rerender(<KeysSection rows={rows} showUsedBy={false} />);
+    expect(span()).toBe(4);
+    expect(screen.queryByRole('columnheader', { name: 'Used by' })).toBeNull();
+  });
+
+  it('sorts by the number of models', async () => {
+    const user = userEvent.setup();
+    const used = (length: number): string[] => Array.from({ length }, (_, index) => `m${String(index)}`);
+    render(<KeysSection rows={[key('ten', { usedBy: used(10) }), key('two', { usedBy: used(2) }), key('one', { usedBy: used(1) })]} showUsedBy />);
+    await user.click(screen.getByRole('button', { name: 'Used by' }));
+    expect(names()).toEqual(['one', 'two', 'ten']);
+    expect(within(screen.getByRole('columnheader', { name: 'Key' })).queryByRole('button')).toBeNull();
+  });
+
+  it('groups the keys by provider and by status', async () => {
+    const user = userEvent.setup();
+    render(<KeysSection rows={[key('a'), key('b'), key('c', { provider: 'openai' })]} showUsedBy />);
+    const select = screen.getByLabelText<HTMLSelectElement>('Group keys by');
+    expect([...select.options].map((option) => option.textContent)).toEqual(['No grouping', 'Provider', 'Status']);
+    await user.selectOptions(select, 'Provider');
+    expect(screen.getByRole('button', { name: 'Provider: Anthropic (2)' })).toBeDefined();
+    expect(screen.getByRole('button', { name: 'Provider: OpenAI (1)' })).toBeDefined();
+  });
+
+  it('shows more than 50 keys on one page', () => {
+    render(<KeysSection rows={Array.from({ length: 60 }, (_, index) => key(`k${String(index)}`))} showUsedBy />);
+    expect(records()).toHaveLength(60);
+    expect(screen.queryByRole('navigation')).toBeNull();
+  });
+});
+
+describe('the models table', () => {
+  const model = (id: string, over: Partial<ModelRowView> = {}): ModelRowView => ({ ...MODEL, id, name: id, ...over });
+
+  it('sorts the models by API', async () => {
+    const user = userEvent.setup();
+    render(<ModelsSection rows={[model('none'), model('resp', { apiSupport: 'responses' }), model('chat', { apiSupport: 'chat_completions' })]} />);
+    const header = () => screen.getByRole('button', { name: MODELS_COPY.columnApi });
+    await user.click(header());
+    expect(names()).toEqual(['chat', 'resp', 'none']);
+    await user.click(header());
+    expect(names()).toEqual(['resp', 'chat', 'none']);
+  });
+
+  it('groups the models by provider, API, key and status', async () => {
+    const user = userEvent.setup();
+    render(<ModelsSection rows={[model('a'), model('b', { provider: null })]} />);
+    const select = screen.getByLabelText<HTMLSelectElement>('Group models by');
+    expect([...select.options].map((option) => option.textContent)).toEqual(['No grouping', MODELS_COPY.columnProvider, MODELS_COPY.columnApi, MODELS_COPY.columnKey, MODELS_COPY.columnStatus]);
+    await user.selectOptions(select, MODELS_COPY.columnProvider);
+    expect(screen.getByRole('button', { name: 'Provider: Not known (1)' })).toBeDefined();
+    expect(screen.queryByText(/Provider: None/)).toBeNull();
+  });
+
+  it('groups a key name that is not known as "Not known"', async () => {
+    const user = userEvent.setup();
+    render(<ModelsSection rows={[model('a'), model('b', { keyName: null })]} />);
+    await user.selectOptions(screen.getByLabelText('Group models by'), MODELS_COPY.columnKey);
+    expect(screen.getByRole('button', { name: `${MODELS_COPY.columnKey}: Not known (1)` })).toBeDefined();
+    expect(screen.queryByText(new RegExp(`${MODELS_COPY.columnKey}: None`))).toBeNull();
+  });
+
+  it('groups an API that is not known as "Not known", and the API of an Anthropic model as "None"', async () => {
+    const user = userEvent.setup();
+    render(
+      <ModelsSection
+        rows={[
+          model('newer', { provider: 'openai', apiSupport: null, apiSupportUnknown: true }),
+          model('no-provider', { provider: null }),
+          model('new-provider', { provider: 'unknown' }),
+          model('anthropic'),
+          model('stored', { provider: null, apiSupport: 'responses' }),
+        ]}
+      />,
+    );
+    await user.selectOptions(screen.getByLabelText('Group models by'), MODELS_COPY.columnApi);
+    for (const name of ['Not known (3)', 'None (1)', 'Responses (1)']) expect(screen.getByRole('button', { name: `${MODELS_COPY.columnApi}: ${name}` })).toBeDefined();
+  });
+
+  it('shows more than 50 models on one page', () => {
+    render(<ModelsSection rows={models(60)} />);
+    expect(screen.getAllByTestId('model-row')).toHaveLength(60);
+    expect(screen.queryByRole('navigation')).toBeNull();
+  });
+
+  it('has the name of its card', () => {
+    render(<ModelsSection rows={[MODEL]} />);
+    expect(screen.getByRole('table', { name: 'Models' })).toBeDefined();
+  });
+});
+
+/** A row of one of the two tables: its name and the fields that differ from the default. */
+type Named = { readonly name: string; readonly provider?: AvailableRow['provider']; readonly ownerLabel?: string };
+
+describe('the granted and available tables', () => {
+  const granted = (name: string, over: Partial<GrantedRow> = {}): GrantedRow => ({ modelId: name, name, provider: 'openai', ownerLabel: 'own', notUsable: null, statusKnown: true, ...over });
+  const available = (name: string, over: Partial<AvailableRow> = {}): AvailableRow => ({ name, provider: 'openai', ownerLabel: 'own', maxOutputTokens: 1, contextWindowTokens: 3, ...over });
+  const options = (label: string): (string | null)[] => [...screen.getByLabelText<HTMLSelectElement>(label).options].map((option) => option.textContent);
+
+  it('has one tr for each granted and each available model', () => {
+    render(
+      <>
+        <GrantedSection rows={[granted('g1'), granted('g2')]} kind="team" />
+        <AvailableSection rows={[available('a1'), available('a2')]} kind="team" />
+      </>,
+    );
+    expect(screen.getAllByTestId('granted-row').map((row) => row.tagName)).toEqual(['TR', 'TR']);
+    expect(screen.getAllByTestId('available-row').map((row) => row.tagName)).toEqual(['TR', 'TR']);
+    for (const table of screen.getAllByRole('table')) expect(table.querySelectorAll('tbody')).toHaveLength(1);
+  });
+
+  it('groups an unknown status as "Not known"', async () => {
+    const user = userEvent.setup();
+    render(<GrantedSection rows={[granted('unknown', { statusKnown: false }), granted('ok')]} kind="team" />);
+    await user.selectOptions(screen.getByLabelText('Group granted models by'), MODELS_COPY.columnStatus);
+    expect(screen.getByRole('button', { name: 'Status: Not known (1)' })).toBeDefined();
+    expect(screen.getByRole('button', { name: 'Status: Usable (1)' })).toBeDefined();
+    expect(screen.queryByText(/Status: None/)).toBeNull();
+  });
+
+  it('groups a provider that is not known as "Not known"', async () => {
+    const user = userEvent.setup();
+    render(<GrantedSection rows={[granted('none', { provider: null }), granted('openai')]} kind="team" />);
+    await user.selectOptions(screen.getByLabelText('Group granted models by'), MODELS_COPY.columnProvider);
+    expect(screen.getByRole('button', { name: `${MODELS_COPY.columnProvider}: Not known (1)` })).toBeDefined();
+    expect(screen.queryByText(new RegExp(`${MODELS_COPY.columnProvider}: None`))).toBeNull();
+  });
+
+  it('groups an owner that is not known as "Not known"', async () => {
+    const user = userEvent.setup();
+    render(<GrantedSection rows={[granted('none', { ownerLabel: '' }), granted('own')]} kind="team" />);
+    await user.selectOptions(screen.getByLabelText('Group granted models by'), MODELS_COPY.columnOwner);
+    expect(screen.getByRole('button', { name: `${MODELS_COPY.columnOwner}: Not known (1)` })).toBeDefined();
+    expect(screen.queryByText(new RegExp(`${MODELS_COPY.columnOwner}: None`))).toBeNull();
+  });
+
+  it('sorts an unknown status last in both directions', async () => {
+    const user = userEvent.setup();
+    render(<GrantedSection rows={[granted('unknown', { statusKnown: false }), granted('ok'), granted('off', { notUsable: 'Not usable now.' })]} kind="team" />);
+    const header = () => screen.getByRole('button', { name: MODELS_COPY.columnStatus });
+    await user.click(header());
+    expect(names()).toEqual(['off', 'ok', 'unknown']);
+    await user.click(header());
+    expect(names()).toEqual(['ok', 'off', 'unknown']);
+  });
+
+  it('groups the available models by provider and owner', () => {
+    render(<AvailableSection rows={[available('a1'), available('a2')]} kind="team" />);
+    expect(options('Group available models by')).toEqual(['No grouping', MODELS_COPY.columnProvider, MODELS_COPY.columnOwner]);
+  });
+
+  it('groups the granted models by provider, owner and status', () => {
+    render(<GrantedSection rows={[granted('g1'), granted('g2')]} kind="team" />);
+    expect(options('Group granted models by')).toEqual(['No grouping', MODELS_COPY.columnProvider, MODELS_COPY.columnOwner, MODELS_COPY.columnStatus]);
+  });
+
+  /** The two tables have the same provider and owner columns. */
+  const TABLES = [
+    ['granted', MODELS_COPY.filterGranted, (rows: readonly Named[]) => <GrantedSection rows={rows.map(({ name, ...over }) => granted(name, over))} kind="team" />],
+    ['available', MODELS_COPY.filterAvailable, (rows: readonly Named[]) => <AvailableSection rows={rows.map(({ name, ...over }) => available(name, over))} kind="team" />],
+  ] as const;
+
+  it.each(TABLES)('sorts the %s models by provider and by owner', async (_, __, table) => {
+    const user = userEvent.setup();
+    render(
+      table([
+        { name: 'x', provider: 'openai', ownerLabel: 'Beta' },
+        { name: 'y', provider: 'anthropic', ownerLabel: 'Gamma' },
+        { name: 'z', provider: 'openai', ownerLabel: 'Alpha' },
+      ]),
+    );
+    await user.click(screen.getByRole('button', { name: MODELS_COPY.columnProvider }));
+    expect(names()).toEqual(['y', 'x', 'z']);
+    await user.click(screen.getByRole('button', { name: MODELS_COPY.columnOwner }));
+    expect(names()).toEqual(['z', 'x', 'y']);
+  });
+
+  it.each(TABLES)('filters the %s models by owner and by provider', async (_, label, table) => {
+    const user = userEvent.setup();
+    const others: Named[] = Array.from({ length: 9 }, (__, index) => ({ name: `m${String(index)}` }));
+    render(table([...others, { name: 'owned', ownerLabel: 'from Acme' }, { name: 'claude', provider: 'anthropic' }]));
+    const filter = screen.getByRole('searchbox', { name: label });
+    await user.type(filter, 'Acme');
+    expect(names()).toEqual(['owned']);
+    await user.clear(filter);
+    await user.type(filter, 'Anthropic');
+    expect(names()).toEqual(['claude']);
+  });
+
+  it('leaves the status cell empty when the status is not known', () => {
+    render(<GrantedSection rows={[granted('unknown', { statusKnown: false })]} kind="team" />);
+    // The name is the row header. The cells are provider, owner and status.
+    const cells = within(screen.getByTestId('granted-row')).getAllByRole('cell');
+    expect(cells).toHaveLength(3);
+    expect(cells[2]?.textContent).toBe('');
+  });
+
+  it('has a name for each table', () => {
+    render(
+      <>
+        <GrantedSection rows={[granted('g1')]} kind="team" />
+        <AvailableSection rows={[available('a1')]} kind="team" />
+      </>,
+    );
+    expect(screen.getByRole('table', { name: 'Granted models' })).toBeDefined();
+    expect(screen.getByRole('table', { name: 'Available models' })).toBeDefined();
   });
 });

@@ -16,71 +16,22 @@
 // REVOKE (SMA-1107 spec § 5). The section holds ONE ConfirmDialog, outside the table, so it stays
 // when the row goes away. A refusal stays in the dialog. A success closes it and shows a toast.
 //
-// SORT AND FILTER (spec § 9) only while the list is complete: a cut list has neither.
+// SORT, FILTER AND GROUPING (spec § 9) only while the list is complete: a cut list has none of them.
+// ./people-holder-table.tsx defines the columns.
 'use client';
 
 import { startTransition, useActionState, useRef, useState, type ReactElement } from 'react';
-import {
-  Button,
-  Combobox,
-  ConfirmDialog,
-  EmptyState,
-  SortableTableHead,
-  SubmitButton,
-  Table,
-  TableBody,
-  TableCell,
-  TableFilter,
-  TableHead,
-  TableHeader,
-  TableRow,
-  useHydrated,
-  useTableView,
-  useToast,
-} from '@paigasus/ui';
+import { Combobox, ConfirmDialog, SubmitButton, useHydrated, useToast } from '@paigasus/ui';
+import { DataTable } from '@paigasus/ui/data-table';
 import type { ActionState } from '@paigasus/console-core';
 import { PEOPLE_COPY, type CandidateView, type HolderRowView, type PeopleModelAccessActions, type PeopleModelAccessOk } from '../(console)/people-model-access/view';
 import type { WriteFailure } from '../(console)/models/view';
 import { FormError } from './form-error';
 import { messageOf, runAction, useOneAction } from './panel-action';
+import { peopleHolderTable } from './people-holder-table';
 
 /** The revoke question. The row stays here while the dialog closes, so its text does not change. */
 type Question = { readonly open: boolean; readonly row: HolderRowView; readonly failure: WriteFailure | Extract<ActionState, { ok: false }> | null } | null;
-
-function HolderRow({
-  row,
-  canRevoke,
-  busy,
-  onRevoke,
-}: {
-  readonly row: HolderRowView;
-  readonly canRevoke: boolean;
-  readonly busy: boolean;
-  readonly onRevoke: (row: HolderRowView, button: HTMLButtonElement) => void;
-}): ReactElement {
-  const hydrated = useHydrated();
-  return (
-    <TableRow data-testid="people-holder-row" data-principal={row.principalPrn}>
-      <th scope="row" className="p-2 text-left align-middle font-mono text-xs font-normal wrap-anywhere">
-        {row.principalPrn}
-      </th>
-      <TableCell>
-        {row.member === false ? (
-          <span data-testid="people-not-member" className="border-input text-muted-foreground rounded-pgs border px-2 py-0.5 text-xs font-medium">
-            {PEOPLE_COPY.notMember}
-          </span>
-        ) : null}
-      </TableCell>
-      <TableCell>
-        {canRevoke && hydrated ? (
-          <Button disabled={busy} aria-label={`${PEOPLE_COPY.revoke} ${row.principalPrn}`} onClick={(event) => onRevoke(row, event.currentTarget)}>
-            {PEOPLE_COPY.revoke}
-          </Button>
-        ) : null}
-      </TableCell>
-    </TableRow>
-  );
-}
 
 function GrantForm({ orgPrn, candidates, grant }: { readonly orgPrn: string; readonly candidates: readonly CandidateView[]; readonly grant: PeopleModelAccessActions['grant'] }): ReactElement {
   const [principalPrn, setPrincipalPrn] = useState('');
@@ -112,9 +63,6 @@ export function PeopleModelAccessSection({ view, actions }: { readonly view: Peo
   const revokeButtonRef = useRef<HTMLButtonElement | null>(null);
   const revokedRef = useRef(false);
   const rootRef = useRef<HTMLDivElement>(null);
-  const table = useTableView(view.holders, { columns: { person: (row) => row.principalPrn }, filterText: (row) => row.principalPrn });
-  const complete = !view.flags.grantsTruncated;
-  const rows = complete ? table.rows : view.holders;
 
   function ask(row: HolderRowView, button: HTMLButtonElement): void {
     revokeButtonRef.current = button;
@@ -156,33 +104,14 @@ export function PeopleModelAccessSection({ view, actions }: { readonly view: Peo
           {PEOPLE_COPY.readOnly}
         </p>
       ) : null}
-      {view.holders.length === 0 ? (
-        <EmptyState headingLevel={3} title={PEOPLE_COPY.noHolders} />
-      ) : (
-        <>
-          {complete ? <TableFilter label={PEOPLE_COPY.filter} value={table.filter} onValueChange={table.setFilter} shown={rows.length} total={view.holders.length} /> : null}
-          {rows.length === 0 ? (
-            <EmptyState headingLevel={3} title={PEOPLE_COPY.noMatch} />
-          ) : (
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  {complete ? <SortableTableHead label={PEOPLE_COPY.columnPerson} {...table.sortProps('person')} /> : <TableHead>{PEOPLE_COPY.columnPerson}</TableHead>}
-                  <TableHead>Membership</TableHead>
-                  <TableHead>
-                    <span className="sr-only">{PEOPLE_COPY.revoke}</span>
-                  </TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {rows.map((row) => (
-                  <HolderRow key={row.grantId} row={row} canRevoke={view.flags.canRevoke} busy={busy} onRevoke={ask} />
-                ))}
-              </TableBody>
-            </Table>
-          )}
-        </>
-      )}
+      <DataTable
+        table={peopleHolderTable}
+        rows={view.holders}
+        label={PEOPLE_COPY.title}
+        context={{ canRevoke: view.flags.canRevoke, busy, onRevoke: ask }}
+        empty={{ title: PEOPLE_COPY.noHolders }}
+        mode={{ kind: 'complete', truncated: view.flags.grantsTruncated, pageSize: view.holders.length, filterLabel: PEOPLE_COPY.filter, groupLabel: PEOPLE_COPY.groupPeople }}
+      />
       {view.flags.grantsTruncated ? (
         <p data-testid="people-grants-truncated" className="text-muted-foreground text-sm">
           {PEOPLE_COPY.grantsTruncated}
