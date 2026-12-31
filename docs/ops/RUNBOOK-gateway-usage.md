@@ -30,6 +30,9 @@ The boot stops for each of these:
 
 - `usage.enabled = true` with no `[usage.store]`.
 - A missing URL, a URL that is not a Postgres URL, or an unknown URL parameter.
+- A URL with a `#`, or with an `@` after the host part. In a user or a password, write `/` as `%2F`,
+  `#` as `%23`, `@` as `%40`, `:` as `%3A` and `?` as `%3F`. In a database name, write `@` as `%40`.
+- A value of the wrong type in `[usage]` or `[usage.store]`. The error names the key, not the value.
 - A value outside its range, or a rollup retention shorter than the record retention.
 - A `kind` that is not `postgres`.
 
@@ -141,7 +144,7 @@ for example a gateway and a database on one host. So monitor the time synchroniz
 | Records are gone soon after the write, or stay in `usage_record_default` | The clock of one gateway replica is wrong. It stamps the time of each record. A time in a future month goes into the default partition and stays until that month. A time before the record retention goes into the default partition, and the next tick of a healthy replica deletes it. | Repair the clock of that replica. The hourly sums of a deleted record stay, if their hour is inside the rollup retention. |
 | `a table of the usage store does not exist` | The database lost its tables: a drop and a new create, or a failover to an empty server. | No action is necessary. The gateway runs the migration again, and the records in the queue wait. The data of the old tables does not come back. |
 | `the usage store is not ready` with `a table of the store is missing` | Some tables are gone, and `gateway_usage_migrations` says that the migration ran. The gateway does not change them. | Restore the table from a backup. Or drop all usage tables and `gateway_usage_migrations`; this erases the usage data. The gateway then makes them again. |
-| Rows in `usage_record_default` or `usage_hourly_default` | The month partition did not exist at the time of the write. | No action is necessary for the current and the next month: the next tick moves the rows. A failed tick goes again after 60 seconds. Rows of other months stay until the retention removes them. |
+| Rows in `usage_record_default` or `usage_hourly_default` | The month partition did not exist at the time of the write. The gateway writes from the start, also before its first tick made the months. | No action is necessary for the current and the next month: the next tick moves the rows. The writes of that month wait during the move. A failed tick goes again after 60 seconds. Rows of other months stay until the retention removes them. |
 | `a change of the usage partitions failed` with SQLSTATE `57014` again and again | The default partition holds too many rows to move them in 60 seconds. | See "Move many rows by hand". |
 
 ## Move many rows by hand

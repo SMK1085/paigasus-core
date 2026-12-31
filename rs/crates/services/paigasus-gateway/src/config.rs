@@ -113,6 +113,7 @@ pub struct GatewayConfig {
 #[serde(default, deny_unknown_fields)]
 pub struct UsageConfig {
     /// `GATEWAY_USAGE__ENABLED`. `true` needs `[usage.store]`.
+    #[serde(deserialize_with = "usage_enabled")]
     pub enabled: bool,
     /// Checked also with `enabled = false`, so that a fault shows before the switch.
     #[serde(deserialize_with = "optional_table_only")]
@@ -178,30 +179,97 @@ where
     table_only(deserializer).map(Some)
 }
 
+/// Reads the value of one key of `[usage]` or `[usage.store]`. The error of serde for a wrong value holds
+/// the value, and an operator can set the database URL at a wrong key. So the error is a fixed text.
+fn fixed<'de, D, T>(deserializer: D, message: &'static str) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    T::deserialize(deserializer).map_err(|_| serde::de::Error::custom(message))
+}
+
+fn usage_enabled<'de, D: serde::Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
+    fixed(d, "usage.enabled must be true or false")
+}
+
+fn store_kind<'de, D: serde::Deserializer<'de>>(d: D) -> Result<UsageStoreKind, D::Error> {
+    fixed(d, "usage.store.kind must be \"postgres\"")
+}
+
+fn store_url<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<SecretString>, D::Error> {
+    fixed(d, "usage.store.database_url must be a text")
+}
+
+fn record_months<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
+    fixed(d, "usage.store.record_retention_months must be a whole number")
+}
+
+fn rollup_months<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
+    fixed(d, "usage.store.rollup_retention_months must be a whole number")
+}
+
+fn lock_wait_secs<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u64, D::Error> {
+    fixed(d, "usage.store.migration_lock_wait_secs must be a whole number")
+}
+
 /// The `kind` selects the backend. A new backend is a new variant.
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum UsageStoreConfig {
     Postgres(PostgresUsageStoreConfig),
 }
 
-/// `[usage.store]` with `kind = "postgres"` (SMA-1148).
-#[derive(Debug, Clone, Deserialize, Serialize)]
+/// The values of `usage.store.kind`.
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum UsageStoreKind {
+    Postgres,
+}
+
+/// The keys of `[usage.store]`. A tagged enum of serde reads `kind` itself, and its error holds the value.
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct UsageStoreTable {
+    #[serde(deserialize_with = "store_kind")]
+    kind: UsageStoreKind,
+    #[serde(default, deserialize_with = "store_url")]
+    database_url: Option<SecretString>,
+    #[serde(default = "default_record_retention_months", deserialize_with = "record_months")]
+    record_retention_months: u32,
+    #[serde(default = "default_rollup_retention_months", deserialize_with = "rollup_months")]
+    rollup_retention_months: u32,
+    #[serde(default = "default_usage_migration_lock_wait_secs", deserialize_with = "lock_wait_secs")]
+    migration_lock_wait_secs: u64,
+}
+
+impl<'de> Deserialize<'de> for UsageStoreConfig {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let table = UsageStoreTable::deserialize(deserializer)?;
+        match table.kind {
+            UsageStoreKind::Postgres => Ok(UsageStoreConfig::Postgres(PostgresUsageStoreConfig {
+                database_url: table.database_url,
+                record_retention_months: table.record_retention_months,
+                rollup_retention_months: table.rollup_retention_months,
+                migration_lock_wait_secs: table.migration_lock_wait_secs,
+            })),
+        }
+    }
+}
+
+/// `[usage.store]` with `kind = "postgres"` (SMA-1148).
+#[derive(Debug, Clone, Serialize)]
 pub struct PostgresUsageStoreConfig {
     /// The URL holds credentials: skipped on `Serialize`, redacted on `Debug` (the `limits.redis_url`
     /// pattern). Set it through `GATEWAY_USAGE__STORE__DATABASE_URL`. An `Option`, so that a missing
     /// value gives a clear text.
-    #[serde(default, skip_serializing)]
+    #[serde(skip_serializing)]
     pub database_url: Option<SecretString>,
     /// How many full months of records stay, besides the current month. `0` keeps each record.
-    #[serde(default = "default_record_retention_months")]
     pub record_retention_months: u32,
     /// The same for the hourly sums and the losses.
-    #[serde(default = "default_rollup_retention_months")]
     pub rollup_retention_months: u32,
     /// The longest wait for the migration lock in one attempt.
-    #[serde(default = "default_usage_migration_lock_wait_secs")]
     pub migration_lock_wait_secs: u64,
 }
 
@@ -250,6 +318,11 @@ const UNKNOWN_PARAMETER: &str = "usage.store.database_url has an unknown paramet
 /// The fixed text of a URL that is not usable. It never holds a part of the URL.
 const NOT_A_POSTGRES_URL: &str = "usage.store.database_url is not a Postgres URL";
 
+/// The fixed text of a URL whose parts moved: a `/` or a `#` in a password that is not escaped ends the host
+/// there, and the client would dial the wrong host.
+const MISPLACED_URL_CHARACTER: &str = "usage.store.database_url has a # or an @ where a URL has none (in a user or a password, write / as %2F, \
+# as %23, @ as %40, : as %3A and ? as %3F)";
+
 impl PostgresUsageStoreConfig {
     fn url(&self) -> Result<&str, String> {
         self.database_url
@@ -270,6 +343,9 @@ impl PostgresUsageStoreConfig {
         let url = reqwest::Url::parse(raw).map_err(|_| NOT_A_POSTGRES_URL.to_string())?;
         if !matches!(url.scheme(), "postgres" | "postgresql") {
             return Err(NOT_A_POSTGRES_URL.to_string());
+        }
+        if url.fragment().is_some() || url.path().contains('@') {
+            return Err(MISPLACED_URL_CHARACTER.to_string());
         }
         for (key, _) in url.query_pairs() {
             if !POSTGRES_URL_PARAMETERS.contains(&&*key) && !(key.starts_with("options[") && key.ends_with(']')) {
@@ -303,12 +379,12 @@ impl PostgresUsageStoreConfig {
     fn validate(&self) -> Result<Vec<String>, String> {
         let options = self.connect_options()?;
         if !(1..=3600).contains(&self.migration_lock_wait_secs) {
-            return Err(format!("usage.store.migration_lock_wait_secs must be between 1 and 3600 (got {})", self.migration_lock_wait_secs));
+            return Err("usage.store.migration_lock_wait_secs must be between 1 and 3600".to_string());
         }
         let (records, rollup) = (self.record_retention_months, self.rollup_retention_months);
         for (key, months) in [("record_retention_months", records), ("rollup_retention_months", rollup)] {
             if months > MAX_RETENTION_MONTHS {
-                return Err(format!("usage.store.{key} must be at most {MAX_RETENTION_MONTHS} (got {months})"));
+                return Err(format!("usage.store.{key} must be at most {MAX_RETENTION_MONTHS}"));
             }
         }
         if rollup != 0 && (records == 0 || rollup < records) {
@@ -3327,6 +3403,36 @@ mod tests {
         texts.push(logs.text());
         for text in texts {
             assert!(!text.contains(CANARY) && !text.contains(CANARY_HOST), "{text}");
+        }
+    }
+
+    /// SMA-1148: a `/` or a `#` in a password makes a URL that parses, with the wrong host and with the rest
+    /// of the password in the database name. The boot refuses it, with no part of the URL.
+    #[test]
+    fn a_url_with_an_unescaped_password_does_not_boot() {
+        let boot = |url: &str| tp_load(&format!("{}\n{STORE}database_url = \"{url}\"\n", valid_toml())).unwrap().validate();
+        for url in [
+            "postgres://usage:#S3cretCanary@db-canary.example.test/usage",
+            "postgres://usage:12#S3cretCanary@db-canary.example.test/usage",
+            "postgres://usage:/S3cretCanary@db-canary.example.test/usage",
+            "postgres://usage:12/S3cretCanary@db-canary.example.test/usage",
+            "postgres://usage:p@db-canary.example.test/usage#S3cretCanary",
+            "postgres://usage:p@db-canary.example.test/S3cretCanary@usage",
+        ] {
+            let err = boot(url).expect_err(url);
+            assert!(err.contains("usage.store.database_url") && err.contains("%2F") && err.contains("%23") && err.contains("%40"), "{err}");
+            assert!(!err.contains(CANARY) && !err.contains(CANARY_HOST), "{err}");
+        }
+        for url in [
+            "postgres://usage:a%2Fb%23c%40d%3Ae%3Ff@db.example.test/usage",
+            "postgres://usage:p@db.example.test/usage?sslmode=verify-full&sslrootcert=/etc/pki/ca@1.pem",
+            "postgres://usage:p@%2Fvar%2Frun%2Fpostgresql/usage",
+            "postgres://usage:p@localhost/usage?host=/var/run/postgresql",
+            "postgres:///usage?host=/var/run/postgresql&user=usage",
+            "postgres://usage@server:p@db.example.test/usage",
+            "postgres://db.example.test/usage?user=usage@server&password=p",
+        ] {
+            boot(url).expect(url);
         }
     }
 

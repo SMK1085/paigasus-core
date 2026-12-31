@@ -81,10 +81,16 @@ impl Drop for Gateway {
 impl Gateway {
     /// Writes `toml`, whose `http_addr` is `addr`, into `dir` and starts the gateway there.
     pub fn start(dir: TempDir, addr: SocketAddr, toml: &str) -> Self {
+        Self::start_with_env(dir, addr, toml, &[])
+    }
+
+    /// [`Gateway::start`] with more environment variables.
+    pub fn start_with_env(dir: TempDir, addr: SocketAddr, toml: &str, env: &[(&str, &str)]) -> Self {
         std::fs::write(dir.path().join("gateway.toml"), toml).unwrap();
         let log = std::fs::File::create(dir.path().join("log")).unwrap();
         let child = Command::new(env!("CARGO_BIN_EXE_paigasus-gateway"))
             .current_dir(dir.path())
+            .envs(env.iter().copied())
             .stdout(log.try_clone().unwrap())
             .stderr(Stdio::from(log))
             .spawn()
