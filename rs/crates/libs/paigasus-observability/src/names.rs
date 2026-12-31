@@ -215,7 +215,7 @@ pub const GATEWAY_USAGE_WRITTEN_TOTAL: &str = "gateway_usage_written_total";
 pub const GATEWAY_USAGE_DROPPED_TOTAL: &str = "gateway_usage_dropped_total";
 /// Usage records that wait in the queue and in the batch of the worker; `sink` = `store`.
 pub const GATEWAY_USAGE_QUEUE_DEPTH: &str = "gateway_usage_queue_depth";
-/// 1 when the usage store is migrated, the last ping was good and the last write did not fail (SMA-1148).
+/// 1 when the usage store is migrated, the last ping was good and the last write of records did not fail (SMA-1148).
 pub const GATEWAY_USAGE_STORE_UP: &str = "gateway_usage_store_up";
 // Agent host HTTP
 pub const AGENT_HOST_HTTP_REQUESTS_TOTAL: &str = "agent_host_http_requests_total";

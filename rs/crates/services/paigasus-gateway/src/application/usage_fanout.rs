@@ -13,7 +13,7 @@
 //!
 //! SMA-1148: the lost records are also counted per organization, UTC hour and reason, at most for
 //! [`MAX_LOSS_ORGS`] organizations and [`MAX_LOSS_ENTRIES`] entries. The worker writes these numbers
-//! to the backend after a good batch, and once at the end. What is left after the drain is in the
+//! to the backend after a good batch, on a timer (each `max_retry_delay`), and once at the end. What is left after the drain is in the
 //! metric only.
 
 use std::collections::{BTreeMap, HashSet};
@@ -27,7 +27,7 @@ use metrics::{counter, gauge};
 use paigasus_observability::names;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
-use tokio::time::{Instant, sleep, timeout_at};
+use tokio::time::{Instant, sleep, sleep_until, timeout_at};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
@@ -294,6 +294,10 @@ impl Worker {
     async fn run(mut self) {
         let size = self.settings.batch.max(1);
         let mut stopping = false;
+        // A good batch is not the only reason to write the losses: with no traffic, or with batches that
+        // fail, the numbers go out at this time. It is a fixed time, so that a busy queue does not move it.
+        let loss_wait = self.settings.max_retry_delay.max(FIRST_RETRY_DELAY);
+        let mut next_losses = Instant::now() + loss_wait;
         loop {
             let first = if stopping {
                 self.rx.recv().await
@@ -304,6 +308,11 @@ impl Worker {
                         // No new record enters. What is in the queue is still read.
                         stopping = true;
                         self.rx.close();
+                        continue;
+                    }
+                    () = sleep_until(next_losses) => {
+                        self.write_losses().await;
+                        next_losses = Instant::now() + loss_wait;
                         continue;
                     }
                 }
@@ -335,7 +344,7 @@ impl Worker {
     }
 
     /// Writes the losses one time. After an error or a panic the numbers wait for the next good
-    /// batch.
+    /// batch, or for the next time of the timer.
     async fn write_losses(&self) {
         let losses = self.losses.take();
         if losses.is_empty() {
@@ -879,6 +888,41 @@ mod tests {
         let calls = backend.loss_calls.lock().unwrap().clone();
         assert_eq!(calls, [[loss(ORG_A, 11, "rejected", 1)], [loss(ORG_A, 11, "rejected", 1)]]);
         assert_eq!(*backend.losses.lock().unwrap(), [loss(ORG_A, 11, "rejected", 1)], "accepted one time");
+    }
+
+    /// SMA-1148: losses that the backend did not take go out again with no traffic, one time each.
+    #[tokio::test(start_paused = true)]
+    async fn failed_losses_are_written_again_with_no_traffic() {
+        let backend = MemoryBackend::scripted(&[]);
+        backend.loss_script.lock().unwrap().extend([Step::Retry, Step::Retry]);
+        let (fanout, _tasks) = UsageFanout::start(backend.clone(), UsageQueueSettings::default());
+        let bad = UsageRecord {
+            model_name: "bad".to_owned(),
+            ..record_at(ORG_A, ELEVEN)
+        };
+        for r in [bad, record_at(ORG_A, ELEVEN)] {
+            fanout.record(r);
+        }
+        sleep(Duration::from_secs(2)).await;
+        assert_eq!(backend.loss_calls.lock().unwrap().len(), 1);
+        sleep(Duration::from_secs(120)).await;
+        assert_eq!(*backend.losses.lock().unwrap(), [loss(ORG_A, 11, "rejected", 1)]);
+        assert_eq!(backend.loss_calls.lock().unwrap().len(), 3, "no call after the backend took the numbers");
+    }
+
+    /// The same while records arrive and no batch is good. The time of the next try does not move.
+    #[tokio::test(start_paused = true)]
+    async fn a_busy_queue_does_not_hold_the_losses() {
+        let backend = MemoryBackend::scripted(&[]);
+        let (fanout, _tasks) = UsageFanout::start(backend.clone(), UsageQueueSettings::default());
+        for _ in 0..80 {
+            fanout.record(UsageRecord {
+                model_name: "bad".to_owned(),
+                ..record_at(ORG_A, ELEVEN)
+            });
+            sleep(Duration::from_millis(500)).await;
+        }
+        assert!(!backend.losses.lock().unwrap().is_empty(), "no try in 40 s");
     }
 
     #[test]

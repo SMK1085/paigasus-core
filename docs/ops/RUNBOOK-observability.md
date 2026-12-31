@@ -194,7 +194,7 @@ own bounded `route` template) so scrape/health traffic doesn't dominate the RED 
 | `gateway_usage_written_total` | counter | `sink` | SMA-1122. Usage records that a backend accepted. `sink` = `store`. Primed at 0. |
 | `gateway_usage_dropped_total` | counter | `sink`, `reason` | SMA-1122. Usage records that were lost. `sink` = `store`. `reason` ∈ `queue_full` / `refusal_shed` / `system_shed` / `rejected` / `backend_panic` / `worker_dead` / `shutdown`. Primed at 0 for all seven values. |
 | `gateway_usage_queue_depth` | gauge | `sink` | SMA-1122. Usage records that wait in the queue and in the batch of the worker. `sink` = `store`. |
-| `gateway_usage_store_up` | gauge | – | SMA-1148. 1 when the migration is done, the last ping was good and the last write did not fail. Each replica sets its own value. It exists only when usage is on. |
+| `gateway_usage_store_up` | gauge | – | SMA-1148. 1 when the migration is done, the last ping was good and the last write of records did not fail. Each replica sets its own value. It exists only when usage is on. |
 | `gateway_decision_log_generation_check_errors_total` | counter | `kind` | SMA-821. Failed Redis reset checks of the relay against the NATS KV bucket `GATEWAY_DECISIONS_GEN`. `kind` ∈ `timeout` / `permission` / `no_bucket` / `redis` / `foreign_writer` / `other`. Primed at 0 for all six values. See `GatewayDecisionLogGenerationCheckFailing`. |
 | `gateway_decision_log_last_reset_timestamp_seconds` | gauge | — | SMA-821. Unix time in seconds of the last Redis reset that a relay of this pod detected. It is not primed: it does not exist until the pod detects a reset. It is per instance. Use `max()` over the instances. |
 
@@ -2692,7 +2692,7 @@ organization.
 ### `GatewayUsageStoreDown` — the usage store is down (warning)
 
 **Meaning.** For 5 minutes at least one replica had `gateway_usage_store_up` 0. The migration is not
-done, the last ping failed, or the last write failed. Requests are not affected. The records wait in
+done, the last ping failed, or the last write of records failed. Requests are not affected. The records wait in
 a queue of 10000 records, and a full queue loses them.
 
 **Confirm.** Read the warnings of the gateway: `the usage store is not ready` names the cause of the

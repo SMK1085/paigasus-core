@@ -574,3 +574,71 @@ async fn a_refused_batch_writes_nothing_and_the_writer_goes_on() {
     assert_eq!(write(&writer, &[named]).await, Err(UsageBackendError::Retry));
     assert_eq!(count(&db, "usage_record").await, 1, "the transaction holds the records and the names");
 }
+
+/// SMA-1148: a failed write of the losses does not make the store down, and the numbers go out again with
+/// no traffic. The worker has no other reason to call the store after that.
+#[tokio::test]
+async fn a_failed_write_of_losses_leaves_the_store_up_and_goes_out_again() {
+    let Some((_pg, url, db)) = usage_pg::migrated_postgres().await else { return };
+    execute(
+        &db,
+        "CREATE FUNCTION refuse_loss() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'no' USING ERRCODE = '57014'; END $$",
+    )
+    .await;
+    execute(&db, "CREATE TRIGGER refuse_loss BEFORE INSERT ON usage_loss FOR EACH ROW EXECUTE FUNCTION refuse_loss()").await;
+    let (writer, health) = writer(&url);
+    let writer = Arc::new(CountingLosses {
+        inner: writer,
+        calls: AtomicUsize::new(0),
+    });
+    let settings = UsageQueueSettings {
+        max_retry_delay: Duration::from_millis(200),
+        ..UsageQueueSettings::default()
+    };
+    let (fanout, _tasks) = UsageFanout::start(writer.clone(), settings);
+    // A name with a NUL byte is refused by the database, so this record is a loss. The other one is good.
+    fanout.record(UsageRecord {
+        model_name: "a\u{0}b".to_owned(),
+        ..record(1)
+    });
+    fanout.record(record(2));
+    until("a failed write of the losses", || writer.calls.load(Ordering::SeqCst) >= 2).await;
+    assert!(health.up(), "the records are written, so the store is up");
+    assert_eq!(count(&db, "usage_loss").await, 0);
+    execute(&db, "DROP TRIGGER refuse_loss ON usage_loss").await;
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while count(&db, "usage_loss").await == 0 {
+        assert!(std::time::Instant::now() < deadline, "the losses did not arrive");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(scalar_i64(&db, "SELECT sum(records)::bigint AS n FROM usage_loss").await, 1, "one time");
+    assert!(health.up());
+}
+
+/// The writer, with a count of the calls of `write_losses`.
+struct CountingLosses {
+    inner: PgUsageWriter,
+    calls: AtomicUsize,
+}
+
+#[async_trait::async_trait]
+impl UsageBackend for CountingLosses {
+    async fn write(&self, batch: &[Arc<UsageRecord>]) -> Result<(), UsageBackendError> {
+        self.inner.write(batch).await
+    }
+
+    async fn write_losses(&self, losses: &[UsageLoss]) -> Result<(), UsageBackendError> {
+        let result = self.inner.write_losses(losses).await;
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        result
+    }
+}
+
+async fn until(what: &str, check: impl Fn() -> bool) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while !check() {
+        assert!(std::time::Instant::now() < deadline, "{what}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}

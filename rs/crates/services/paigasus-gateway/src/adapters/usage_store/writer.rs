@@ -315,16 +315,13 @@ impl PgUsageWriter {
         if !self.health.migrated() {
             return Err(UsageBackendError::Retry);
         }
-        let result = match tokio::time::timeout(self.limit, self.run(statements)).await {
+        match tokio::time::timeout(self.limit, self.run(statements)).await {
             Ok(result) => result,
             Err(_) => {
                 self.warn(None, UsageBackendError::Retry);
                 Err(UsageBackendError::Retry)
             }
-        };
-        // A refused batch shows that the store works.
-        self.health.set_write(matches!(result, Ok(()) | Err(UsageBackendError::Rejected)));
-        result
+        }
     }
 
     async fn run(&self, statements: &[(&'static str, String)]) -> Result<(), UsageBackendError> {
@@ -389,7 +386,15 @@ impl UsageBackend for PgUsageWriter {
                 .collect();
             statements.push((UPSERT_LABELS, json(&rows)?));
         }
-        self.transaction(&statements).await
+        // While the migration is not done, the health is down already.
+        if !self.health.migrated() {
+            return Err(UsageBackendError::Retry);
+        }
+        let result = self.transaction(&statements).await;
+        // A refused batch shows that the store works. Only a write of records sets this (ruling R12):
+        // the health says if the store takes records.
+        self.health.set_write(matches!(result, Ok(()) | Err(UsageBackendError::Rejected)));
+        result
     }
 
     async fn write_losses(&self, losses: &[UsageLoss]) -> Result<(), UsageBackendError> {

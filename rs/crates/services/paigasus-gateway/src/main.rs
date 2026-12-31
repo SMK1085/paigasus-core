@@ -649,7 +649,7 @@ fn describe_gateway_metrics() {
     );
     describe_gauge!(
         names::GATEWAY_USAGE_STORE_UP,
-        "1 when the usage store is migrated, the last ping was good and the last write did not fail (SMA-1148)."
+        "1 when the usage store is migrated, the last ping was good and the last write of records did not fail (SMA-1148)."
     );
 }
 

@@ -8,8 +8,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use metrics::gauge;
 use paigasus_observability::names;
 
-/// The store is up when the migration is done, the last ping was good and the last write did not
-/// fail. A ping alone is not enough: a server can answer while each write fails.
+/// The store is up when the migration is done, the last ping was good and the last write of records
+/// did not fail. A ping alone is not enough: a server can answer while each write fails.
 ///
 /// Each change sets the gauge `gateway_usage_store_up` and writes one log line when `up` changes.
 #[derive(Debug)]
