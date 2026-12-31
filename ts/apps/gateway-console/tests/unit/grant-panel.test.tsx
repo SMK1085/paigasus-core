@@ -765,6 +765,21 @@ describe('the open panel in a table that changes', () => {
     expect(button(GRANTS).isConnected).toBe(true);
   });
 
+  it('gives the focus to the "Grants" button of the model whose panel is open after a change of model', async () => {
+    const user = userEvent.setup();
+    await openInTable(user);
+    const otherButton = 'Grants (1) gpt-main';
+
+    await user.click(button(otherButton));
+
+    expect(screen.queryByRole('region', { name: 'Grants of "claude-main"' })).toBeNull();
+    expect(screen.getByRole('region', { name: 'Grants of "gpt-main"' })).toBeDefined();
+    await focusOnList();
+    await user.click(button('Close'));
+    expect(focusedElement()).toBe(button(otherButton));
+    expect(button(otherButton).isConnected).toBe(true);
+  });
+
   it('takes the focus in StrictMode after the click', async () => {
     const user = userEvent.setup();
     const load = await openInTable(user, (node) => <StrictMode>{node}</StrictMode>);
