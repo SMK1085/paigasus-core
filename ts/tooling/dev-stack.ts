@@ -44,12 +44,14 @@ import {
   DEV_GATEWAY_DESCRIPTOR,
   DEV_IAM_DESCRIPTOR,
   devAgentsWorld,
+  devUsageWorld,
   devWorld,
   forwardableHeaders,
   startFakeAgents,
   startFakeGateway,
   startFakeIam,
   startFakeIdp,
+  startFakeUsage,
   startTlsTerminator,
   testTls,
 } from '@paigasus/console-core/testing';
@@ -480,6 +482,9 @@ async function main(): Promise<void> {
     const gateway = await startFakeGateway();
     started.unshift(() => gateway.close());
     gateway.setServiceInfo(DEV_GATEWAY_DESCRIPTOR);
+    // The gateway's UsageService is gRPC, beside the HTTP side above.
+    const usage = await startFakeUsage({ handlers: devUsageWorld() });
+    started.unshift(() => usage.close());
     // The agent host has two sides: gRPC for the registry reads, and plain HTTP for service-info.
     const agentsGrpc = await startFakeAgents({ handlers: devAgentsWorld() });
     started.unshift(() => agentsGrpc.close());
@@ -512,6 +517,7 @@ async function main(): Promise<void> {
       iam: { grpcUrl: iam.grpcUrl, httpUrl: iam.httpUrl },
       agents: { grpcUrl: agentsGrpc.grpcUrl, httpUrl: agentsHttp.url },
       gatewayUrl: gateway.url,
+      usage: { grpcUrl: usage.grpcUrl },
       redisUrl,
       publicOrigin: terminator.origin,
     });

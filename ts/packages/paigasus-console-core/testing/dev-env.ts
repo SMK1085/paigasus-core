@@ -28,6 +28,8 @@ export type DevEnvInput = {
   readonly iam: { readonly grpcUrl: string; readonly httpUrl: string };
   readonly agents: { readonly grpcUrl: string; readonly httpUrl: string };
   readonly gatewayUrl: string;
+  /** The fake gateway UsageService (SMA-1150). Only the gateway console reads the address. */
+  readonly usage: { readonly grpcUrl: string };
   readonly redisUrl: string;
   readonly publicOrigin: string;
 };
@@ -65,5 +67,6 @@ export function buildDevEnv(input: DevEnvInput): Record<string, string> {
     PAIGASUS_SERVICES: JSON.stringify({ iam: input.iam.httpUrl, gateway: input.gatewayUrl, agents: input.agents.httpUrl }),
     PAIGASUS_IAM_GRPC_URL: input.iam.grpcUrl,
     PAIGASUS_AGENTS_GRPC_URL: input.agents.grpcUrl,
+    PAIGASUS_GATEWAY_GRPC_URL: input.usage.grpcUrl,
   };
 }

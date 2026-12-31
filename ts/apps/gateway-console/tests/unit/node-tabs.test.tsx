@@ -17,9 +17,17 @@ const NODES: readonly (readonly [TabbedNode, string])[] = [
 describe('nodeTabs', () => {
   it.each(NODES)('gives the path, and the Overview and Models tabs, of %o', (node, path) => {
     expect(nodePath(node)).toBe(path);
-    expect(nodeTabs(node)).toEqual([
+    expect(nodeTabs(node, { usage: false })).toEqual([
       { id: 'overview', label: 'Overview', href: path },
       { id: 'models', label: 'Models', href: `${path}/models` },
+    ]);
+  });
+
+  it.each(NODES)('adds the Usage tab last when usage is available, for %o', (node, path) => {
+    expect(nodeTabs(node, { usage: true }).map((tab) => [tab.id, tab.label, tab.href])).toEqual([
+      ['overview', 'Overview', path],
+      ['models', 'Models', `${path}/models`],
+      ['usage', 'Usage', `${path}/usage`],
     ]);
   });
 });

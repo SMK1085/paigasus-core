@@ -14,7 +14,7 @@ export type NodeRef =
 /** A node with tabs. */
 export type TabbedNode = Exclude<NodeRef, { kind: 'organization' }>;
 
-export type NodeTabId = 'overview' | 'models';
+export type NodeTabId = 'overview' | 'models' | 'usage';
 export type NodeTab = { readonly id: NodeTabId; readonly label: string; readonly href: string };
 
 /** The path of a node's Overview tab. */
@@ -30,10 +30,15 @@ export function nodePath(node: NodeRef): string {
   }
 }
 
-export function nodeTabs(node: TabbedNode): readonly NodeTab[] {
+/**
+ * `usage`: whether usage is available on this deployment (lib/usage.ts). Then "Usage" is the last tab.
+ * The tab asks no permission: a caller with no right gets the 403 view there.
+ */
+export function nodeTabs(node: TabbedNode, { usage }: { readonly usage: boolean }): readonly NodeTab[] {
   const path = nodePath(node);
   return [
     { id: 'overview', label: 'Overview', href: path },
     { id: 'models', label: 'Models', href: `${path}/models` },
+    ...(usage ? [{ id: 'usage', label: 'Usage', href: `${path}/usage` } as const] : []),
   ];
 }

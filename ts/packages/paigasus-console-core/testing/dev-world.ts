@@ -99,9 +99,10 @@ export const DEV_IAM_DESCRIPTOR: ServiceDescriptorBody = {
 
 /**
  * `gateway.credential.test` shows "Test" on a vendor key. The fake gateway has no test route, so a
- * test in the dev stack answers "The test did not run.".
+ * test in the dev stack answers "The test did not run.". `gateway.usage` turns on the pages Usage and
+ * Spend; dev-usage.ts answers them.
  */
-export const DEV_GATEWAY_DESCRIPTOR: GatewayDescriptorBody = { service: 'gateway', version: '0.0.0-dev', capabilities: ['gateway.chat.stream', 'gateway.credential.test'] };
+export const DEV_GATEWAY_DESCRIPTOR: GatewayDescriptorBody = { service: 'gateway', version: '0.0.0-dev', capabilities: ['gateway.chat.stream', 'gateway.credential.test', 'gateway.usage'] };
 
 /**
  * What the dev stack's agent host reports at `/v1/service-info`. `agents.registry` turns on the agent
