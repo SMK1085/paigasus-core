@@ -233,7 +233,7 @@ import { RankingChart } from '@paigasus/ui/charts';
 - All bars have colour 1. Give the "Other" row the colour `'other'`, and a failed item the colour
   `'danger'`. A number as a colour has no effect.
 - A long label is cut at the axis only. The label space is at most 40 % of the drawing width. The table and
-  the tooltip show the full label.
+  the tooltip show the full label. The heading of the tooltip card has at most three lines, in each chart.
 - The height comes from the number of items: 28 pixels for each item and 52 pixels for the margins. There
   is no `height` prop. There is no limit of 120 pixels, but the empty state uses at least that height.
 - A value above zero has a bar at least 1 pixel wide. The table and the tooltip show the true value.

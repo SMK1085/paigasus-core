@@ -37,7 +37,8 @@ export const TOOLTIP_CARD_CLASS = 'w-max! max-w-[min(30rem,calc(100%-1rem))]!';
 export function TooltipCard({ heading, lines, format }: TooltipCardProps): ReactElement {
   return (
     <div className="bg-popover text-popover-foreground border-border rounded-pgs border p-2 text-sm shadow-md">
-      <p className="font-medium">{heading}</p>
+      {/* A name can be very long. The table of the chart has the complete text. */}
+      <p className="line-clamp-3 font-medium">{heading}</p>
       <ul>
         {lines.map((line, position) => (
           <li key={position} className="flex items-center gap-2">

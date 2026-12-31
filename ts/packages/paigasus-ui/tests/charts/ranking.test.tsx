@@ -248,6 +248,15 @@ describe('RankingChart', () => {
     expect(within(screen.getByRole('table')).getByRole('rowheader', { name: LONG })).toBeInTheDocument();
   });
 
+  // A very long name must not make a card that covers the chart. The table has the complete name.
+  it('limits the heading of the tooltip card to three lines', async () => {
+    const label = 'an-extremely-long-deployment-name-'.repeat(6);
+    const { container } = render(chart({ items: [{ label, value: 1 }, ...items.slice(1)] }));
+    const tooltip = await hover(container, plotArea(container).left + 5, num(itemTexts(container)[0]!, 'y'));
+    expect(within(tooltip).getByText(label)).toHaveClass('line-clamp-3');
+    expect(within(screen.getByRole('table')).getByRole('rowheader', { name: label })).toBeInTheDocument();
+  });
+
   it('keeps HTML in a label as text', async () => {
     const label = '<img src=x onerror=alert(1)>';
     const { container } = render(chart({ items: [{ label, value: 1 }, ...items.slice(1)] }));
