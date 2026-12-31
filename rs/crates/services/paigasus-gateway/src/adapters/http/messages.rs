@@ -159,6 +159,7 @@ mod tests {
             inner,
             RequestMeter { guard: None, usage: None },
             StreamUsage::Anthropic(AnthropicUsageScanner::new()),
+            None,
             MESSAGES_TERMINAL_SSE_ERROR,
         )
         .map(|r| r.expect("infallible"))

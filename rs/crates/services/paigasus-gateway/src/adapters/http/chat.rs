@@ -120,7 +120,7 @@ pub(crate) mod tests {
 
     /// The plain relay as the pipeline builds it for chat (no interception).
     fn plain_relay(inner: UpstreamByteStream, guard: Option<ChargeGuard>) -> impl Stream<Item = Result<Bytes, Infallible>> + Send + 'static {
-        terminal_sse_error_stream(inner, RequestMeter { guard, usage: None }, StreamUsage::Chat(UsageScanner::new()), TERMINAL_SSE_ERROR)
+        terminal_sse_error_stream(inner, RequestMeter { guard, usage: None }, StreamUsage::Chat(UsageScanner::new()), None, TERMINAL_SSE_ERROR)
     }
 
     /// Section 4.6: the relay never changes a forwarded byte, with or without a scanner (A5).

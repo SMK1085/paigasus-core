@@ -4,9 +4,6 @@
 //! that the gateway asked for from a chat stream. `UsageScanner` reads each chunk before the
 //! filter. The filter closes a record at the same byte as the scanner does.
 
-// The relays are the callers, in the next commit.
-#![cfg_attr(not(test), allow(dead_code))]
-
 use axum::body::Bytes;
 use serde_json::Value;
 
@@ -32,6 +29,8 @@ pub(crate) struct UsageRecordFilter {
 }
 
 impl UsageRecordFilter {
+    // The pipeline is the caller, in the next commit.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn new() -> Self {
         Self::default()
     }

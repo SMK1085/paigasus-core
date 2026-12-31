@@ -416,6 +416,7 @@ pub(crate) async fn proxy(endpoint: &'static Endpoint, state: AppState, caller: 
                             upstream,
                             meter,
                             usage,
+                            None,
                             ti,
                             ctx,
                             turn,
@@ -424,7 +425,7 @@ pub(crate) async fn proxy(endpoint: &'static Endpoint, state: AppState, caller: 
                         ),
                         overhead.take(),
                     )),
-                    None => Body::from_stream(terminal_sse_error_stream(upstream, meter, usage, endpoint.terminal)),
+                    None => Body::from_stream(terminal_sse_error_stream(upstream, meter, usage, None, endpoint.terminal)),
                 };
                 let mut resp = (status, [(header::CONTENT_TYPE, "text/event-stream")], out).into_response();
                 head.apply(resp.headers_mut());
