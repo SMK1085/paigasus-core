@@ -2,7 +2,7 @@
 
 //! The shape of the usage read contract (SMA-1121).
 
-use paigasus_proto::paigasus::gateway::v1::{FILE_DESCRIPTOR_SET, UsageRecord, UsageTotals};
+use paigasus_proto::paigasus::gateway::v1::{FILE_DESCRIPTOR_SET, GetUsageReportRequest, UsageBreakdownOrder, UsageRecord, UsageTotals};
 use prost::Message;
 use prost_types::field_descriptor_proto::Type;
 use prost_types::{DescriptorProto, FieldDescriptorProto, FileDescriptorProto, FileDescriptorSet};
@@ -20,6 +20,7 @@ const REQUEST_FIELDS: &[&str] = &[
     "GetUsageRecordRequest.id",
     "GetUsageRecordRequest.scope_prn",
     "GetUsageReportRequest.breakdown_limit",
+    "GetUsageReportRequest.breakdown_order",
     "GetUsageReportRequest.breakdowns",
     "GetUsageReportRequest.filter",
     "GetUsageReportRequest.filter.api_key_id",
@@ -129,6 +130,17 @@ fn a_new_field_in_a_nested_request_message_is_seen() {
 #[test]
 fn the_service_has_the_four_reads() {
     assert_eq!(method_names("UsageService"), ["GetUsageReport", "ListUsageFacets", "ListUsageRecords", "GetUsageRecord"]);
+}
+
+/// A caller that does not know `breakdown_order` sends nothing, so 0 is the default of the field.
+#[test]
+fn the_breakdown_orders_keep_their_numbers() {
+    let orders: Vec<(i32, &str)> = (0..=9).filter_map(|n| UsageBreakdownOrder::try_from(n).ok().map(|order| (n, order.as_str_name()))).collect();
+    assert_eq!(
+        orders,
+        [(0, "USAGE_BREAKDOWN_ORDER_UNSPECIFIED"), (1, "USAGE_BREAKDOWN_ORDER_REQUESTS"), (2, "USAGE_BREAKDOWN_ORDER_COST")]
+    );
+    assert_eq!(GetUsageReportRequest::default().breakdown_order, UsageBreakdownOrder::Unspecified as i32);
 }
 
 #[test]

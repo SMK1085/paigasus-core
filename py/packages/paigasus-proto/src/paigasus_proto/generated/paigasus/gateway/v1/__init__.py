@@ -40,6 +40,7 @@ __all__ = (
     "ToolDecisionEvent",
     "ToolRef",
     "UsageBreakdown",
+    "UsageBreakdownOrder",
     "UsageBreakdownRow",
     "UsageBucket",
     "UsageCalls",
@@ -502,6 +503,45 @@ class RequestAction(betterproto2.Enum):
             "REQUEST_ACTION_RESET_TOOL_CHOICE": 3,
             "REQUEST_ACTION_REFUSE": 4,
             "REQUEST_ACTION_SCREEN_RESULT": 5,
+        }
+
+
+class UsageBreakdownOrder(betterproto2.Enum):
+    """
+    The order of the rows of a breakdown. It also selects the rows that the limit keeps.
+    Under each order, rows that are still equal follow their id, then their name, in byte order.
+    """
+
+    UNSPECIFIED = 0
+    """
+    Same as REQUESTS, so a caller that does not know this field keeps its behaviour.
+    """
+
+    REQUESTS = 1
+    """
+    Most requests first.
+    """
+
+    COST = 2
+    """
+    The cost of the priced requests, largest first. A row with no priced request comes after all rows
+    that have one. Equal costs: most requests first.
+    """
+
+    @classmethod
+    def betterproto_value_to_renamed_proto_names(cls) -> dict[int, str]:
+        return {
+            0: "USAGE_BREAKDOWN_ORDER_UNSPECIFIED",
+            1: "USAGE_BREAKDOWN_ORDER_REQUESTS",
+            2: "USAGE_BREAKDOWN_ORDER_COST",
+        }
+
+    @classmethod
+    def betterproto_renamed_proto_names_to_value(cls) -> dict[str, int]:
+        return {
+            "USAGE_BREAKDOWN_ORDER_UNSPECIFIED": 0,
+            "USAGE_BREAKDOWN_ORDER_REQUESTS": 1,
+            "USAGE_BREAKDOWN_ORDER_COST": 2,
         }
 
 
@@ -1021,6 +1061,13 @@ class GetUsageReportRequest(betterproto2.Message):
     0 means 10, at most 50
     """
 
+    breakdown_order: "UsageBreakdownOrder" = betterproto2.field(
+        7, betterproto2.TYPE_ENUM, default_factory=lambda: UsageBreakdownOrder(0)
+    )
+    """
+    for all breakdowns of this request
+    """
+
 
 default_message_pool.register_message(
     "paigasus.gateway.v1", "GetUsageReportRequest", GetUsageReportRequest
@@ -1041,7 +1088,7 @@ class GetUsageReportResponse(betterproto2.Message):
         3, betterproto2.TYPE_ENUM, default_factory=lambda: UsageBucket(0)
     )
     """
-    HOUR up to 48 hours, else DAY (UTC)
+    HOUR when the rounded range is at most 48 hours, else DAY (UTC)
     """
 
     totals: "UsageTotals | None" = betterproto2.field(
@@ -1118,7 +1165,7 @@ class ListUsageFacetsResponse(betterproto2.Message):
         3, betterproto2.TYPE_MESSAGE, repeated=True
     )
     """
-    at most 200 of each
+    at most 200 of each, most requests first
     """
 
     api_keys: "list[UsageFacet]" = betterproto2.field(
@@ -1204,7 +1251,7 @@ class ListUsageRecordsResponse(betterproto2.Message):
         3, betterproto2.TYPE_MESSAGE, repeated=True
     )
     """
-    newest first
+    newest first: by occurred_at, then by id, both descending
     """
 
     next_page_token: "str" = betterproto2.field(4, betterproto2.TYPE_STRING)
@@ -1398,6 +1445,9 @@ class UsageBreakdown(betterproto2.Message):
     rows: "list[UsageBreakdownRow]" = betterproto2.field(
         2, betterproto2.TYPE_MESSAGE, repeated=True
     )
+    """
+    in the order that `breakdown_order` of the request selects
+    """
 
     other: "UsageTotals | None" = betterproto2.field(
         3, betterproto2.TYPE_MESSAGE, optional=True
@@ -1421,7 +1471,7 @@ class UsageBreakdownRow(betterproto2.Message):
 
     name: "str" = betterproto2.field(2, betterproto2.TYPE_STRING)
     """
-    for a key: the service account name
+    For a key: the service account name. For a principal: set only for a service account.
     """
 
     key_prefix: "str" = betterproto2.field(3, betterproto2.TYPE_STRING)
@@ -1483,12 +1533,16 @@ default_message_pool.register_message("paigasus.gateway.v1", "UsageFilter", Usag
 @dataclass(eq=False, repr=False)
 class UsageLosses(betterproto2.Message):
     some_missing: "bool" = betterproto2.field(1, betterproto2.TYPE_BOOL)
+    """
+    At team and project scope: false for a team or a project that has no stored name.
+    """
 
     records: "int | None" = betterproto2.field(
         2, betterproto2.TYPE_INT64, optional=True
     )
     """
-    Absent in the OWN view, because the number counts the calls of all people.
+    Absent in the OWN view, because the number counts the calls of all people. Absent also at team and
+    project scope, because a lost record has no team and no project.
     """
 
 
@@ -1723,6 +1777,22 @@ class UsageServiceStub(betterproto2_grpclib.ServiceStub):
     """
     The usage of the model calls of one scope. The caller sends a Bearer token or an API key.
     The gateway selects the view: ReadUsage gives the scope, ReadOwnUsage gives the calls of the caller.
+
+    A report and the facets read hourly sums: they round `since` down and `until` up to the full hour.
+    The record list uses the exact times.
+
+    A name (of a model, a service account, a team or a project) is data that a person or a vendor set.
+    The gateway returns it unchanged. It can hold control and bidirectional characters, so a client
+    must escape it before it shows it.
+
+    The reasons (ErrorInfo, domain "gateway.paigasus.io") that each call can answer with:
+      missing-authorization, invalid-api-key, usage-dpop-unsupported  UNAUTHENTICATED
+      insufficient-permissions                                        PERMISSION_DENIED
+      usage-request-invalid                                           INVALID_ARGUMENT
+      rate-limited                                                    RESOURCE_EXHAUSTED
+      iam-unavailable, store-unavailable                              UNAVAILABLE
+      internal                                                        INTERNAL
+    GetUsageRecord also answers usage-record-not-found (NOT_FOUND).
     """
 
     async def get_usage_report(
