@@ -168,6 +168,7 @@ mod tests {
                 models: crate::config::ModelsConfig::default(),
                 iam_events: crate::config::IamEventsConfig::default(),
                 agents: crate::config::AgentsConfig::default(),
+                usage: crate::config::UsageConfig::default(),
             }
         }
 

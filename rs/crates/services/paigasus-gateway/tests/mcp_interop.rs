@@ -217,6 +217,7 @@ async fn start_gateway(server_url: &str, catalog: &[&str]) -> u16 {
         tool_policy: None,
         responses: None,
         messages: None,
+        usage: None,
     });
     let listener = tokio::net::TcpListener::bind("0.0.0.0:0").await.expect("bind 0.0.0.0");
     let port = listener.local_addr().expect("addr").port();

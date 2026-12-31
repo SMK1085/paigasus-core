@@ -258,7 +258,7 @@ impl ApiKeyRepository for PgApiKeyRepository {
         // `PgRoleGrantStore::grant`/`PgPolicyStore::put`: open a `SeaOrmTransaction`, drive
         // the insert via `issue_in`, commit.
         let txn = self.db.begin().await.map_err(map_err)?;
-        let tx: Box<dyn Transaction> = Box::new(SeaOrmTransaction { txn });
+        let tx: Box<dyn Transaction> = Box::new(SeaOrmTransaction::new(txn));
         self.issue_in(&*tx, key, key_hash).await?;
         tx.commit().await?;
         Ok(())
@@ -287,7 +287,7 @@ impl ApiKeyRepository for PgApiKeyRepository {
         // `revoke` is a bare success/failure signal, unchanged from its pre-Slice-B contract,
         // and it's idempotent either way.
         let txn = self.db.begin().await.map_err(map_err)?;
-        let tx: Box<dyn Transaction> = Box::new(SeaOrmTransaction { txn });
+        let tx: Box<dyn Transaction> = Box::new(SeaOrmTransaction::new(txn));
         self.revoke_in(&*tx, id, now).await?;
         tx.commit().await?;
         Ok(())

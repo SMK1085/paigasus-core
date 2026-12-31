@@ -474,3 +474,8 @@
 # [[agents.private_target]]
 # org   = "6f1c0000-0000-4000-8000-000000000001"
 # cidrs = ["10.20.0.0/16"]
+
+# The usage capture of each model request. It is off. The usage store arrives in a later version,
+# and until then enabled = true stops the boot. Env: GATEWAY_USAGE__ENABLED.
+[usage]
+enabled = false

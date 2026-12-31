@@ -9,7 +9,11 @@ use std::time::SystemTime;
 use metrics_util::debugging::{DebugValue, Snapshotter};
 use uuid::Uuid;
 
+use crate::application::request_meter::{RequestMeter, UsageCapture};
+use crate::domain::decision_log::OsEntropy;
 use crate::domain::limits::{Clock, LimitDecision, LimitPolicy, LimitStore, LimitStoreError, LimitTicket, PeriodKey};
+use crate::domain::usage::{TokenCounts, UsageKind, UsageOutcome, UsageRecord, UsageSink, UsageSource};
+use crate::domain::usage_cost::CostStatus;
 use crate::domain::{CallerContext, Credential};
 
 pub(crate) const ORG_A: Uuid = Uuid::from_u128(0x0190a100_0000_7000_8000_0000000000a1);
@@ -112,11 +116,86 @@ impl LimitStore for ScriptedStore {
     }
 }
 
+/// A usage record of `org` with no tokens and no route.
+pub(crate) fn usage_record(org: Uuid) -> UsageRecord {
+    UsageRecord {
+        id: Uuid::from_u128(1),
+        occurred_at: std::time::UNIX_EPOCH,
+        kind: UsageKind::Model,
+        parent_id: None,
+        org_id: org,
+        team_id: None,
+        project_id: None,
+        principal_prn: None,
+        api_key_id: None,
+        endpoint: "chat_completions",
+        stream: false,
+        model_name: "fast".to_owned(),
+        model_id: None,
+        model_credential_id: None,
+        credential_generation: None,
+        provider: None,
+        vendor_model: None,
+        outcome: UsageOutcome::Succeeded,
+        http_status: Some(200),
+        error_code: None,
+        usage_source: UsageSource::None,
+        usage_asked: false,
+        tokens: TokenCounts::default(),
+        prices: Default::default(),
+        cost_usd: None,
+        cost_status: CostStatus::NoTokens,
+        duration_ms: 0,
+        first_byte_ms: None,
+        request_id: None,
+        correlation_id: None,
+        team_name: None,
+        project_name: None,
+        principal_name: None,
+        key_prefix: None,
+    }
+}
+
+/// A sink that keeps each record.
+#[derive(Default)]
+pub(crate) struct MemorySink(Mutex<Vec<UsageRecord>>);
+
+impl UsageSink for MemorySink {
+    fn record(&self, record: UsageRecord) {
+        self.0.lock().expect("not poisoned").push(record);
+    }
+}
+
+impl MemorySink {
+    pub(crate) fn records(&self) -> Vec<UsageRecord> {
+        self.0.lock().expect("not poisoned").clone()
+    }
+
+    pub(crate) fn only(&self) -> UsageRecord {
+        let mut records = self.records();
+        assert_eq!(records.len(), 1, "exactly one record");
+        records.remove(0)
+    }
+}
+
+/// A meter with a sent draft and NO guard: usage on, `[limits]` off. The request estimate is 12.
+pub(crate) fn usage_meter(sink: &Arc<MemorySink>) -> RequestMeter {
+    let capture = UsageCapture {
+        sink: sink.clone(),
+        clock: Arc::new(FixedClock(at("2026-10-02T12:00:00Z"))),
+        entropy: Arc::new(OsEntropy),
+    };
+    let mut draft = capture.draft(&caller(ORG_A_PRN), "chat_completions", "fast", true, 12, None).expect("an org scope");
+    draft.mark_sent();
+    RequestMeter { guard: None, usage: Some(draft) }
+}
+
 /// An API-key caller in `scope`.
 pub(crate) fn caller(scope: &str) -> CallerContext {
     CallerContext {
         principal_prn: "prn:pgs:iam:::principal/0190a1e5-0000-7000-8000-0000000000e0".to_owned(),
         scope_prn: scope.to_owned(),
         credential: Credential::ApiKey { key_id: "key-1".to_owned() },
+        labels: Default::default(),
     }
 }

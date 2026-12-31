@@ -211,9 +211,16 @@ enum Capability {
   // service advertises it yet.
   CAPABILITY_GATEWAY_USAGE = 20;
 
+  // "iam.authz.guards" — this build refuses a policy that its own load cannot compile, a policy
+  // change that takes away the caller's own right to manage policies, and the revoke of the last
+  // platform administrator (SMA-1120). Reported together with "iam.authz.cedar". A client that
+  // offers to write a policy, or to change a platform_admin grant, must ask for this key first: an
+  // older IAM does not refuse these writes.
+  CAPABILITY_IAM_AUTHZ_GUARDS = 21;
+
   // "agents.external.credential" — the agent host can seal a credential of an external agent
   // (SMA-1045). Present when the public key setting is present. A client must not send a credential
-  // without it: an older host ignores the field. 21 is reserved for another capability.
+  // without it: an older host ignores the field.
   CAPABILITY_AGENTS_EXTERNAL_CREDENTIAL = 22;
 }
 

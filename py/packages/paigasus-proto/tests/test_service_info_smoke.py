@@ -25,3 +25,4 @@ def test_capability_registry_keeps_the_proto_names() -> None:
     assert names[Capability.IAM_INVITATION_LINKS.value] == "CAPABILITY_IAM_INVITATION_LINKS"
     assert names[Capability.AGENTS_TIMERS.value] == "CAPABILITY_AGENTS_TIMERS"
     assert names[Capability.AGENTS_AUTHORING.value] == "CAPABILITY_AGENTS_AUTHORING"
+    assert names[Capability.IAM_AUTHZ_GUARDS.value] == "CAPABILITY_IAM_AUTHZ_GUARDS"

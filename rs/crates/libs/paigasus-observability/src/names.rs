@@ -205,6 +205,16 @@ pub const GATEWAY_MCP_TOOLS_HIDDEN_TOTAL: &str = "gateway_mcp_tools_hidden_total
 /// Tool exports of `GET /mcp/{label}/tools` (SMA-756 § 5.1.4); `outcome` = `ok` | `unauthorized` | `limit` | `too_many` | `unavailable`.
 /// No label carries a server label, a tool, an org or a principal.
 pub const GATEWAY_MCP_TOOL_EXPORTS_TOTAL: &str = "gateway_mcp_tool_exports_total";
+// Gateway usage capture (SMA-1122). The families exist only when usage is on. No label carries an
+// organization, a key or a model.
+/// Usage records that the capture made; `kind` = `model` | `judge`.
+pub const GATEWAY_USAGE_RECORDS_TOTAL: &str = "gateway_usage_records_total";
+/// Usage records that a backend accepted; `sink` = `store`.
+pub const GATEWAY_USAGE_WRITTEN_TOTAL: &str = "gateway_usage_written_total";
+/// Usage records that were lost; `sink` = `store`, `reason` = `queue_full` | `refusal_shed` | `system_shed` | `rejected` | `backend_panic` | `worker_dead` | `shutdown`.
+pub const GATEWAY_USAGE_DROPPED_TOTAL: &str = "gateway_usage_dropped_total";
+/// Usage records that wait in the queue and in the batch of the worker; `sink` = `store`.
+pub const GATEWAY_USAGE_QUEUE_DEPTH: &str = "gateway_usage_queue_depth";
 // Agent host HTTP
 pub const AGENT_HOST_HTTP_REQUESTS_TOTAL: &str = "agent_host_http_requests_total";
 pub const AGENT_HOST_HTTP_REQUEST_DURATION_SECONDS: &str = "agent_host_http_request_duration_seconds";
@@ -1168,6 +1178,10 @@ pub const ALL: &[&str] = &[
     GATEWAY_MCP_STREAMS_OPEN,
     GATEWAY_MCP_TOOLS_HIDDEN_TOTAL,
     GATEWAY_MCP_TOOL_EXPORTS_TOTAL,
+    GATEWAY_USAGE_RECORDS_TOTAL,
+    GATEWAY_USAGE_WRITTEN_TOTAL,
+    GATEWAY_USAGE_DROPPED_TOTAL,
+    GATEWAY_USAGE_QUEUE_DEPTH,
     IAM_HTTP_REQUESTS_TOTAL,
     IAM_HTTP_REQUEST_DURATION_SECONDS,
     IAM_HTTP_INFLIGHT_REQUESTS,

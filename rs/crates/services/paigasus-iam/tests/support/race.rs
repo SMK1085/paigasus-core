@@ -23,7 +23,8 @@ pub const RACER_BLOCK_BUDGET: Duration = Duration::from_secs(30);
 #[allow(dead_code)]
 const RACER_BLOCK_POLL: Duration = Duration::from_millis(10);
 
-/// Counts backends blocked by `$1` on a row lock while running a statement that starts with `$2`.
+/// Counts backends blocked by `$1` on a row lock or on an advisory lock, while running a statement that
+/// starts with `$2`.
 ///
 /// Three terms, three jobs (SMA-660 spec §3.2). `$1 = ANY(pg_blocking_pids(pid))` answers WHO
 /// blocks the racer; its necessity is guarded only synthetically, by guard case 4, not by any
@@ -34,10 +35,12 @@ const RACER_BLOCK_POLL: Duration = Duration::from_millis(10);
 /// match would otherwise depend on whether a production SQL constant starts its raw string with
 /// a newline. `wait_event IN ('transactionid', 'tuple')` covers both forms a row-lock waiter can
 /// show: a waiter takes a `tuple` lock before it waits on the holder's transaction id, so a poll
-/// can land on either. The `'tuple'` half is NOT verified by any test — see spec D5.
+/// can land on either. The `'tuple'` half is NOT verified by any test — see spec D5. `'advisory'` is the
+/// wait on an advisory lock (SMA-1120). The prefix still selects the site: a waiter on an advisory lock
+/// runs `SELECT pg_advisory_…`, and a waiter on a row lock does not.
 #[allow(dead_code)]
 const BLOCKED_STATEMENTS_SQL: &str = "SELECT count(*)::bigint AS n FROM pg_stat_activity \
-     WHERE datname = current_database() AND wait_event_type = 'Lock' AND wait_event IN ('transactionid', 'tuple') \
+     WHERE datname = current_database() AND wait_event_type = 'Lock' AND wait_event IN ('transactionid', 'tuple', 'advisory') \
      AND btrim(query) ILIKE $2 AND $1 = ANY(pg_blocking_pids(pid))";
 
 /// Every non-idle client backend but the one running this query, for a deadline message: a stuck

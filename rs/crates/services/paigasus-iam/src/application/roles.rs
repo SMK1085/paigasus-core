@@ -443,7 +443,8 @@ where
     ///
     /// `LastAdmin` if the grant is the last active admin of its node (SMA-932). This check runs
     /// after the authorization, so an unauthorized caller gets `Forbidden` and learns nothing
-    /// about the admins of the node. A refusal rolls back: no event, no audit entry, no bump.
+    /// about the admins of the node. `LastPlatformAdmin` is the same for `platform_admin` at Root
+    /// (SMA-1120). A refusal rolls back: no event, no audit entry, no bump.
     ///
     /// The delete, its `DomainEvent`, and its
     /// `AuditEntry` then commit atomically (module docs). `grants.revoke_in` returning `false`
@@ -460,10 +461,13 @@ where
         let (event, entry) = revoke_records(&self.ids, &grant, actor, now, corr, None);
 
         let tx = self.uow.begin().await?;
-        // SMA-932. The guard locks the node until `tx` ends, so it must run on this transaction and
-        // before the delete. The early return drops `tx`, which is a rollback.
+        // SMA-932. The guard locks the node, or the platform access lock at Root, until `tx` ends. So it
+        // must run on this transaction and before the delete. The early return drops `tx`, which is a rollback.
         if authz_roles::is_admin_role_at(&grant.role_key, grant.scope.kind()) && self.last_admin.removes_last_admin_in(&*tx, &grant).await? {
-            return Err(TenancyError::LastAdmin);
+            return Err(match grant.scope {
+                GrantScope::Root => TenancyError::LastPlatformAdmin,
+                GrantScope::Node(_) | GrantScope::Agent(_) => TenancyError::LastAdmin,
+            });
         }
         let existed = self.grants.revoke_in(&*tx, id).await?;
         if existed {
@@ -1062,6 +1066,21 @@ mod tests {
         let (h, grants, id) = revoke_harness(fake, "org_admin", &guard);
 
         assert_eq!(h.svc.revoke(&principal_prn(1), id).await.unwrap_err(), TenancyError::LastAdmin);
+
+        assert_eq!(guard.calls(), 1);
+        assert_nothing_revoked(&h, &grants, id);
+    }
+
+    /// SMA-1120: at Root the refusal says who counts there.
+    #[tokio::test]
+    async fn revoke_of_the_last_platform_admin_is_refused_with_its_own_error() {
+        let fake = FakeAuthorizer::default();
+        fake.allow(Action::RevokeRole, &root_prn());
+        let guard = FakeLastAdminGuard::answering(Ok(true));
+        let (h, grants, id) = revoke_harness(fake, "platform_admin", &guard);
+        grants.0.lock().unwrap().get_mut(&id).unwrap().scope = GrantScope::Root;
+
+        assert_eq!(h.svc.revoke(&principal_prn(1), id).await.unwrap_err(), TenancyError::LastPlatformAdmin);
 
         assert_eq!(guard.calls(), 1);
         assert_nothing_revoked(&h, &grants, id);

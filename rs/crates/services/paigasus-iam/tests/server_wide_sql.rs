@@ -7,7 +7,7 @@
 use paigasus_test_docker::server_wide_sql::{Exception, scan};
 use std::path::Path;
 
-const EXCEPTIONS: [Exception; 2] = [
+const EXCEPTIONS: [Exception; 4] = [
     Exception {
         file: "tool_grants_pg.rs",
         contains: "WHERE $1 = ANY(pg_blocking_pids(pid))",
@@ -17,6 +17,16 @@ const EXCEPTIONS: [Exception; 2] = [
         file: "shared_postgres.rs",
         contains: "PROGRAM 'kill -INT",
         reason: "it stops a server that only this test uses",
+    },
+    Exception {
+        file: "policy_guards_pg.rs",
+        contains: "synchronous_standby_names",
+        reason: "it stops each commit of a server that only this test uses",
+    },
+    Exception {
+        file: "policy_guards_pg.rs",
+        contains: "reload_conf()",
+        reason: "it reloads the settings of a server that only this test uses",
     },
 ];
 

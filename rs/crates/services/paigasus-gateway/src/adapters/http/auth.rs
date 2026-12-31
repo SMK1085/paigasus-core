@@ -64,7 +64,7 @@ use crate::application::agent_run::AgentCaller;
 use crate::application::credential_test::Person;
 use crate::application::decision_trace::ExportCaller;
 use crate::domain::agent_routes::EntryPath;
-use crate::domain::{CallerContext, Credential, KeyScope, OrgHeader, agent_org_prn, is_root, key_scope_of, org_of, resolve_org};
+use crate::domain::{CallerContext, CallerLabels, Credential, KeyScope, OrgHeader, agent_org_prn, is_root, key_scope_of, org_of, resolve_org};
 use paigasus_proto::paigasus::iam::v1::{IntrospectApiKeyResponse, IntrospectResponse};
 
 /// The wire action string the gateway authorizes every chat request against. Hardcoded because the
@@ -373,6 +373,7 @@ async fn agent_caller(iam: &dyn Iam, headers: &HeaderMap, token: String, dpop: O
                         principal_prn: resp.principal_prn,
                         scope_prn: resp.scope_prn,
                         credential: Credential::ApiKey { key_id: resp.key_id },
+                        labels: CallerLabels::new(resp.principal_name, resp.key_prefix),
                     },
                     credential: CallerCredential::ApiKey(token),
                     org_known: true,
@@ -395,6 +396,7 @@ async fn agent_caller(iam: &dyn Iam, headers: &HeaderMap, token: String, dpop: O
             principal_prn: user.principal_prn,
             scope_prn: scope.canonical(),
             credential: Credential::Oidc,
+            labels: Default::default(),
         },
         credential,
         org_known,
@@ -522,6 +524,7 @@ async fn oidc_caller(iam: &dyn Iam, action: &'static str, caller: CallerCredenti
         principal_prn,
         scope_prn: org_prn,
         credential: Credential::Oidc,
+        labels: Default::default(),
     });
     Ok(next.run(req).await)
 }
@@ -561,6 +564,7 @@ async fn api_key_caller(iam: &dyn Iam, action: &'static str, token: &str, resp: 
         principal_prn: resp.principal_prn,
         scope_prn: resp.scope_prn,
         credential: Credential::ApiKey { key_id: resp.key_id },
+        labels: CallerLabels::new(resp.principal_name, resp.key_prefix),
     });
     Ok(next.run(req).await)
 }

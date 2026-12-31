@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use paigasus_iam_core::model_registry::{CallerScope, ModelProvider, OwnerScope, Prices, RecordState, RouteCredential, RouteModel, WireApiSupport, api_support_from_wire, parse_price};
+use paigasus_iam_core::model_registry::{CallerScope, ModelProvider, OwnerScope, Prices, RecordState, RouteCredential, RouteModel, ScopeNames, WireApiSupport, api_support_from_wire, parse_price};
 use paigasus_kernel::Prn;
 use paigasus_proto::paigasus::iam::v1 as pb;
 use paigasus_proto::paigasus::iam::v1::model_service_client::ModelServiceClient;
@@ -258,12 +258,36 @@ fn time_of(t: Option<&prost_types::Timestamp>) -> Result<DateTime<Utc>, SourceEr
     DateTime::from_timestamp(t.seconds, nanos).ok_or_else(|| decode("created_at is out of range"))
 }
 
+/// The team and the names of the scope (SMA-1122). IAM sends an empty text for a value that does
+/// not apply, and an older IAM sends none. They name the scope for the usage record only, so a
+/// `team_id` that is no uuid does not fail the routes.
+fn scope_names(key: ScopeKey, team_id: String, team_name: String, project_name: String) -> ScopeNames {
+    let team_id = text(team_id).and_then(|id| {
+        let parsed = Uuid::try_parse(&id).ok();
+        if parsed.is_none() {
+            tracing::warn!(org = %key.org, scope = %key.label(), "team_id is not a UUID; the team is left out");
+        }
+        parsed
+    });
+    ScopeNames {
+        team_id,
+        team_name: text(team_name),
+        project_name: text(project_name),
+    }
+}
+
+/// `None` for the empty text of an absent proto field.
+fn text(value: String) -> Option<String> {
+    (!value.is_empty()).then_some(value)
+}
+
 /// The routes of `GetScopeModelRoutes` for `key`. A wrong shape, an owner that the caller cannot
 /// see, or a name or credential id that occurs twice is a [`SourceError::Decode`]; the text names
 /// the field, never a value. A model with no usable credential is left out alone, so one bad row
 /// does not stop the scope. IAM runs `resolve` first, so that must not occur. A model with an
 /// unknown `api_support` value is also left out alone (D12), with one warning in `unknown`.
 pub(crate) fn routes_from_response(key: ScopeKey, r: pb::GetScopeModelRoutesResponse, unknown: &UnknownApiSupport) -> Result<ScopeRoutes, SourceError> {
+    let of_scope = scope_names(key, r.team_id, r.team_name, r.project_name);
     let mut visible = Visible::new(key);
     let mut credentials = HashMap::with_capacity(r.credentials.len());
     let mut sealed = HashMap::new();
@@ -317,7 +341,7 @@ pub(crate) fn routes_from_response(key: ScopeKey, r: pb::GetScopeModelRoutesResp
             _ => tracing::warn!(org = %key.org, scope = %key.label(), model_id = %model.id, "a model with no usable credential was left out"),
         }
     }
-    Ok(ScopeRoutes { models, sealed })
+    Ok(ScopeRoutes { models, sealed, names: of_scope })
 }
 
 #[cfg(test)]

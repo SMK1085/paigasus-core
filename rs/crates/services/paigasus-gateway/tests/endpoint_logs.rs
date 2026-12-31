@@ -52,6 +52,7 @@ fn app_for(base_url: &str) -> Router {
             max_held_bytes: 2_097_152,
         })),
         messages: None,
+        usage: None,
     })
 }
 

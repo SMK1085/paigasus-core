@@ -175,6 +175,28 @@ async fn put_an_invalid_policy_source_fails_schema_validation_before_touching_th
     assert!(!all.iter().any(|d| d.policy_id == "bad-policy"));
 }
 
+/// SMA-1120: the schema alone accepts these documents, but the policy load cannot compile them.
+#[tokio::test]
+async fn put_in_refuses_a_document_that_the_load_cannot_compile_and_writes_no_row() {
+    let Some((_pg, db)) = support::start_migrated_postgres().await else { return };
+    let now = Utc::now().trunc_subsecs(6);
+    let store = PgPolicyStore::new(db.clone(), Generations::memory());
+    let one = valid_static_doc("two-statements", false, now);
+    let two = PolicyDocument {
+        source: format!("{0}\n{0}", one.source),
+        ..one
+    };
+    let reserved = valid_static_doc("grant:00000000-0000-0000-0000-000000000001", false, now);
+
+    for doc in [two, reserved] {
+        let tx = SeaOrmUnitOfWork::new(db.clone()).begin().await.expect("begin");
+        let err = store.put_in(&*tx, &doc).await.unwrap_err();
+        assert!(matches!(err, AuthzError::PolicyParse(_)), "{}: {err:?}", doc.policy_id);
+        tx.commit().await.expect("commit");
+    }
+    assert!(policy::Entity::find().all(&db).await.unwrap().is_empty());
+}
+
 #[tokio::test]
 async fn delete_of_an_existing_system_policy_is_rejected() {
     let Some((_pg, db)) = support::start_migrated_postgres().await else { return };

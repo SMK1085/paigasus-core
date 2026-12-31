@@ -222,6 +222,7 @@ fn app_for(scope: &str, base_url: &str, limits: Option<Arc<Limits>>, ti: Option<
             max_held_bytes: 32 * MIB,
         })),
         messages: None,
+        usage: None,
     })
 }
 
@@ -3131,6 +3132,7 @@ mod detectors {
                     max_held_bytes: 32 * MIB,
                     max_hold: Duration::from_secs(600),
                 })),
+                usage: None,
             });
             let sent = tokio::time::timeout(Duration::from_secs(20), send_to(&app, "/v1/messages", body))
                 .await
@@ -3699,6 +3701,7 @@ async fn the_anthropic_route_applies_the_request_policy() {
             max_held_bytes: 32 * MIB,
             max_hold: Duration::from_secs(600),
         })),
+        usage: None,
     });
     let tools: Vec<Value> = ["read_file", "blocked_rm"]
         .iter()

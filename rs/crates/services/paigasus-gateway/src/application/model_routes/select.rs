@@ -16,7 +16,7 @@
 //! No label holds an org, a model name or a key.
 
 use metrics::counter;
-use paigasus_iam_core::model_registry::{ApiSupport, CallerScope, ModelProvider, RecordState, effective_api_support};
+use paigasus_iam_core::model_registry::{ApiSupport, CallerScope, ModelProvider, RecordState, ScopeNames, effective_api_support};
 use paigasus_observability::names;
 use uuid::Uuid;
 
@@ -64,6 +64,8 @@ pub struct Selected {
     pub caller: CallerScope,
     /// The sealed blob of the route's credential, or `None` when IAM sent none.
     pub sealed: Option<SealedSecret>,
+    /// The team and the names of the caller scope, from the same snapshot (SMA-1122).
+    pub names: ScopeNames,
 }
 
 /// Every outcome, to prime the counter.
@@ -133,6 +135,7 @@ pub async fn select_route(cache: &ModelRouteCache, caller: &CallerContext, model
         org: key.org,
         caller: key.caller,
         sealed: routes.sealed.get(&route.credential.id).cloned(),
+        names: routes.names.clone(),
     })
 }
 
@@ -250,7 +253,11 @@ mod tests {
             })
             .collect();
         let sealed = HashMap::from([(CRED_ORG, SealedSecret::new(vec![1, 2, 3])), (CRED_TEAM, SealedSecret::new(vec![4, 5]))]);
-        ScopeRoutes { models, sealed }
+        ScopeRoutes {
+            models,
+            sealed,
+            names: Default::default(),
+        }
     }
 
     struct FakeSource {
@@ -273,6 +280,7 @@ mod tests {
             principal_prn: "prn:pgs:iam:::principal/0190a1e5-0000-7000-8000-0000000000e0".to_owned(),
             scope_prn: scope.to_owned(),
             credential: Credential::ApiKey { key_id: "key-1".to_owned() },
+            labels: Default::default(),
         }
     }
 
@@ -444,6 +452,7 @@ mod tests {
             principal_prn: "prn:pgs:iam:::principal/0190a1e5-0000-7000-8000-0000000000e0".to_owned(),
             scope_prn: format!("prn:pgs:iam:::organization/{ORG}"),
             credential: Credential::Oidc,
+            labels: Default::default(),
         };
         let got = select_route(&c, &user, "fast", EndpointFamily::ChatCompletions).await.expect("the org model");
         assert_eq!(got.caller, CallerScope::Org);

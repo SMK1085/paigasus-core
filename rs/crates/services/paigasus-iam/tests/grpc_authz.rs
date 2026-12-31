@@ -312,6 +312,56 @@ async fn revoke_of_the_last_org_admin_over_grpc_is_failed_precondition() {
     server.abort();
 }
 
+/// SMA-1120: the same requests as `the_policy_guards_over_http_have_their_status_and_code`.
+#[tokio::test]
+async fn the_policy_guards_over_grpc_have_their_code_and_reason() {
+    let Some((_node, db)) = support::start_migrated_postgres().await else {
+        return;
+    };
+    let idp = support::start_mock_idp().await;
+    let state = AppState::new(db, &support::test_config(&idp)).await.unwrap();
+    let admin = idp.bearer("grpc-guards-admin", Some("grpc-guards-admin@example.com"), "paigasus", 3600);
+    let admin_prn = support::provision_platform_admin(&state, &admin).await;
+    let delegate = idp.bearer("grpc-guards-delegate", Some("grpc-guards-delegate@example.com"), "paigasus", 3600);
+    let delegate_prn = support::provision(&state, &delegate).await;
+    let (addr, server) = spawn_server(state).await;
+    let mut authz = AuthorizationServiceClient::new(channel(addr).await);
+    let put = |id: &str, source: String| PutPolicyRequest {
+        policy: Some(Policy {
+            policy_id: id.to_string(),
+            kind: "static".to_string(),
+            source,
+            description: String::new(),
+            system: false,
+        }),
+    };
+    let one = r#"permit(principal, action == Pgs::Iam::Action::"GetTeam", resource);"#;
+
+    let err = authz.put_policy(authed(put("wide", "forbid(principal, action, resource);".to_string()), &admin)).await.unwrap_err();
+    assert_eq!((err.code(), reason_of(&err).as_str()), (Code::FailedPrecondition, "policy-self-lockout"), "{err:?}");
+
+    let err = authz.put_policy(authed(put("two", format!("{one}\n{one}")), &admin)).await.unwrap_err();
+    assert_eq!((err.code(), reason_of(&err).as_str()), (Code::InvalidArgument, "policy-invalid"), "{err:?}");
+
+    let delegate_id = Prn::parse(&delegate_prn).unwrap().resource_id();
+    let only_permit = format!(r#"permit(principal == Pgs::Iam::Principal::"{delegate_id}", action in [Pgs::Iam::Action::"PutPolicy", Pgs::Iam::Action::"DeletePolicy"], resource);"#);
+    authz.put_policy(authed(put("delegate", only_permit), &admin)).await.unwrap();
+    let delete = DeletePolicyRequest { policy_id: "delegate".to_string() };
+    let err = authz.delete_policy(authed(delete, &delegate)).await.unwrap_err();
+    assert_eq!((err.code(), reason_of(&err).as_str()), (Code::FailedPrecondition, "policy-self-lockout"), "{err:?}");
+
+    let own = ListRoleGrantsRequest {
+        principal_prn: admin_prn,
+        ..Default::default()
+    };
+    let grants = authz.list_role_grants(authed(own, &admin)).await.unwrap().into_inner().grants;
+    let err = authz.revoke_role(authed(RevokeRoleRequest { id: grants[0].id.clone() }, &admin)).await.unwrap_err();
+    assert_eq!((err.code(), reason_of(&err).as_str()), (Code::FailedPrecondition, "last-admin"), "{err:?}");
+    assert!(err.message().contains("no other active user with a linked identity holds platform_admin"), "{err:?}");
+
+    server.abort();
+}
+
 #[tokio::test]
 async fn put_policy_over_grpc_is_permission_denied_for_a_non_admin() {
     let Some((_node, db)) = support::start_migrated_postgres().await else {
