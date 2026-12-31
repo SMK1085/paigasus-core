@@ -9,6 +9,7 @@
 
 mod facets;
 mod pool;
+mod records;
 mod report;
 mod scope;
 mod shared;
@@ -118,12 +119,25 @@ impl UsageReader for PgUsageReader {
         Ok(facets)
     }
 
-    async fn records(&self, _view: &UsageView, _query: &RecordsQuery) -> Result<RecordPage, UsageReadError> {
-        Err(UsageReadError::Unavailable)
+    async fn records(&self, view: &UsageView, query: &RecordsQuery) -> Result<RecordPage, UsageReadError> {
+        let mut connection = self.connection().await?;
+        let mut snapshot = connection.begin_with(SNAPSHOT).await.map_err(|e| self.failed(&e))?;
+        let page = records::read_page(&mut snapshot, view, query).await.map_err(|e| self.failed(&e))?;
+        snapshot.commit().await.map_err(|e| self.failed(&e))?;
+        Ok(page)
     }
 
-    async fn record(&self, _view: &UsageView, _id: Uuid) -> Result<Option<StoredRecord>, UsageReadError> {
-        Err(UsageReadError::Unavailable)
+    async fn record(&self, view: &UsageView, id: Uuid) -> Result<Option<StoredRecord>, UsageReadError> {
+        // An id that cannot name a record opens no connection.
+        if !self.health.migrated() {
+            return Err(UsageReadError::Unavailable);
+        }
+        let Some(statement) = records::record_statement("", view, id) else { return Ok(None) };
+        let mut connection = self.connection().await?;
+        let mut snapshot = connection.begin_with(SNAPSHOT).await.map_err(|e| self.failed(&e))?;
+        let record = records::read_one(&mut snapshot, view, statement).await.map_err(|e| self.failed(&e))?;
+        snapshot.commit().await.map_err(|e| self.failed(&e))?;
+        Ok(record)
     }
 }
 

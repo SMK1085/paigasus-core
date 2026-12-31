@@ -9,17 +9,20 @@ use std::time::Duration;
 
 use paigasus_gateway::adapters::usage_store::{PgUsageReader, StoreHealth};
 use paigasus_gateway::domain::usage::{UsageKind, UsageOutcome, UsageRecord, UsageSource};
+use paigasus_gateway::domain::usage_cost::CostStatus;
 use paigasus_gateway::domain::usage_read::{
-    BreakdownOrder, BreakdownRow, Bucket, CallsFilter, Dimension, Facet, Facets, FacetsQuery, Losses, ReadFilter, ReadRange, ReportQuery, Totals, UsageReadError, UsageReader, UsageReport, UsageScope,
-    UsageView,
+    BreakdownOrder, BreakdownRow, Bucket, CallsFilter, Dimension, Facet, Facets, FacetsQuery, Losses, ReadFilter, ReadRange, RecordKey, RecordPage, RecordsQuery, ReportQuery, StoredRecord, Totals,
+    UsageReadError, UsageReader, UsageReport, UsageScope, UsageView,
 };
+use paigasus_iam_core::model_registry::{Prices, parse_price};
 use paigasus_logging::test_support::capture_logs;
 use sea_orm::sqlx::postgres::PgConnectOptions;
 use sea_orm::{ConnectionTrait as _, TransactionTrait as _};
 use support::tcp_gate::{GateMode, TcpGate};
 use support::usage_pg::{self, execute, scalar_i64};
 use support::usage_seed::{
-    A, B, TEN, api_key, at, december, expected, lost, model, of_judge, of_key, org, person, project, range, record, seed_two_tenants, service_account, team, tokens, with_model, write,
+    A, B, TEN, api_key, at, december, expected, lost, model, of_judge, of_key, org, person, project, range, record, seed_two_tenants, service_account, team, tenant, time, tokens, v7, with_model,
+    write,
 };
 use uuid::Uuid;
 
@@ -154,6 +157,8 @@ async fn a_store_that_is_not_migrated_is_unavailable() {
         calls: CallsFilter::User,
     };
     assert_eq!(reader.facets(&view, &facets).await.err(), unavailable);
+    assert_eq!(reader.records(&view, &page_query(10, None)).await.err(), unavailable);
+    assert_eq!(reader.record(&view, v7(time(TEN), 1)).await.err(), unavailable);
     assert_eq!(listener.accept().expect_err("no connection").kind(), std::io::ErrorKind::WouldBlock);
 }
 
@@ -855,4 +860,344 @@ async fn facets_round_the_range_to_whole_hours() {
     };
     let got = reader.facets(&org_view(A), &query).await.expect("facets");
     assert_eq!(got.models, [facet(&model(1).to_string(), "fast", "")]);
+}
+
+// ---- the records ----
+
+fn page_query(page_size: u32, before: Option<RecordKey>) -> RecordsQuery {
+    RecordsQuery {
+        range: december(),
+        filter: calls(CallsFilter::All),
+        outcome: None,
+        only_no_price: false,
+        only_estimated: false,
+        request_id: None,
+        page_size,
+        before,
+    }
+}
+
+async fn page(reader: &PgUsageReader, view: &UsageView, query: &RecordsQuery) -> RecordPage {
+    reader.records(view, query).await.expect("records")
+}
+
+fn ids(records: &[StoredRecord]) -> Vec<Uuid> {
+    records.iter().map(|r| r.id).collect()
+}
+
+/// The ids of the records that `select` keeps, newest first.
+fn newest_first(records: &[UsageRecord], select: impl Fn(&UsageRecord) -> bool) -> Vec<Uuid> {
+    let mut kept: Vec<&UsageRecord> = records.iter().filter(|r| select(r)).collect();
+    kept.sort_by_key(|r| (r.occurred_at, r.id));
+    kept.iter().rev().map(|r| r.id).collect()
+}
+
+#[tokio::test]
+async fn isolation_records() {
+    let Some(((_pg, url, _db), reader)) = database().await else { return };
+    let records = seed_two_tenants(&url).await;
+    type Select = Box<dyn Fn(&UsageRecord) -> bool>;
+    for (o, p) in [(A, "a"), (B, "b")] {
+        let cases: [(UsageView, Select); 4] = [
+            (org_view(o), Box::new(move |r| r.org_id == org(o))),
+            (team_view(o, team(o, 1)), Box::new(move |r| r.org_id == org(o) && r.team_id == Some(team(o, 1)))),
+            (project_view(o, project(o, 2)), Box::new(move |r| r.org_id == org(o) && r.project_id == Some(project(o, 2)))),
+            (own_view(o, 1), Box::new(move |r| r.principal_prn == Some(person(o, 1)))),
+        ];
+        for (view, select) in cases {
+            let got = page(&reader, &view, &page_query(200, None)).await;
+            let want = newest_first(&records, &select);
+            assert!(!want.is_empty());
+            assert_eq!(ids(&got.records), want, "{:?}", view.scope());
+            for record in &got.records {
+                assert_eq!(record.org_id, org(o));
+                for name in [&record.team_name, &record.project_name, &record.principal_name, &record.key_prefix].into_iter().flatten() {
+                    assert!(name.starts_with(&format!("{p}-")), "{name}");
+                }
+            }
+        }
+    }
+    for view in [team_view(B, team(A, 1)), project_view(B, project(A, 1))] {
+        let got = page(&reader, &view, &page_query(200, None)).await;
+        assert!(got.records.is_empty() && got.next.is_none());
+        assert_eq!(got.losses, Losses { some_missing: false, records: None });
+    }
+    let org_page = page(&reader, &org_view(A), &page_query(200, None)).await;
+    assert_eq!(org_page.losses, Losses { some_missing: true, records: Some(3) });
+    assert_eq!(org_page.included_kinds, [UsageKind::Model, UsageKind::Judge]);
+}
+
+#[tokio::test]
+async fn isolation_record() {
+    let Some(((_pg, url, _db), reader)) = database().await else { return };
+    let records = seed_two_tenants(&url).await;
+    let id = |o: u128, n: usize| tenant(o)[n].id;
+    // Index 0: team 1 and account 1. 2: team 2. 3: person 1. 4: person 2. 5: the judge of team 1.
+    for n in 0..records.len() / 2 {
+        let got = reader.record(&org_view(A), id(A, n)).await.expect("read").expect("a record of the organization");
+        assert_eq!(got.id, id(A, n));
+    }
+    for (view, hidden) in [
+        (org_view(A), id(B, 0)),
+        (org_view(B), id(A, 0)),
+        (team_view(A, team(A, 1)), id(A, 2)),
+        (team_view(B, team(A, 1)), id(A, 0)),
+        (project_view(A, project(A, 2)), id(A, 0)),
+        (project_view(B, project(A, 1)), id(A, 0)),
+        (own_view(A, 1), id(A, 4)),
+        (own_view(A, 1), id(A, 0)),
+        (own_view(A, 1), id(A, 5)),
+        (own_view(B, 1), id(A, 3)),
+        (org_view(A), v7(time(TEN), 0xdead)),
+    ] {
+        assert_eq!(reader.record(&view, hidden).await.expect("read"), None, "{:?} {hidden}", view.scope());
+    }
+    assert!(reader.record(&team_view(A, team(A, 1)), id(A, 0)).await.expect("read").is_some());
+    assert!(reader.record(&own_view(A, 1), id(A, 3)).await.expect("read").is_some());
+}
+
+#[tokio::test]
+async fn each_column_of_a_record_is_read() {
+    let Some(((_pg, url, _db), reader)) = database().await else { return };
+    let prices = Prices {
+        input: Some(parse_price("2.5").expect("a price")),
+        output: Some(parse_price("0.000001").expect("a price")),
+        cache_read: Some(parse_price("0").expect("a price")),
+        cache_write: None,
+    };
+    let tokens = paigasus_gateway::domain::usage::TokenCounts {
+        input: Some(1_000_000),
+        output: Some(3),
+        cache_read: Some(7),
+        cache_write: None,
+    };
+    let (cost_usd, cost_status) = paigasus_gateway::domain::usage_cost::cost_of(&tokens, &prices);
+    let written = UsageRecord {
+        parent_id: Some(Uuid::from_u128(5)),
+        endpoint: "messages",
+        stream: true,
+        model_credential_id: Some(Uuid::from_u128(6)),
+        credential_generation: Some(4),
+        vendor_model: Some("vendor".to_owned()),
+        outcome: UsageOutcome::UpstreamError,
+        http_status: Some(502),
+        error_code: Some("upstream-error"),
+        usage_source: UsageSource::Estimated,
+        usage_asked: true,
+        tokens,
+        prices,
+        cost_usd,
+        cost_status,
+        duration_ms: 42,
+        first_byte_ms: Some(9),
+        request_id: Some(Uuid::from_u128(8)),
+        correlation_id: Some(Uuid::from_u128(9)),
+        ..of_key(A, 1, record(A, 1, TEN))
+    };
+    write(&url, std::slice::from_ref(&written)).await;
+    let got = reader.record(&org_view(A), written.id).await.expect("read").expect("the record");
+    let want = StoredRecord {
+        id: written.id,
+        occurred_at: at("2026-12-05T10:00:00Z"),
+        kind: UsageKind::Model,
+        parent_id: Some(Uuid::from_u128(5)),
+        org_id: org(A),
+        team_id: Some(team(A, 1)),
+        project_id: Some(project(A, 1)),
+        principal_prn: Some(service_account(A, 1)),
+        api_key_id: Some(api_key(A, 1)),
+        endpoint: "messages".to_owned(),
+        stream: true,
+        model_name: "fast".to_owned(),
+        model_id: Some(model(1)),
+        model_credential_id: Some(Uuid::from_u128(6)),
+        credential_generation: Some(4),
+        provider: Some("openai".to_owned()),
+        vendor_model: Some("vendor".to_owned()),
+        outcome: UsageOutcome::UpstreamError,
+        http_status: Some(502),
+        error_code: Some("upstream-error".to_owned()),
+        usage_source: UsageSource::Estimated,
+        usage_asked: true,
+        input_tokens: Some(1_000_000),
+        output_tokens: Some(3),
+        cache_read_tokens: Some(7),
+        cache_write_tokens: None,
+        price_input: Some("2.5".to_owned()),
+        price_output: Some("0.000001".to_owned()),
+        price_cache_read: Some("0".to_owned()),
+        price_cache_write: None,
+        cost_usd: cost_usd.map(|c| c.to_string()),
+        cost_status: CostStatus::Priced,
+        duration_ms: 42,
+        first_byte_ms: Some(9),
+        request_id: Some(Uuid::from_u128(8)),
+        correlation_id: Some(Uuid::from_u128(9)),
+        team_name: Some("a-team-1".to_owned()),
+        project_name: Some("a-project-1".to_owned()),
+        principal_name: Some("a-account-1".to_owned()),
+        key_prefix: Some("a-key-1".to_owned()),
+    };
+    assert!(got == want, "a field differs: {:?}", (got.price_input, got.price_output, got.price_cache_read, got.cost_usd));
+}
+
+#[tokio::test]
+async fn a_missing_token_count_is_absent_and_not_zero() {
+    let Some(((_pg, url, _db), reader)) = database().await else { return };
+    let written = record(A, 1, TEN);
+    write(&url, std::slice::from_ref(&written)).await;
+    let got = reader.record(&org_view(A), written.id).await.expect("read").expect("the record");
+    assert_eq!((got.input_tokens, got.output_tokens, got.cost_usd.as_deref(), got.price_input.as_deref()), (None, None, None, None));
+    assert_eq!(got.cost_status, CostStatus::NoTokens);
+    assert_eq!((got.team_name, got.principal_name, got.key_prefix), (None, None, None));
+}
+
+/// Reads all pages of `size` records.
+async fn all_pages(reader: &PgUsageReader, view: &UsageView, size: u32) -> (Vec<Uuid>, usize) {
+    let (mut got, mut before, mut pages) = (Vec::new(), None, 0);
+    loop {
+        let next = page(reader, view, &page_query(size, before)).await;
+        got.extend(ids(&next.records));
+        pages += 1;
+        match next.next {
+            Some(key) => before = Some(key),
+            None => return (got, pages),
+        }
+        assert!(pages < 100, "the pages do not end");
+    }
+}
+
+#[tokio::test]
+async fn pages_with_equal_times_lose_no_record() {
+    let Some(((_pg, url, _db), reader)) = database().await else { return };
+    let records: Vec<UsageRecord> = (1..=30).map(|n| record(A, n, TEN)).collect();
+    write(&url, &records).await;
+    let (got, pages) = all_pages(&reader, &org_view(A), 7).await;
+    assert_eq!(got, newest_first(&records, |_| true));
+    assert_eq!(pages, 5);
+}
+
+#[tokio::test]
+async fn the_last_page_has_no_next_key() {
+    let Some(((_pg, url, _db), reader)) = database().await else { return };
+    let records: Vec<UsageRecord> = (1..=14).map(|n| record(A, n, TEN + n as u64)).collect();
+    write(&url, &records).await;
+    let (got, pages) = all_pages(&reader, &org_view(A), 7).await;
+    assert_eq!((got.len(), pages), (14, 2));
+    let first = page(&reader, &org_view(A), &page_query(7, None)).await;
+    let last = first.records.last().expect("a record");
+    assert_eq!(
+        first.next,
+        Some(RecordKey {
+            occurred_at: last.occurred_at,
+            id: last.id
+        })
+    );
+}
+
+#[tokio::test]
+async fn new_records_between_pages_do_not_move_the_page() {
+    let Some(((_pg, url, _db), reader)) = database().await else { return };
+    let records: Vec<UsageRecord> = (1..=10).map(|n| record(A, n, TEN + n as u64)).collect();
+    write(&url, &records).await;
+    let all = newest_first(&records, |_| true);
+    let first = page(&reader, &org_view(A), &page_query(4, None)).await;
+    write(&url, &[record(A, 100, TEN + 100), record(A, 101, TEN + 101)]).await;
+    let second = page(&reader, &org_view(A), &page_query(4, first.next)).await;
+    assert_eq!(ids(&second.records), all[4..8]);
+}
+
+#[tokio::test]
+async fn each_filter_selects() {
+    let Some(((_pg, url, _db), reader)) = database().await else { return };
+    let mut records = seed_two_tenants(&url).await;
+    let requested = UsageRecord {
+        request_id: Some(Uuid::from_u128(0x99)),
+        ..record(A, 50, TEN + 3600)
+    };
+    write(&url, std::slice::from_ref(&requested)).await;
+    records.push(requested);
+    type Select = Box<dyn Fn(&UsageRecord) -> bool>;
+    let base = || page_query(200, None);
+    let with = |filter: ReadFilter| RecordsQuery { filter, ..base() };
+    let all = || calls(CallsFilter::All);
+    let cases: Vec<(&str, RecordsQuery, Select)> = vec![
+        ("user calls", with(calls(CallsFilter::User)), Box::new(|r| r.kind == UsageKind::Model)),
+        ("system calls", with(calls(CallsFilter::System)), Box::new(|r| r.kind == UsageKind::Judge)),
+        ("team", with(ReadFilter { team_id: Some(team(A, 1)), ..all() }), Box::new(|r| r.team_id == Some(team(A, 1)))),
+        (
+            "project",
+            with(ReadFilter {
+                project_id: Some(project(A, 2)),
+                ..all()
+            }),
+            Box::new(|r| r.project_id == Some(project(A, 2))),
+        ),
+        (
+            "key",
+            with(ReadFilter {
+                api_key_id: Some(api_key(A, 2)),
+                ..all()
+            }),
+            Box::new(|r| r.api_key_id == Some(api_key(A, 2))),
+        ),
+        (
+            "principal",
+            with(ReadFilter {
+                principal_prn: Some(person(A, 2)),
+                ..all()
+            }),
+            Box::new(|r| r.principal_prn == Some(person(A, 2))),
+        ),
+        (
+            "model",
+            with(ReadFilter {
+                model_name: Some("slow".to_owned()),
+                ..all()
+            }),
+            Box::new(|r| r.model_name == "slow"),
+        ),
+        (
+            "outcome",
+            RecordsQuery {
+                outcome: Some(UsageOutcome::Cancelled),
+                ..base()
+            },
+            Box::new(|r| r.outcome == UsageOutcome::Cancelled),
+        ),
+        ("no price", RecordsQuery { only_no_price: true, ..base() }, Box::new(|r| r.cost_status == CostStatus::NoPrice)),
+        ("estimated", RecordsQuery { only_estimated: true, ..base() }, Box::new(|r| r.usage_source == UsageSource::Estimated)),
+        (
+            "request id",
+            RecordsQuery {
+                request_id: Some(Uuid::from_u128(0x99)),
+                ..base()
+            },
+            Box::new(|r| r.request_id == Some(Uuid::from_u128(0x99))),
+        ),
+        (
+            "range",
+            RecordsQuery {
+                // The record list uses the exact times.
+                range: range("2026-12-05T10:00:02Z", "2026-12-05T10:00:05Z"),
+                ..base()
+            },
+            Box::new(|r| r.occurred_at >= time(TEN + 2) && r.occurred_at < time(TEN + 5)),
+        ),
+    ];
+    for (label, query, select) in cases {
+        let got = page(&reader, &org_view(A), &query).await;
+        let want = newest_first(&records, |r| r.org_id == org(A) && select(r));
+        assert!(!want.is_empty(), "{label}");
+        assert_eq!(ids(&got.records), want, "{label}");
+    }
+}
+
+#[tokio::test]
+async fn an_id_that_is_not_version_7_is_not_found() {
+    let Some(((_pg, url, _db), reader)) = database().await else { return };
+    let mut written = record(A, 1, TEN);
+    written.id = Uuid::from_u128(1);
+    write(&url, &[written]).await;
+    assert_eq!(reader.record(&org_view(A), Uuid::from_u128(1)).await.expect("read"), None);
 }
