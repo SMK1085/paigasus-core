@@ -246,10 +246,15 @@ import { RankingChart } from '@paigasus/ui/charts';
 - The height comes from the number of items: 28 pixels for each item and 52 pixels for the margins. There
   is no `height` prop. There is no limit of 120 pixels, but the empty state uses at least that height.
 - A value above zero has a bar at least 1 pixel wide. The table and the tooltip show the true value.
-- A chart of 1 to 3 items has no tooltip, because a card would cover the hovered row. The soft band
+- A chart of 1 to 3 items has no tooltip. The soft band
   stays. The exact values and the complete names are then only in the table ("Show data").
-- A chart of 4 or more items has a tooltip. The card opens below the hovered row, or above it at the
-  bottom of the chart. It hangs from the right side of the plot.
+- A chart of 4 or more items has a tooltip. The card is in the top layer of the page (the `portal`
+  option of the chart library), so it can extend below the chart. It opens below the hovered row, or
+  above it if the viewport has no room below. It does not cover the hovered row.
+- The left side of the card is at one place, 14 px from the left side of the drawing. The card is at
+  most as wide as the drawing less 24 px. The card covers labels and bars of other rows.
+- A card above its row can be at a wrong height for one frame, when its heading gets more or fewer
+  lines. This occurs only if the viewport has no room below the row.
 - `itemLabel` is the head of the item column in the table. The item axis has no text.
 
 To upgrade the library, change the exact version in the catalog of `ts/pnpm-workspace.yaml`. Dependabot

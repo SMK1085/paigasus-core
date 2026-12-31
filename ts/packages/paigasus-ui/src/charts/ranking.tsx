@@ -5,14 +5,15 @@
  * Horizontal bars for a breakdown, such as spend by model (SMA-1130). The order of the caller is the
  * order from top to bottom. The height comes from the number of items.
  *
- * A chart of fewer than `TOOLTIP_MIN_ITEMS` items has no tooltip: it is too low for a card beside the
- * hovered row, so the card would cover that row. The soft band stays.
+ * A chart of fewer than `TOOLTIP_MIN_ITEMS` items has no tooltip (a product decision). The soft band
+ * stays.
  */
 import { barX, defineChart, text } from '@tanstack/charts';
 import { Chart } from '@tanstack/charts/react/tooltip';
 import { scaleBand } from '@tanstack/charts/scales/band';
 import { scaleLinear } from '@tanstack/charts/scales/linear';
 import { tooltip } from '@tanstack/charts/tooltip';
+import { portal } from '@tanstack/charts/tooltip/portal';
 import { useMemo, type ReactElement } from 'react';
 import { NO_VALUE_COLOR } from './colors';
 import { rowFocus } from './column-focus';
@@ -21,7 +22,7 @@ import { formatAxisValue } from './format';
 import { ChartFrame, MIN_CHART_HEIGHT } from './frame';
 import { MARGIN } from './margin';
 import { fitLabel, prepareRanking, rankingHeight, ROW, textWidth, type RankingRow } from './ranking-items';
-import { TOOLTIP_CARD_CLASS, TooltipCard } from './tooltip-card';
+import { TOOLTIP_TOP_LAYER_CARD_CLASS, TooltipCard } from './tooltip-card';
 import type { ChartFormat, ItemChartProps } from './types';
 import { stackDomain } from './value-domain';
 
@@ -44,12 +45,22 @@ const LABEL_SHARE = 0.4;
 const GAP = 4;
 
 /*
- * The place of the tooltip card. It must not cover the hovered row. So its corner is a half row below
- * the centre of the row, or above it if there is no room below. It hangs to the left from the right side
- * of the plot, so it stays away from the labels and from the start of the bars. The library keeps the
- * card in the drawing.
+ * The place of the tooltip card. It must not cover the hovered row, and it must not move to the side.
+ *
+ * The card is in the top layer of the page (`portal`). So the viewport is its limit, not the drawing: it
+ * can extend below a low chart, and it does not change the scroll width of the page. It opens a half row
+ * below the centre of the row. Only if the viewport has no room there, it opens above the row.
+ *
+ * Its left side is a half row from the left side of the drawing. The library places a card before React
+ * draws the new content, so it uses the old width. A left side does not depend on the width. The card
+ * class limits the width to the drawing, so the library never has to move the card to the left.
  */
-const TOOLTIP_PLACE = { anchor: { x: 'plot-right', y: 'point' }, placement: ['bottom-left', 'top-left'], offset: ROW / 2 } as const;
+const TOOLTIP_PLACE = {
+  portal,
+  anchor: (points: readonly { readonly y: number }[]) => ({ x: 0, y: points[0]!.y }),
+  placement: ['bottom-right', 'top-right'],
+  offset: ROW / 2,
+} as const;
 
 /**
  * The value axis of a plot of `pixels` pixels. If two value texts would be too near, only zero and the
@@ -112,7 +123,7 @@ function definitionOf({ rows, format, valueLabel }: DefinitionInput) {
       };
     },
     // No focus ring: it hides the mark of a missing value. A bar needs no point marker.
-    { ...rowFocus(), focusRing: false, keyboard: false, tooltip: rows.length < TOOLTIP_MIN_ITEMS ? false : { use: tooltip, sticky: false, className: TOOLTIP_CARD_CLASS, ...TOOLTIP_PLACE } },
+    { ...rowFocus(), focusRing: false, keyboard: false, tooltip: rows.length < TOOLTIP_MIN_ITEMS ? false : { use: tooltip, sticky: false, className: TOOLTIP_TOP_LAYER_CARD_CLASS, ...TOOLTIP_PLACE } },
   );
 }
 
@@ -135,18 +146,21 @@ export function RankingChart(props: ItemChartProps): ReactElement {
       valueHeads={[valueLabel]}
       rows={rows.map((row) => ({ name: row.label, values: [row.value] }))}
     >
-      <Chart
-        definition={definition}
-        ariaLabel={title}
-        height={height}
-        initialWidth={640}
-        renderTooltipBody={({ points: focused }) => {
-          const index = focused[0]?.datum.index;
-          const row = index === undefined ? undefined : rows[index];
-          if (row === undefined) return null;
-          return <TooltipCard heading={row.label} format={format} lines={[{ label: valueLabel, color: row.color, value: row.value }]} />;
-        }}
-      />
+      {/* A container: the card class reads the width of the drawing from it. */}
+      <div className="@container">
+        <Chart
+          definition={definition}
+          ariaLabel={title}
+          height={height}
+          initialWidth={640}
+          renderTooltipBody={({ points: focused }) => {
+            const index = focused[0]?.datum.index;
+            const row = index === undefined ? undefined : rows[index];
+            if (row === undefined) return null;
+            return <TooltipCard heading={row.label} format={format} lines={[{ label: valueLabel, color: row.color, value: row.value }]} />;
+          }}
+        />
+      </div>
     </ChartFrame>
   );
 }

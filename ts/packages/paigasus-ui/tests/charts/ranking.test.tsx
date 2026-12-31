@@ -11,7 +11,7 @@ import { RankingChart, TOOLTIP_MIN_ITEMS } from '../../src/charts/ranking';
 import { textWidth } from '../../src/charts/ranking-items';
 import type { ChartItem, ItemChartProps } from '../../src/charts/types';
 import { expectNoAxeViolations } from '../axe';
-import { axisTexts, drawing, hover, marks, movePointer, openTooltip, stubWidth } from './support';
+import { axisTexts, drawing, hover, marks, movePointer, openTooltip, stubWidth, tooltipElement } from './support';
 
 const FIRST = 'var(--pgs-chart-1)';
 const OTHER = 'var(--pgs-chart-other)';
@@ -447,12 +447,12 @@ describe('RankingChart', () => {
 });
 
 /*
- * The place of the tooltip card (SMA-1130). The card must not cover the hovered row. jsdom has no
- * layout, so the test gives the card a size. The library then writes the real position to its style.
+ * The place of the tooltip card (SMA-1130). The card is in the top layer of the page, so the viewport
+ * is its limit, not the drawing. jsdom has no layout, so the test gives the card a size. The drawing is at
+ * the top left of the viewport. The library then writes the real position to the style of the card.
  */
 describe('RankingChart, the place of the tooltip', () => {
-  /** The space that the library keeps to the edge of the drawing. */
-  const EDGE = 8;
+  const VIEWPORT = window.innerHeight;
 
   function sizeCard(width: number, height: number): void {
     Object.defineProperty(HTMLElement.prototype, 'offsetWidth', { configurable: true, get: () => width });
@@ -462,61 +462,67 @@ describe('RankingChart, the place of the tooltip', () => {
   afterEach(() => {
     delete (HTMLElement.prototype as { offsetWidth?: number }).offsetWidth;
     delete (HTMLElement.prototype as { offsetHeight?: number }).offsetHeight;
+    window.innerHeight = VIEWPORT;
   });
 
-  // The first row has the longest bar. The list also has a zero and an item with no value.
-  const many: ChartItem[] = [100, 80, 60, 40, 20, 10, 0, null, 5, 2, 1].map((value, index) => ({ label: index === 1 ? LONG : `model-${String(index)}`, value }));
+  const list = (count: number): ChartItem[] => Array.from({ length: count }, (_, index) => ({ label: index % 2 === 1 ? LONG : `model-${String(index)}`, value: 100 - index }));
 
-  /** Hovers one row and returns the card, the row and the drawing in scene pixels. */
+  /** Hovers one row and returns the card and the row in the pixels of the viewport. */
   async function place(container: HTMLElement, position: number, count: number, size: { width: number; height: number }) {
     const plot = plotArea(container);
     const step = (plot.base - plot.top) / (count + 0.2);
     const center = num(itemTexts(container)[position]!, 'y');
     const tooltip = await hover(container, plot.left + 5, center);
     const [left, top] = [Number.parseFloat(tooltip.style.left), Number.parseFloat(tooltip.style.top)];
-    const [, , width, height] = viewBox(container) as [number, number, number, number];
-    return { card: { left, top, right: left + size.width, bottom: top + size.height }, row: { top: center - step / 2, bottom: center + step / 2 }, plot, surface: { width, height } };
+    return { card: { left, top, right: left + size.width, bottom: top + size.height }, row: { top: center - step / 2, bottom: center + step / 2 }, tooltip };
   }
 
-  it.each([
-    [900, { width: 480, height: 58 }],
-    [356, { width: 220, height: 58 }],
-    [256, { width: 240, height: 78 }],
-  ])('keeps the card off the hovered row and inside the drawing at the width %s', async (width, size) => {
-    restoreWidth = stubWidth(width);
+  // The card has 58, 78 or 98 pixels with a heading of one, two or three lines.
+  it.each([4, 5, 6, 11].flatMap((count) => [58, 78, 98].map((height) => [count, height] as const)))('keeps the card below the hovered row: %s items, a card of %s pixels', async (count, height) => {
+    restoreWidth = stubWidth(320);
+    const size = { width: 240, height };
     sizeCard(size.width, size.height);
-    const { container } = render(chart({ items: many }));
-    for (let position = 0; position < many.length; position += 1) {
-      const { card, row, surface } = await place(container, position, many.length, size);
-      // The card is completely below or completely above the row. The library rounds to two decimals.
-      expect(card.top >= row.bottom - 0.01 || card.bottom <= row.top + 0.01, `row ${String(position)}`).toBe(true);
-      expect(card.left).toBeGreaterThanOrEqual(EDGE);
-      expect(card.right).toBeLessThanOrEqual(surface.width - EDGE);
-      expect(card.top).toBeGreaterThanOrEqual(EDGE);
-      expect(card.bottom).toBeLessThanOrEqual(surface.height - EDGE);
+    const { container } = render(chart({ items: list(count) }));
+    for (let position = 0; position < count; position += 1) {
+      const { card, row } = await place(container, position, count, size);
+      // The library rounds to two decimals.
+      expect(card.top, `row ${String(position)}`).toBeGreaterThanOrEqual(row.bottom - 0.01);
     }
   });
 
-  it('puts the card below the first row and above the last row, at the right side of the plot', async () => {
-    restoreWidth = stubWidth(900);
-    const size = { width: 200, height: 58 };
+  it.each([58, 78, 98])('puts a card of %s pixels above the row when the viewport ends below the chart', async (height) => {
+    restoreWidth = stubWidth(320);
+    const size = { width: 240, height };
     sizeCard(size.width, size.height);
-    const { container } = render(chart({ items: many }));
-    const first = await place(container, 0, many.length, size);
-    expect(first.card.top).toBeGreaterThanOrEqual(first.row.bottom - 0.01);
-    expect(first.card.right).toBeLessThanOrEqual(first.plot.right);
-    expect(first.card.right).toBeGreaterThan(first.plot.right - 20);
-    const last = await place(container, many.length - 1, many.length, size);
-    expect(last.card.bottom).toBeLessThanOrEqual(last.row.top + 0.01);
+    const { container } = render(chart({ items: list(8) }));
+    window.innerHeight = viewBox(container)[3]!;
+    const { card, row } = await place(container, 7, 8, size);
+    expect(card.bottom).toBeLessThanOrEqual(row.top + 0.01);
+    expect(card.top).toBeGreaterThanOrEqual(0);
   });
 
-  // The library measures the card at its old place. So the width must not depend on that place: else
-  // the card grows over some frames. jsdom has no layout, so this test pins the classes only.
-  it('gives the card a width that does not depend on its place', async () => {
-    const { container } = render(chart({ items: many }));
-    const tooltip = await hover(container, plotArea(container).left + 5, num(itemTexts(container)[0]!, 'y'));
-    // The library sets "max-width: none" on the element, so the limit needs "!".
-    expect(tooltip).toHaveClass('w-max!', 'max-w-[min(30rem,calc(100%-1rem))]!');
+  // The library measures the card before React draws the new content. A fixed left side does not depend
+  // on that width, so the card does not move to the side or leave the page.
+  it('keeps the left side of the card at one place for each row and each card width', async () => {
+    restoreWidth = stubWidth(640);
+    const found = new Set<number>();
+    for (const width of [144, 460, 608]) {
+      sizeCard(width, 58);
+      const { container, unmount } = render(chart({ items: list(8) }));
+      for (let position = 0; position < 8; position += 1) found.add((await place(container, position, 8, { width, height: 58 })).card.left);
+      unmount();
+    }
+    // The offset of the card: a half row.
+    expect([...found]).toEqual([14]);
+  });
+
+  it('moves the card to the top layer, and limits it to the width of the drawing', async () => {
+    const { container } = render(chart({ items: list(4) }));
+    const { tooltip } = await place(container, 0, 4, { width: 0, height: 0 });
+    expect(tooltip.style.position).toBe('fixed');
+    // A container query unit: the width of the drawing, also in the top layer.
+    expect(tooltip).toHaveClass('w-max!', 'max-w-[min(30rem,calc(100cqw-1.5rem))]!');
+    expect(container.querySelector('svg.ts-chart')!.closest('.\\@container')).not.toBeNull();
   });
 });
 
@@ -542,7 +548,7 @@ describe('RankingChart, a small chart', () => {
     const plot = plotArea(container);
     for (const label of itemTexts(container)) {
       await movePointer(container, plot.left + 5, num(label, 'y'));
-      expect(container.querySelector('.ts-chart-tooltip')).toBeNull();
+      expect(tooltipElement(container)).toBeNull();
       const rect = container.querySelector<SVGRectElement>('rect.ts-chart__crosshair-band')!;
       expect(rect.closest('[visibility="hidden"]')).toBeNull();
       expect(middle(rect)).toBeCloseTo(num(label, 'y'), 1);

@@ -45,9 +45,17 @@ export async function movePointer(container: HTMLElement, x: number, y: number):
   });
 }
 
+/**
+ * The tooltip element, open or not. A chart can move it to the top layer of the page. jsdom has no
+ * popover, so the library then moves the element to the end of the body.
+ */
+export function tooltipElement(container: HTMLElement): HTMLElement | null {
+  return container.querySelector<HTMLElement>('.ts-chart-tooltip') ?? document.querySelector<HTMLElement>('body > .ts-chart-tooltip');
+}
+
 /** The tooltip that the reader can see, or null. */
 export function openTooltip(container: HTMLElement): HTMLElement | null {
-  const tooltip = container.querySelector<HTMLElement>('.ts-chart-tooltip');
+  const tooltip = tooltipElement(container);
   return tooltip === null || tooltip.textContent === '' || tooltip.hidden ? null : tooltip;
 }
 
