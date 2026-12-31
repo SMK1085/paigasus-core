@@ -15,6 +15,12 @@ A maintainer writes this file by hand. The version source is the `version` field
 - "Group by" in the tables of the vendor keys, the models, the granted models, the available models and the people with
   model access (SMA-1138, #825). A value that the page does not know is in the group "Not known".
 - The models can sort by the API, and the people with model access can sort by the membership (#825).
+- The page `/orgs/[org]/usage` with the requests and the tokens of an organization (SMA-1149, #828). A member sees only
+  the own calls. **No gateway version serves the usage data yet,** so the page says that usage is not available, and the
+  side menu has no entry "Usage" without the first setting below.
+- The optional settings `PAIGASUS_GATEWAY_GRPC_URL` (the gRPC address of the usage service of the gateway) and
+  `PAIGASUS_GATEWAY_GRPC_CA_PATH` (the CA file for this connection) (#828). Do not set them yet. The Helm chart has no
+  value for them.
 
 ### Changed
 
