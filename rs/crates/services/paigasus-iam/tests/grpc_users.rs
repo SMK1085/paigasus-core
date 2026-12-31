@@ -871,14 +871,14 @@ async fn search_users_sorts_by_email_and_pages_with_a_sorted_cursor() {
     let mut emails = Vec::new();
     let mut cursor = String::new();
     for _ in 0..10 {
-        let page = client.search_users(authed(request(&cursor, 2, 2), &admin)).await.unwrap().into_inner();
+        let page = client.search_users(authed(request(&cursor, 2, 1), &admin)).await.unwrap().into_inner();
         emails.extend(page.users.into_iter().map(|u| u.email));
         cursor = page.next_cursor;
         if cursor.is_empty() {
             break;
         }
     }
-    assert_eq!(emails, vec!["zz@example.com", "grpc-sort-admin@example.com", "aa@example.com"]);
+    assert_eq!(emails, vec!["aa@example.com", "grpc-sort-admin@example.com", "zz@example.com"]);
 
     let old = client.search_users(authed(request("", 0, 0), &admin)).await.unwrap().into_inner().next_cursor;
     let err = client.search_users(authed(request(&old, 2, 1), &admin)).await.unwrap_err();

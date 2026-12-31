@@ -1044,6 +1044,7 @@ mod tests {
     fn field_is_some_only_for_the_request_validation_variants() {
         assert_eq!(TenancyError::InvalidTimestamp("from").field(), Some("from"));
         assert_eq!(TenancyError::MutuallyExclusiveFields("a|b").field(), Some("a|b"));
+        assert_eq!(TenancyError::InvalidSort("order_by").field(), Some("order_by"));
         assert_eq!(TenancyError::InvalidPrn("iam:bad".to_string()).field(), None);
         assert_eq!(TenancyError::NotFound.field(), None);
         assert_eq!(TenancyError::Internal.field(), None);

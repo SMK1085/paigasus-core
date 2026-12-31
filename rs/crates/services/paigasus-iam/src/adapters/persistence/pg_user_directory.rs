@@ -14,7 +14,9 @@
 //! - A sort field selects one of two fixed sort expressions. The email expression is the one of
 //!   `ix_user_email_lower` (m0022), so it folds only ASCII letters (SMA-1134).
 //! - The keyset is `(sort expression, p.prn)`, over two tables, so it cannot be an index
-//!   condition. A later page has one more term on the sort expression alone, which can.
+//!   condition. A later page has one more term on the sort expression alone. Only the `EMAIL`
+//!   term is an index condition, through `ix_user_email_lower`. `NAME` has the term only because
+//!   the SQL template is shared, because `NAME` has no index.
 //! - Only the `"user"` table is read, so a service account never matches.
 //! - A stored email that does not parse is returned as it is (`UserSummary::email` is a `String`).
 //!
@@ -60,9 +62,9 @@ fn backend(message: &'static str) -> RepositoryError {
 /// selects fixed text only. No text from a request goes into the statement.
 ///
 /// `has_cursor` adds one more keyset term, on the sort expression alone. The row comparison
-/// implies it, so it does not change the rows. Postgres can use it as an index condition
-/// (SMA-1134). It is in the text only when a cursor is present, so no plan must remove an
-/// `IS NULL` branch first.
+/// implies it, so it does not change the rows. Postgres can use the `EMAIL` term as an index
+/// condition (SMA-1134). The term is in the text only when a cursor is present, and it has no
+/// `IS NULL` branch. A generic plan cannot use `$2 IS NULL OR …` as an index condition.
 fn search_sql(sort: Sort<UserSortField>, has_cursor: bool, scope_predicate: &str) -> String {
     let key = match sort.field {
         UserSortField::Name => r#"lower(u.display_name) COLLATE "C""#,

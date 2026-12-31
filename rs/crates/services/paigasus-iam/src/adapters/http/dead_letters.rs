@@ -40,6 +40,7 @@ use super::path::{DeadLetterId, UuidPath};
 use super::query::EnvelopeQuery;
 use crate::adapters::auth::AuthContext;
 use crate::application::error::TenancyError;
+use crate::application::list_cursor::decode_uuid;
 use crate::application::pagination::DEFAULT_LIMIT;
 
 pub fn router() -> Router<AppState> {
@@ -74,10 +75,7 @@ pub(crate) fn parse_ts(raw: Option<String>, field: &'static str) -> Result<Optio
 }
 
 pub(crate) fn parse_cursor(raw: Option<String>) -> Result<Option<Uuid>, TenancyError> {
-    match opt_non_empty(raw) {
-        None => Ok(None),
-        Some(s) => Uuid::parse_str(&s).map(Some).map_err(|_| TenancyError::InvalidCursor("cursor")),
-    }
+    decode_uuid(raw.as_deref().unwrap_or_default())
 }
 
 /// `limit` absent or `0` maps to [`DEFAULT_LIMIT`] HERE — passing a bare `0` through would hit
