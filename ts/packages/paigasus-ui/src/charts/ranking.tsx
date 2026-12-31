@@ -4,9 +4,6 @@
 /*
  * Horizontal bars for a breakdown, such as spend by model (SMA-1130). The order of the caller is the
  * order from top to bottom. The height comes from the number of items.
- *
- * A chart of fewer than `TOOLTIP_MIN_ITEMS` items has no tooltip (a product decision). The soft band
- * stays.
  */
 import { barX, defineChart, text } from '@tanstack/charts';
 import { Chart } from '@tanstack/charts/react/tooltip';
@@ -26,9 +23,6 @@ import { TOOLTIP_TOP_LAYER_CARD_CLASS, TooltipCard } from './tooltip-card';
 import type { ChartFormat, ItemChartProps } from './types';
 import { cardAnchor, cardWidth } from './tooltip-anchor';
 import { stackDomain } from './value-domain';
-
-/** The smallest number of items with a tooltip. */
-export const TOOLTIP_MIN_ITEMS = 4;
 
 /** One bar, or the mark of an item with no value. */
 interface Datum {
@@ -152,7 +146,7 @@ function definitionOf({ rows, format, valueLabel, containerId }: DefinitionInput
       ...rowFocus(),
       focusRing: false,
       keyboard: false,
-      tooltip: rows.length < TOOLTIP_MIN_ITEMS ? false : { use: tooltip, sticky: false, ...tooltipPlace(containerId) },
+      tooltip: { use: tooltip, sticky: false, ...tooltipPlace(containerId) },
     },
   );
 }

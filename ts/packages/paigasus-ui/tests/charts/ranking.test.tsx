@@ -7,7 +7,7 @@ import { act } from 'react';
 import { hydrateRoot } from 'react-dom/client';
 import { renderToString } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { RankingChart, TOOLTIP_MIN_ITEMS } from '../../src/charts/ranking';
+import { RankingChart } from '../../src/charts/ranking';
 import { textWidth } from '../../src/charts/ranking-items';
 import type { ChartItem, ItemChartProps } from '../../src/charts/types';
 import { expectNoAxeViolations } from '../axe';
@@ -481,17 +481,20 @@ describe('RankingChart, the place of the tooltip', () => {
   }
 
   // The card has 58, 78 or 98 pixels with a heading of one, two or three lines.
-  it.each([4, 5, 6, 11].flatMap((count) => [58, 78, 98].map((height) => [count, height] as const)))('keeps the card below the hovered row: %s items, a card of %s pixels', async (count, height) => {
-    restoreWidth = stubWidth(320);
-    const size = { width: 240, height };
-    sizeCard(size.width, size.height);
-    const { container } = render(chart({ items: list(count) }));
-    for (let position = 0; position < count; position += 1) {
-      const { card, row } = await place(container, position, count, size);
-      // The library rounds to two decimals.
-      expect(card.top, `row ${String(position)}`).toBeGreaterThanOrEqual(row.bottom - 0.01);
-    }
-  });
+  it.each([1, 2, 3, 4, 5, 6, 11].flatMap((count) => [58, 78, 98].map((height) => [count, height] as const)))(
+    'keeps the card below the hovered row: %s items, a card of %s pixels',
+    async (count, height) => {
+      restoreWidth = stubWidth(320);
+      const size = { width: 240, height };
+      sizeCard(size.width, size.height);
+      const { container } = render(chart({ items: list(count) }));
+      for (let position = 0; position < count; position += 1) {
+        const { card, row } = await place(container, position, count, size);
+        // The library rounds to two decimals.
+        expect(card.top, `row ${String(position)}`).toBeGreaterThanOrEqual(row.bottom - 0.01);
+      }
+    },
+  );
 
   it.each([58, 78, 98])('puts a card of %s pixels above the row when the viewport ends below the chart', async (height) => {
     restoreWidth = stubWidth(320);
@@ -669,8 +672,8 @@ describe('RankingChart, the tooltip and a screen reader', () => {
 });
 
 /*
- * A chart of one to three items is too low for a card beside the hovered row (SMA-1130). So it has no
- * tooltip. The soft band stays. The table holds the values and the full names.
+ * A chart of one to three items has the same tooltip as a larger chart (SMA-1130). The card is in the
+ * top layer of the page, so it can extend below a low chart.
  */
 describe('RankingChart, a small chart', () => {
   const small = (count: number): ChartItem[] =>
@@ -678,19 +681,14 @@ describe('RankingChart, a small chart', () => {
       { label: LONG, value: 100 },
       { label: 'claude', value: null },
       { label: 'zero', value: 0 },
-      { label: 'Other', value: 3, color: 'other' as const },
     ].slice(0, count);
 
-  it('needs four items for a tooltip', () => {
-    expect(TOOLTIP_MIN_ITEMS).toBe(4);
-  });
-
-  it.each([1, 2, 3])('has no tooltip with %s items, and keeps the soft band', async (count) => {
+  it.each([1, 2, 3])('has a tooltip and the soft band on each row with %s items', async (count) => {
     const { container } = render(chart({ items: small(count) }));
     const plot = plotArea(container);
-    for (const label of itemTexts(container)) {
-      await movePointer(container, plot.left + 5, num(label, 'y'));
-      expect(tooltipElement(container)).toBeNull();
+    for (const [index, label] of itemTexts(container).entries()) {
+      const tooltip = await hover(container, plot.left + 5, num(label, 'y'));
+      expect(tooltip).toHaveTextContent(small(count)[index]!.label);
       const rect = container.querySelector<SVGRectElement>('rect.ts-chart__crosshair-band')!;
       expect(rect.closest('[visibility="hidden"]')).toBeNull();
       expect(middle(rect)).toBeCloseTo(num(label, 'y'), 1);
@@ -706,26 +704,5 @@ describe('RankingChart, a small chart', () => {
         .map((head) => head.textContent),
     ).toEqual(small(count).map((item) => item.label));
     expect(within(table).getByRole('row', { name: new RegExp(LONG) })).toHaveTextContent('$100.00');
-  });
-
-  it('has a tooltip with four items', async () => {
-    const { container } = render(chart({ items: small(4) }));
-    const tooltip = await hover(container, plotArea(container).left + 5, num(itemTexts(container)[0]!, 'y'));
-    expect(tooltip).toHaveTextContent(LONG);
-  });
-
-  it('removes the tooltip when new data has three items', async () => {
-    const { container, rerender } = render(chart({ items: small(4) }));
-    await hover(container, plotArea(container).left + 5, num(itemTexts(container)[0]!, 'y'));
-    rerender(chart({ items: small(3) }));
-    await movePointer(container, plotArea(container).left + 5, num(itemTexts(container)[0]!, 'y'));
-    expect(openTooltip(container)).toBeNull();
-  });
-
-  it('shows the tooltip when new data has four items', async () => {
-    const { container, rerender } = render(chart({ items: small(3) }));
-    rerender(chart({ items: small(4) }));
-    const tooltip = await hover(container, plotArea(container).left + 5, num(itemTexts(container)[0]!, 'y'));
-    expect(tooltip).toHaveTextContent(LONG);
   });
 });
