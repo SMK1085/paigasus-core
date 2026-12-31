@@ -27,8 +27,8 @@ use crate::domain::limits::{BudgetPeriod, LimitRules, MAX_REQUESTS_PER_MINUTE, M
 use crate::domain::parse_org_uuid;
 
 /// M0 walking-skeleton config (see the module doc): one HTTP port, an IAM gRPC client
-/// endpoint (G4 dials it), and the single OpenAI upstream (G6 calls out to it). No database,
-/// no gRPC server of its own — mirrors `paigasus-iam::config::IamConfig`'s figment pattern
+/// endpoint (G4 dials it), and the single OpenAI upstream (G6 calls out to it). A database only
+/// with `[usage]` (SMA-1148), no gRPC server of its own — mirrors `paigasus-iam::config::IamConfig`'s figment pattern
 /// but is deliberately much smaller. Does NOT derive `PartialEq`: most sub-configs do not.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct GatewayConfig {

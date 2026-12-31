@@ -15,6 +15,7 @@ use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
+use anyhow::Context;
 use metrics::counter;
 use paigasus_gateway_core::{AllowAll, ToolCallDecider};
 use paigasus_kernel::tool_policy::history::HistoryDigester;
@@ -41,6 +42,7 @@ use crate::adapters::nats::PolicyEvents;
 use crate::adapters::policy_source::file::FilePolicySource;
 use crate::adapters::policy_source::iam::IamPolicySource;
 use crate::adapters::upstream::{ExtraCaError, build_extra_ca_client};
+use crate::adapters::usage_store::{PgUsageWriter, StoreHealth, StoreTaskTimes, UsageRetention, UsageStoreTask};
 use crate::application::agent_credential::{AgentCredentialOpener, prime_agent_credential_metrics};
 use crate::application::agent_routes::{AgentRouteCache, AgentRouteSettings};
 use crate::application::agent_run::{AgentProxy, AgentRunSettings, prime_agent_run_metrics};
@@ -53,17 +55,20 @@ use crate::application::detectors::pipeline::{JudgeSelect, JudgeStage};
 use crate::application::detectors::{prime_judge_metrics, prime_judge_not_configured};
 use crate::application::limits::Limits;
 use crate::application::mcp::{McpPolicy, McpProxy, McpSettings, ModernSettings, StreamCounter, prime_mcp_metrics};
+use crate::application::request_meter::UsageCapture;
 use crate::application::tool_history::ToolHistory;
 use crate::application::tool_policy::{CacheSettings, CedarDecider, FindingLabels, Invalidate, PolicyCache, RequestToolPolicy, prime_tool_policy_metrics};
 use crate::application::usage_fanout::UsageTasks;
+use crate::application::usage_fanout::{UsageFanout, UsageQueueSettings};
 use crate::config::{
     DEFAULT_JUDGE_MAX_MESSAGE_BYTES, DependencyHost, EnvReader, GatewayConfig, IamTlsConfig, JudgeBilling, JudgeConfig, PolicySourceConfig, ProcessEnv, ProviderSecrets, ToolHistoryConfig,
-    load_judge_key, load_webhook_secrets,
+    UsageStoreConfig, load_judge_key, load_webhook_secrets,
 };
 use crate::domain::decision_log::{Entropy, TracingDecisionLog};
 use crate::domain::detectors::{WebhookEntry, WebhookRegistry};
 use crate::domain::limits::{ChargeDropReason, Clock, SystemClock};
 use crate::domain::tool_policy::PolicySource;
+use crate::domain::usage::UsageBackend;
 
 /// SMA-986: the model route source over the IAM channel. The channel is lazy, so an IAM that is down at boot
 /// does not stop the gateway. `GatewayConfig::validate` requires `iam.service_credential_file` at all times.
@@ -81,6 +86,54 @@ pub fn build_model_routes(
 ) -> Arc<crate::application::model_routes::ModelRouteCache> {
     use crate::application::model_routes::{ModelRouteCache, ModelRouteSettings};
     ModelRouteCache::new(source, ModelRouteSettings::default(), Arc::new(SystemClock), observer)
+}
+
+/// SMA-1148: the usage capture and the task of its store.
+pub struct UsageRuntime {
+    /// Goes into the `AppState`.
+    pub capture: Arc<UsageCapture>,
+    /// For the drain of the shutdown.
+    pub tasks: UsageTasks,
+    /// The composition root spawns it: it waits for the database and migrates.
+    pub store: UsageStoreTask,
+}
+
+/// The usage capture, when `[usage] enabled = true`. It opens no connection, so a database that is down does
+/// not stop the boot. It starts the worker of the queue, so it needs a Tokio runtime.
+///
+/// # Errors
+/// No `[usage.store]`, or a database URL that is not usable.
+pub fn build_usage(config: &GatewayConfig, clock: Arc<dyn Clock>, entropy: Arc<dyn Entropy>, queue: UsageQueueSettings, times: StoreTaskTimes) -> anyhow::Result<Option<UsageRuntime>> {
+    if !config.usage.enabled {
+        return Ok(None);
+    }
+    let store = config.usage.store.as_ref().context("usage.enabled = true requires [usage.store]")?;
+    let health = StoreHealth::new();
+    // A new backend is a new arm.
+    let (backend, task): (Arc<dyn UsageBackend>, UsageStoreTask) = match store {
+        UsageStoreConfig::Postgres(postgres) => {
+            let options = postgres.connect_options().map_err(anyhow::Error::msg)?;
+            let retention = UsageRetention {
+                record_months: postgres.record_retention_months,
+                rollup_months: postgres.rollup_retention_months,
+            };
+            let lock_wait = Duration::from_secs(postgres.migration_lock_wait_secs);
+            tracing::info!(
+                kind = "postgres",
+                record_retention_months = retention.record_months,
+                rollup_retention_months = retention.rollup_months,
+                "usage is on (SMA-1148)"
+            );
+            let writer = PgUsageWriter::new(options.clone(), Arc::clone(&health));
+            (Arc::new(writer), UsageStoreTask::new(options, retention, lock_wait, health, times))
+        }
+    };
+    let (sink, tasks) = UsageFanout::start(backend, queue);
+    Ok(Some(UsageRuntime {
+        capture: Arc::new(UsageCapture { sink, clock, entropy }),
+        tasks,
+        store: task,
+    }))
 }
 
 /// SMA-1063: what the composition root wires for the external agents.
@@ -1128,6 +1181,31 @@ mod mcp_tests {
         assert!(denied.denies(store) && host_denied.denies(store));
     }
 
+    fn build(config: &GatewayConfig) -> Option<UsageRuntime> {
+        use crate::domain::decision_log::OsEntropy;
+        build_usage(config, Arc::new(SystemClock), Arc::new(OsEntropy), UsageQueueSettings::default(), StoreTaskTimes::default()).expect("builds")
+    }
+
+    #[tokio::test]
+    async fn usage_off_builds_nothing() {
+        assert!(build(&store_config(false, false)).is_none());
+    }
+
+    /// A store that is down does not stop the boot, and the drain of the shutdown ends.
+    #[tokio::test]
+    async fn usage_on_builds_with_no_database() {
+        let closed = std::net::TcpListener::bind("127.0.0.1:0").expect("bind").local_addr().expect("addr");
+        let cfg = load(&format!(
+            "[usage]\nenabled = true\n[usage.store]\nkind = \"postgres\"\ndatabase_url = \"postgres://u:p@{closed}/usage\"\n"
+        ));
+        let started = std::time::Instant::now();
+        let runtime = build(&cfg).expect("usage is on");
+        assert!(started.elapsed() < Duration::from_secs(1));
+        tokio::time::timeout(Duration::from_secs(5), runtime.tasks.drain(Duration::from_millis(100)))
+            .await
+            .expect("the drain ends");
+    }
+
     fn dep(host: &str, port: u16, origin: &str) -> DependencyHost {
         DependencyHost {
             host: host.to_owned(),
@@ -1893,7 +1971,6 @@ mod tool_policy_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::application::usage_fanout::{UsageFanout, UsageQueueSettings};
     use std::future::{pending, ready};
 
     #[test]
