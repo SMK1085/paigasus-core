@@ -473,6 +473,17 @@ right in each one:
 - The runbook sentence of section 7 is about the client import test, not about the hydration test.
 - The name of the people table is its card title, "Model access for people".
 
+## Corrections from the final review (2026-12-31)
+
+Section 2 said that "Provider: None" and "Key: None" are correct as they are. This premise was false,
+because the loader also gives `null` when the page does not know the value. A model always has a
+`keyId`, but `keyName` is `null` when the page has no entry for that key, and `provider` is `null`
+when no key and no available entry gives it. Now the groups "Provider" and "Key" show "Not known" for
+a `null` value, in the model table and, for the provider, in the granted table. The group "API" of an
+empty cell shows "Not known" for a value that this build does not know, or for a provider that is
+`null` or `'unknown'`, and it shows "None" for an Anthropic model. The coordinator made this
+decision, and the user has not approved it yet.
+
 ## Review record
 
 **Builder check (2026-12-31).** It read the layer code for the three risky uses and found support
