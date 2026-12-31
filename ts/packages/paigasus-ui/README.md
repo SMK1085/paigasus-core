@@ -186,6 +186,30 @@ import { StackedBarChart } from '@paigasus/ui/charts';
   again at the real width. The height is fixed (`height`, default 240). The smallest height is 120 pixels.
   The chart draws a smaller value as 120.
 
+### `LineChart` and `Sparkline` (SMA-1129)
+
+`LineChart` shows a trend, and a comparison of series that do not add up, for example latency
+percentiles. Use `StackedBarChart` for sums. The props are the same as for `StackedBarChart`.
+
+- The value axis always includes zero. A line chart also takes negative values.
+- A `null` breaks the line. A value with no value before and after it shows as a dot.
+- Give each bucket, also a bucket with no data. Only a `null` breaks the line. If you leave out a bucket,
+  the line connects the values at each side of it, and the reader sees no gap.
+
+`Sparkline` is a small trend beside a number, for example in a `StatCard`. It is 32 pixels high and as wide
+as its container.
+
+```tsx
+import { Sparkline } from '@paigasus/ui/charts';
+
+<Sparkline values={[120, 200, null, 340]} summary="Requests, from 120 to 340" />;
+```
+
+- It has no axis, legend, tooltip, table or focus. So show its number beside it.
+- `summary` is the text for a screen reader. The drawing is hidden from it.
+- Its vertical axis goes from the smallest to the largest value. It does not include zero.
+- It has only `<span>` and `<svg>` elements. So it is valid inside a link and inside a paragraph.
+
 To upgrade the library, change the exact version in the catalog of `ts/pnpm-workspace.yaml`. Dependabot
 opens a separate pull request for it. Run the tests of this package, and add new screenshots of a chart in
 light and in dark to that pull request.
