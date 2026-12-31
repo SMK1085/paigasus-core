@@ -7,10 +7,8 @@
 
 mod support;
 
-use std::io::Read as _;
 use std::net::SocketAddr;
 use std::path::Path;
-use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -24,20 +22,17 @@ use paigasus_gateway::application::agent_routes::AgentRegistryUnavailable;
 use paigasus_gateway::config::GatewayConfig;
 use paigasus_gateway::domain::agent_routes::EntryPath;
 use paigasus_gateway::runtime::{AgentRuntime, build_agents};
-use paigasus_iam_core::model_registry::OwnerScope;
 use paigasus_net_guard::{Lookup, SystemLookup};
 use paigasus_proto::paigasus::agents::v1 as pb;
-use paigasus_proto::paigasus::iam::v1 as iam_pb;
 use prost::Message as _;
-use support::MockOpenAi;
 use support::agent_host::{FakeAgentHost, route};
 use support::agent_proxy::{route_to, sealed_for};
-use support::model_iam::{FakeModelIam, RoutesBuilder, TEST_PRIVATE_KEY, org_prn};
+use support::gateway_process::{Gateway, ORG, closed_addr, fake_iam, upstream};
+use support::model_iam::{FakeModelIam, TEST_PRIVATE_KEY, org_prn};
 use tempfile::TempDir;
 use tokio::sync::watch;
 use uuid::Uuid;
 
-const ORG: Uuid = Uuid::from_u128(0x0190a100_0000_7000_8000_0000000000a1);
 const IAM_KEY: &str = "canary-iam-credential-51f0";
 const AGENT_KEY: &str = "canary-agent-credential-7c2e";
 
@@ -117,11 +112,6 @@ async fn on(host: &FakeAgentHost) -> Running {
     let running = start(&format!("http://{}", host.addr), Arc::new(SystemLookup)).await;
     running.resolved().await;
     running
-}
-
-/// A loopback address that refuses connections.
-async fn closed_addr() -> SocketAddr {
-    tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind").local_addr().expect("addr")
 }
 
 /// A name that resolves only when the test says so.
@@ -369,124 +359,18 @@ async fn a_bad_file_stops_the_start_and_the_error_names_the_key() {
 
 // ---- The real process --------------------------------------------------------------------------
 
-/// One unary gRPC answer, for the calls of the services that [`FakeModelIam`] does not have.
-fn grpc(message: Vec<u8>) -> axum::response::Response {
-    let mut frame = vec![0u8];
-    frame.extend(u32::try_from(message.len()).expect("a short message").to_be_bytes());
-    frame.extend(message);
-    axum::response::Response::builder()
-        .header("content-type", "application/grpc")
-        .header("grpc-status", "0")
-        .body(axum::body::Body::from(frame))
-        .expect("a response")
+/// The gateway with `[agents]`.
+async fn spawn_gateway(enabled: bool, agent_host: &str, iam: &FakeModelIam, upstream: &str) -> Gateway {
+    spawn_gateway_at("debug", enabled, agent_host, iam, upstream).await
 }
 
-/// IAM as the gateway needs it for `/readyz` and for a chat call of an org key of [`ORG`].
-async fn fake_iam() -> FakeModelIam {
-    let (_reporter, health) = tonic_health::server::health_reporter();
-    let mut routes = tonic::service::Routes::new(health).into_axum_router();
-    let key = iam_pb::IntrospectApiKeyResponse {
-        principal_prn: format!("prn:pgs:iam:::principal/{}", Uuid::from_u128(5)),
-        status: "active".to_owned(),
-        key_id: "key-1".to_owned(),
-        scope_prn: org_prn(ORG),
-        ..Default::default()
-    };
-    let allowed = iam_pb::IsAuthorizedResponse { allowed: true, ..Default::default() };
-    for (path, answer) in [
-        ("/paigasus.iam.v1.AuthnService/IntrospectApiKey", key.encode_to_vec()),
-        ("/paigasus.iam.v1.AuthorizationService/IsAuthorized", allowed.encode_to_vec()),
-    ] {
-        routes = routes.route(path, axum::routing::post(move || async move { grpc(answer) }));
-    }
-    let iam = FakeModelIam::start_with(tonic::service::Routes::from(routes)).await;
-    let mut models = RoutesBuilder::new(ORG);
-    let credential = models.credential(OwnerScope::Org, None, "sk-vendor-key-of-the-test");
-    models.model(OwnerScope::Org, "chat", "vendor-chat", credential);
-    iam.set_routes(ORG, models);
-    iam
-}
-
-/// The gateway process. The drop kills it.
-struct Gateway {
-    child: Child,
-    url: String,
-    dir: TempDir,
-    http: reqwest::Client,
-}
-
-impl Drop for Gateway {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
-}
-
-impl Gateway {
-    async fn spawn(enabled: bool, agent_host: &str, iam: &FakeModelIam, upstream: &str) -> Self {
-        Self::spawn_at("debug", enabled, agent_host, iam, upstream).await
-    }
-
-    /// [`Gateway::spawn`] with a log level.
-    async fn spawn_at(log_level: &str, enabled: bool, agent_host: &str, iam: &FakeModelIam, upstream: &str) -> Self {
-        let dir = TempDir::new().unwrap();
-        let addr = closed_addr().await;
-        let extra = format!("http_addr = \"{addr}\"\nlog_level = \"{log_level}\"\n[upstream.openai]\nbase_url = \"{upstream}\"");
-        std::fs::write(dir.path().join("gateway.toml"), toml(dir.path(), enabled, agent_host, &format!("http://{}", iam.addr), &extra)).unwrap();
-        let log = std::fs::File::create(dir.path().join("log")).unwrap();
-        let child = Command::new(env!("CARGO_BIN_EXE_paigasus-gateway"))
-            .current_dir(dir.path())
-            .stdout(log.try_clone().unwrap())
-            .stderr(Stdio::from(log))
-            .spawn()
-            .expect("start the gateway");
-        Self {
-            child,
-            url: format!("http://{addr}"),
-            dir,
-            http: reqwest::Client::builder().no_proxy().build().unwrap(),
-        }
-    }
-
-    fn log(&self) -> String {
-        let mut text = String::new();
-        std::fs::File::open(self.dir.path().join("log")).unwrap().read_to_string(&mut text).unwrap();
-        text
-    }
-
-    async fn wait_ready(&mut self) {
-        let deadline = std::time::Instant::now() + Duration::from_secs(30);
-        loop {
-            if let Ok(answer) = self.http.get(format!("{}/readyz", self.url)).send().await
-                && answer.status() == StatusCode::OK
-            {
-                return;
-            }
-            assert!(self.child.try_wait().unwrap().is_none(), "the gateway stopped: {}", self.log());
-            assert!(std::time::Instant::now() < deadline, "/readyz is not 200: {}", self.log());
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-    }
-
-    async fn chat(&self) -> StatusCode {
-        self.http
-            .post(format!("{}/v1/chat/completions", self.url))
-            .header("authorization", "Bearer caller-key")
-            .header("content-type", "application/json")
-            .body(r#"{"model":"chat","messages":[{"role":"user","content":"hi"}]}"#)
-            .send()
-            .await
-            .expect("an answer")
-            .status()
-    }
-}
-
-async fn upstream() -> MockOpenAi {
-    MockOpenAi::spawn_json(
-        StatusCode::OK,
-        r#"{"id":"c","object":"chat.completion","created":1,"model":"vendor-chat","choices":[{"index":0,"message":{"role":"assistant","content":"hi"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}"#,
-    )
-    .await
+/// [`spawn_gateway`] with a log level.
+async fn spawn_gateway_at(log_level: &str, enabled: bool, agent_host: &str, iam: &FakeModelIam, upstream: &str) -> Gateway {
+    let dir = TempDir::new().unwrap();
+    let addr = closed_addr().await;
+    let extra = format!("http_addr = \"{addr}\"\nlog_level = \"{log_level}\"\n[upstream.openai]\nbase_url = \"{upstream}\"");
+    let text = toml(dir.path(), enabled, agent_host, &format!("http://{}", iam.addr), &extra);
+    Gateway::start(dir, addr, &text)
 }
 
 /// T1 and T2, the process part. The agent host refuses connections, or its name does not resolve
@@ -495,7 +379,7 @@ async fn upstream() -> MockOpenAi {
 async fn t1_t2_the_gateway_starts_and_serves_models_without_the_agent_host() {
     for agent_host in [format!("http://{}", closed_addr().await), "https://agent-host.invalid:9096".to_owned()] {
         let (iam, upstream) = (fake_iam().await, upstream().await);
-        let mut gateway = Gateway::spawn(true, &agent_host, &iam, &upstream.base_url).await;
+        let mut gateway = spawn_gateway(true, &agent_host, &iam, &upstream.base_url).await;
         gateway.wait_ready().await;
         assert_eq!(gateway.chat().await, StatusCode::OK, "{agent_host}: {}", gateway.log());
         for request in [gateway.http.get(format!("{}/agents/bot", gateway.url)), gateway.http.post(format!("{}/agents/bot/ag-ui", gateway.url))] {
@@ -525,12 +409,49 @@ async fn t1_t2_the_gateway_starts_and_serves_models_without_the_agent_host() {
     }
 }
 
+/// SMA-1148: a store name that does not resolve holds no agent route and no model call. The control with a
+/// store name that resolves gives the same answers.
+#[tokio::test]
+async fn a_store_name_that_does_not_resolve_holds_no_agent_route() {
+    for (store, resolves) in [("127.0.0.1:9", true), ("usage-db.invalid", false)] {
+        let (iam, upstream) = (fake_iam().await, upstream().await);
+        let host = FakeAgentHost::start().await;
+        let dir = TempDir::new().unwrap();
+        let addr = closed_addr().await;
+        let extra = format!(
+            "http_addr = \"{addr}\"\nlog_level = \"debug\"\n[upstream.openai]\nbase_url = \"{}\"\n\
+             [usage]\nenabled = true\n[usage.store]\nkind = \"postgres\"\ndatabase_url = \"postgres://u:p@{store}/usage\"",
+            upstream.base_url
+        );
+        let text = toml(dir.path(), true, &format!("http://{}", host.addr), &format!("http://{}", iam.addr), &extra);
+        let mut gateway = Gateway::start(dir, addr, &text);
+        gateway.wait_ready().await;
+        assert_eq!(gateway.chat().await, StatusCode::OK, "{store}: {}", gateway.log());
+        if !resolves {
+            tokio::time::timeout(Duration::from_secs(20), async {
+                while !gateway.log().contains("does not resolve") {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+            })
+            .await
+            .expect("the log names the failed lookup");
+        }
+        // The other names of the list are addresses, and the agent host is up: no route has the label.
+        let agent = || gateway.http.get(format!("{}/agents/bot", gateway.url)).header("authorization", "Bearer caller-key").send();
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        while agent().await.expect("an answer").status() != StatusCode::NOT_FOUND {
+            assert!(std::time::Instant::now() < deadline, "{store}: {}", gateway.log());
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+}
+
 #[tokio::test]
 async fn with_the_agents_off_the_gateway_opens_no_connection_to_the_agent_host() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let (iam, upstream) = (fake_iam().await, upstream().await);
-    let mut gateway = Gateway::spawn(false, &format!("http://{addr}"), &iam, &upstream.base_url).await;
+    let mut gateway = spawn_gateway(false, &format!("http://{addr}"), &iam, &upstream.base_url).await;
     gateway.wait_ready().await;
     assert_eq!(gateway.chat().await, StatusCode::OK, "{}", gateway.log());
     assert!(tokio::time::timeout(Duration::from_secs(1), listener.accept()).await.is_err(), "a connection to the agent host");
@@ -563,7 +484,7 @@ async fn the_process_shows_no_credential() {
     ];
     host.serve(vec![bot, bad]);
     let (iam, upstream) = (fake_iam().await, upstream().await);
-    let mut gateway = Gateway::spawn_at("trace", true, &format!("http://{}", host.addr), &iam, &upstream.base_url).await;
+    let mut gateway = spawn_gateway_at("trace", true, &format!("http://{}", host.addr), &iam, &upstream.base_url).await;
     gateway.wait_ready().await;
     let metrics = async || gateway.http.get(format!("{}/metrics", gateway.url)).send().await.unwrap().text().await.unwrap();
     let run = async |label: &str| {

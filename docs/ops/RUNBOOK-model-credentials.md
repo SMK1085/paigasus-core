@@ -2111,8 +2111,9 @@ for you.
 option. So an answer in the playground shows that the server accepts it.
 
 **What a refusal looks like.** Chat streams of the model fail with the error of the server, usually
-status 400. The log line "chat completion proxied" of such a call has `usage_asked=true`. There is
-no automatic second request without the option. Turn the setting off. The change applies after 30 s
+status 400. The log line "chat completion proxied" of such a call has `usage_asked=true`. With
+`[usage] enabled = true`, the stored record has `usage_asked` too. There is no automatic second
+request without the option. Turn the setting off. The change applies after 30 s
 at the latest. If IAM does not answer, the gateway can use the old setting for 300 s (section 1.1).
 
 **The token budget** of `[limits]` then charges the total that the server reports. This number can

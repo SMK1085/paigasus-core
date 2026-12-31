@@ -26,6 +26,7 @@ use super::error::ApiError;
 use super::query::EnvelopeQuery;
 use crate::adapters::auth::AuthContext;
 use crate::application::error::TenancyError;
+use crate::application::list_cursor::decode_uuid;
 use crate::application::pagination::DEFAULT_LIMIT;
 
 pub fn router() -> Router<AppState> {
@@ -56,12 +57,9 @@ pub(crate) fn parse_outcome(raw: Option<String>) -> Result<Option<AuditOutcome>,
 
 /// Parses the `cursor` query param: absent/empty means "first page" (`None`); a present value
 /// must be a valid uuid. `InvalidCursor` rather than `InvalidUuid` — a cursor is server-issued,
-/// so a client recovers by restarting pagination (SMA-586). Mirrors `grpc::audit::parse_cursor`.
+/// so a client recovers by restarting pagination (SMA-586). The parse is `list_cursor::decode_uuid`.
 pub(crate) fn parse_cursor(raw: Option<String>) -> Result<Option<Uuid>, TenancyError> {
-    match opt_non_empty(raw) {
-        None => Ok(None),
-        Some(s) => Uuid::parse_str(&s).map(Some).map_err(|_| TenancyError::InvalidCursor("cursor")),
-    }
+    decode_uuid(raw.as_deref().unwrap_or_default())
 }
 
 /// Parses an RFC3339 `from`/`to` query param: absent/empty means unfiltered; a present value
@@ -119,7 +117,7 @@ async fn list(State(s): State<AppState>, Extension(ctx): Extension<AuthContext>,
     let actor = actor_prn(&ctx);
     let filter = to_filter(q)?;
     let limit = filter.capped_limit();
-    let entries = s.audit_query.list(&actor, filter).await?;
+    let entries = s.audit_query.list(&actor, filter).await?.entries;
     let next_cursor = if entries.len() as u64 == limit { entries.last().map(|e| e.id.to_string()) } else { None };
     Ok(Json(AuditListResponseDto {
         entries: entries.into_iter().map(Into::into).collect(),

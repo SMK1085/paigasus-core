@@ -9,6 +9,7 @@ const input = {
   iam: { grpcUrl: 'http://127.0.0.1:40001', httpUrl: 'http://127.0.0.1:40002' },
   agents: { grpcUrl: 'http://127.0.0.1:40005', httpUrl: 'http://127.0.0.1:40006' },
   gatewayUrl: 'http://127.0.0.1:40003',
+  usage: { grpcUrl: 'http://127.0.0.1:40007' },
   redisUrl: 'redis://127.0.0.1:40004/0',
   publicOrigin: 'https://127.0.0.1:8443',
 };
@@ -27,6 +28,7 @@ describe('buildDevEnv', () => {
       PAIGASUS_SERVICES: '{"iam":"http://127.0.0.1:40002","gateway":"http://127.0.0.1:40003","agents":"http://127.0.0.1:40006"}',
       PAIGASUS_AGENTS_GRPC_URL: 'http://127.0.0.1:40005',
       PAIGASUS_IAM_GRPC_URL: 'http://127.0.0.1:40001',
+      PAIGASUS_GATEWAY_GRPC_URL: 'http://127.0.0.1:40007',
       NODE_EXTRA_CA_CERTS: '/tmp/pair/cert.pem',
       NEXT_TELEMETRY_DISABLED: '1',
     });

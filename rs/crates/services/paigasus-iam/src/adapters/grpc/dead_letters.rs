@@ -26,7 +26,7 @@ use std::time::Instant;
 
 #[cfg(test)]
 use chrono::{DateTime, Utc};
-use paigasus_iam_core::{BulkReplayRequest, DeadLetterFilter};
+use paigasus_iam_core::{BulkReplayRequest, DeadLetterFilter, Sort};
 use paigasus_kernel::Prn;
 use paigasus_observability::record_grpc;
 use paigasus_proto::paigasus::iam::v1::outbox_service_server::OutboxService;
@@ -41,6 +41,7 @@ use super::convert;
 use crate::adapters::auth::AuthContext;
 use crate::adapters::http::AppState;
 use crate::application::error::TenancyError;
+use crate::application::list_args::SortRequest;
 use crate::application::pagination::DEFAULT_LIMIT;
 
 /// The `OutboxService` gRPC server — a thin adapter over `AppState.dead_letters`.
@@ -70,27 +71,22 @@ fn opt_string(raw: String) -> Option<String> {
     if raw.is_empty() { None } else { Some(raw) }
 }
 
-/// Empty means unfiltered; a non-empty value must parse as a uuid. Mirrors
-/// `grpc::audit::parse_cursor`, including its `InvalidCursor`-not-`InvalidUuid` choice.
-pub(crate) fn parse_cursor(raw: &str) -> Result<Option<Uuid>, TenancyError> {
-    if raw.is_empty() {
-        return Ok(None);
-    }
-    Uuid::parse_str(raw).map(Some).map_err(|_| TenancyError::InvalidCursor("cursor"))
-}
-
 /// `limit` `0` maps to [`DEFAULT_LIMIT`] HERE — passing a bare `0` through would hit
 /// `DeadLetterFilter::capped_limit`'s own floor of 1, so a default request would return a
 /// single row (the trap `http::dead_letters::to_filter` documents).
 ///
 /// Timestamps go through [`convert::parse_opt_ts`], NOT `and_then(convert::from_ts)`: the
 /// latter maps an unrepresentable value to `None`, which on a filter field means UNFILTERED.
+///
+/// It does not read the sort or the cursor. `DeadLetterService::list_page` checks them after the
+/// authorization.
 pub(crate) fn to_filter(req: ListDeadLettersRequest) -> Result<DeadLetterFilter, TenancyError> {
     Ok(DeadLetterFilter {
         event_type: opt_string(req.event_type),
         parked_from: convert::parse_opt_ts(req.parked_from, "parked_from")?,
         parked_to: convert::parse_opt_ts(req.parked_to, "parked_to")?,
-        cursor: parse_cursor(&req.cursor)?,
+        cursor: None,
+        sort: Sort::default(),
         limit: if req.limit == 0 { DEFAULT_LIMIT } else { u64::from(req.limit) },
     })
 }
@@ -117,23 +113,20 @@ pub(crate) fn parse_id(raw: &str) -> Result<Uuid, TenancyError> {
 
 #[tonic::async_trait]
 impl OutboxService for OutboxGrpc {
-    /// Root-only. `next_cursor` is the last returned entry's id when the page came back FULL,
-    /// else empty — the same keyset convention `grpc::audit::list_audit_entries` uses.
+    /// Root-only. `next_cursor` is set only when the page came back FULL, else empty. For the
+    /// default sort it is the last entry's id, as in `grpc::audit::list_audit_entries`.
     async fn list_dead_letters(&self, request: Request<ListDeadLettersRequest>) -> Result<Response<ListDeadLettersResponse>, Status> {
         let started = Instant::now();
         let result: Result<Response<ListDeadLettersResponse>, Status> = async {
             let actor = actor_prn(&actor_context(&request)?);
-            let filter = to_filter(request.into_inner()).map_err(convert::status_to_grpc)?;
-            let limit = filter.capped_limit();
-            let entries = self.state.dead_letters.list(&actor, filter).await.map_err(convert::status_to_grpc)?;
-            let next_cursor = if entries.len() as u64 == limit {
-                entries.last().map_or_else(String::new, |e| e.id.to_string())
-            } else {
-                String::new()
-            };
+            let req = request.into_inner();
+            let order = SortRequest::new(req.order_by, req.order_direction);
+            let cursor = req.cursor.clone();
+            let filter = to_filter(req).map_err(convert::status_to_grpc)?;
+            let page = self.state.dead_letters.list_page(&actor, filter, order, &cursor).await.map_err(convert::status_to_grpc)?;
             Ok(Response::new(ListDeadLettersResponse {
-                entries: entries.iter().map(convert::to_proto_dead_letter_entry).collect(),
-                next_cursor,
+                entries: page.entries.iter().map(convert::to_proto_dead_letter_entry).collect(),
+                next_cursor: page.next_cursor.unwrap_or_default(),
             }))
         }
         .await;
@@ -201,6 +194,7 @@ mod tests {
             parked_to: None,
             cursor: String::new(),
             limit: 0,
+            ..Default::default()
         }
     }
 
@@ -210,7 +204,6 @@ mod tests {
         assert_eq!(f.event_type, None);
         assert_eq!(f.parked_from, None);
         assert_eq!(f.parked_to, None);
-        assert_eq!(f.cursor, None);
     }
 
     /// Mirrors `http::dead_letters`'s identical test. `limit` is mapped HERE, not left to
@@ -238,17 +231,12 @@ mod tests {
             parked_to: Some(convert::ts(to)),
             cursor: Uuid::from_u128(7).to_string(),
             limit: 5,
+            ..Default::default()
         })
         .unwrap();
         assert_eq!(f.event_type, Some("iam.principal.created".to_string()));
         assert_eq!(f.parked_from, Some(from));
         assert_eq!(f.parked_to, Some(to));
-        assert_eq!(f.cursor, Some(Uuid::from_u128(7)));
-    }
-
-    #[test]
-    fn to_filter_rejects_a_malformed_cursor() {
-        assert!(matches!(to_filter(ListDeadLettersRequest { cursor: "nope".to_string(), ..req() }), Err(TenancyError::InvalidCursor(_))));
     }
 
     /// The security-relevant case (design D10). A present-but-unrepresentable bound must be a

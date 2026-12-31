@@ -146,6 +146,14 @@ time = { version = "0.3", features = ["parsing", "formatting"] }
 zeroize = { workspace = true }
 # SMA-1063: the constant-time comparison of the credential of the agent host with the IAM credential.
 aws-lc-rs = { workspace = true }
+# SMA-1148: the Postgres store of the usage records (`adapters::usage_store`) and its migration.
+sea-orm = { workspace = true }
+sea-orm-migration = { workspace = true }
+# Postgres TLS (SMA-912 G6). sea-orm has no aws-lc runtime feature, so this direct line turns on
+# sqlx's `tls-rustls-aws-lc-rs` (aws-lc-rs provider, webpki-roots trust store). Never the
+# `-native-roots` variant: it changes the Postgres trust store. Guard:
+# `adapters::usage_store::tests::sqlx_is_built_with_tls`.
+sqlx = { version = "0.9", default-features = false, features = ["tls-rustls-aws-lc-rs"] }
 
 # figment's `Jail` test helper is feature-gated (`#[cfg(any(test, feature = "test"))]`);
 # the workspace baseline only carries `toml`/`env`, so the "test" feature is added here as a
@@ -164,7 +172,10 @@ paigasus-redis = { workspace = true, features = ["test-support"] }
 # through tracing-subscriber.
 tracing-log = "0.2"
 # SMA-677 D22: the one Docker-skip policy (SMA-538), shared with paigasus-iam. Dev-only.
-paigasus-test-docker = { workspace = true }
+paigasus-test-docker = { workspace = true, features = ["postgres"] }
+# SMA-1148: `adapters::usage_store::tests::sqlx_is_built_with_tls` reads
+# `sqlx_core::net::tls::available()`.
+sqlx-core = { version = "0.9", default-features = false }
 # SMA-677: the Redis image type, `ContainerAsync` and `ExecCommand` for the raw `redis-cli` reads
 # (the single-site gate bans a second Rust Redis client in tests). Already in Cargo.lock via IAM.
 # SMA-752 Task 18 (preflight F11): `nats` for the tool-policy NATS tests. Already in Cargo.lock via IAM.
@@ -202,6 +213,12 @@ paigasus-helikon-runtime-axum = "=0.5.14"
 # binary. `version = "0.0.0"` is REQUIRED, not redundant: `rs/deny.toml` sets
 # `wildcards = "deny"`, and a path dependency with no version counts as a wildcard.
 paigasus-logging = { path = "../../libs/paigasus-logging", version = "0.0.0", features = ["test-support"] }
+
+[package.metadata.cargo-machete]
+# `sqlx` is never named in code. The line turns on sqlx's rustls TLS with the aws-lc-rs provider and
+# the webpki-roots trust store for Postgres. Without it, sqlx has no TLS and PgSslMode::Prefer
+# connects in plaintext. Guard: adapters::usage_store::tests::sqlx_is_built_with_tls.
+ignored = ["sqlx"]
 
 [lints]
 workspace = true

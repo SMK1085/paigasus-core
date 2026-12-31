@@ -15,7 +15,7 @@ use chrono::{Duration as ChronoDuration, Utc};
 use paigasus_iam::adapters::events::OutboxRelay;
 use paigasus_iam::adapters::persistence::entities::event_outbox;
 use paigasus_iam::adapters::persistence::{PgDeadLetters, SeaOrmUnitOfWork};
-use paigasus_iam_core::{BulkReplayRequest, DeadLetterFilter, DeadLetters, DomainEvent, EventPublisher, PublishError, UnitOfWork};
+use paigasus_iam_core::{BulkReplayRequest, DeadLetterFilter, DeadLetterPosition, DeadLetterSortField, DeadLetters, DomainEvent, EventPublisher, PublishError, Sort, SortDirection, UnitOfWork};
 use sea_orm::{ActiveModelTrait, DatabaseConnection, EntityTrait, Set};
 use uuid::Uuid;
 
@@ -83,6 +83,7 @@ fn filter() -> DeadLetterFilter {
         parked_from: None,
         parked_to: None,
         cursor: None,
+        sort: Sort::default(),
         limit: 50,
     }
 }
@@ -149,7 +150,10 @@ async fn lists_only_parked_rows_newest_first_and_pages_by_keyset() {
     assert_eq!(page1.len(), 2);
     let page2 = dead
         .list(&DeadLetterFilter {
-            cursor: Some(page1.last().unwrap().id),
+            cursor: Some(DeadLetterPosition {
+                id: page1.last().unwrap().id,
+                parked_at: None,
+            }),
             limit: 2,
             ..filter()
         })
@@ -420,11 +424,12 @@ async fn list_and_bulk_replay_agree_on_the_same_filtered_id_set() {
     let dead = PgDeadLetters::new(db.clone());
     let uow = SeaOrmUnitOfWork::new(db.clone());
 
-    // `list` (pg_dead_letters.rs) builds its filter through the SeaORM entity API;
-    // `replay_matching_in` builds the SAME `event_type`/`parked_from`/`parked_to` semantics as
-    // raw SQL via `filter_clauses`. They agree today, but nothing pins that a future edit to
-    // either one keeps them in sync — a divergence means "what an operator listed" no longer
-    // equals "what a bulk replay actually un-parked", discovered only after the fact.
+    // `list` and `replay_matching_in` (pg_dead_letters.rs) both build the
+    // `event_type`/`parked_from`/`parked_to` predicate with `filter_clauses`. This test gives both
+    // the same filter and compares the listed rows with the replayed rows. So it detects a caller
+    // that stops using `filter_clauses`, or adds its own clause, if that changes which of the rows
+    // below match. A difference means "what an operator listed" is not equal to "what a bulk
+    // replay un-parked".
     //
     // Ids are deliberately INTERLEAVED (matches at 700/702/704, decoys at 701/703/705/706)
     // rather than grouped at one end of the id range, and both calls below pass a limit/max_rows
@@ -456,6 +461,7 @@ async fn list_and_bulk_replay_agree_on_the_same_filtered_id_set() {
             parked_from,
             parked_to,
             cursor: None,
+            sort: Sort::default(),
             limit: 50,
         })
         .await
@@ -491,4 +497,66 @@ async fn list_and_bulk_replay_agree_on_the_same_filtered_id_set() {
     // `replay_matching_in` ACTUALLY un-parked — not merely that each separately matches
     // `expected` (which the assertions above already establish on their own).
     assert_eq!(listed_ids, unparked_ids, "list and replay_matching_in must un-park exactly the same id set");
+}
+
+/// Reads each page in turn. The position of the last row of a page is the cursor of the next one.
+async fn read_all(dead: &PgDeadLetters, base: &DeadLetterFilter) -> Vec<Uuid> {
+    let mut filter = base.clone();
+    let mut ids = Vec::new();
+    loop {
+        let page = dead.list(&filter).await.unwrap();
+        let Some(last) = page.last() else { return ids };
+        filter.cursor = Some(DeadLetterPosition {
+            id: last.id,
+            parked_at: last.parked_at,
+        });
+        ids.extend(page.iter().map(|e| e.id));
+        assert!(ids.len() <= 5, "the keyset must move forward: {ids:?}");
+    }
+}
+
+#[tokio::test]
+async fn dead_letters_sort_by_each_field_in_both_directions() {
+    let Some((_node, db)) = support::start_migrated_postgres().await else {
+        eprintln!("skipping dead-letter test: Docker unavailable");
+        return;
+    };
+    let dead = PgDeadLetters::new(db.clone());
+
+    // Exact times: a tie, one microsecond, and two rows with no park time.
+    let t = chrono::DateTime::from_timestamp_micros(1_780_000_000_000_000).unwrap();
+    let t1 = t + ChronoDuration::microseconds(1);
+    for (id, parked_at) in [(1, Some(t)), (2, None), (3, Some(t1)), (4, Some(t)), (5, None)] {
+        seed_parked(&db, id, "iam.principal.created", 1).await;
+        event_outbox::ActiveModel {
+            id: Set(Uuid::from_u128(id)),
+            parked_at: Set(parked_at),
+            ..Default::default()
+        }
+        .update(&db)
+        .await
+        .unwrap();
+    }
+
+    let ids = |order: &[u128]| order.iter().map(|id| Uuid::from_u128(*id)).collect::<Vec<_>>();
+    for (field, ascending, ascending_from_t) in [(DeadLetterSortField::ParkedAt, [2, 5, 1, 4, 3], [1, 4, 3]), (DeadLetterSortField::Recorded, [1, 2, 3, 4, 5], [1, 3, 4])] {
+        for direction in [SortDirection::Asc, SortDirection::Desc] {
+            let (mut all, mut from_t) = (ids(&ascending), ids(&ascending_from_t));
+            if direction == SortDirection::Desc {
+                all.reverse();
+                from_t.reverse();
+            }
+            for limit in [1, 2] {
+                let base = DeadLetterFilter {
+                    sort: Sort { field, direction },
+                    limit,
+                    ..filter()
+                };
+                assert_eq!(read_all(&dead, &base).await, all, "{field:?} {direction:?} limit {limit}");
+                // A row with no park time does not match a time filter.
+                let bounded = DeadLetterFilter { parked_from: Some(t), ..base };
+                assert_eq!(read_all(&dead, &bounded).await, from_t, "{field:?} {direction:?} limit {limit} from T");
+            }
+        }
+    }
 }

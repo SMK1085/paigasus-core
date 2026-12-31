@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use paigasus_gateway::application::usage_fanout::{UsageFanout, UsageQueueSettings};
-use paigasus_gateway::domain::usage::{UsageBackend, UsageBackendError, UsageRecord};
+use paigasus_gateway::domain::usage::{UsageBackend, UsageBackendError, UsageLoss, UsageRecord};
 use support::limits::sample;
 
 struct Accepts;
@@ -17,6 +17,10 @@ struct Accepts;
 #[async_trait]
 impl UsageBackend for Accepts {
     async fn write(&self, _batch: &[Arc<UsageRecord>]) -> Result<(), UsageBackendError> {
+        Ok(())
+    }
+
+    async fn write_losses(&self, _batch: uuid::Uuid, _losses: &[UsageLoss]) -> Result<(), UsageBackendError> {
         Ok(())
     }
 }
@@ -31,7 +35,7 @@ async fn every_usage_series_reads_zero_after_boot() {
         series.push(("gateway_usage_records_total", vec![("kind", kind)]));
     }
     series.push(("gateway_usage_written_total", vec![("sink", "store")]));
-    for reason in ["queue_full", "refusal_shed", "system_shed", "rejected", "backend_panic", "worker_dead", "shutdown"] {
+    for reason in ["queue_full", "refusal_shed", "system_shed", "rejected", "backend_panic", "worker_dead", "shutdown", "loss_rejected"] {
         series.push(("gateway_usage_dropped_total", vec![("sink", "store"), ("reason", reason)]));
     }
     series.push(("gateway_usage_queue_depth", vec![("sink", "store")]));

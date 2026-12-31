@@ -15,7 +15,8 @@ use paigasus_iam::adapters::clock::SystemClock;
 use paigasus_iam::adapters::id::KernelIdGenerator;
 use paigasus_iam::adapters::persistence::{PgOrganizationRepository, PgProjectRepository, PgTeamRepository};
 use paigasus_iam_core::{
-    Clock, ConflictKind, IdGenerator, NodeStatus, Organization, OrganizationRepository, PreconditionKind, PrincipalId, Project, ProjectRepository, RepositoryError, Slug, Stamp, Team, TeamRepository,
+    Clock, ConflictKind, IdGenerator, ListQuery, NodeStatus, Organization, OrganizationRepository, PreconditionKind, PrincipalId, Project, ProjectRepository, RepositoryError, Slug, Stamp, Team,
+    TeamRepository,
 };
 use sea_orm::DatabaseConnection;
 use uuid::Uuid;
@@ -284,13 +285,13 @@ async fn rename_guards_and_lists_round_trip() {
     assert_eq!(renamed_project.effective_status, NodeStatus::Active, "project should remain effectively Active");
 
     // List teams by org: should include both the default team (auto-provisioned) and the renamed team.
-    let teams = team_repo.list_by_org(org.id.uuid(), 10, 0).await.expect("list_by_org should succeed");
+    let teams = team_repo.list_by_org(org.id.uuid(), &ListQuery::page(10, 0)).await.expect("list_by_org should succeed");
     assert_eq!(teams.len(), 2, "org should have 2 teams (default + eng)");
     // Verify ordering: created_at then id.
     assert!(teams[0].node.created_at <= teams[1].node.created_at, "teams should be ordered by created_at");
 
     // List projects by team: should include the renamed project.
-    let projects = project_repo.list_by_team(team_uuid, 10, 0).await.expect("list_by_team should succeed");
+    let projects = project_repo.list_by_team(team_uuid, &ListQuery::page(10, 0)).await.expect("list_by_team should succeed");
     assert!(projects.iter().any(|p| p.node.id.uuid() == project_uuid), "project should be in list_by_team result");
     let found = projects.iter().find(|p| p.node.id.uuid() == project_uuid).unwrap();
     assert_eq!(found.node.name, "Project Renamed", "renamed project should have updated name");

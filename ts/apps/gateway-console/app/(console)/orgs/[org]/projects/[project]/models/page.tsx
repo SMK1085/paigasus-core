@@ -13,6 +13,7 @@ import { PageError } from '../../../../../../_components/page-error';
 import { getPublicConfig } from '../../../../../../../lib/config';
 import { iamManageHref, HOME_CRUMB } from '../../../../../../../lib/nav';
 import { nodePath, nodeTabs } from '../../../../../../../lib/node-tabs';
+import { usageState } from '../../../../../../../lib/usage';
 import { modelsBlock } from '../../../../../models/block';
 import { loadModels } from '../../../../../models/load';
 import { isArchivedView, lifecycleView, statusColumnLabel } from '../../../../../node-status';
@@ -63,7 +64,7 @@ export default async function ProjectModelsPage({ params }: Props): Promise<Reac
           manage={manage}
         />
       }
-      tabs={<TabNav label="Sections" items={nodeTabs({ kind: 'project', orgId: head.orgId, projectId: head.projectId })} current="models" />}
+      tabs={<TabNav label="Sections" items={nodeTabs({ kind: 'project', orgId: head.orgId, projectId: head.projectId }, { usage: usageState(gateway) !== 'absent' })} current="models" />}
       data-testid="models-page"
     >
       {await modelsBlock({ view, kind: 'project', scopePrn: head.projectPrn, archived })}

@@ -295,8 +295,12 @@ mod tests {
             Ok(())
         }
 
-        async fn query(&self, _f: &paigasus_iam_core::AuditFilter) -> Result<Vec<AuditEntry>, paigasus_iam_core::RepositoryError> {
-            Ok(vec![])
+        async fn query(&self, f: &paigasus_iam_core::AuditFilter) -> Result<paigasus_iam_core::AuditPage, paigasus_iam_core::RepositoryError> {
+            Ok(paigasus_iam_core::AuditPage {
+                entries: vec![],
+                effective_from: f.from,
+                effective_to: f.to,
+            })
         }
     }
 
@@ -336,8 +340,12 @@ mod tests {
             std::future::pending().await
         }
 
-        async fn query(&self, _f: &paigasus_iam_core::AuditFilter) -> Result<Vec<AuditEntry>, paigasus_iam_core::RepositoryError> {
-            Ok(vec![])
+        async fn query(&self, f: &paigasus_iam_core::AuditFilter) -> Result<paigasus_iam_core::AuditPage, paigasus_iam_core::RepositoryError> {
+            Ok(paigasus_iam_core::AuditPage {
+                entries: vec![],
+                effective_from: f.from,
+                effective_to: f.to,
+            })
         }
     }
 

@@ -24,6 +24,24 @@ export function averageUsd(totals: TotalsView): string | null {
   return formatUsd(String(Number(totals.costUsd) / totals.priced));
 }
 
+/**
+ * The part of the spend that comes from estimated requests. With no estimated request it is $0 when
+ * there is a spend. It has no value when there is no spend, or when the estimated requests have no
+ * price.
+ */
+export function estimateSpendUsd(totals: TotalsView): string | null {
+  if (totals.estimatedCostUsd !== null) return formatUsd(totals.estimatedCostUsd);
+  return totals.estimated === 0 && totals.costUsd !== null ? formatUsd('0') : null;
+}
+
+/**
+ * Whether a part of the spend comes from estimated requests, so that a value gets "est.". The card
+ * "Spend from estimates" shows that part. A request with an estimate and no price is not in the spend.
+ */
+export function hasEstimatedSpend(totals: TotalsView): boolean {
+  return totals.estimatedCostUsd !== null && Number(totals.estimatedCostUsd) > 0;
+}
+
 export function estimatedNote(totals: TotalsView): string | null {
   if (totals.estimated === 0 || totals.requests === 0) return null;
   const percent = Math.round((totals.estimated / totals.requests) * 100);

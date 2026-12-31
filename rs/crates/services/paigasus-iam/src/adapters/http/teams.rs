@@ -24,6 +24,7 @@ use super::json::EnvelopeJson;
 use super::path::{TeamId, UuidPath};
 use super::query::EnvelopeQuery;
 use crate::adapters::auth::AuthContext;
+use crate::application::list_args::ListArgs;
 use crate::application::pagination::Page;
 
 pub fn router() -> Router<AppState> {
@@ -104,6 +105,6 @@ async fn list_projects(
         s.authorize.check(&actor_prn(&ctx), Action::ListProjects, team_view.node.id.prn()).await?;
     }
     let page = Page::new(q.limit, q.offset)?;
-    let projects = s.projects.list_by_team(team_id, page).await?;
+    let projects = s.projects.list_by_team(team_id, page, &ListArgs::default()).await?;
     Ok(Json(projects.into_iter().map(ProjectDto::from).collect()))
 }

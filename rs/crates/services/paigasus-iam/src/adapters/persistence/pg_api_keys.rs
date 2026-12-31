@@ -34,12 +34,16 @@
 //! ids for the former, plain role keys for the latter), `NULL` for an empty `Vec`.
 
 use super::entities::{api_key, project, team};
+use super::list_order::sql_order;
 use super::map_err;
 use super::uow::{SeaOrmTransaction, recover_txn};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use paigasus_iam_core::{Action, ApiKey, ApiKeyId, ApiKeyRepository, ApiKeyStatus, OrganizationId, PrincipalId, ProjectId, RepositoryError, TeamId, TenancyNodeRef, Transaction};
+use paigasus_iam_core::{
+    Action, ApiKey, ApiKeyId, ApiKeyRepository, ApiKeySortField, ApiKeyStatus, OrganizationId, PrincipalId, ProjectId, RepositoryError, Sort, TeamId, TenancyNodeRef, Transaction,
+};
 use paigasus_kernel::Prn;
+use sea_orm::sea_query::NullOrdering;
 use sea_orm::{ActiveModelTrait, ColumnTrait, ConnectionTrait, DatabaseConnection, DbBackend, EntityTrait, IntoActiveModel, QueryFilter, QueryOrder, QuerySelect, Set, Statement, TransactionTrait};
 use uuid::Uuid;
 
@@ -324,16 +328,15 @@ impl ApiKeyRepository for PgApiKeyRepository {
         Ok(true)
     }
 
-    async fn list_by_service_account(&self, sa: &PrincipalId, limit: u64, offset: u64) -> Result<Vec<ApiKey>, RepositoryError> {
-        let models = api_key::Entity::find()
-            .filter(api_key::Column::ServiceAccountId.eq(sa.uuid()))
-            .order_by_asc(api_key::Column::CreatedAt)
-            .order_by_asc(api_key::Column::Id)
-            .limit(limit)
-            .offset(offset)
-            .all(&self.db)
-            .await
-            .map_err(map_err)?;
+    async fn list_by_service_account(&self, sa: &PrincipalId, sort: Sort<ApiKeySortField>, limit: u64, offset: u64) -> Result<Vec<ApiKey>, RepositoryError> {
+        let order = sql_order(sort.direction);
+        let select = api_key::Entity::find().filter(api_key::Column::ServiceAccountId.eq(sa.uuid()));
+        let select = match sort.field {
+            ApiKeySortField::CreatedAt => select.order_by(api_key::Column::CreatedAt, order.clone()),
+            ApiKeySortField::ExpiresAt => select.order_by_with_nulls(api_key::Column::ExpiresAt, order.clone(), NullOrdering::Last),
+            ApiKeySortField::LastUsedAt => select.order_by_with_nulls(api_key::Column::LastUsedAt, order.clone(), NullOrdering::Last),
+        };
+        let models = select.order_by(api_key::Column::Id, order).limit(limit).offset(offset).all(&self.db).await.map_err(map_err)?;
 
         let mut keys = Vec::with_capacity(models.len());
         for model in models {

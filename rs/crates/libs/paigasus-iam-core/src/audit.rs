@@ -61,6 +61,14 @@ impl AuditFilter {
     }
 }
 
+/// One page, and the time window that the store applied. `None`: no limit on that side.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AuditPage {
+    pub entries: Vec<AuditEntry>,
+    pub effective_from: Option<DateTime<Utc>>,
+    pub effective_to: Option<DateTime<Utc>>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

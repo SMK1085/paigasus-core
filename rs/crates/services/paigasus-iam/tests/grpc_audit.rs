@@ -261,6 +261,52 @@ async fn list_audit_entries_over_grpc_rejects_a_malformed_cursor() {
         .unwrap_err();
 
     assert_eq!(err.code(), Code::InvalidArgument, "{err:?}");
+    assert_eq!(support::reason_of(&err), "invalid-cursor");
+
+    server.abort();
+}
+
+/// SMA-1134: the response names the window that the store applied. The test configuration has a
+/// default lookback of 90 days and a maximum of 366 days.
+#[tokio::test]
+async fn the_response_holds_the_effective_window() {
+    let Some((_node, db)) = support::start_migrated_postgres().await else {
+        return;
+    };
+    let idp = support::start_mock_idp().await;
+    let state = AppState::new(db, &support::test_config(&idp)).await.unwrap();
+    let admin_token = idp.bearer("grpc-audit-window", Some("grpc-audit-window@example.com"), "paigasus", 3600);
+    support::provision_platform_admin(&state, &admin_token).await;
+    let (addr, server) = spawn_server(state).await;
+    let mut audit = AuditServiceClient::new(channel(addr).await);
+
+    let resp = audit.list_audit_entries(authed(default_request(), &admin_token)).await.unwrap().into_inner();
+    let from = resp.effective_from.expect("effective_from");
+    let to = resp.effective_to.expect("effective_to");
+    assert_eq!((to.seconds - from.seconds, to.nanos - from.nanos), (90 * 86_400, 0));
+
+    server.abort();
+}
+
+/// SMA-1134: the cursor check comes after the authorization.
+#[tokio::test]
+async fn a_denied_caller_gets_the_permission_error_for_a_bad_cursor() {
+    let Some((_node, db)) = support::start_migrated_postgres().await else {
+        return;
+    };
+    let idp = support::start_mock_idp().await;
+    let state = AppState::new(db, &support::test_config(&idp)).await.unwrap();
+    let token = idp.bearer("grpc-audit-deniedcursor", Some("grpc-audit-deniedcursor@example.com"), "paigasus", 3600);
+    support::provision(&state, &token).await;
+    let (addr, server) = spawn_server(state).await;
+    let mut audit = AuditServiceClient::new(channel(addr).await);
+
+    let request = ListAuditEntriesRequest {
+        cursor: "not-a-uuid".to_string(),
+        ..default_request()
+    };
+    let err = audit.list_audit_entries(authed(request, &token)).await.unwrap_err();
+    assert_eq!(err.code(), Code::PermissionDenied, "{err:?}");
 
     server.abort();
 }

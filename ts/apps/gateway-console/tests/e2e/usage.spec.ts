@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // The Usage page in a browser (SMA-1149): the menu entry, the GET form, the own view of a member and
-// the capability gate. The fake UsageService listens with TLS.
+// the capability gate. The Spend page and the tab "Usage" of a project (SMA-1150). The fake
+// UsageService listens with TLS.
 import { signIn } from './support/login';
 import { expect, test } from './support/harness';
 import { usageHandlers } from './support/usage-world';
-import { ORG_ID, TEAM_ID } from './support/world';
+import { ORG_ID, PROJECT_ID, PROJECT_NAME, PROJECT_PRN, TEAM_ID } from './support/world';
 
 const USAGE_PATH = `/gateway/orgs/${ORG_ID}/usage`;
 
@@ -52,4 +53,44 @@ test('R49: with no capability there is no menu entry, and one render makes two u
   await page.request.get(harness.url(USAGE_PATH));
   expect(harness.usage.calls.map((call) => call.method).sort()).toEqual(['GetUsageReport', 'ListUsageFacets']);
   expect(new Set(harness.usage.calls.map((call) => call.correlationId)).size).toBe(1);
+});
+
+test('R50: Spend shows a sum beside the requests with no price, and keeps the filter in the URL (SMA-1150)', async ({ page, harness }) => {
+  const path = `/gateway/orgs/${ORG_ID}/spend`;
+  harness.useWorld({ usageCapability: true, usage: usageHandlers() });
+  await signIn(page, harness, `/gateway/orgs/${ORG_ID}`);
+  await page.getByRole('navigation', { name: 'Primary' }).getByRole('link', { name: 'Spend', exact: true }).click();
+  await page.waitForURL((url) => url.pathname === path);
+  await expect(page.locator('h1')).toHaveText('Spend');
+  await expect(page.getByText('Calculated from the prices in Models. It is not an invoice.')).toBeVisible();
+  await expect(page.getByText('42 requests have no price')).toBeVisible();
+  await expect(page.getByRole('region', { name: 'Spend' }).locator('svg').first()).toBeVisible();
+  await expect(page.getByRole('region', { name: 'By model' }).getByRole('cell', { name: 'No price', exact: true })).toBeVisible();
+  await page.getByLabel('Calls').selectOption('system');
+  await page.getByRole('button', { name: 'Apply' }).click();
+  await page.waitForURL((url) => url.pathname === path && url.searchParams.get('calls') === 'system');
+  await expect(page.getByText('The operator pays for these calls.')).toBeVisible();
+  // No request of the choice has a price, so the chart shows no bar at $0.
+  await expect(page.getByRole('region', { name: 'Spend' }).getByRole('heading', { name: 'No price' })).toBeVisible();
+});
+
+test('R51: a project administrator opens the Usage tab of the project (SMA-1150)', async ({ page, harness }) => {
+  harness.useWorld({ usageCapability: true, projectAdmin: true, usage: usageHandlers({ onlyScope: PROJECT_PRN }) });
+  await signIn(page, harness, `/gateway/orgs/${ORG_ID}/projects/${PROJECT_ID}`);
+  await page.getByRole('navigation', { name: 'Sections' }).getByRole('link', { name: 'Usage', exact: true }).click();
+  await page.waitForURL((url) => url.pathname === `/gateway/orgs/${ORG_ID}/projects/${PROJECT_ID}/usage`);
+  await expect(page.locator('h1')).toHaveText(PROJECT_NAME);
+  await expect(page.getByRole('region', { name: 'Usage by model' })).toBeVisible();
+  await expect(page.getByRole('region', { name: 'Spend by model' })).toBeVisible();
+  expect(harness.usage.calls.map((call) => call.request.scopePrn)).toEqual([PROJECT_PRN, PROJECT_PRN]);
+  const response = await page.goto(harness.url(`/gateway/orgs/${ORG_ID}/usage`));
+  expect(response?.status()).toBe(403);
+});
+
+test('R52: a store that does not answer keeps the page head and the filter (SMA-1150)', async ({ page, harness }) => {
+  harness.useWorld({ usageCapability: true, usage: usageHandlers({ reportFail: true }) });
+  await signIn(page, harness, `/gateway/orgs/${ORG_ID}/spend`);
+  await expect(page.locator('h1')).toHaveText('Spend');
+  await expect(page.getByRole('search', { name: 'Filter usage' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Spend is not available' })).toBeVisible();
 });

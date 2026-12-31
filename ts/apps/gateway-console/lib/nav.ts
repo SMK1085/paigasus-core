@@ -43,7 +43,7 @@ export function buildNavEntries(input: { readonly iam: ServiceState; readonly ga
     organization('Models', '/models', navStateOf(iam, MODELS_CAPABILITY)),
     organization('API keys', '/keys', navStateOf(iam)),
     // No gRPC address: no entry at all (SMA-1149).
-    ...(usageConfigured ? [organization('Usage', '/usage', navStateOf(gateway, USAGE_CAPABILITY))] : []),
+    ...(usageConfigured ? [organization('Usage', '/usage', navStateOf(gateway, USAGE_CAPABILITY)), organization('Spend', '/spend', navStateOf(gateway, USAGE_CAPABILITY))] : []),
     organization('Playground', '/playground', navStateOf(gateway)),
     organization('Decision trace', '/decision-trace', navStateOf(gateway)),
   ];
