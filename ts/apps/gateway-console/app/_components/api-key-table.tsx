@@ -73,7 +73,7 @@ export const apiKeyTable = defineDataTable<ApiKeyRowView, ApiKeyContext>({
         <>
           <code>{row.original.prefix}</code>
           {row.original.otherScope === null ? null : (
-            <p data-testid="api-key-scope" className="text-muted-foreground text-xs">
+            <p data-testid="api-key-scope" className="text-muted-foreground text-xs font-normal">
               {`Scope: ${row.original.otherScope}. The gateway checks model calls against this scope.`}
             </p>
           )}
