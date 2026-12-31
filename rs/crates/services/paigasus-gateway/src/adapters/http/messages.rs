@@ -66,6 +66,7 @@ pub static MESSAGES: Endpoint = Endpoint {
     strict_with_policy: true,
     non_stream_usage: anthropic_usage::non_stream_usage,
     non_stream_cache: anthropic_usage::non_stream_cache,
+    non_stream_tokens: anthropic_usage::non_stream_tokens,
     stream_usage: || StreamUsage::Anthropic(AnthropicUsageScanner::new()),
     terminal: MESSAGES_TERMINAL_SSE_ERROR,
     limits: messages_limits,
@@ -123,6 +124,7 @@ mod tests {
     use super::*;
     use crate::adapters::http::chat::tests::make_reqwest_error;
     use crate::adapters::http::relay::terminal_sse_error_stream;
+    use crate::application::request_meter::RequestMeter;
 
     /// The `data:` JSON of the D13 frame: strip the leading blank lines and the `event:` line.
     fn frame_data(frame: &str) -> Value {
@@ -153,10 +155,15 @@ mod tests {
         ))])
         .chain(futures::stream::once(async { Err(make_reqwest_error().await.into()) }))
         .boxed();
-        let out: Vec<Bytes> = terminal_sse_error_stream(inner, None, StreamUsage::Anthropic(AnthropicUsageScanner::new()), MESSAGES_TERMINAL_SSE_ERROR)
-            .map(|r| r.expect("infallible"))
-            .collect()
-            .await;
+        let out: Vec<Bytes> = terminal_sse_error_stream(
+            inner,
+            RequestMeter { guard: None, usage: None },
+            StreamUsage::Anthropic(AnthropicUsageScanner::new()),
+            MESSAGES_TERMINAL_SSE_ERROR,
+        )
+        .map(|r| r.expect("infallible"))
+        .collect()
+        .await;
         let text = String::from_utf8(out.concat()).expect("utf-8");
         let last = text.split("\n\n").filter(|record| !record.is_empty()).last().expect("at least one record");
         assert_eq!(frame_data(last)["error"]["code"], "upstream-error", "{text}");

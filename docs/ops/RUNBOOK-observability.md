@@ -190,8 +190,35 @@ own bounded `route` template) so scrape/health traffic doesn't dominate the RED 
 | `gateway_agent_events_total` | counter | `result` | SMA-1043. Events that the gateway read from external agents. `result` ∈ `passed` / `dropped` (a `RAW` event, a reserved `CUSTOM` event, or an event after the end of the run). A comment is not an event. Primed at 0 for both. |
 | `gateway_agent_credential_open_failures_total` | counter | `reason` | SMA-1045. Stored credentials of external agents that the gateway could not open. `reason` ∈ `unknown_key_id` / `aad_mismatch` / `format` / `internal`. One count for each call. No label holds an org or an agent. Primed at 0 for all four values with `[agents] enabled = true`. `GatewayAgentCredentialOpenFailure` reads it. |
 | `gateway_mcp_tool_exports_total` | counter | `outcome` | SMA-756. Tool exports of `GET /mcp/{label}/tools`. `outcome` ∈ `ok` / `unauthorized` / `limit` / `too_many` / `unavailable`. Primed at 0 for all five values. |
+| `gateway_usage_records_total` | counter | `kind` | SMA-1122. Usage records that the capture made. `kind` ∈ `model` / `judge`. Primed at 0. The four usage families exist only when usage is on. |
+| `gateway_usage_written_total` | counter | `sink` | SMA-1122. Usage records that a backend accepted. `sink` = `store`. Primed at 0. |
+| `gateway_usage_dropped_total` | counter | `sink`, `reason` | SMA-1122. Usage records that were lost. `sink` = `store`. `reason` ∈ `queue_full` / `refusal_shed` / `system_shed` / `rejected` / `backend_panic` / `worker_dead` / `shutdown`. Primed at 0 for all seven values. |
+| `gateway_usage_queue_depth` | gauge | `sink` | SMA-1122. Usage records that wait in the queue and in the batch of the worker. `sink` = `store`. |
 | `gateway_decision_log_generation_check_errors_total` | counter | `kind` | SMA-821. Failed Redis reset checks of the relay against the NATS KV bucket `GATEWAY_DECISIONS_GEN`. `kind` ∈ `timeout` / `permission` / `no_bucket` / `redis` / `foreign_writer` / `other`. Primed at 0 for all six values. See `GatewayDecisionLogGenerationCheckFailing`. |
 | `gateway_decision_log_last_reset_timestamp_seconds` | gauge | — | SMA-821. Unix time in seconds of the last Redis reset that a relay of this pod detected. It is not primed: it does not exist until the pod detects a reset. It is per instance. Use `max()` over the instances. |
+
+**The usage capture (SMA-1122).** The gateway can make one usage record for each model request.
+The capture is off. This version has no usage store, so `[usage] enabled = true` stops the boot. The
+four `gateway_usage_*` families do not exist while the capture is off.
+
+A record waits in a bounded queue. A request never waits for the queue, and a full queue never
+fails a request. `gateway_usage_dropped_total` counts each lost record with its `reason`:
+
+- `queue_full`: the queue was full.
+- `refusal_shed`: a record of a refused request arrived when the queue was at least half full.
+- `system_shed`: a record of a judge call arrived when the queue was at least half full. This
+  version makes no judge record.
+- `rejected`: the backend refused the data of this record.
+- `backend_panic`: the backend code panicked while it wrote the batch of this record. The capture
+  goes on with the next batch. The error `the usage backend panicked` appears at most one time in
+  each minute. This is a defect of the gateway: report it.
+- `worker_dead`: the task that writes the records ended while the gateway ran. No record is written
+  until a restart. This is a defect of the gateway: restart it and report it.
+- `shutdown`: the record arrived after the queue closed, or the worker did not write it in the
+  5 s drain budget.
+
+The warning `usage records were dropped` appears at most one time in each minute. The queue is in
+memory only. If the process stops hard, the records in the queue are lost and no counter shows them.
 
 **The `chat completion metered` log line** (`info` when tokens > 0, `debug` otherwise) is the
 per-org spend record: fields `org`, `tokens`, `source`, `outcome` (`charged` / `store_unavailable`
@@ -1773,7 +1800,9 @@ emails. Also know these facts:
   must not hold `platform_admin`.
 - `UnlinkExternalIdentity` alone can lock out any user. An unlink of the last identity of a user
   locks that user out until a new link exists. A repeated unlink gives `404`. An unlinked user
-  still counts as an admin of its nodes. See
+  still counts as an admin of its nodes. This is not true at Root: an unlinked user does not count
+  as a platform administrator there. IAM permits the unlink of the last platform administrator.
+  Then nobody can sign in as `platform_admin`, except through a `bootstrapAdmins` key. See
   [Replace or contain the last admin of a node](#replace-or-contain-the-last-admin-of-a-node-sma-932).
 - An unlink of a `bootstrapAdmins` key does not revoke the `platform_admin` grant that the key
   seeded. A new link of that key gives a second user the grant.
@@ -1865,6 +1894,19 @@ belongs to the last active admin of a node. The rule covers `org_admin` at an or
 `platform_admin`. A disabled holder, such as an archived service account, does not count. An
 admin of a higher node does not count.
 
+**At Root (SMA-1120).** The rule also covers `platform_admin` at Root, with the same code. The text of
+the error is "no other active user with a linked identity holds platform_admin; grant it to one
+first". The count is stricter there. Another holder counts only when it is a **user**, is active, and
+has a linked identity. A service account does not count, also when it holds `platform_admin`. The count
+does not read custom policies: a `forbid` policy can take the rights of a holder who counts.
+
+**Rotate a service account that holds `platform_admin`.** If no person holds the role, IAM refuses the
+revoke with `last-admin`, also when a second service account holds the role. First grant
+`platform_admin` to a user with a linked identity. Then revoke the grant of the service account. Use the
+steps of "Replace an admin" below. To stop a compromised service account at once, archive it: IAM
+permits the archive, and then also the revoke, because a disabled holder does not count. A rotation of
+only the API key needs no revoke.
+
 The first direct `team_admin` or `project_admin` can be replaced, not removed. While that holder
 is active, IAM refuses the revoke until another active principal holds the role.
 
@@ -1873,7 +1915,8 @@ is active, IAM refuses the revoke until another active principal holds the role.
 
 **Replace an admin:**
 1. List the admins of the node. Note the `id` of the old grant. For a team use `team_admin`, and
-   for a project use `project_admin`, here and in step 2.
+   for a project use `project_admin`, here and in step 2. For Root use `platform_admin`, and use the
+   Root PRN `prn:pgs:iam:::root/00000000-0000-0000-0000-000000000000` as `<node-prn>`.
 
    ```bash
    curl -sS -G "$IAM/v1/authz/role-grants" -H "Authorization: Bearer $TOKEN" \
@@ -1887,9 +1930,10 @@ is active, IAM refuses the revoke until another active principal holds the role.
      -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
      --data '{"principal_prn": "<new-admin-prn>", "role_key": "org_admin", "scope_prn": "<node-prn>"}'
    ```
-3. Make sure that the new admin can sign in. IAM does not check this. A user with no linked
-   identity still counts as an admin. A service account with no valid API key also counts. So IAM
-   can permit the revoke of the last admin who can sign in.
+3. Make sure that the new admin can sign in. At Root, IAM checks only that a linked identity exists.
+   At a node, IAM does not check this. A user with no linked identity still counts as an admin there. A
+   service account with no valid API key also counts there. So IAM can permit the revoke of the last
+   admin who can sign in.
 4. Revoke the old grant (`RevokeRole`).
 
    ```bash
@@ -1898,6 +1942,13 @@ is active, IAM refuses the revoke until another active principal holds the role.
    ```
 
    Make sure that the status is `204`. Any other status means that the grant can still exist.
+
+**Contain a compromised platform administrator.** The steps below also apply at Root. Do them in this
+order: remove the `bootstrapAdmins` key of the user and restart IAM, unlink its identities, grant
+`platform_admin` to another user with a linked identity, then revoke the old grant. IAM refuses the
+revoke until the other user holds the role. If the compromised user is the only platform administrator,
+do not unlink before a second person can act: after the unlink, nobody can grant the role, and only a
+`bootstrapAdmins` key gives it again.
 
 **Contain a compromised last admin.** Stop the access **before** you grant the role to another
 principal. Otherwise the compromised admin can revoke the new grant first. Your revoke then gives
@@ -1947,6 +1998,58 @@ principal. Otherwise the compromised admin can revoke the new grant first. Your 
 4. Remove the other grants and the memberships of the compromised user in the organization. An
    unlinked user stays active. While it has a membership or a grant there, an agent run for that
    user still passes the principal check at its start.
+
+### A policy that IAM refuses (SMA-1120)
+
+IAM compiles all stored policies together. So `PutPolicy` and `DeletePolicy` refuse a change that would
+stop IAM, or that would take away the control from its caller. A refusal changes nothing.
+
+| Code | HTTP and gRPC | Meaning | What to do |
+|---|---|---|---|
+| `policy-invalid` | `400`, `INVALID_ARGUMENT` | The policy load cannot compile the text. Examples: two statements in one policy, an empty text, a syntax error, or an id of the form `grant:<uuid>`, which IAM keeps for role grants. | Send one statement in each policy. Use a different id. |
+| `policy-self-lockout` | `409`, `FAILED_PRECONDITION` | After the change, **you** could not call `PutPolicy` or `DeletePolicy` at Root. Examples: a `forbid` that covers you, or the delete of the only `permit` that gives you the right. | Make the `forbid` narrower, or ask another platform administrator to make the change. |
+| `system-immutable` | `409`, `FAILED_PRECONDITION` | The stored policy is a system policy, or `PutPolicy` names an id that IAM keeps for its own policies. | Do not change it. For a new policy, use a different id. `DeletePolicy` can delete a row at such an id when the row has `system = false`. |
+| `store-unavailable` | `503`, `UNAVAILABLE`, with a retry time of 5 s | A different transaction holds a lock that the change needs. IAM waits up to 5 s for a different policy change or revoke that runs now. Then it waits only 100 ms for each other lock, for example the row of the policy. At COMMIT it waits up to 5 s again, for example for the notification queue of the database server. `RevokeRole` of `platform_admin` at Root can give it too. | Send the request again. If the error stays, look for a database session with an open transaction. |
+
+The check protects only the caller. A policy can still lock out all **other** platform administrators.
+Then the author of the policy is the only one who can delete it.
+
+If two callers create one policy id at the same time, the second call is an update. Before SMA-1120 it
+gave `policy-conflict` when the text was different.
+
+**Recover when a `forbid` stops everyone.** A policy of an older version, or a row written with SQL, can
+do this. No API call can then delete it.
+
+1. Find the policy. `system = false` leaves out the policies that IAM owns:
+
+   ```sql
+   SELECT policy_id, source, updated_at FROM policy WHERE system = false ORDER BY updated_at DESC;
+   ```
+2. Save the row. Then delete exactly this one: `DELETE FROM policy WHERE policy_id = '<policy-id>';`.
+   Commit at once: while your transaction is open, a policy write of the same row fails after 100 ms
+   with the retryable error `store-unavailable`. It does not delay a write of a different policy or a
+   revoke.
+3. Restart IAM. The change with SQL does not tell a running IAM to load the policies again.
+
+#### Before the upgrade to the version with these guards
+
+The new version does not repair a stored row that does not compile. Look for such a row first:
+
+- The log line `policy_snapshot: reload failed; keeping the last-good snapshot` shows one. It can also
+  show a database fault, so read its error.
+- An IAM process that started with the current rows has no such row, because a failed first load stops
+  the start.
+- An id of the reserved form is one of the causes:
+
+  ```sql
+  SELECT policy_id FROM policy WHERE policy_id LIKE 'grant:%';
+  ```
+
+  Such a row stops the load only while the grant with that id exists. Delete the row first. Do not
+  revoke the grant first: without the grant, the row is a policy that IAM applies, also a `forbid`.
+
+A `platform_admin` can delete such a row with `DeletePolicy` while IAM still runs with its last-good
+snapshot. A second bad row does not stop the delete. After a failed start, delete the row with SQL.
 
 ### `IamRedisBreakerOpen` — Redis circuit breaker is not closed (warning)
 

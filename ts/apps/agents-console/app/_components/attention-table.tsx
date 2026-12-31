@@ -31,7 +31,7 @@ export function AttentionTable({
   labels,
   label,
   emptyTitle,
-  pager = null,
+  pager,
 }: {
   readonly orgId: string;
   readonly rows: readonly AttentionRow[];
@@ -39,7 +39,7 @@ export function AttentionTable({
   /** The accessible name of the table. */
   readonly label: string;
   readonly emptyTitle: string;
-  readonly pager?: PagerProps | null;
+  readonly pager: PagerProps | null;
 }): ReactElement {
   return (
     <DataTable

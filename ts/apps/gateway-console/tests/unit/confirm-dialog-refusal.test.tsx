@@ -198,7 +198,7 @@ describe.each(REFUSED)('a confirm dialog after %s', (_label, fail: Fails) => {
   it('of "Revoke" on a model grant is enabled when the refusal shows', async () => {
     const user = userEvent.setup();
     const load = () => Promise.resolve({ ok: true as const, granted: [{ prn: 'prn:team', label: 'Search', kind: 'team' as const }], choices: [], complete: true });
-    render(zoned(<GrantPanel scopePrn={ORG} modelId="m1" modelName="claude-main" actions={{ load, put: none, remove: fail }} onClose={() => undefined} />));
+    render(zoned(<GrantPanel scopePrn={ORG} modelId="m1" modelName="claude-main" actions={{ load, put: none, remove: fail }} onClose={() => undefined} takeFocus={() => true} />));
     await user.click(await screen.findByRole('button', { name: 'Revoke Search' }));
     await checkRefusal(user, 'Revoke');
   });
@@ -236,7 +236,7 @@ describe('a second try in a confirm dialog', () => {
   it('of "Revoke" on a model grant clears the old refusal at once', async () => {
     const user = userEvent.setup();
     const load = () => Promise.resolve({ ok: true as const, granted: [{ prn: 'prn:team', label: 'Search', kind: 'team' as const }], choices: [], complete: true });
-    render(zoned(<GrantPanel scopePrn={ORG} modelId="m1" modelName="claude-main" actions={{ load, put: none, remove: refusesThenWaits() }} onClose={() => undefined} />));
+    render(zoned(<GrantPanel scopePrn={ORG} modelId="m1" modelName="claude-main" actions={{ load, put: none, remove: refusesThenWaits() }} onClose={() => undefined} takeFocus={() => true} />));
     await user.click(await screen.findByRole('button', { name: 'Revoke Search' }));
     await checkSecondTry(user, 'Revoke');
   });

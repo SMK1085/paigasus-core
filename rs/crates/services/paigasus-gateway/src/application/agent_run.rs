@@ -716,6 +716,7 @@ mod tests {
                     principal_prn: "p".to_owned(),
                     scope_prn: "s".to_owned(),
                     credential: Credential::Oidc,
+                    labels: Default::default(),
                 },
                 credential: CallerCredential::Bearer("t".to_owned()),
                 org_known: true,

@@ -11,11 +11,14 @@
 
 use serde_json::Value;
 
-use super::usage::{BodyUsage, FALLBACK_REQUEST_CAP, NON_TEXT_PART_TOKENS, bytes_to_tokens};
+use super::usage::{BodyRecord, BodyUsage, FALLBACK_REQUEST_CAP, NON_TEXT_PART_TOKENS, bytes_to_tokens, is_error_record};
 use crate::application::charge_guard::CacheTokens;
+use crate::domain::usage::TokenCounts;
 
 /// The three event types whose `response.usage` is the charge (§ 8.2).
 const TERMINAL_TYPES: [&[u8]; 3] = [b"response.completed", b"response.incomplete", b"response.failed"];
+/// The event types that report a failure of the vendor (SMA-1122). `response.incomplete` is not one.
+const FAILURE_TYPES: [&[u8]; 2] = [b"response.failed", b"error"];
 /// A `type` string longer than this is not a terminal type, and is not held.
 const MAX_TYPE_BYTES: usize = 64;
 /// `u64::MAX` has 20 digits. A longer `total_tokens` or `cached_tokens` is not read.
@@ -30,8 +33,14 @@ const USAGE_PATH: [&[u8]; 3] = [b"response", b"usage", b"total_tokens"];
 /// The keys of the cache path at depth 3 and 4. Depth 1 and 2 are those of `USAGE_PATH`.
 const DETAILS_KEY: &[u8] = b"input_tokens_details";
 const CACHED_KEY: &[u8] = b"cached_tokens";
+/// The keys of the two split numbers at depth 3 (SMA-1122). Depth 1 and 2 are those of
+/// `USAGE_PATH`.
+const INPUT_KEY: &[u8] = b"input_tokens";
+const OUTPUT_KEY: &[u8] = b"output_tokens";
 /// The key of the event type, at depth 1.
 const TYPE_KEY: &[u8] = b"type";
+/// The key of an error, at depth 1.
+const ERROR_KEY: &[u8] = b"error";
 
 /// Reads a copy of a forwarded Responses SSE stream (§ 8.2). The SSE rules are those of
 /// [`super::usage::UsageScanner`]: CR, LF and CRLF end a line, a `data:` line adds its value (one
@@ -63,6 +72,12 @@ pub struct ResponsesUsageScanner {
     reported: Option<u64>,
     /// The cached tokens of the last terminal record that has them.
     cached: Option<u64>,
+    /// The split numbers of the last terminal record with a total (SMA-1122).
+    split: Split,
+    /// A record that reports a failure of the vendor arrived.
+    failed: bool,
+    /// A terminal record or `[DONE]` arrived (SMA-1122).
+    ended: bool,
 }
 
 /// SMA-760: shows the line state, the counters and the totals, never `head` (the first bytes of
@@ -81,6 +96,9 @@ impl std::fmt::Debug for ResponsesUsageScanner {
             records,
             reported,
             cached: _,
+            split: _,
+            failed: _,
+            ended: _,
         } = self;
         f.debug_struct("ResponsesUsageScanner")
             .field("line_started", line_started)
@@ -100,6 +118,35 @@ const fn assert_no_heap_fields<T: Copy>() {}
 const _: () = assert_no_heap_fields::<ResponsesUsageScanner>();
 /// The fixed state stays small; `held_bytes()` in the tests checks the same bound.
 const _: () = assert!(std::mem::size_of::<ResponsesUsageScanner>() < 1024);
+
+/// The input, output and cached numbers of one terminal record, in a small space: three
+/// `Option<u64>` fields would make [`super::usage::StreamUsage`] too large for one variant.
+#[derive(Debug, Default, Clone, Copy)]
+struct Split {
+    numbers: [u64; 3],
+    /// One bit for each number that the record holds, and [`Split::FINAL`].
+    seen: u8,
+}
+
+impl Split {
+    const FINAL: u8 = 1 << 3;
+
+    fn new(numbers: [Option<u64>; 3]) -> Self {
+        let mut split = Split { numbers: [0; 3], seen: Self::FINAL };
+        for (bit, number) in numbers.into_iter().enumerate() {
+            if let Some(n) = number {
+                split.numbers[bit] = n;
+                split.seen |= 1 << bit;
+            }
+        }
+        split
+    }
+
+    fn token_counts(&self) -> Option<TokenCounts> {
+        let number = |bit: usize| (self.seen & (1 << bit) != 0).then_some(self.numbers[bit]);
+        (self.seen & Self::FINAL != 0).then(|| TokenCounts::from_openai(number(0), number(1), number(2)))
+    }
+}
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 enum LineState {
@@ -157,6 +204,22 @@ impl ResponsesUsageScanner {
         CacheTokens { read: self.cached, write: None }
     }
 
+    /// The stream reached its end marker: a terminal record, with or without usage, or `[DONE]`.
+    pub fn ended(&self) -> bool {
+        self.ended
+    }
+
+    /// The token split of the last terminal record, or `None` when no final usage arrived.
+    pub fn token_counts(&self) -> Option<TokenCounts> {
+        self.split.token_counts()
+    }
+
+    /// The vendor reported a failure inside the stream: `response.failed`, an `error` event, or a
+    /// record with a top-level `error` that is an object or a text.
+    pub(super) fn failed(&self) -> bool {
+        self.failed
+    }
+
     /// The bytes the scanner holds. It has no heap buffer, so this is its fixed size.
     #[cfg(test)]
     fn held_bytes(&self) -> usize {
@@ -212,10 +275,14 @@ impl ResponsesUsageScanner {
 
     fn end_record(&mut self) {
         if self.has_data {
+            self.failed |= self.json.is_failure_record();
+            self.ended |= self.json.is_terminal_record();
             if self.data_len == self.head.len() && &self.head == b"[DONE]" {
                 // Not a completion record.
+                self.ended = true;
             } else if let Some(total) = self.json.terminal_total() {
                 self.reported = Some(total);
+                self.split = Split::new([self.json.terminal(self.json.input), self.json.terminal(self.json.output), self.json.terminal_cached()]);
                 self.read_cached();
             } else {
                 self.read_cached();
@@ -333,6 +400,12 @@ enum Capture {
     Total,
     /// The `/response/usage/input_tokens_details/cached_tokens` number.
     Cached,
+    /// The `/response/usage/input_tokens` number.
+    Input,
+    /// The `/response/usage/output_tokens` number.
+    Output,
+    /// The top-level `error` string.
+    ErrorText,
 }
 
 /// The captured `type` bytes (std has no `Default` for `[u8; 64]`).
@@ -369,8 +442,14 @@ struct JsonScan {
     details: bool,
     /// The current key at depth 4 is `cached_tokens`.
     cached_key: bool,
+    /// The current key at depth 3 is `input_tokens`.
+    input_key: bool,
+    /// The current key at depth 3 is `output_tokens`.
+    output_key: bool,
     /// The current key at depth 1 is `type`.
     at_type: bool,
+    /// The current key at depth 1 is `error`.
+    at_error: bool,
     capture: Capture,
     type_buf: TypeBuf,
     type_len: usize,
@@ -382,10 +461,18 @@ struct JsonScan {
     num_digits: u32,
     /// The last top-level `type` is a terminal type.
     terminal: bool,
+    /// The last top-level `type` is a failure type.
+    failure_type: bool,
+    /// The last top-level `error` is an object or a text that is not empty.
+    error_value: bool,
     /// The last `/response/usage/total_tokens`, when it is a `u64`.
     total: Option<u64>,
     /// The last `/response/usage/input_tokens_details/cached_tokens`, when it is a `u64`.
     cached: Option<u64>,
+    /// The last `/response/usage/input_tokens`, when it is a `u64`.
+    input: Option<u64>,
+    /// The last `/response/usage/output_tokens`, when it is a `u64`.
+    output: Option<u64>,
 }
 
 impl JsonScan {
@@ -401,8 +488,22 @@ impl JsonScan {
         self.is_terminal_record().then_some(self.cached).flatten()
     }
 
+    /// `number` of a terminal record: the same checks as the total.
+    fn terminal(&self, number: Option<u64>) -> Option<u64> {
+        self.is_terminal_record().then_some(number).flatten()
+    }
+
     fn is_terminal_record(&self) -> bool {
-        !self.error && self.expect == Expect::Done && self.token == Token::None && self.terminal
+        self.is_complete() && self.terminal
+    }
+
+    fn is_failure_record(&self) -> bool {
+        self.is_complete() && (self.failure_type || self.error_value)
+    }
+
+    /// The record is complete, well-formed JSON.
+    fn is_complete(&self) -> bool {
+        !self.error && self.expect == Expect::Done && self.token == Token::None
     }
 
     fn feed(&mut self, byte: u8) {
@@ -437,6 +538,10 @@ impl JsonScan {
     }
 
     fn string_byte(&mut self, key: bool, escape: Escape, byte: u8) {
+        // The first byte that is not the closing quote: the text is not empty.
+        if self.capture == Capture::ErrorText && byte != b'"' {
+            self.error_value = true;
+        }
         let next = match escape {
             Escape::Backslash => match byte {
                 b'"' | b'\\' | b'/' | b'b' | b'f' | b'n' | b'r' | b't' => Escape::None,
@@ -497,7 +602,7 @@ impl JsonScan {
     }
 
     fn total_byte(&mut self, byte: u8) {
-        if !matches!(self.capture, Capture::Total | Capture::Cached) {
+        if !matches!(self.capture, Capture::Total | Capture::Cached | Capture::Input | Capture::Output) {
             return;
         }
         // Only plain digits: a sign, a fraction or an exponent is not a token count.
@@ -517,11 +622,14 @@ impl JsonScan {
                 1 => {
                     self.on_path[0] = matched(USAGE_PATH[0]);
                     self.at_type = matched(TYPE_KEY);
+                    self.at_error = matched(ERROR_KEY);
                 }
                 2 => self.on_path[1] = matched(USAGE_PATH[1]),
                 3 => {
                     self.on_path[2] = matched(USAGE_PATH[2]);
                     self.details = matched(DETAILS_KEY);
+                    self.input_key = matched(INPUT_KEY);
+                    self.output_key = matched(OUTPUT_KEY);
                 }
                 4 => self.cached_key = matched(CACHED_KEY),
                 _ => {}
@@ -532,6 +640,7 @@ impl JsonScan {
         if self.capture == Capture::Type {
             let value = &self.type_buf.0[..self.type_len];
             self.terminal = !self.type_other && TERMINAL_TYPES.contains(&value);
+            self.failure_type = !self.type_other && FAILURE_TYPES.contains(&value);
         }
         self.end_value();
     }
@@ -541,7 +650,9 @@ impl JsonScan {
         match self.capture {
             Capture::Total => self.total = self.num_acc,
             Capture::Cached => self.cached = self.num_acc,
-            Capture::None | Capture::Type => {}
+            Capture::Input => self.input = self.num_acc,
+            Capture::Output => self.output = self.num_acc,
+            Capture::None | Capture::Type | Capture::ErrorText => {}
         }
         self.end_value();
     }
@@ -562,19 +673,29 @@ impl JsonScan {
     fn begin_value(&mut self, byte: u8) {
         let on_path = self.on_path;
         let (details, cached_key) = (self.details, self.cached_key);
+        let (input_key, output_key) = (self.input_key, self.output_key);
         let path = |n: usize| on_path[..n].iter().all(|&on| on);
         match self.depth {
             1 if self.at_type => {
                 self.terminal = false;
+                self.failure_type = false;
                 if byte == b'"' {
                     self.capture = Capture::Type;
                     self.type_len = 0;
                     self.type_other = false;
                 }
             }
+            1 if self.at_error => {
+                self.error_value = byte == b'{';
+                if byte == b'"' {
+                    self.capture = Capture::ErrorText;
+                }
+            }
             1 | 2 if path(self.depth as usize) => {
                 self.total = None;
                 self.cached = None;
+                self.input = None;
+                self.output = None;
             }
             3 if path(3) => {
                 self.total = None;
@@ -585,6 +706,14 @@ impl JsonScan {
                 }
             }
             3 if path(2) && details => self.cached = None,
+            3 if path(2) && input_key => {
+                self.input = None;
+                self.capture_number(byte, Capture::Input);
+            }
+            3 if path(2) && output_key => {
+                self.output = None;
+                self.capture_number(byte, Capture::Output);
+            }
             4 if path(2) && details && cached_key => {
                 self.cached = None;
                 if byte.is_ascii_digit() {
@@ -594,6 +723,15 @@ impl JsonScan {
                 }
             }
             _ => {}
+        }
+    }
+
+    /// Captures the value that starts with `byte` as `capture`, when it is a plain number.
+    fn capture_number(&mut self, byte: u8, capture: Capture) {
+        if byte.is_ascii_digit() {
+            self.capture = capture;
+            self.num_acc = Some(0);
+            self.num_digits = 0;
         }
     }
 
@@ -615,7 +753,11 @@ impl JsonScan {
             *on = false;
         }
         match self.depth {
-            3 => self.details = false,
+            3 => {
+                self.details = false;
+                self.input_key = false;
+                self.output_key = false;
+            }
             4 => self.cached_key = false,
             _ => {}
         }
@@ -698,6 +840,22 @@ pub fn non_stream_usage(body: &[u8]) -> BodyUsage {
         }
     }
     BodyUsage::Completion(bytes_to_tokens(bytes))
+}
+
+/// The usage record of a non-stream `2xx` Responses body (SMA-1122). It has no token split when
+/// the body holds no final usage. A failure is the status `failed`, or what the stream reader takes
+/// as one: a failure type or a top-level `error`. The status `incomplete` is not one.
+pub fn non_stream_tokens(body: &[u8]) -> BodyRecord {
+    let Ok(value) = serde_json::from_slice::<Value>(body) else {
+        return BodyRecord::default();
+    };
+    let number = |pointer| value.pointer(pointer).and_then(Value::as_u64);
+    let tokens = number("/usage/total_tokens").map(|_| TokenCounts::from_openai(number("/usage/input_tokens"), number("/usage/output_tokens"), number("/usage/input_tokens_details/cached_tokens")));
+    let text = |key| value.get(key).and_then(Value::as_str);
+    BodyRecord {
+        tokens,
+        failed: text("status") == Some("failed") || text("type").is_some_and(|t| FAILURE_TYPES.contains(&t.as_bytes())) || is_error_record(&value),
+    }
 }
 
 /// What a non-stream `2xx` Responses body says about cached tokens:
@@ -1078,7 +1236,7 @@ mod tests {
         let mut usage = StreamUsage::Responses(ResponsesUsageScanner::new());
         usage.feed(delta("a").as_bytes());
         usage.feed(terminal("response.completed", 11, 0).trim_end_matches('\n').as_bytes());
-        usage.finish();
+        usage.finish(crate::adapters::http::usage::StreamEnd::Clean);
         assert_eq!((usage.completion_records(), usage.reported_total()), (1, Some(11)));
     }
 
@@ -1345,5 +1503,58 @@ mod tests {
             format!("{:?}", ResponsesUsageScanner::new()),
             "ResponsesUsageScanner { line_started: false, after_cr: false, line: Prefix, prefix_len: 0, has_data: false, data_len: 0, records: 0, reported: None, .. }"
         );
+    }
+
+    const SPLIT_USAGE: &str = r#""usage":{"input_tokens":100,"input_tokens_details":{"cached_tokens":60},"output_tokens":20,"output_tokens_details":{"reasoning_tokens":8},"total_tokens":120}"#;
+
+    fn expected_split() -> TokenCounts {
+        TokenCounts {
+            input: Some(40),
+            output: Some(20),
+            cache_read: Some(60),
+            cache_write: None,
+        }
+    }
+
+    fn completed(response: &str) -> String {
+        format!("data: {{\"type\":\"response.completed\",\"response\":{{{response}}}}}\n\n")
+    }
+
+    #[test]
+    fn the_terminal_event_splits_the_tokens() {
+        let stream = completed(SPLIT_USAGE);
+        assert_eq!(scan(&[stream.as_bytes()]).token_counts(), Some(expected_split()));
+        let mut scanner = ResponsesUsageScanner::new();
+        for byte in stream.as_bytes() {
+            scanner.feed(std::slice::from_ref(byte));
+        }
+        assert_eq!(scanner.token_counts(), Some(expected_split()));
+        let body = format!("{{{SPLIT_USAGE}}}");
+        assert_eq!(non_stream_tokens(body.as_bytes()).tokens, Some(expected_split()));
+    }
+
+    #[test]
+    fn a_nested_output_tokens_key_is_not_the_total() {
+        let stream = completed(&format!(
+            r#""output":[{{"type":"message","content":[{{"text":"\"output_tokens\":999","usage":{{"output_tokens":998,"input_tokens":997}}}}],"arguments":"{{\"output_tokens\":996}}","output_tokens":995}}],{SPLIT_USAGE}"#
+        ));
+        assert_eq!(scan(&[stream.as_bytes()]).token_counts(), Some(expected_split()));
+    }
+
+    #[test]
+    fn the_key_order_does_not_matter() {
+        let stream = completed(r#""usage":{"total_tokens":120,"output_tokens":20,"input_tokens_details":{"cached_tokens":60},"input_tokens":100}"#);
+        assert_eq!(scan(&[stream.as_bytes()]).token_counts(), Some(expected_split()));
+    }
+
+    #[test]
+    fn no_terminal_event_gives_no_split() {
+        let stream = completed(SPLIT_USAGE);
+        let cut = &stream.as_bytes()[..stream.len() - 10];
+        let mut scanner = scan(&[cut]);
+        scanner.finish();
+        assert_eq!(scanner.token_counts(), None);
+        let delta = format!("data: {{\"type\":\"response.output_text.delta\",\"response\":{{{SPLIT_USAGE}}}}}\n\n");
+        assert_eq!(scan(&[delta.as_bytes()]).token_counts(), None);
     }
 }

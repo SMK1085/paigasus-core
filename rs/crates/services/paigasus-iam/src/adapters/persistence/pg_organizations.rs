@@ -175,7 +175,7 @@ impl OrganizationRepository for PgOrganizationRepository {
         // `create_in`'s logic here: the wrapper is exercised only by test fixtures and
         // `create_in` only by the service, so a divergence would be invisible on both paths.
         let txn = self.db.begin().await.map_err(map_err)?;
-        let tx: Box<dyn Transaction> = Box::new(SeaOrmTransaction { txn });
+        let tx: Box<dyn Transaction> = Box::new(SeaOrmTransaction::new(txn));
         self.create_in(&*tx, org, default_team, owner_grant, stamp).await?;
         tx.commit().await?;
         // `entity_gen` for the tenancy write (org + default team), `policy_gen` for the
@@ -223,7 +223,7 @@ impl OrganizationRepository for PgOrganizationRepository {
 
     async fn rename(&self, id: Uuid, new_slug: Option<&Slug>, new_name: Option<&str>, stamp: &Stamp) -> Result<NodeView<Organization>, RepositoryError> {
         let txn = self.db.begin().await.map_err(map_err)?;
-        let tx: Box<dyn Transaction> = Box::new(SeaOrmTransaction { txn });
+        let tx: Box<dyn Transaction> = Box::new(SeaOrmTransaction::new(txn));
         let out = self.rename_in(&*tx, id, new_slug, new_name, stamp).await?;
         tx.commit().await?;
         self.bump_entity_gen().await;
@@ -272,7 +272,7 @@ impl OrganizationRepository for PgOrganizationRepository {
 
     async fn set_status(&self, id: Uuid, status: NodeStatus, stamp: &Stamp) -> Result<NodeView<Organization>, RepositoryError> {
         let txn = self.db.begin().await.map_err(map_err)?;
-        let tx: Box<dyn Transaction> = Box::new(SeaOrmTransaction { txn });
+        let tx: Box<dyn Transaction> = Box::new(SeaOrmTransaction::new(txn));
         let out = self.set_status_in(&*tx, id, status, stamp).await?;
         tx.commit().await?;
         self.bump_entity_gen().await;

@@ -35,11 +35,12 @@ use paigasus_gateway_core::{
 use paigasus_observability::names;
 
 use crate::adapters::http::relay::{feed_scan, finish_scan};
-use crate::adapters::http::usage::StreamUsage;
+use crate::adapters::http::usage::{StreamEnd, StreamUsage};
 use crate::adapters::upstream::{StreamReadError, UpstreamByteStream};
-use crate::application::charge_guard::ChargeGuard;
 use crate::application::decision_log::DecisionRecorder;
+use crate::application::request_meter::RequestMeter;
 use crate::application::tool_history::ToolHistory;
+use crate::domain::usage::UsageOutcome;
 
 /// A response chunk. The alias keeps the body type `Bytes` out of a function parameter list: the
 /// `repo:http-extractor-envelope` gate bans `Bytes` as a REQUEST extractor there, and this is a
@@ -197,13 +198,15 @@ pub(crate) fn log_rule(rule: &'static str, class: &'static str, record: Option<u
     tracing::warn!(rule, class, record, "tool interception: an upstream record broke a rule");
 }
 
-/// The unfold state. It owns the upstream, the charge guard and the pending decision, so a
+/// The unfold state. It owns the upstream, the request meter and the pending decision, so a
 /// client disconnect drops all three (D25), exactly as the plain relay drops the first two.
 struct Relay {
     /// `None` once the upstream has ended, failed, or been drained.
     inner: Option<UpstreamByteStream>,
     scan: StreamUsage,
-    guard: Option<ChargeGuard>,
+    meter: RequestMeter,
+    /// Chunks of the prelude that are still in `out`. They are not the first byte of the answer.
+    prelude_left: usize,
     icpt: Interceptor,
     ti: Arc<ToolInterception>,
     ctx: Arc<DecisionContext>,
@@ -242,6 +245,23 @@ enum Event {
 }
 
 impl Relay {
+    /// The outcome of the usage record. The first call wins (SMA-1122).
+    fn finish_usage(&mut self, outcome: UsageOutcome) {
+        if let Some(usage) = self.meter.usage.as_mut() {
+            usage.finish(outcome, None);
+        }
+    }
+
+    /// Tell the draft whether frames of the answer are still here: in the queue of the interceptor
+    /// (a hold), or in `out`. The relay calls it before each point where the client can drop the
+    /// stream (SMA-1122).
+    fn note_withheld(&mut self) {
+        let withheld = !self.out.is_empty() || self.icpt.queued_bytes() > 0;
+        if let Some(usage) = self.meter.usage.as_mut() {
+            usage.set_withheld(withheld);
+        }
+    }
+
     fn apply(&mut self, actions: Vec<Action>) {
         // The report entries of this call, settled once after the loop (SMA-753).
         let mut reported = Vec::new();
@@ -349,18 +369,24 @@ impl Relay {
     }
 
     /// The interceptor ended the client stream (an upstream error record mid-hold) while the
-    /// upstream is still open. Today's relay would read the upstream to its end, so with a guard
-    /// the rest is read for billing only (the usage record usually follows), and the charge stays
-    /// what it is with interception off (D24). Without a guard there is nothing to bill, and the
-    /// upstream is dropped at once.
+    /// upstream is still open. Today's relay would read the upstream to its end, so with an active
+    /// meter the rest is read for billing and for the usage record only (the vendor usage usually
+    /// follows), and the charge stays what it is with interception off (D24). With an inactive meter
+    /// there is nothing to read, and the upstream is dropped at once.
     async fn drain_for_billing(&mut self) {
         let Some(mut inner) = self.inner.take() else { return };
-        if self.guard.is_some() {
-            while let Some(Ok(chunk)) = inner.next().await {
-                feed_scan(&mut self.scan, &mut self.guard, &chunk);
+        // With an inactive meter `finish_scan` reads nothing, so `end` has no effect then.
+        let mut end = StreamEnd::Clean;
+        if self.meter.is_active() {
+            while let Some(chunk) = inner.next().await {
+                let Ok(chunk) = chunk else {
+                    end = StreamEnd::Broken;
+                    break;
+                };
+                feed_scan(&mut self.scan, &mut self.meter, &chunk);
             }
         }
-        finish_scan(&mut self.scan, &mut self.guard);
+        finish_scan(&mut self.scan, &mut self.meter, end);
     }
 }
 
@@ -382,7 +408,7 @@ pub(crate) fn intercepted_stream(
     format: Format,
     limits: Limits,
     inner: UpstreamByteStream,
-    guard: Option<ChargeGuard>,
+    meter: RequestMeter,
     usage: StreamUsage,
     ti: Arc<ToolInterception>,
     ctx: Arc<DecisionContext>,
@@ -390,7 +416,7 @@ pub(crate) fn intercepted_stream(
     terminal: &'static [u8],
     prelude: Vec<Chunk>,
 ) -> impl Stream<Item = Result<Bytes, Infallible>> + Send + 'static {
-    relay(format, limits, inner, guard, usage, ti, ctx, turn, terminal, prelude)
+    relay(format, limits, inner, meter, usage, ti, ctx, turn, terminal, prelude)
 }
 
 /// [`intercepted_stream`] for any wire format. The unit tests drive an Anthropic stream through
@@ -402,7 +428,7 @@ fn relay(
     format: Format,
     limits: Limits,
     inner: UpstreamByteStream,
-    guard: Option<ChargeGuard>,
+    meter: RequestMeter,
     usage: StreamUsage,
     ti: Arc<ToolInterception>,
     ctx: Arc<DecisionContext>,
@@ -417,7 +443,8 @@ fn relay(
     let start = Relay {
         inner: Some(inner),
         scan: usage,
-        guard,
+        meter,
+        prelude_left: prelude.len(),
         icpt,
         ti,
         ctx,
@@ -432,14 +459,24 @@ fn relay(
     futures::stream::unfold(start, |mut st| async move {
         loop {
             if let Some(b) = st.out.pop_front() {
+                if st.prelude_left > 0 {
+                    st.prelude_left -= 1;
+                } else if let Some(usage) = st.meter.usage.as_mut() {
+                    usage.first_byte();
+                }
+                st.note_withheld();
                 return Some((Ok(b), st));
             }
             // Checked before `select!`, so an elapsed timer after the end cannot spin.
             if st.icpt.is_finished() {
                 st.drain_for_billing().await;
+                // The end of the client stream. A decision can run until here, so the end of the
+                // vendor stream does not finish the record. An earlier error outcome wins.
+                st.finish_usage(UsageOutcome::Succeeded);
                 return None;
             }
             st.start_next_decision();
+            st.note_withheld();
             let acts = match st.next_event().await {
                 Event::Decided(r) => {
                     let (batch, _) = st.pending.take().expect("the resolved decision was pending");
@@ -449,21 +486,28 @@ fn relay(
                 }
                 Event::Wake => st.icpt.tick(Instant::now()),
                 Event::Upstream(Some(Ok(chunk))) => {
-                    feed_scan(&mut st.scan, &mut st.guard, &chunk);
+                    feed_scan(&mut st.scan, &mut st.meter, &chunk);
                     st.icpt.push(&chunk, Instant::now())
                 }
                 Event::Upstream(Some(Err(_))) => {
-                    finish_scan(&mut st.scan, &mut st.guard);
+                    finish_scan(&mut st.scan, &mut st.meter, StreamEnd::Broken);
                     st.inner = None;
+                    st.finish_usage(UsageOutcome::UpstreamError);
                     st.icpt.abort()
                 }
                 Event::Upstream(None) => {
-                    finish_scan(&mut st.scan, &mut st.guard);
+                    finish_scan(&mut st.scan, &mut st.meter, StreamEnd::Clean);
                     st.inner = None;
                     st.icpt.finish(Instant::now())
                 }
             };
             st.apply(acts);
+            // The interceptor ended while the upstream is still open: the vendor sent an error
+            // record during a hold. Set the outcome now, so a client that leaves before the end
+            // does not change it.
+            if st.icpt.is_finished() && st.inner.is_some() {
+                st.finish_usage(UsageOutcome::UpstreamError);
+            }
         }
     })
 }
@@ -621,7 +665,7 @@ mod tests {
             Format::OpenAiChat,
             ti.limits,
             upstream,
-            None,
+            RequestMeter { guard: None, usage: None },
             StreamUsage::Chat(UsageScanner::new()),
             ti,
             ctx,
@@ -700,7 +744,7 @@ mod tests {
             Format::AnthropicMessages,
             ti.limits,
             upstream,
-            None,
+            RequestMeter { guard: None, usage: None },
             StreamUsage::Chat(UsageScanner::new()),
             ti,
             ctx,
@@ -772,7 +816,10 @@ mod tests {
             Format::OpenAiChat,
             ti.limits,
             upstream,
-            Some(sent_guard(&store)),
+            RequestMeter {
+                guard: Some(sent_guard(&store)),
+                usage: None,
+            },
             StreamUsage::Chat(UsageScanner::new()),
             ti,
             ctx,
@@ -786,6 +833,182 @@ mod tests {
         let text = String::from_utf8(out.concat()).expect("utf-8");
         assert_eq!(text.matches(TERMINAL_SSE_ERROR.trim()).count(), 1, "{text}");
         assert_eq!(store.charges(), vec![7]);
+    }
+
+    fn allow_all(limits: Limits) -> Arc<ToolInterception> {
+        Arc::new(ToolInterception {
+            limits,
+            decider: Arc::new(paigasus_gateway_core::AllowAll),
+            recorder: None,
+            history: None,
+        })
+    }
+
+    /// The Anthropic relay with a meter of a draft only, and `prelude` comments before it.
+    fn usage_relay(upstream: UpstreamByteStream, sink: &Arc<crate::test_support::MemorySink>, prelude: Vec<Chunk>) -> impl Stream<Item = Result<Bytes, Infallible>> + Send + 'static {
+        usage_relay_with(allow_all(Limits::defaults()), upstream, sink, prelude)
+    }
+
+    fn usage_relay_with(
+        ti: Arc<ToolInterception>,
+        upstream: UpstreamByteStream,
+        sink: &Arc<crate::test_support::MemorySink>,
+        prelude: Vec<Chunk>,
+    ) -> impl Stream<Item = Result<Bytes, Infallible>> + Send + 'static {
+        intercepted_stream(
+            Format::AnthropicMessages,
+            ti.limits,
+            upstream,
+            crate::test_support::usage_meter(sink),
+            StreamUsage::Anthropic(crate::adapters::http::anthropic_usage::AnthropicUsageScanner::new()),
+            ti,
+            Arc::new(DecisionContext::new("principal", "scope", None)),
+            Arc::new(ToolTurn::Unavailable("unit test")),
+            TERMINAL,
+            prelude,
+        )
+    }
+
+    /// A vendor error record during a hold ends the client stream while the upstream is open. The
+    /// rest of the upstream is read for the record, with a draft and no guard.
+    #[tokio::test]
+    async fn the_rest_of_the_vendor_stream_is_read_for_the_record() {
+        let event = |name: &str, data: &str| Ok(Bytes::from(format!("event: {name}\ndata: {data}\n\n")));
+        let upstream = futures::stream::iter(vec![
+            event("message_start", r#"{"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","content":[],"model":"claude-x","stop_reason":null,"usage":{"input_tokens":5,"output_tokens":1}}}"#),
+            event("content_block_start", r#"{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_0","name":"a","input":{}}}"#),
+            event("error", r#"{"type":"error","error":{"type":"overloaded_error","message":"busy"}}"#),
+            event("message_delta", r#"{"type":"message_delta","delta":{"stop_reason":"tool_use","stop_sequence":null},"usage":{"output_tokens":7}}"#),
+        ])
+        .boxed();
+        let sink = Arc::new(crate::test_support::MemorySink::default());
+        let _out: Vec<Bytes> = usage_relay(upstream, &sink, Vec::new()).map(|r| r.expect("infallible")).collect().await;
+        let r = sink.only();
+        assert_eq!((r.outcome, r.usage_source), (UsageOutcome::UpstreamError, crate::domain::usage::UsageSource::Reported));
+        assert_eq!((r.tokens.input, r.tokens.output), (Some(5), Some(7)));
+    }
+
+    /// A decider that never answers.
+    struct NeverDecides;
+
+    impl ToolCallDecider for NeverDecides {
+        fn decide(&self, _ctx: Arc<DecisionContext>, _turn: Arc<ToolTurn>, _calls: Vec<ToolCall>) -> DecideFuture {
+            Box::pin(std::future::pending())
+        }
+    }
+
+    /// One Anthropic answer with a tool call and its final usage, all in one chunk.
+    fn whole_answer() -> Bytes {
+        let records = [
+            r#"{"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","content":[],"model":"claude-x","stop_reason":null,"usage":{"input_tokens":5,"output_tokens":1}}}"#,
+            r#"{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_0","name":"a","input":{}}}"#,
+            r#"{"type":"content_block_stop","index":0}"#,
+            r#"{"type":"message_delta","delta":{"stop_reason":"tool_use","stop_sequence":null},"usage":{"output_tokens":7}}"#,
+            r#"{"type":"message_stop"}"#,
+        ];
+        Bytes::from(records.map(|r| format!("data: {r}\n\n")).concat())
+    }
+
+    /// The relay reads the final usage of the vendor while it still holds frames of the answer. A
+    /// client that leaves then did not get the answer.
+    #[tokio::test]
+    async fn a_client_that_leaves_during_a_hold_is_cancelled() {
+        let never = Arc::new(ToolInterception {
+            limits: Limits::defaults(),
+            decider: Arc::new(NeverDecides),
+            recorder: None,
+            history: None,
+        });
+        // With `allow_all` the frames are decided, but the client took only the first one.
+        for ti in [never, allow_all(Limits::defaults())] {
+            let sink = Arc::new(crate::test_support::MemorySink::default());
+            let upstream = futures::stream::iter(vec![Ok(whole_answer())]).chain(futures::stream::pending()).boxed();
+            let mut stream = Box::pin(usage_relay_with(ti, upstream, &sink, Vec::new()));
+            stream.next().await.expect("the first frame").expect("infallible");
+            drop(stream);
+            let r = sink.only();
+            assert_eq!((r.outcome, r.usage_source), (UsageOutcome::Cancelled, crate::domain::usage::UsageSource::Reported));
+        }
+    }
+
+    /// The client has every frame, and the vendor did not close the stream yet.
+    #[tokio::test]
+    async fn a_client_that_leaves_after_the_last_frame_is_succeeded() {
+        use futures::FutureExt;
+
+        let sink = Arc::new(crate::test_support::MemorySink::default());
+        let upstream = futures::stream::iter(vec![Ok(whole_answer())]).chain(futures::stream::pending()).boxed();
+        let mut stream = Box::pin(usage_relay(upstream, &sink, Vec::new()));
+        let mut out = Vec::new();
+        while let Some(Some(chunk)) = stream.next().now_or_never() {
+            out.extend_from_slice(&chunk.expect("infallible"));
+        }
+        assert!(String::from_utf8(out).expect("utf-8").contains("message_stop"));
+        drop(stream);
+        assert_eq!(sink.only().outcome, UsageOutcome::Succeeded);
+    }
+
+    /// The same with no final usage of the vendor: the end marker is the proof that the client has
+    /// the whole answer, and a held tool call still is not.
+    #[tokio::test]
+    async fn the_end_marker_counts_only_when_the_client_has_every_frame() {
+        use futures::FutureExt;
+
+        let records = [
+            r#"{"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","content":[],"model":"claude-x","stop_reason":null,"usage":{"input_tokens":5,"output_tokens":1}}}"#,
+            r#"{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_0","name":"a","input":{}}}"#,
+            r#"{"type":"content_block_stop","index":0}"#,
+            r#"{"type":"message_stop"}"#,
+        ];
+        let answer = Bytes::from(records.map(|r| format!("data: {r}\n\n")).concat());
+        let never = Arc::new(ToolInterception {
+            limits: Limits::defaults(),
+            decider: Arc::new(NeverDecides),
+            recorder: None,
+            history: None,
+        });
+        for (ti, want) in [(allow_all(Limits::defaults()), UsageOutcome::Succeeded), (never, UsageOutcome::Cancelled)] {
+            let sink = Arc::new(crate::test_support::MemorySink::default());
+            let upstream = futures::stream::iter(vec![Ok(answer.clone())]).chain(futures::stream::pending()).boxed();
+            let mut stream = Box::pin(usage_relay_with(ti, upstream, &sink, Vec::new()));
+            while let Some(Some(chunk)) = stream.next().now_or_never() {
+                chunk.expect("infallible");
+            }
+            drop(stream);
+            let r = sink.only();
+            assert_eq!((r.outcome, r.usage_source), (want, crate::domain::usage::UsageSource::Estimated));
+        }
+    }
+
+    /// A vendor error record with no hold open goes to the client, and the vendor then closes the
+    /// stream cleanly.
+    #[tokio::test]
+    async fn a_vendor_error_record_with_no_hold_is_an_upstream_error() {
+        let sink = Arc::new(crate::test_support::MemorySink::default());
+        let error = Bytes::from_static(b"event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"busy\"}}\n\n");
+        let upstream = futures::stream::iter(vec![Ok(error)]).boxed();
+        let out: Vec<Bytes> = usage_relay(upstream, &sink, Vec::new()).map(|r| r.expect("infallible")).collect().await;
+        assert!(String::from_utf8(out.concat()).expect("utf-8").contains("overloaded_error"));
+        assert_eq!(sink.only().outcome, UsageOutcome::UpstreamError);
+    }
+
+    #[tokio::test]
+    async fn a_clean_intercepted_stream_is_succeeded() {
+        let sink = Arc::new(crate::test_support::MemorySink::default());
+        let _out: Vec<Bytes> = usage_relay(tool_blocks(&["a"], Duration::ZERO), &sink, Vec::new()).map(|r| r.expect("infallible")).collect().await;
+        let r = sink.only();
+        assert_eq!((r.outcome, r.first_byte_ms.is_some()), (UsageOutcome::Succeeded, true));
+    }
+
+    /// The first byte time is that of the first chunk of the answer, not of a prelude comment.
+    #[tokio::test]
+    async fn the_first_byte_time_is_not_the_prelude() {
+        let sink = Arc::new(crate::test_support::MemorySink::default());
+        let upstream = futures::stream::pending().boxed();
+        let mut stream = Box::pin(usage_relay(upstream, &sink, vec![Bytes::from_static(b": paigasus-decision {}\n\n")]));
+        stream.next().await.expect("the prelude").expect("infallible");
+        drop(stream);
+        assert_eq!(sink.only().first_byte_ms, None);
     }
 
     /// The intercepting relay feeds the scanner itself: a stream that the client drops before the
@@ -819,7 +1042,7 @@ mod tests {
             Format::AnthropicMessages,
             ti.limits,
             upstream,
-            Some(guard),
+            RequestMeter { guard: Some(guard), usage: None },
             StreamUsage::Anthropic(AnthropicUsageScanner::new()),
             ti,
             Arc::new(DecisionContext::new("principal", "scope", None)),
@@ -1202,7 +1425,7 @@ mod tests {
             Format::AnthropicMessages,
             ti.limits,
             two_tool_blocks("read_file", "list_dir", Duration::ZERO),
-            None,
+            RequestMeter { guard: None, usage: None },
             StreamUsage::Chat(UsageScanner::new()),
             ti,
             ctx,
@@ -1236,7 +1459,7 @@ mod tests {
             Format::AnthropicMessages,
             ti.limits,
             two_tool_blocks("a", "b", Duration::ZERO),
-            None,
+            RequestMeter { guard: None, usage: None },
             StreamUsage::Chat(UsageScanner::new()),
             ti,
             ctx,

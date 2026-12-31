@@ -219,6 +219,7 @@ fn app(base_url: &str, cfg: &GatewayConfig, recorder: &Arc<paigasus_gateway::app
             max_held_bytes: 32 * MIB,
         })),
         messages: None,
+        usage: None,
     })
 }
 

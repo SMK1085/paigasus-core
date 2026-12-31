@@ -111,12 +111,29 @@ pub trait RoleGrantStore: Send + Sync {
     async fn find(&self, id: Uuid) -> Result<Option<RoleGrant>, AuthzError>;
 }
 
-/// Reports if a revoke removes the last admin of a node (SMA-932). The caller refuses. A separate port, not a
-/// [`RoleGrantStore`] method: that trait has many implementations, most of them test fakes.
+/// Reports if a revoke removes the last admin of a node (SMA-932), or the last platform administrator
+/// (SMA-1120). The caller refuses. A separate port, not a [`RoleGrantStore`] method: that trait has many
+/// implementations, most of them test fakes.
+///
+/// # Root
+///
+/// For `platform_admin` at Root, a principal counts when it is an active user and has a linked external
+/// identity, so that a person can sign in with it. A service account does not count. The answer is `true`
+/// when the holder of the grant is active and no OTHER principal counts.
+///
+/// A future call that disables, archives or deletes a user must ask this guard, because it can remove the
+/// last platform administrator. No such call exists today.
+///
+/// Accepted limits:
+/// - The count does not evaluate custom policies. A `forbid` can take the rights of an administrator who
+///   counts.
+/// - The unlink of an external identity does not ask this guard, because it is the way to contain a
+///   compromised account.
 #[async_trait]
 pub trait LastAdminGuard: Send + Sync {
-    /// Locks the node of `grant` until `tx` ends. Then reports if the revoke of `grant` removes
-    /// the last active holder of its role at that node.
+    /// Locks the node of `grant` until `tx` ends, or takes the platform access lock at Root (the lock of
+    /// [`PlatformAccessGuard`]). Then reports if the revoke of `grant` removes the last active holder of
+    /// its role at that node, or the last platform administrator.
     ///
     /// The lock lasts until `tx` commits or ends. The caller must delete the grant on the same
     /// `tx`, so a second revoke waits for the first one and then counts again.
@@ -124,13 +141,40 @@ pub trait LastAdminGuard: Send + Sync {
     /// Returns `false` for:
     /// - a role that is not the admin role of the node kind of the grant (see
     ///   `authz::roles::is_admin_role_at`),
-    /// - a Root scope,
     /// - a grant or a node that no longer exists,
     /// - a holder that is not active, because its grant does not remove an active admin.
     ///
     /// Needs READ COMMITTED, which is the database default. Under REPEATABLE READ the count
     /// uses the old snapshot and misses a commit that the lock waited for.
     async fn removes_last_admin_in(&self, tx: &dyn Transaction, grant: &RoleGrant) -> Result<bool, AuthzError>;
+}
+
+/// What decides if a principal can manage policies: every stored policy, the role grants of that
+/// principal, and each grant that collides with a stored row.
+#[derive(Debug, Clone, Default)]
+pub struct PlatformAccess {
+    pub policies: Vec<PolicyDocument>,
+    pub caller_grants: Vec<RoleGrant>,
+    /// The grants of any principal whose linked policy id `grant:<uuid>` is the id of a row in
+    /// `policies`. The policy load cannot link such a grant beside the row.
+    pub row_grants: Vec<RoleGrant>,
+}
+
+/// Puts the changes that can take away the control of the platform in series (SMA-1120): a policy
+/// change, and the revoke of `platform_admin` at Root ([`LastAdminGuard`] takes the same lock). A
+/// separate port, for the reason that [`LastAdminGuard`] gives: [`PolicyStore`] has many fakes.
+#[async_trait]
+pub trait PlatformAccessGuard: Send + Sync {
+    /// Takes the platform access lock until `tx` ends. Then reads all policies, all grants of `caller`,
+    /// and each grant whose linked id is the id of a row, in new statements on `tx`. It must be the first lock of `tx`. Needs READ COMMITTED,
+    /// which is the database default.
+    ///
+    /// The wait is bounded, here and for each later lock of `tx`: a lock that is not free in time is
+    /// [`AuthzError::LockTimeout`]. Without the bound, one holder that waits for a row would stop every
+    /// policy change and every revoke at Root.
+    ///
+    /// The result leaves out a policy row and a grant that this version cannot read.
+    async fn lock_and_load_in(&self, tx: &dyn Transaction, caller: &PrincipalId) -> Result<PlatformAccess, AuthzError>;
 }
 
 /// Deletes the grants at the agents of one organization for one principal (SMA-1073).
@@ -245,6 +289,9 @@ mod tests {
     // Compile-time proof the authz ports are object-safe (injected as trait objects).
     #[allow(dead_code)]
     fn assert_object_safe(_: &dyn Authorizer, _: &dyn PolicyStore, _: &dyn RoleGrantStore, _: &dyn EntitySliceLoader, _: &dyn DecisionCache, _: &dyn AuditSink) {}
+
+    #[allow(dead_code)]
+    fn assert_guards_object_safe(_: &dyn LastAdminGuard, _: &dyn PlatformAccessGuard) {}
 
     #[allow(dead_code)]
     fn assert_reconciler_object_safe(_: &dyn SystemPolicyReconciler, _: &dyn SystemRoleReconciler) {}

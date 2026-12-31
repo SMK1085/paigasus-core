@@ -54,6 +54,16 @@ describe('the sort', () => {
     expect(sorted()).toEqual([['Name', 'ascending']]);
   });
 
+  it('a click on another column starts ascending, also after a descending sort', async () => {
+    const user = userEvent.setup();
+    render(people());
+    await user.click(sortButton('Name'));
+    await user.click(sortButton('Name'));
+    expect(sorted()).toEqual([['Name', 'descending']]);
+    await user.click(sortButton('Team'));
+    expect(sorted()).toEqual([['Team', 'ascending']]);
+  });
+
   it('a number column also sorts ascending on the first click, and null is last in both directions', async () => {
     const user = userEvent.setup();
     render(people());
@@ -167,6 +177,18 @@ describe('the text filter', () => {
     const input = screen.getByRole('searchbox');
     rerender(people(PEOPLE.slice(0, 5)));
     expect(screen.getByRole('searchbox')).toBe(input);
+  });
+
+  it('the input keeps the focus when the rows become few and the filter becomes empty', async () => {
+    const user = userEvent.setup();
+    const { rerender } = render(people());
+    const input = screen.getByRole('searchbox');
+    await user.type(input, 'a');
+    rerender(people(PEOPLE.slice(0, 5)));
+    await user.clear(input);
+    expect(screen.getByRole('searchbox')).toBe(input);
+    expect(input).toHaveFocus();
+    expect(input).toHaveValue('');
   });
 
   it('the input is absent when no column has filter', () => {
@@ -340,6 +362,16 @@ describe('the sort and the filter together', () => {
     expect(sorted()).toEqual([['Name', 'ascending']]);
     expect(screen.getByRole('searchbox')).toHaveValue('search');
     expect(screen.getByText('5 of 13 match')).toBeInTheDocument();
+  });
+
+  it('a sort and a filter do not change the input array', async () => {
+    const user = userEvent.setup();
+    const frozen = Object.freeze([...PEOPLE]);
+    render(people(frozen));
+    await user.click(sortButton('Name'));
+    await user.type(screen.getByRole('searchbox'), 'search');
+    expect(names()).toEqual(['Mira', 'noor', 'Oskar', 'Paul']);
+    expect(frozen).toEqual(PEOPLE);
   });
 
   it('has no axe violations', async () => {

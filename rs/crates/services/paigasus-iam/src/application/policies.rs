@@ -24,16 +24,64 @@
 //! mirrors `RoleService::revoke`'s idempotent-DELETE posture directly: `delete_in` returning
 //! `false` (the policy id never existed) is a no-op that emits nothing either.
 //!
-//! The store itself (`PolicyStore::put_in`/`delete_in`) separately rejects mutation of an
-//! already-persisted `system = true` row (`AuthzError::SystemImmutable` ->
-//! `TenancyError::SystemImmutable`) — this service does not duplicate that check.
+//! **SMA-1120 — the policy guards.** A policy change can stop IAM, or take away the right of its own
+//! caller to repair it. So `put` and `delete` do these steps, in this order:
+//!
+//! 1. The normal permission check. A caller with no right gets `Forbidden` and learns nothing else.
+//! 2. `put` only: the document must compile as the policy load compiles it (`PolicyInvalid`).
+//! 3. Load the entity slice for (Root, caller), before the transaction. A load inside it would hold a
+//!    second pool connection while the platform access lock is held.
+//! 4. Begin the transaction, take the platform access lock ([`PlatformAccessGuard`]), and read all
+//!    policies and the grants of the caller. No snapshot and no decision cache: both can be old.
+//! 5. Refuse a stored system row (`SystemImmutable`), and for `put` also each starter policy id. The store
+//!    refuses the same, but only after step 6, and the lockout check would give the wrong reason. The id
+//!    rule is not for `delete`: an older version can store an operator row at an id that this version uses
+//!    as a starter id, and the API must be able to delete it.
+//! 6. `check_self_lockout`: `Forbidden` if a revoke was faster, `PolicySelfLockout` if the change takes a
+//!    right of the caller.
+//! 7. Write, event, audit entry, commit and bump.
+//!
+//! A refusal drops the transaction, which is a rollback.
+//!
+//! The wait for the platform access lock in step 4 ends after [`PLATFORM_ACCESS_LOCK_TIMEOUT`], and each
+//! later lock wait of steps 4 and 7 after [`PLATFORM_ACCESS_HELD_LOCK_TIMEOUT`]. The error is
+//! `PlatformAccessBusy`, which the client can try again. So a session that holds a policy row cannot stop the
+//! other policy changes, or the revoke of a platform administrator.
+//!
+//! **Two creates of one id at the same time run in series.** The second one waits at the lock, then sees
+//! the row of the first one, and is an update. Before SMA-1120 it was a `PolicyConflict` when the content
+//! was different. The result is the result of two calls one after the other. The store keeps its handling
+//! of the race for a writer that does not take the lock.
 
 use crate::application::authorize::Authorize;
 use crate::application::error::TenancyError;
-use paigasus_iam_core::authz::model::{PolicyKind, root_prn};
-use paigasus_iam_core::{Action, AuditEntry, AuditLog, AuditOutcome, Clock, DomainEvent, EventType, IdGenerator, Outbox, PolicyDocument, PolicyGenBumper, PolicyStore, PutOutcome, UnitOfWork};
+use paigasus_iam_core::authz::engine::PolicyEngine;
+use paigasus_iam_core::authz::model::{EntitySlice, PolicyKind, root_prn};
+use paigasus_iam_core::authz::roles::is_starter_policy_id;
+use paigasus_iam_core::{
+    Action, AuditEntry, AuditLog, AuditOutcome, AuthzError, Clock, DomainEvent, EntitySliceLoader, EventType, IdGenerator, LockoutVerdict, Outbox, PlatformAccessGuard, PolicyChange, PolicyDocument,
+    PolicyGenBumper, PolicyStore, PrincipalId, PutOutcome, Transaction, UnitOfWork, check_self_lockout,
+};
 use paigasus_kernel::Prn;
 use std::sync::Arc;
+use std::time::Duration;
+
+/// The longest wait for the platform access lock (SMA-1120). The waits after that lock have the much shorter
+/// limit [`PLATFORM_ACCESS_HELD_LOCK_TIMEOUT`].
+///
+/// 5 s is the value of `system_retirement::LOCK_TIMEOUT` and of `reconcile_system`. A normal holder
+/// needs milliseconds, so only an abnormal holder reaches it. It is much shorter than the 30 s that sqlx
+/// waits for a free pool connection, so calls that wait here give their connections back in time. The
+/// client gets it as the `Retry-After` value.
+pub const PLATFORM_ACCESS_LOCK_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// The longest wait for one lock while the transaction holds the platform access lock (SMA-1120), for example
+/// for the row of a policy that an open transaction of an operator holds.
+///
+/// It is short because each other change waits for this transaction, the revoke of a compromised platform
+/// administrator too. A client that sends a blocked write again must not keep that revoke out. A row that no
+/// transaction holds needs no wait, so a normal call does not reach the limit.
+pub const PLATFORM_ACCESS_HELD_LOCK_TIMEOUT: Duration = Duration::from_millis(100);
 
 /// The wire string for a [`PolicyKind`], used only for a `DomainEvent`'s JSON payload — a
 /// small, deliberate duplication of `pg_policies.rs::kind_to_str` (an adapter-layer private
@@ -70,6 +118,8 @@ pub struct PolicyService<I, C> {
     outbox: Arc<dyn Outbox>,
     audit: Arc<dyn AuditLog>,
     gen_bumper: Arc<dyn PolicyGenBumper>,
+    access: Arc<dyn PlatformAccessGuard>,
+    slices: Arc<dyn EntitySliceLoader>,
     ids: I,
     clock: C,
 }
@@ -84,6 +134,10 @@ pub struct PolicyServiceDeps<I, C> {
     pub outbox: Arc<dyn Outbox>,
     pub audit: Arc<dyn AuditLog>,
     pub gen_bumper: Arc<dyn PolicyGenBumper>,
+    pub access: Arc<dyn PlatformAccessGuard>,
+    /// Reads the caller for the lockout check. It must not be a cached loader, because a cached
+    /// principal can be old.
+    pub slices: Arc<dyn EntitySliceLoader>,
     pub ids: I,
     pub clock: C,
 }
@@ -101,21 +155,56 @@ where
             outbox: deps.outbox,
             audit: deps.audit,
             gen_bumper: deps.gen_bumper,
+            access: deps.access,
+            slices: deps.slices,
             ids: deps.ids,
             clock: deps.clock,
         }
     }
 
-    /// Authorizes `actor` for `Action::PutPolicy` at `root_prn()`, then persists `doc`
-    /// through the UoW reference pattern (module docs). The store validates the Cedar source
-    /// and rejects editing an existing system row (`AuthzError::SystemImmutable`, surfaced
-    /// before the txn ever opens a savepoint). Only when the store's outcome is
-    /// `Inserted`/`Updated` does this enqueue the `DomainEvent` + `AuditEntry` and, after a
+    /// The entity slice for (Root, `actor`), for the lockout check. A caller with no principal row has no
+    /// right, as in the authorizer.
+    async fn caller_slice(&self, actor: &Prn) -> Result<EntitySlice, TenancyError> {
+        self.slices.load(&root_prn(), actor).await.map_err(|e| match e {
+            AuthzError::ResourceNotFound(_) => TenancyError::Forbidden,
+            other => other.into(),
+        })
+    }
+
+    /// Steps 4 to 6 of the module docs. It must run before each other statement on `tx`, because the
+    /// platform access lock must be the first lock of the transaction.
+    async fn guard_change_in(&self, tx: &dyn Transaction, actor: &Prn, slice: &EntitySlice, change: PolicyChange<'_>) -> Result<(), TenancyError> {
+        let access = self.access.lock_and_load_in(tx, &PrincipalId::from_prn(actor.clone())).await?;
+
+        let (policy_id, reserved) = match change {
+            PolicyChange::Put(doc) => (doc.policy_id.as_str(), is_starter_policy_id(&doc.policy_id)),
+            PolicyChange::Delete(id) => (id, false),
+        };
+        if reserved || access.policies.iter().any(|p| p.system && p.policy_id == policy_id) {
+            return Err(TenancyError::SystemImmutable(policy_id.to_string()));
+        }
+
+        let check = check_self_lockout(&access, slice, actor, change)?;
+        if !check.skipped.is_empty() {
+            tracing::warn!(policy_ids = ?check.skipped, "policies: stored policies break the policy load, and it fails until they are deleted or corrected");
+        }
+        match check.verdict {
+            LockoutVerdict::Permitted => Ok(()),
+            LockoutVerdict::ActionDenied => Err(TenancyError::Forbidden),
+            LockoutVerdict::SelfLockout => Err(TenancyError::PolicySelfLockout),
+        }
+    }
+
+    /// Authorizes `actor` for `Action::PutPolicy` at `root_prn()`, asks the policy guards (SMA-1120,
+    /// module docs), then persists `doc` through the UoW reference pattern (module docs). Only when
+    /// the store's outcome is `Inserted`/`Updated` does this enqueue the `DomainEvent` + `AuditEntry` and, after a
     /// successful commit, run the awaited `gen_bumper.bump()` — `PutOutcome::
     /// AbsorbedIdempotent` (the crux, module docs) skips all three: it is a true no-op from
     /// THIS caller's perspective, even though the row now exists with the requested content.
     pub async fn put(&self, actor: &Prn, doc: PolicyDocument) -> Result<(), TenancyError> {
         self.authorize.check(actor, Action::PutPolicy, &root_prn()).await?;
+        PolicyEngine::check_document(&doc)?;
+        let slice = self.caller_slice(actor).await?;
 
         let now = self.clock.now();
         let corr = self.ids.new_correlation_id();
@@ -142,6 +231,7 @@ where
         };
 
         let tx = self.uow.begin().await?;
+        self.guard_change_in(&*tx, actor, &slice, PolicyChange::Put(&doc)).await?;
         let outcome = self.policies.put_in(&*tx, &doc).await?;
         if !matches!(outcome, PutOutcome::AbsorbedIdempotent) {
             self.outbox.enqueue(&*tx, &event).await?;
@@ -158,14 +248,15 @@ where
         Ok(())
     }
 
-    /// Authorizes `actor` for `Action::DeletePolicy` at `root_prn()`, then deletes
-    /// `policy_id` through the UoW reference pattern. The store rejects deleting an existing
-    /// system row; `delete_in` returning `false` (the id never existed, or was already
+    /// Authorizes `actor` for `Action::DeletePolicy` at `root_prn()`, asks the policy guards (SMA-1120,
+    /// module docs), then deletes `policy_id` through the UoW reference pattern. The store rejects
+    /// deleting an existing system row; `delete_in` returning `false` (the id never existed, or was already
     /// deleted — an idempotent race) is treated exactly like `RoleService::revoke`'s vanished-
     /// grant case: nothing is enqueued or recorded, and the post-commit bump never runs,
     /// since nothing was actually deleted by THIS call.
     pub async fn delete(&self, actor: &Prn, policy_id: &str) -> Result<(), TenancyError> {
         self.authorize.check(actor, Action::DeletePolicy, &root_prn()).await?;
+        let slice = self.caller_slice(actor).await?;
 
         let now = self.clock.now();
         let corr = self.ids.new_correlation_id();
@@ -192,6 +283,7 @@ where
         };
 
         let tx = self.uow.begin().await?;
+        self.guard_change_in(&*tx, actor, &slice, PolicyChange::Delete(policy_id)).await?;
         let existed = self.policies.delete_in(&*tx, policy_id).await?;
         if existed {
             self.outbox.enqueue(&*tx, &event).await?;
@@ -219,11 +311,10 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::application::fakes::{FakeAuditLog, FakeAuthorizer, FakeOutbox, FakePolicyGenBumper, FakeUnitOfWork, FixedClock, InMemoryPolicies, SeqIds};
+    use crate::application::fakes::{FakeAuditLog, FakeAuthorizer, FakeOutbox, FakePlatformAccess, FakePolicyGenBumper, FakeSliceLoader, FakeUnitOfWork, FixedClock, InMemoryPolicies, SeqIds};
     use async_trait::async_trait;
     use chrono::Utc;
-    use paigasus_iam_core::authz::model::PolicyKind;
-    use paigasus_iam_core::{AuthzError, Transaction};
+    use paigasus_iam_core::Transaction;
     use uuid::Uuid;
 
     fn actor_prn(n: u128) -> Prn {
@@ -258,12 +349,21 @@ mod tests {
         outbox: FakeOutbox,
         audit: FakeAuditLog,
         bumper: FakePolicyGenBumper,
+        access: FakePlatformAccess,
+        slices: FakeSliceLoader,
     }
 
     /// Like `new_service`, but over a caller-supplied `policies` store (so a test can inject
     /// one that always absorbs or always fails) and returning the outbox/audit/gen-bumper
     /// fakes alongside the service for direct assertion.
+    ///
+    /// The actor 1 of every test here is a platform administrator for the lockout check.
     fn new_service_with_fakes(fake: FakeAuthorizer, policies: Arc<dyn PolicyStore>) -> ServiceWithFakes {
+        new_service_with_access(fake, policies, FakePlatformAccess::platform_admin(&actor_prn(1)), FakeSliceLoader::default())
+    }
+
+    /// Like `new_service_with_fakes`, with the policies and the grants that the lockout check reads.
+    fn new_service_with_access(fake: FakeAuthorizer, policies: Arc<dyn PolicyStore>, access: FakePlatformAccess, slices: FakeSliceLoader) -> ServiceWithFakes {
         let outbox = FakeOutbox::default();
         let audit = FakeAuditLog::default();
         let bumper = FakePolicyGenBumper::default();
@@ -274,10 +374,19 @@ mod tests {
             outbox: Arc::new(outbox.clone()),
             audit: Arc::new(audit.clone()),
             gen_bumper: Arc::new(bumper.clone()),
+            access: Arc::new(access.clone()),
+            slices: Arc::new(slices.clone()),
             ids: SeqIds::default(),
             clock: FixedClock::default(),
         });
-        ServiceWithFakes { svc, outbox, audit, bumper }
+        ServiceWithFakes {
+            svc,
+            outbox,
+            audit,
+            bumper,
+            access,
+            slices,
+        }
     }
 
     /// A `PolicyStore` whose `put_in` always reports [`PutOutcome::AbsorbedIdempotent`] —
@@ -395,7 +504,7 @@ mod tests {
     async fn put_emits_one_event_and_one_audit_entry_sharing_a_correlation_id_and_awaits_the_bump() {
         let fake = FakeAuthorizer::default();
         fake.allow(Action::PutPolicy, &root_prn());
-        let ServiceWithFakes { svc, outbox, audit, bumper } = new_service_with_fakes(fake, Arc::new(InMemoryPolicies::default()));
+        let ServiceWithFakes { svc, outbox, audit, bumper, .. } = new_service_with_fakes(fake, Arc::new(InMemoryPolicies::default()));
         let actor = actor_prn(1);
 
         svc.put(&actor, doc("p1")).await.unwrap();
@@ -427,7 +536,7 @@ mod tests {
     async fn put_on_an_absorbed_idempotent_outcome_emits_nothing_and_never_bumps() {
         let fake = FakeAuthorizer::default();
         fake.allow(Action::PutPolicy, &root_prn());
-        let ServiceWithFakes { svc, outbox, audit, bumper } = new_service_with_fakes(fake, Arc::new(AbsorbingPolicyStore));
+        let ServiceWithFakes { svc, outbox, audit, bumper, .. } = new_service_with_fakes(fake, Arc::new(AbsorbingPolicyStore));
         let actor = actor_prn(1);
 
         svc.put(&actor, doc("p1")).await.unwrap();
@@ -444,7 +553,7 @@ mod tests {
     async fn a_store_error_mid_txn_rolls_back_and_never_emits_or_bumps() {
         let fake = FakeAuthorizer::default();
         fake.allow(Action::PutPolicy, &root_prn());
-        let ServiceWithFakes { svc, outbox, audit, bumper } = new_service_with_fakes(fake, Arc::new(FailingPutStore));
+        let ServiceWithFakes { svc, outbox, audit, bumper, .. } = new_service_with_fakes(fake, Arc::new(FailingPutStore));
         let actor = actor_prn(1);
 
         let err = svc.put(&actor, doc("p1")).await.unwrap_err();
@@ -468,7 +577,7 @@ mod tests {
         let fake = FakeAuthorizer::default();
         fake.allow(Action::DeletePolicy, &root_prn());
         let policies: Arc<dyn PolicyStore> = Arc::new(seeded);
-        let ServiceWithFakes { svc, outbox, audit, bumper } = new_service_with_fakes(fake, policies);
+        let ServiceWithFakes { svc, outbox, audit, bumper, .. } = new_service_with_fakes(fake, policies);
         let actor = actor_prn(1);
 
         svc.delete(&actor, "p1").await.unwrap();
@@ -493,7 +602,7 @@ mod tests {
     async fn delete_of_a_policy_that_never_existed_is_an_idempotent_no_op() {
         let fake = FakeAuthorizer::default();
         fake.allow(Action::DeletePolicy, &root_prn());
-        let ServiceWithFakes { svc, outbox, audit, bumper } = new_service_with_fakes(fake, Arc::new(InMemoryPolicies::default()));
+        let ServiceWithFakes { svc, outbox, audit, bumper, .. } = new_service_with_fakes(fake, Arc::new(InMemoryPolicies::default()));
         let actor = actor_prn(1);
 
         svc.delete(&actor, "never-existed").await.unwrap();
@@ -501,5 +610,161 @@ mod tests {
         assert!(outbox.0.lock().unwrap().is_empty(), "an idempotent no-op delete must not enqueue an event");
         assert!(audit.0.lock().unwrap().is_empty(), "an idempotent no-op delete must not record an audit entry");
         assert_eq!(bumper.calls(), 0, "an idempotent no-op delete must never bump policy_gen");
+    }
+
+    fn allow_both() -> FakeAuthorizer {
+        let fake = FakeAuthorizer::default();
+        fake.allow(Action::PutPolicy, &root_prn());
+        fake.allow(Action::DeletePolicy, &root_prn());
+        fake
+    }
+
+    /// A refusal leaves no event, no audit entry and no bump.
+    fn assert_no_trace(h: &ServiceWithFakes) {
+        assert!(h.outbox.0.lock().unwrap().is_empty(), "no event");
+        assert!(h.audit.0.lock().unwrap().is_empty(), "no audit entry");
+        assert_eq!(h.bumper.calls(), 0, "no bump");
+    }
+
+    #[tokio::test]
+    async fn a_put_that_locks_out_its_caller_is_refused_and_emits_nothing() {
+        let store = InMemoryPolicies::default();
+        let h = new_service_with_fakes(allow_both(), Arc::new(store.clone()));
+        let wide = PolicyDocument {
+            source: "forbid(principal, action, resource);".to_string(),
+            ..doc("custom-x")
+        };
+
+        assert_eq!(h.svc.put(&actor_prn(1), wide).await.unwrap_err(), TenancyError::PolicySelfLockout);
+
+        assert!(store.list_all().await.unwrap().is_empty());
+        assert_no_trace(&h);
+    }
+
+    #[tokio::test]
+    async fn a_delete_of_the_only_permit_of_its_caller_is_refused_and_emits_nothing() {
+        let only = PolicyDocument {
+            source: r#"permit(principal, action in [Pgs::Iam::Action::"PutPolicy", Pgs::Iam::Action::"DeletePolicy"], resource);"#.to_string(),
+            ..doc("custom-permit")
+        };
+        let store = InMemoryPolicies::default();
+        store.put(&only).await.unwrap();
+        let access = FakePlatformAccess::with(vec![only], Vec::new());
+        let h = new_service_with_access(allow_both(), Arc::new(store.clone()), access, FakeSliceLoader::default());
+
+        assert_eq!(h.svc.delete(&actor_prn(1), "custom-permit").await.unwrap_err(), TenancyError::PolicySelfLockout);
+
+        assert_eq!(store.list_all().await.unwrap().len(), 1);
+        assert_no_trace(&h);
+    }
+
+    /// The authorizer can answer from an old snapshot. The grants under the lock are the truth.
+    #[tokio::test]
+    async fn a_caller_whose_grant_is_gone_under_the_lock_is_forbidden() {
+        let store = InMemoryPolicies::default();
+        let access = FakePlatformAccess::with(Vec::new(), Vec::new());
+        let h = new_service_with_access(allow_both(), Arc::new(store.clone()), access, FakeSliceLoader::default());
+
+        assert_eq!(h.svc.put(&actor_prn(1), doc("p1")).await.unwrap_err(), TenancyError::Forbidden);
+        assert_eq!(h.svc.delete(&actor_prn(1), "p1").await.unwrap_err(), TenancyError::Forbidden);
+
+        assert!(store.list_all().await.unwrap().is_empty());
+        assert_no_trace(&h);
+    }
+
+    #[tokio::test]
+    async fn a_caller_with_no_principal_row_is_forbidden() {
+        let h = new_service_with_access(
+            allow_both(),
+            Arc::new(InMemoryPolicies::default()),
+            FakePlatformAccess::platform_admin(&actor_prn(1)),
+            FakeSliceLoader::with_no_principal(),
+        );
+        assert_eq!(h.svc.put(&actor_prn(1), doc("p1")).await.unwrap_err(), TenancyError::Forbidden);
+        assert_eq!(h.access.calls(), 0);
+        assert_no_trace(&h);
+    }
+
+    /// The id decides before the lockout check. A change of `platform_admin` would be a lockout too.
+    #[tokio::test]
+    async fn a_change_of_a_system_policy_is_system_immutable_and_not_a_lockout() {
+        let h = new_service_with_fakes(allow_both(), Arc::new(InMemoryPolicies::default()));
+        let actor = actor_prn(1);
+        for id in ["org_admin", "platform_admin"] {
+            let wide = PolicyDocument {
+                source: "forbid(principal, action, resource);".to_string(),
+                ..doc(id)
+            };
+            assert_eq!(h.svc.put(&actor, wide).await.unwrap_err(), TenancyError::SystemImmutable(id.to_string()));
+            assert_eq!(h.svc.delete(&actor, id).await.unwrap_err(), TenancyError::SystemImmutable(id.to_string()));
+        }
+        assert_no_trace(&h);
+    }
+
+    /// An older version can store a row with `system = false` at an id that this version uses as a starter
+    /// id. The delete must stay possible through the API. The id rule is only for a put.
+    #[tokio::test]
+    async fn a_delete_at_a_starter_id_follows_the_system_flag_of_the_row() {
+        let row = doc("org_admin");
+        let store = InMemoryPolicies::default();
+        store.put(&row).await.unwrap();
+        let access = FakePlatformAccess::platform_admin(&actor_prn(1)).with_row(row.clone());
+        let h = new_service_with_access(allow_both(), Arc::new(store.clone()), access, FakeSliceLoader::default());
+
+        assert_eq!(h.svc.put(&actor_prn(1), row).await.unwrap_err(), TenancyError::SystemImmutable("org_admin".to_string()));
+        assert_no_trace(&h);
+
+        assert_eq!(h.svc.delete(&actor_prn(1), "org_admin").await, Ok(()));
+        assert!(store.list_all().await.unwrap().is_empty());
+        assert_eq!(h.outbox.0.lock().unwrap().len(), 1);
+    }
+
+    /// The delete of an absent id is a success with no effect, also for a starter id.
+    #[tokio::test]
+    async fn a_delete_of_an_absent_starter_id_is_an_idempotent_no_op() {
+        let access = FakePlatformAccess::platform_admin(&actor_prn(1)).without_row("org_admin");
+        let h = new_service_with_access(allow_both(), Arc::new(InMemoryPolicies::default()), access, FakeSliceLoader::default());
+        assert_eq!(h.svc.delete(&actor_prn(1), "org_admin").await, Ok(()));
+        assert_no_trace(&h);
+    }
+
+    /// A system row that is not a starter policy of this version, for example of a retired role.
+    #[tokio::test]
+    async fn a_change_of_an_orphaned_system_row_is_system_immutable() {
+        let orphan = PolicyDocument { system: true, ..doc("retired") };
+        let access = FakePlatformAccess::with(vec![orphan], Vec::new());
+        let h = new_service_with_access(allow_both(), Arc::new(InMemoryPolicies::default()), access, FakeSliceLoader::default());
+        assert_eq!(h.svc.put(&actor_prn(1), doc("retired")).await.unwrap_err(), TenancyError::SystemImmutable("retired".to_string()));
+        assert_eq!(h.svc.delete(&actor_prn(1), "retired").await.unwrap_err(), TenancyError::SystemImmutable("retired".to_string()));
+    }
+
+    #[tokio::test]
+    async fn a_put_of_a_document_that_does_not_compile_takes_no_lock() {
+        let h = new_service_with_fakes(allow_both(), Arc::new(InMemoryPolicies::default()));
+        let one = doc("p1");
+        let two = PolicyDocument {
+            source: format!("{0}\n{0}", one.source),
+            ..one
+        };
+        let err = h.svc.put(&actor_prn(1), two).await.unwrap_err();
+        assert!(matches!(err, TenancyError::PolicyInvalid(_)), "{err:?}");
+        assert_eq!(h.access.calls(), 0);
+        assert_no_trace(&h);
+    }
+
+    /// A caller with no right gets `forbidden`, for any document, and learns nothing from the guards.
+    #[tokio::test]
+    async fn a_denied_caller_reaches_no_guard() {
+        let h = new_service_with_fakes(FakeAuthorizer::default(), Arc::new(InMemoryPolicies::default()));
+        for source in ["", "forbid(principal, action, resource);"] {
+            let bad = PolicyDocument {
+                source: source.to_string(),
+                ..doc("org_admin")
+            };
+            assert_eq!(h.svc.put(&actor_prn(1), bad).await.unwrap_err(), TenancyError::Forbidden);
+        }
+        assert_eq!(h.svc.delete(&actor_prn(1), "org_admin").await.unwrap_err(), TenancyError::Forbidden);
+        assert_eq!((h.access.calls(), h.slices.calls()), (0, 0));
+        assert_no_trace(&h);
     }
 }

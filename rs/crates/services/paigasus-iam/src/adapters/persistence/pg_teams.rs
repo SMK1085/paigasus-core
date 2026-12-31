@@ -111,7 +111,7 @@ impl TeamRepository for PgTeamRepository {
         // SMA-606 D1: a thin one-shot-`UnitOfWork` wrapper over `create_in`, mirroring
         // `PgOrganizationRepository::create`/`PgApiKeyRepository::issue`.
         let txn = self.db.begin().await.map_err(map_err)?;
-        let tx: Box<dyn Transaction> = Box::new(SeaOrmTransaction { txn });
+        let tx: Box<dyn Transaction> = Box::new(SeaOrmTransaction::new(txn));
         self.create_in(&*tx, team, stamp).await?;
         tx.commit().await?;
         self.bump_entity_gen().await;
@@ -175,7 +175,7 @@ impl TeamRepository for PgTeamRepository {
 
     async fn rename(&self, id: Uuid, new_slug: Option<&Slug>, new_name: Option<&str>, stamp: &Stamp) -> Result<NodeView<Team>, RepositoryError> {
         let txn = self.db.begin().await.map_err(map_err)?;
-        let tx: Box<dyn Transaction> = Box::new(SeaOrmTransaction { txn });
+        let tx: Box<dyn Transaction> = Box::new(SeaOrmTransaction::new(txn));
         let out = self.rename_in(&*tx, id, new_slug, new_name, stamp).await?;
         tx.commit().await?;
         self.bump_entity_gen().await;
@@ -232,7 +232,7 @@ impl TeamRepository for PgTeamRepository {
 
     async fn set_status(&self, id: Uuid, status: NodeStatus, stamp: &Stamp) -> Result<NodeView<Team>, RepositoryError> {
         let txn = self.db.begin().await.map_err(map_err)?;
-        let tx: Box<dyn Transaction> = Box::new(SeaOrmTransaction { txn });
+        let tx: Box<dyn Transaction> = Box::new(SeaOrmTransaction::new(txn));
         let out = self.set_status_in(&*tx, id, status, stamp).await?;
         tx.commit().await?;
         self.bump_entity_gen().await;

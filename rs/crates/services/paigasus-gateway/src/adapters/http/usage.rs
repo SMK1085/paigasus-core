@@ -11,6 +11,7 @@ use serde_json::Value;
 use super::anthropic_usage::AnthropicUsageScanner;
 use super::responses_usage::ResponsesUsageScanner;
 use crate::application::charge_guard::CacheTokens;
+use crate::domain::usage::TokenCounts;
 
 /// § 4.6: the bound on one partial SSE record. A larger record is skipped, not buffered, and
 /// still counts as one record. The same bound as the console parser (`chat-stream.ts`).
@@ -81,6 +82,34 @@ pub fn non_stream_usage(body: &[u8]) -> BodyUsage {
     BodyUsage::Completion(bytes_to_tokens(bytes))
 }
 
+/// The four numbers of a chat usage object, when it holds `total_tokens`: the same test that makes
+/// [`non_stream_usage`] say `Reported` (SMA-1122).
+fn chat_tokens(value: &Value) -> Option<TokenCounts> {
+    value.pointer("/usage/total_tokens").and_then(Value::as_u64)?;
+    let number = |pointer| value.pointer(pointer).and_then(Value::as_u64);
+    Some(TokenCounts::from_openai(number("/usage/prompt_tokens"), number("/usage/completion_tokens"), chat_cache_read(value)))
+}
+
+/// What the usage record reads from a non-stream `2xx` body, with one parse (SMA-1122).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct BodyRecord {
+    /// The token split, or `None` when the body holds no final usage.
+    pub tokens: Option<TokenCounts>,
+    /// The vendor reported a failure in the body, by the rules of its stream reader.
+    pub failed: bool,
+}
+
+/// The usage record of a non-stream chat `2xx` body.
+pub fn non_stream_tokens(body: &[u8]) -> BodyRecord {
+    let Ok(value) = serde_json::from_slice::<Value>(body) else {
+        return BodyRecord::default();
+    };
+    BodyRecord {
+        tokens: chat_tokens(&value),
+        failed: is_error_record(&value),
+    }
+}
+
 /// Every `(route, kind)` of `gateway_cache_tokens_total`. The OpenAI routes report only `read`.
 pub const CACHE_SERIES: [(&str, &str); 4] = [("chat_completions", "read"), ("responses", "read"), ("messages", "read"), ("messages", "write")];
 
@@ -103,6 +132,15 @@ pub fn non_stream_cache(body: &[u8]) -> CacheTokens {
     CacheTokens { read, write: None }
 }
 
+/// How the upstream stream ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StreamEnd {
+    /// The upstream closed the stream.
+    Clean,
+    /// The read of the stream failed.
+    Broken,
+}
+
 /// The stream reader for one endpoint (SMA-769).
 #[derive(Debug)]
 pub enum StreamUsage {
@@ -122,11 +160,23 @@ impl StreamUsage {
         }
     }
 
-    pub fn finish(&mut self) {
+    /// The upstream stream ended (`end`). It closes the last record. After a clean end, the last
+    /// usage seen is the final usage.
+    pub fn finish(&mut self, end: StreamEnd) {
+        let clean = end == StreamEnd::Clean;
         match self {
-            StreamUsage::Chat(s) => s.finish(),
+            StreamUsage::Chat(s) => {
+                s.finish();
+                s.complete |= clean;
+            }
+            // Only a terminal event holds usage, so the end of the stream says nothing more.
             StreamUsage::Responses(s) => s.finish(),
-            StreamUsage::Anthropic(s) => s.finish(),
+            StreamUsage::Anthropic(s) => {
+                s.finish();
+                if clean {
+                    s.mark_complete();
+                }
+            }
         }
     }
 
@@ -143,6 +193,47 @@ impl StreamUsage {
             StreamUsage::Chat(s) => s.reported_total(),
             StreamUsage::Responses(s) => s.reported_total(),
             StreamUsage::Anthropic(s) => s.reported_total(),
+        }
+    }
+
+    /// The token split so far (SMA-1122).
+    pub fn token_counts(&self) -> Option<TokenCounts> {
+        match self {
+            StreamUsage::Chat(s) => s.token_counts(),
+            StreamUsage::Responses(s) => s.token_counts(),
+            StreamUsage::Anthropic(s) => s.token_counts(),
+        }
+    }
+
+    /// The numbers of [`token_counts`](Self::token_counts) are the final usage of the vendor. A
+    /// vendor can send a cumulative usage in each record, so usage alone does not make it final.
+    pub fn is_final(&self) -> bool {
+        match self {
+            StreamUsage::Chat(s) => s.is_final(),
+            // Only a terminal event gives these numbers.
+            StreamUsage::Responses(s) => s.token_counts().is_some(),
+            StreamUsage::Anthropic(s) => s.is_final(),
+        }
+    }
+
+    /// The end marker of the stream arrived, so the answer is whole, with or without usage
+    /// (SMA-1122): `[DONE]` for a chat stream; a terminal record or `[DONE]` for Responses;
+    /// `message_stop`, or a `message_delta` with a stop reason, for Anthropic.
+    pub fn ended(&self) -> bool {
+        match self {
+            StreamUsage::Chat(s) => s.ended(),
+            StreamUsage::Responses(s) => s.ended(),
+            StreamUsage::Anthropic(s) => s.ended(),
+        }
+    }
+
+    /// The vendor reported a failure inside the stream (SMA-1122). A `response.incomplete` is not
+    /// one: the vendor stopped at a limit, as with the finish reason `length` of a chat answer.
+    pub fn failed(&self) -> bool {
+        match self {
+            StreamUsage::Chat(s) => s.failed,
+            StreamUsage::Responses(s) => s.failed(),
+            StreamUsage::Anthropic(s) => s.failed(),
         }
     }
 
@@ -178,6 +269,12 @@ pub struct UsageScanner {
     reported: Option<u64>,
     /// `usage.prompt_tokens_details.cached_tokens` of the last usage record that has it.
     cache_read: Option<u64>,
+    /// The token split of the last usage record with a total (SMA-1122). Numbers only.
+    tokens: Option<TokenCounts>,
+    /// `[DONE]` arrived, or the stream ended cleanly: no later usage record can follow.
+    complete: bool,
+    /// A record with a top-level `error` arrived.
+    failed: bool,
 }
 
 /// SMA-760: shows the lengths and the counters, never `line` or `data` (the buffered stream bytes).
@@ -194,6 +291,9 @@ impl std::fmt::Debug for UsageScanner {
             records,
             reported,
             cache_read: _,
+            tokens: _,
+            complete: _,
+            failed: _,
         } = self;
         f.debug_struct("UsageScanner")
             .field("line_len", line_len)
@@ -261,6 +361,21 @@ impl UsageScanner {
         CacheTokens { read: self.cache_read, write: None }
     }
 
+    /// `[DONE]` arrived, or the stream ended cleanly.
+    pub(super) fn ended(&self) -> bool {
+        self.complete
+    }
+
+    /// The token split of the last usage record so far, or `None` when no usage arrived.
+    pub fn token_counts(&self) -> Option<TokenCounts> {
+        self.tokens
+    }
+
+    /// The split is that of the last usage record of the whole stream.
+    fn is_final(&self) -> bool {
+        self.complete && self.tokens.is_some()
+    }
+
     fn end_line(&mut self) {
         if self.line_len == 0 {
             self.end_record();
@@ -295,7 +410,11 @@ impl UsageScanner {
 
     fn dispatch(&mut self) {
         if self.data.as_slice() == b"[DONE]" {
+            self.complete = true;
             return;
+        }
+        if has_key(&self.data, b"\"error\"", |first| matches!(first, b'{' | b'"')) {
+            self.failed |= serde_json::from_slice::<Value>(&self.data).is_ok_and(|value| is_error_record(&value));
         }
         if has_usage_object(&self.data)
             && let Some(value) = serde_json::from_slice::<Value>(&self.data).ok()
@@ -306,6 +425,7 @@ impl UsageScanner {
             }
             if let Some(total) = value.pointer("/usage/total_tokens").and_then(Value::as_u64) {
                 self.reported = Some(total);
+                self.tokens = chat_tokens(&value);
                 return;
             }
         }
@@ -317,12 +437,23 @@ impl UsageScanner {
 /// OpenAI sends `"usage":null` in every chunk, so a match on `"usage"` alone would parse every
 /// record.
 fn has_usage_object(data: &[u8]) -> bool {
-    const KEY: &[u8] = b"\"usage\"";
+    has_key(data, b"\"usage\"", |first| first == b'{')
+}
+
+/// A record or a body that holds an error: a top-level `error` that is an object or a text. The
+/// chat stream reader and the three non-stream readers share it.
+pub(super) fn is_error_record(value: &Value) -> bool {
+    value.get("error").is_some_and(|e| e.is_object() || e.as_str().is_some_and(|s| !s.is_empty()))
+}
+
+/// `key` (with its quotes) + optional whitespace + `:` + optional whitespace + a value whose first
+/// byte passes `value`. It is a cheap test before a parse, at any depth of the record.
+fn has_key(data: &[u8], key: &[u8], value: fn(u8) -> bool) -> bool {
     let mut rest = data;
-    while let Some(pos) = rest.windows(KEY.len()).position(|w| w == KEY) {
-        rest = &rest[pos + KEY.len()..];
+    while let Some(pos) = rest.windows(key.len()).position(|w| w == key) {
+        rest = &rest[pos + key.len()..];
         if let Some(after_colon) = trim_start(rest).strip_prefix(b":")
-            && trim_start(after_colon).first() == Some(&b'{')
+            && trim_start(after_colon).first().is_some_and(|first| value(*first))
         {
             return true;
         }
@@ -650,5 +781,71 @@ mod tests {
             format!("{:?}", UsageScanner::new()),
             "UsageScanner { line_len: 0, after_cr: false, data_len: 0, has_data: false, record_bytes: 0, oversized: false, records: 0, reported: None, .. }"
         );
+    }
+
+    fn sum(t: &TokenCounts) -> u64 {
+        [t.input, t.output, t.cache_read, t.cache_write].into_iter().flatten().sum()
+    }
+
+    const CACHED_USAGE: &str = r#""usage":{"prompt_tokens":100,"completion_tokens":20,"total_tokens":120,"prompt_tokens_details":{"cached_tokens":60}}"#;
+
+    fn expected_split() -> TokenCounts {
+        TokenCounts {
+            input: Some(40),
+            output: Some(20),
+            cache_read: Some(60),
+            cache_write: None,
+        }
+    }
+
+    #[test]
+    fn the_chat_body_splits_into_numbers_that_do_not_overlap() {
+        let body = format!("{{{CACHED_USAGE}}}");
+        let t = non_stream_tokens(body.as_bytes()).tokens.unwrap();
+        assert_eq!(t, expected_split());
+        assert_eq!(BodyUsage::Reported(sum(&t)), non_stream_usage(body.as_bytes()));
+    }
+
+    #[test]
+    fn an_absent_cache_number_is_not_zero() {
+        let t = non_stream_tokens(br#"{"usage":{"prompt_tokens":3,"completion_tokens":4,"total_tokens":7}}"#).tokens.unwrap();
+        assert_eq!((t.input, t.cache_read), (Some(3), None));
+    }
+
+    #[test]
+    fn a_body_without_usage_has_no_split() {
+        assert_eq!(non_stream_tokens(br#"{"choices":[]}"#).tokens, None);
+        assert_eq!(non_stream_tokens(b"not json"), BodyRecord::default());
+    }
+
+    #[test]
+    fn the_chat_stream_splits_its_last_usage_record() {
+        let stream = format!("{}data: {{\"choices\":[],{CACHED_USAGE}}}\n\ndata: [DONE]\n\n", chunk("a", true));
+        let mut scanner = UsageScanner::new();
+        for byte in stream.as_bytes() {
+            scanner.feed(std::slice::from_ref(byte));
+        }
+        assert_eq!(scanner.token_counts(), Some(expected_split()));
+        assert_eq!(scan(&[&chunk("a", true)]).token_counts(), None);
+    }
+
+    #[test]
+    fn each_endpoint_splits_its_own_wire_format() {
+        use crate::adapters::http::{chat::CHAT, messages::MESSAGES, responses::RESPONSES};
+
+        let chat = br#"{"usage":{"prompt_tokens":10,"completion_tokens":2,"total_tokens":12,"prompt_tokens_details":{"cached_tokens":4}}}"#;
+        let responses = br#"{"usage":{"input_tokens":10,"output_tokens":2,"total_tokens":12,"input_tokens_details":{"cached_tokens":4}}}"#;
+        let messages = br#"{"usage":{"input_tokens":10,"output_tokens":2,"cache_read_input_tokens":4,"cache_creation_input_tokens":1}}"#;
+        let split = |input, cache_write| {
+            Some(TokenCounts {
+                input: Some(input),
+                output: Some(2),
+                cache_read: Some(4),
+                cache_write,
+            })
+        };
+        assert_eq!((CHAT.non_stream_tokens)(chat).tokens, split(6, None));
+        assert_eq!((RESPONSES.non_stream_tokens)(responses).tokens, split(6, None));
+        assert_eq!((MESSAGES.non_stream_tokens)(messages).tokens, split(10, Some(1)));
     }
 }

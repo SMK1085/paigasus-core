@@ -177,7 +177,7 @@ describe('a second try of a form or a row control', () => {
   it('of "Grant" on a model clears the old refusal at once', async () => {
     const user = userEvent.setup();
     const load = () => Promise.resolve({ ok: true as const, granted: [], choices: [{ prn: 'prn:team', label: 'Search', kind: 'team' as const }], complete: true });
-    render(zoned(<GrantPanel scopePrn={ORG} modelId="m1" modelName="claude-main" actions={{ load, put: refusesThenWaits(), remove: none }} onClose={() => undefined} />));
+    render(zoned(<GrantPanel scopePrn={ORG} modelId="m1" modelName="claude-main" actions={{ load, put: refusesThenWaits(), remove: none }} onClose={() => undefined} takeFocus={() => true} />));
     await user.selectOptions(await screen.findByLabelText('Team or project'), 'prn:team');
     await checkSecondTry(() => user.click(screen.getByRole('button', { name: 'Grant' })));
   });
@@ -205,7 +205,7 @@ describe.each(REFUSED)('a form or a row control after %s', (_label, fails) => {
   it('of "Grant" on a model takes a press when the refusal shows', async () => {
     const user = userEvent.setup();
     const load = () => Promise.resolve({ ok: true as const, granted: [], choices: [{ prn: 'prn:team', label: 'Search', kind: 'team' as const }], complete: true });
-    render(zoned(<GrantPanel scopePrn={ORG} modelId="m1" modelName="claude-main" actions={{ load, put: fails, remove: none }} onClose={() => undefined} />));
+    render(zoned(<GrantPanel scopePrn={ORG} modelId="m1" modelName="claude-main" actions={{ load, put: fails, remove: none }} onClose={() => undefined} takeFocus={() => true} />));
     await user.selectOptions(await screen.findByLabelText('Team or project'), 'prn:team');
     await checkRefusal('Grant', () => user.click(screen.getByRole('button', { name: 'Grant' })));
   });

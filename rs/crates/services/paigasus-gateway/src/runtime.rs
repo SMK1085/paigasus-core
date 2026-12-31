@@ -55,6 +55,7 @@ use crate::application::limits::Limits;
 use crate::application::mcp::{McpPolicy, McpProxy, McpSettings, ModernSettings, StreamCounter, prime_mcp_metrics};
 use crate::application::tool_history::ToolHistory;
 use crate::application::tool_policy::{CacheSettings, CedarDecider, FindingLabels, Invalidate, PolicyCache, RequestToolPolicy, prime_tool_policy_metrics};
+use crate::application::usage_fanout::UsageTasks;
 use crate::config::{
     DEFAULT_JUDGE_MAX_MESSAGE_BYTES, DependencyHost, EnvReader, GatewayConfig, IamTlsConfig, JudgeBilling, JudgeConfig, PolicySourceConfig, ProcessEnv, ProviderSecrets, ToolHistoryConfig,
     load_judge_key, load_webhook_secrets,
@@ -270,6 +271,9 @@ pub const CHARGE_DRAIN_BUDGET: Duration = Duration::from_secs(5);
 /// SMA-755 § 5.6, P-18: how long shutdown waits for the writer and the relay of the decision log.
 pub const DECISION_LOG_DRAIN_BUDGET: Duration = Duration::from_secs(2);
 
+/// SMA-1122: how long shutdown waits for the usage records that are still in the queue.
+pub const USAGE_DRAIN_BUDGET: Duration = Duration::from_secs(5);
+
 /// Supervise a set of server tasks on a shared graceful-shutdown watch.
 ///
 /// Waits for the first of: `shutdown` resolving (an OS signal), or any task in
@@ -291,6 +295,8 @@ pub const DECISION_LOG_DRAIN_BUDGET: Duration = Duration::from_secs(2);
 /// - `decision_log`: the writer and the relay run outside `servers`, on a shutdown watch of their own (P-18).
 ///   They drain last, after the servers and after the charges, because a server that stops can still
 ///   record a decision. They get at most [`DECISION_LOG_DRAIN_BUDGET`]. They never end the gateway.
+/// - `usage`: the worker of the usage queue (SMA-1122). It drains after the servers, together with the
+///   charges, for at most [`USAGE_DRAIN_BUDGET`], because a stream that ends records its usage then.
 /// - Callers must pass either a non-empty `servers` or a `shutdown` that resolves; an
 ///   empty set with a non-resolving `shutdown` would disable both `select!` arms and
 ///   wait forever. The gateway always spawns its main HTTP task, so it never hits this.
@@ -301,6 +307,7 @@ pub async fn supervise(
     charges: Option<TaskTracker>,
     history: Option<TaskTracker>,
     decision_log: Option<DecisionLogTasks>,
+    usage: Option<UsageTasks>,
 ) -> anyhow::Result<()> {
     // Stop on the first of: shutdown signal, or a server task ending.
     let early_error: Option<anyhow::Error> = tokio::select! {
@@ -340,7 +347,7 @@ pub async fn supervise(
             Err(_) => {}
         }
     }
-    // The charge drain and the history drain run together, so the worst case is one budget, not two.
+    // The charge, history and usage drains run together, so the worst case is one budget, not three.
     tokio::join!(
         async {
             if let Some(charges) = &charges {
@@ -350,6 +357,11 @@ pub async fn supervise(
         async {
             if let Some(history) = &history {
                 drain_history(history, CHARGE_DRAIN_BUDGET).await;
+            }
+        },
+        async {
+            if let Some(usage) = usage {
+                usage.drain(USAGE_DRAIN_BUDGET).await;
             }
         }
     );
@@ -1797,6 +1809,7 @@ mod tool_policy_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::application::usage_fanout::{UsageFanout, UsageQueueSettings};
     use std::future::{pending, ready};
 
     #[test]
@@ -1843,7 +1856,7 @@ mod tests {
         servers.spawn(async { Err(anyhow::anyhow!("boom")) });
 
         // `shutdown` never fires; the only way out is the failing task.
-        let result = supervise(servers, pending(), tx, None, None, None).await;
+        let result = supervise(servers, pending(), tx, None, None, None, None).await;
 
         let err = result.expect_err("a failing task must surface as Err");
         assert_eq!(err.to_string(), "boom");
@@ -1857,7 +1870,7 @@ mod tests {
         spawn_until_shutdown(&mut servers, rx.clone());
 
         // `shutdown` is ready immediately → supervise broadcasts, both tasks drain Ok.
-        let result = supervise(servers, ready(()), tx, None, None, None).await;
+        let result = supervise(servers, ready(()), tx, None, None, None, None).await;
 
         assert!(result.is_ok(), "clean shutdown must drain all tasks to Ok, got {result:?}");
     }
@@ -1870,7 +1883,7 @@ mod tests {
         // A task that returns Ok before any shutdown — the warn branch, not an error.
         servers.spawn(async { Ok(()) });
 
-        let result = supervise(servers, pending(), tx, None, None, None).await;
+        let result = supervise(servers, pending(), tx, None, None, None, None).await;
 
         assert!(result.is_ok(), "a clean early return is not an error, got {result:?}");
     }
@@ -1884,7 +1897,7 @@ mod tests {
         servers.spawn(async { Err(anyhow::anyhow!("late boom")) });
 
         // Whichever `select!` arm wins, the drain must still surface the error.
-        let result = supervise(servers, ready(()), tx, None, None, None).await;
+        let result = supervise(servers, ready(()), tx, None, None, None, None).await;
 
         let err = result.expect_err("the error must survive even when shutdown wins the select");
         assert_eq!(err.to_string(), "late boom");
@@ -1967,7 +1980,7 @@ mod tests {
             server_log.record(build_response(header, &ctx, &ReportedCall::new(entry, None, None)));
             Ok(())
         });
-        let result = supervise(servers, ready(()), tx, None, None, Some(tasks)).await;
+        let result = supervise(servers, ready(()), tx, None, None, Some(tasks), None).await;
         assert!(result.is_ok());
         assert_eq!(seen.load(Ordering::SeqCst), 1, "the writer saw the decision that a server recorded while it stopped");
     }
@@ -1984,9 +1997,40 @@ mod tests {
             tokio::task::yield_now().await;
             flag.store(true, Ordering::SeqCst);
         });
-        let result = supervise(servers, ready(()), tx, Some(charges), None, None).await;
+        let result = supervise(servers, ready(()), tx, Some(charges), None, None, None).await;
         assert!(result.is_ok());
         assert!(landed.load(Ordering::SeqCst), "supervise waits for an in-flight charge");
+    }
+
+    /// Keeps the number of records that reached the backend.
+    #[derive(Default)]
+    struct CountingBackend(std::sync::atomic::AtomicUsize);
+
+    #[async_trait::async_trait]
+    impl crate::domain::usage::UsageBackend for CountingBackend {
+        async fn write(&self, batch: &[Arc<crate::domain::usage::UsageRecord>]) -> Result<(), crate::domain::usage::UsageBackendError> {
+            self.0.fetch_add(batch.len(), Ordering::SeqCst);
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn a_record_of_the_last_request_is_written_before_the_end() {
+        use crate::domain::usage::UsageSink as _;
+
+        let (tx, mut rx) = watch::channel(());
+        let backend = Arc::new(CountingBackend::default());
+        let (fanout, tasks) = UsageFanout::start(backend.clone(), UsageQueueSettings::default());
+        let mut servers = JoinSet::new();
+        // A server that records while it stops, as a stream that ends during the shutdown does.
+        servers.spawn(async move {
+            let _ = rx.changed().await;
+            fanout.record(crate::test_support::usage_record(uuid::Uuid::from_u128(1)));
+            Ok(())
+        });
+        let result = supervise(servers, ready(()), tx, None, None, None, Some(tasks)).await;
+        assert!(result.is_ok());
+        assert_eq!(backend.0.load(Ordering::SeqCst), 1);
     }
 
     #[tokio::test]
@@ -2001,7 +2045,7 @@ mod tests {
             tokio::task::yield_now().await;
             flag.store(true, Ordering::SeqCst);
         });
-        let result = supervise(servers, ready(()), tx, None, Some(history), None).await;
+        let result = supervise(servers, ready(()), tx, None, Some(history), None, None).await;
         assert!(result.is_ok());
         assert!(landed.load(Ordering::SeqCst), "supervise waits for an in-flight history task");
     }

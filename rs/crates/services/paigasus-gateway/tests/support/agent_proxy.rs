@@ -411,6 +411,7 @@ impl TestGateway {
             tool_policy: None,
             responses: None,
             messages: None,
+            usage: None,
         });
         let gateway = Self {
             app,

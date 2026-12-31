@@ -6,8 +6,9 @@
 
 use serde_json::Value;
 
-use super::usage::{BodyUsage, FALLBACK_REQUEST_CAP, MAX_RECORD_BYTES, NON_TEXT_PART_TOKENS, bytes_to_tokens};
+use super::usage::{BodyRecord, BodyUsage, FALLBACK_REQUEST_CAP, MAX_RECORD_BYTES, NON_TEXT_PART_TOKENS, bytes_to_tokens, is_error_record};
 use crate::application::charge_guard::CacheTokens;
+use crate::domain::usage::TokenCounts;
 
 /// The three D10 input fields. `output_tokens` is the fourth.
 const INPUT_FIELDS: [&str; 3] = ["input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"];
@@ -18,6 +19,9 @@ const INPUT_FIELDS: [&str; 3] = ["input_tokens", "cache_creation_input_tokens", 
 struct Counts {
     input: [u64; 3],
     output: u64,
+    /// The fields that the vendor sent: one bit for each of [`INPUT_FIELDS`], then one for
+    /// `output_tokens`. An absent number is not zero in a usage record (SMA-1122).
+    seen: u8,
 }
 
 impl Counts {
@@ -38,15 +42,28 @@ impl Counts {
         }
     }
 
+    /// The four numbers of a usage record, by the position in [`INPUT_FIELDS`].
+    fn tokens(&self) -> TokenCounts {
+        let sent = |bit: usize, n: u64| (self.seen & (1 << bit) != 0).then_some(n);
+        TokenCounts {
+            input: sent(0, self.input[0]),
+            output: sent(3, self.output),
+            cache_read: sent(2, self.input[2]),
+            cache_write: sent(1, self.input[1]),
+        }
+    }
+
     /// Each field present in `usage` replaces the earlier value.
     fn replace_from(&mut self, usage: &Value) {
-        for (slot, key) in self.input.iter_mut().zip(INPUT_FIELDS) {
+        for (bit, (slot, key)) in self.input.iter_mut().zip(INPUT_FIELDS).enumerate() {
             if let Some(n) = usage.get(key).and_then(Value::as_u64) {
                 *slot = n;
+                self.seen |= 1 << bit;
             }
         }
         if let Some(n) = usage.get("output_tokens").and_then(Value::as_u64) {
             self.output = n;
+            self.seen |= 1 << 3;
         }
     }
 }
@@ -72,6 +89,11 @@ pub struct AnthropicUsageScanner {
     counts: Counts,
     started: bool,
     delta_seen: bool,
+    /// A `message_delta` with a stop reason or a `message_stop` arrived, or the stream ended
+    /// cleanly. The numbers of a `message_delta` are cumulative, so an earlier one is not final.
+    complete: bool,
+    /// An `error` event arrived.
+    failed: bool,
     /// Complete data records after `message_start`.
     records: u64,
 }
@@ -92,6 +114,8 @@ impl std::fmt::Debug for AnthropicUsageScanner {
             counts,
             started,
             delta_seen,
+            complete: _,
+            failed: _,
             records,
         } = self;
         f.debug_struct("AnthropicUsageScanner")
@@ -180,6 +204,32 @@ impl AnthropicUsageScanner {
         if self.started { self.counts.cache() } else { CacheTokens::default() }
     }
 
+    /// The token split so far. `None` before `message_start`.
+    pub fn token_counts(&self) -> Option<TokenCounts> {
+        self.started.then(|| self.counts.tokens())
+    }
+
+    /// The usage of the last `message_delta` arrived, so the numbers are final.
+    pub fn is_final(&self) -> bool {
+        self.started && self.delta_seen && self.complete
+    }
+
+    /// The answer is whole: a `message_delta` with a stop reason, a `message_stop`, or a clean
+    /// end of the stream.
+    pub(super) fn ended(&self) -> bool {
+        self.complete
+    }
+
+    /// The vendor reported a failure inside the stream.
+    pub(super) fn failed(&self) -> bool {
+        self.failed
+    }
+
+    /// The upstream closed the stream: no later usage can follow.
+    pub(super) fn mark_complete(&mut self) {
+        self.complete = true;
+    }
+
     fn end_line(&mut self) {
         self.line_head.clear();
         if self.line_len == 0 {
@@ -231,6 +281,7 @@ impl AnthropicUsageScanner {
                     self.counts.replace_from(usage);
                     self.started = true;
                     self.delta_seen = false;
+                    self.complete = false;
                     self.records = 0;
                 }
             }
@@ -239,6 +290,15 @@ impl AnthropicUsageScanner {
                     self.counts.replace_from(usage);
                     self.delta_seen = true;
                 }
+                self.complete |= value.as_ref().and_then(|v| v.pointer("/delta/stop_reason")).is_some_and(|r| !r.is_null());
+            }
+            Some("error") => {
+                self.failed = true;
+                self.count_record();
+            }
+            Some("message_stop") => {
+                self.complete = true;
+                self.count_record();
             }
             _ => self.count_record(),
         }
@@ -272,6 +332,24 @@ pub fn non_stream_usage(body: &[u8]) -> BodyUsage {
         }
     }
     BodyUsage::Completion(bytes_to_tokens(bytes))
+}
+
+/// The usage record of a non-stream `2xx` body (SMA-1122). It has no token split when the body has
+/// no `usage` object. A failure is what the stream reader takes as one, the type `error`, or a
+/// top-level `error`.
+pub fn non_stream_tokens(body: &[u8]) -> BodyRecord {
+    let Ok(value) = serde_json::from_slice::<Value>(body) else {
+        return BodyRecord::default();
+    };
+    let tokens = value.get("usage").filter(|u| u.is_object()).map(|usage| {
+        let mut counts = Counts::default();
+        counts.replace_from(usage);
+        counts.tokens()
+    });
+    BodyRecord {
+        tokens,
+        failed: value.get("type").and_then(Value::as_str) == Some("error") || is_error_record(&value),
+    }
 }
 
 /// § 7.1: the cache read and write counts of a non-stream body. A field that is absent, `null` or
@@ -567,7 +645,46 @@ mod tests {
     fn debug_of_a_new_scanner_is_exact() {
         assert_eq!(
             format!("{:?}", AnthropicUsageScanner::new()),
-            "AnthropicUsageScanner { line_len: 0, after_cr: false, data_len: 0, has_data: false, record_bytes: 0, oversized: false, line_head_len: 0, saw_data: false, counts: Counts { input: [0, 0, 0], output: 0 }, started: false, delta_seen: false, records: 0, .. }"
+            "AnthropicUsageScanner { line_len: 0, after_cr: false, data_len: 0, has_data: false, record_bytes: 0, oversized: false, line_head_len: 0, saw_data: false, counts: Counts { input: [0, 0, 0], output: 0, seen: 0 }, started: false, delta_seen: false, records: 0, .. }"
         );
+    }
+
+    fn split_stream(delta: bool) -> AnthropicUsageScanner {
+        let mut s = AnthropicUsageScanner::new();
+        s.feed(b"data: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":10,\"cache_creation_input_tokens\":30,\"cache_read_input_tokens\":60,\"output_tokens\":1}}}\n\n");
+        if delta {
+            s.feed(b"data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":25}}\n\n");
+        }
+        s
+    }
+
+    #[test]
+    fn the_anthropic_stream_splits_the_four_numbers() {
+        let s = split_stream(true);
+        assert_eq!(
+            s.token_counts(),
+            Some(TokenCounts {
+                input: Some(10),
+                output: Some(25),
+                cache_read: Some(60),
+                cache_write: Some(30)
+            })
+        );
+        assert!(s.is_final());
+    }
+
+    #[test]
+    fn a_stream_cut_after_message_start_is_not_final() {
+        let s = split_stream(false);
+        assert_eq!((s.is_final(), s.token_counts().unwrap().input), (false, Some(10)));
+        assert_eq!(AnthropicUsageScanner::new().token_counts(), None);
+    }
+
+    #[test]
+    fn a_body_without_cache_fields_has_no_cache_numbers() {
+        let t = non_stream_tokens(br#"{"usage":{"input_tokens":3,"output_tokens":4}}"#).tokens.unwrap();
+        assert_eq!((t.input, t.output), (Some(3), Some(4)));
+        assert_eq!((t.cache_read, t.cache_write), (None, None));
+        assert_eq!(non_stream_tokens(br#"{"content":[]}"#).tokens, None);
     }
 }

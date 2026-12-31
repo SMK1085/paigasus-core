@@ -302,6 +302,7 @@ async fn harness() -> Harness {
         tool_policy: None,
         responses: None,
         messages: None,
+        usage: None,
     });
     Harness {
         app,

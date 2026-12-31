@@ -93,6 +93,7 @@ fn app_full(
         tool_policy: None,
         responses: None,
         messages: on.then(|| Arc::new(settings())),
+        usage: None,
     })
 }
 

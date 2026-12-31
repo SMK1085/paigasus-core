@@ -78,7 +78,7 @@ describe('AgentDefinition', () => {
 describe('InboxTable', () => {
   it('shows the principal PRN and the created time', () => {
     const inbox = { inboxPrn: 'prn:pgs:agents::o:inbox/i', agentPrn: 'x', principalPrn: 'prn:pgs:iam:::principal/p1', createTime: T } as unknown as Inbox;
-    const html = renderToStaticMarkup(<InboxTable inboxes={[inbox]} />);
+    const html = renderToStaticMarkup(<InboxTable inboxes={[inbox]} pager={null} />);
     expect(html).toContain('prn:pgs:iam:::principal/p1');
     expect(html).toContain('<time dateTime="2023-11-14T22:13:20Z" title="2023-11-14T22:13:20Z">14 Nov 2023, 22:13 UTC</time>');
   });
@@ -90,6 +90,6 @@ describe('a name with a right-to-left override', () => {
   it('is in a <bdi> in the definition and in the table', () => {
     const named = agent({ name: NAME });
     expect(renderToStaticMarkup(<AgentDefinition agent={named} />)).toContain(`<bdi>${NAME}</bdi>`);
-    expect(renderToStaticMarkup(<AgentTable orgId={ORG} agents={[named]} />)).toContain(`<bdi>${NAME}</bdi>`);
+    expect(renderToStaticMarkup(<AgentTable orgId={ORG} agents={[named]} pager={null} />)).toContain(`<bdi>${NAME}</bdi>`);
   });
 });
