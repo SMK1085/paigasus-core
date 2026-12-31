@@ -27,12 +27,24 @@ use tokio::time::Instant;
 use uuid::Uuid;
 
 use super::health::StoreHealth;
-use super::sql_error::{UNDEFINED_TABLE, classify, sqlstate};
+use super::sql_error::{UNDEFINED_TABLE, classify, lost_connection, sqlstate};
 use crate::application::warn_limit::WarnLimiter;
 use crate::domain::usage::{UsageBackend, UsageBackendError, UsageLoss, UsageRecord};
 
 /// The longest time of one write, with the connect.
 pub const WRITE_LIMIT: Duration = Duration::from_secs(30);
+
+/// A kept connection that was idle for longer is not used again. NAT gateways and load balancers forget
+/// an idle TCP connection, many of them with no reset: Azure after 240 s and AWS after 350 s by default.
+/// Proxies often use 60 s. A new connection costs some milliseconds.
+pub const IDLE_LIMIT: Duration = Duration::from_secs(60);
+
+/// The longest wait for the answer to `BEGIN` on a kept connection. A live server answers in
+/// milliseconds. This bounds a connection that the network dropped in less than [`IDLE_LIMIT`].
+const BEGIN_LIMIT: Duration = Duration::from_secs(5);
+
+/// The time that the close of an old connection gets.
+const CLOSE_LIMIT: Duration = Duration::from_secs(1);
 
 /// At most one warn of a failed write in each window.
 const WARN_WINDOW: Duration = Duration::from_secs(60);
@@ -286,7 +298,9 @@ fn labels(batch: &[Arc<UsageRecord>]) -> BTreeMap<(Uuid, &'static str, String), 
 /// The writer of one replica.
 pub struct PgUsageWriter {
     options: PgConnectOptions,
-    slot: Mutex<Option<PgConnection>>,
+    /// The kept connection and the end of its last write.
+    slot: Mutex<Option<(PgConnection, Instant)>>,
+    idle_limit: Duration,
     health: Arc<StoreHealth>,
     limit: Duration,
     warns: WarnLimiter<()>,
@@ -306,10 +320,18 @@ impl PgUsageWriter {
             // A statement log could hold data of a record.
             options: options.disable_statement_logging(),
             slot: Mutex::new(None),
+            idle_limit: IDLE_LIMIT,
             health,
             limit,
             warns: WarnLimiter::new(WARN_WINDOW),
         }
+    }
+
+    /// Another idle limit than [`IDLE_LIMIT`].
+    #[must_use]
+    pub fn with_idle_limit(mut self, idle_limit: Duration) -> Self {
+        self.idle_limit = idle_limit;
+        self
     }
 
     async fn connect(&self) -> Result<PgConnection, sea_orm::sqlx::Error> {
@@ -333,25 +355,65 @@ impl PgUsageWriter {
         }
     }
 
+    /// The kept connection, unless it was idle for too long.
+    async fn kept(&self, slot: &mut Option<(PgConnection, Instant)>) -> Option<PgConnection> {
+        let (connection, used) = slot.take()?;
+        if used.elapsed() < self.idle_limit {
+            return Some(connection);
+        }
+        // A dead connection can hold the close. The error changes nothing.
+        let _ = tokio::time::timeout(CLOSE_LIMIT, connection.close()).await;
+        None
+    }
+
+    /// The network or the server can end a kept connection at any time, and the writer sees it at its
+    /// next use. Before `COMMIT` nothing of the transaction stays, so a kept connection that fails at
+    /// `BEGIN` or at the first statement gets one more try on a new connection, and this is no fault of
+    /// the store. A failure at or after `COMMIT` has no such try: its result is not known.
     async fn run(&self, statements: &[(&'static str, String)]) -> Result<(), UsageBackendError> {
         let mut slot = self.slot.lock().await;
-        let mut connection = match slot.take() {
-            Some(connection) => connection,
-            None => self.connect().await.map_err(|e| self.failed(&e))?,
-        };
-        let mut transaction = connection.begin().await.map_err(|e| self.failed(&e))?;
-        for (sql, batch) in statements {
-            if let Err(e) = sea_orm::sqlx::query(*sql).bind(batch.as_str()).execute(&mut *transaction).await {
-                let class = self.failed(&e);
-                if transaction.rollback().await.is_ok() && class == UsageBackendError::Rejected {
-                    *slot = Some(connection);
+        let mut kept = self.kept(&mut slot).await;
+        'connection: loop {
+            let reused = kept.is_some();
+            let mut connection = match kept.take() {
+                Some(connection) => connection,
+                None => self.connect().await.map_err(|e| self.failed(&e))?,
+            };
+            // The limit of the whole write holds for a new connection.
+            let limit = if reused { BEGIN_LIMIT } else { self.limit };
+            let mut transaction = match tokio::time::timeout(limit, connection.begin()).await {
+                Ok(Ok(transaction)) => transaction,
+                Ok(Err(e)) if reused && lost_connection(&e) => {
+                    replaced();
+                    continue;
                 }
-                return Err(class);
+                Ok(Err(e)) => return Err(self.failed(&e)),
+                Err(_) if reused => {
+                    replaced();
+                    continue;
+                }
+                Err(_) => {
+                    self.warn(None, UsageBackendError::Retry);
+                    return Err(UsageBackendError::Retry);
+                }
+            };
+            for (index, (sql, batch)) in statements.iter().enumerate() {
+                if let Err(e) = sea_orm::sqlx::query(*sql).bind(batch.as_str()).execute(&mut *transaction).await {
+                    if reused && index == 0 && lost_connection(&e) {
+                        replaced();
+                        continue 'connection;
+                    }
+                    let class = self.failed(&e);
+                    if transaction.rollback().await.is_ok() && class == UsageBackendError::Rejected {
+                        *slot = Some((connection, Instant::now()));
+                    }
+                    return Err(class);
+                }
             }
+            transaction.commit().await.map_err(|e| self.failed(&e))?;
+            *slot = Some((connection, Instant::now()));
+            return Ok(());
         }
-        transaction.commit().await.map_err(|e| self.failed(&e))?;
-        *slot = Some(connection);
-        Ok(())
     }
 
     /// The class of the error, and one warn with no part of its text.
@@ -370,6 +432,11 @@ impl PgUsageWriter {
             tracing::warn!(sqlstate, ?class, suppressed, "a write to the usage store failed");
         }
     }
+}
+
+/// The log line of a kept connection that gets a successor. It is no fault of the store.
+fn replaced() {
+    tracing::info!("the kept connection to the usage store was lost; the writer opens a new one");
 }
 
 /// A text that does not serialize cannot pass later. No value of these rows gives an error.

@@ -27,6 +27,15 @@ pub(crate) fn db_sqlstate(err: &DbErr) -> Option<String> {
     }
 }
 
+/// The connection is gone: the socket failed, or the server ends the session (SQLSTATE classes `08` and
+/// `57P`, for example `57P01` of `pg_terminate_backend` and of a shutdown).
+pub(crate) fn lost_connection(err: &Error) -> bool {
+    match err {
+        Error::Io(_) | Error::Protocol(_) | Error::Tls(_) => true,
+        _ => sqlstate(err).is_some_and(|code| code.starts_with("08") || code.starts_with("57P")),
+    }
+}
+
 /// The server function that reports a row that is not in the bounds of its partition. The text of the
 /// message changes with the language of the server; this name does not.
 const PARTITION_CHECK: &str = "ExecPartitionCheckEmitError";

@@ -124,6 +124,15 @@ and hour into `usage_loss` after the database is back. It tries that after each 
   `the usage store rejected a batch of loss numbers`, and `gateway_usage_dropped_total` counts the
   records of the batch with `reason="loss_rejected"`. One bad row drops the full batch.
 
+## The connections to the database
+
+The gateway keeps one connection for its writes. It does not use that connection again after 60 s
+with no write, because a NAT gateway or a load balancer can forget an idle connection. If a kept
+connection is lost, the gateway opens a new one and tries the write one time more, before the
+`COMMIT` only. The log says `the kept connection to the usage store was lost`. This is not a fault
+of the store. A proxy or a server limit that ends idle connections in less than 60 s is also
+permitted.
+
 ## Retention
 
 The gateway keeps the current month and the N full months before it. `0` keeps all. If you make the

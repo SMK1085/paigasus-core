@@ -293,3 +293,23 @@ async fn a_tick_that_waits_does_not_hold_the_writer() {
     holder.rollback().await.expect("release");
     stop_within(task, stop).await;
 }
+
+/// SMA-1148: the network forgot the connection of the ping and sends no reset. One ping must not show
+/// a healthy store as down.
+#[tokio::test]
+async fn a_silently_dropped_ping_connection_is_no_fault_of_the_store() {
+    let Some((_pg, url, _db)) = usage_pg::migrated_postgres().await else { return };
+    let (address, _) = url.rsplit_once('@').expect("a user").1.split_once('/').expect("a database");
+    let gate = TcpGate::new(tokio::net::lookup_host(address).await.expect("resolve").next().expect("an address"), GateMode::Forward).await;
+    let (task, health, stop) = spawn(&format!("{}?sslmode=disable", gate.url_of(&url)));
+    until("up", || health.up()).await;
+    // The tick of the start ends, and the ping has its connection.
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    gate.drop_open_silently();
+    let end = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < end {
+        assert!(health.up(), "the store stays up");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    stop_within(task, stop).await;
+}

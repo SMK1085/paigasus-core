@@ -20,6 +20,8 @@ pub enum GateMode {
 pub struct TcpGate {
     pub addr: SocketAddr,
     mode: watch::Sender<GateMode>,
+    /// Counts the calls of [`TcpGate::drop_open_silently`].
+    drops: watch::Sender<u64>,
 }
 
 impl TcpGate {
@@ -27,16 +29,25 @@ impl TcpGate {
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind the gate");
         let addr = listener.local_addr().expect("the gate address");
         let (sender, receiver) = watch::channel(mode);
+        let (drops, dropped) = watch::channel(0);
         tokio::spawn(async move {
             while let Ok((client, _)) = listener.accept().await {
-                tokio::spawn(serve(client, target, receiver.clone()));
+                let mut dropped = dropped.clone();
+                dropped.mark_unchanged();
+                tokio::spawn(serve(client, target, receiver.clone(), dropped));
             }
         });
-        TcpGate { addr, mode: sender }
+        TcpGate { addr, mode: sender, drops }
     }
 
     pub fn set(&self, mode: GateMode) {
         self.mode.send_replace(mode);
+    }
+
+    /// The open connections stop to carry bytes and stay open, as after a NAT gateway forgot them. New
+    /// connections follow the mode.
+    pub fn drop_open_silently(&self) {
+        self.drops.send_modify(|n| *n += 1);
     }
 
     /// `url` with the address of the gate in place of the address of `target`.
@@ -47,7 +58,7 @@ impl TcpGate {
     }
 }
 
-async fn serve(mut client: TcpStream, target: SocketAddr, mut mode: watch::Receiver<GateMode>) {
+async fn serve(mut client: TcpStream, target: SocketAddr, mut mode: watch::Receiver<GateMode>, mut dropped: watch::Receiver<u64>) {
     let start = *mode.borrow_and_update();
     match start {
         GateMode::Closed => {}
@@ -56,9 +67,15 @@ async fn serve(mut client: TcpStream, target: SocketAddr, mut mode: watch::Recei
         }
         GateMode::Forward => {
             let Ok(mut server) = TcpStream::connect(target).await else { return };
-            tokio::select! {
+            let forgotten = tokio::select! {
                 _ = tokio::io::copy_bidirectional(&mut client, &mut server) => return,
-                _ = mode.wait_for(|m| *m != GateMode::Forward) => {}
+                _ = mode.wait_for(|m| *m != GateMode::Forward) => false,
+                Ok(()) = dropped.changed() => true,
+            };
+            if forgotten {
+                // Both sockets stay open until the gate closes each connection.
+                let _ = mode.wait_for(|m| *m == GateMode::Closed).await;
+                return;
             }
             if *mode.borrow_and_update() == GateMode::Silent {
                 // Both sockets stay open, and no byte passes.

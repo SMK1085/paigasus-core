@@ -268,8 +268,10 @@ impl UsageStoreTask {
 
     /// The kept connection, or a new one. A ping that fails or is cancelled drops its connection.
     async fn ping(&self, slot: &mut Option<PgConnection>) -> bool {
+        // Half of the limit at most: a connection that the network dropped with no reset must leave time
+        // for a new one, so that one ping does not show a healthy store as down.
         if let Some(mut connection) = slot.take()
-            && connection.ping().await.is_ok()
+            && matches!(timeout(self.times.ping_limit / 2, connection.ping()).await, Ok(Ok(())))
         {
             *slot = Some(connection);
             return true;

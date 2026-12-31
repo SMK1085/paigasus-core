@@ -17,6 +17,7 @@ use paigasus_gateway::domain::usage_cost::{CostStatus, cost_of};
 use paigasus_iam_core::model_registry::{Prices, parse_price};
 use sea_orm::sqlx::postgres::PgConnectOptions;
 use sea_orm::{ConnectionTrait as _, DatabaseConnection, TransactionTrait as _};
+use support::tcp_gate::{GateMode, TcpGate};
 use support::usage_pg::{self, execute, scalar_i64, scalar_text};
 use uuid::Uuid;
 
@@ -691,6 +692,167 @@ async fn lose_one_commit(url: &str, marker: &'static str) -> (String, Arc<Atomic
         }
     });
     (gate, lost)
+}
+
+/// A writer whose sessions have the name `usage-writer`, so that a test can find them.
+fn named_writer(url: &str) -> (PgUsageWriter, Arc<StoreHealth>) {
+    let health = StoreHealth::new();
+    health.set_migrated();
+    health.set_ping(true);
+    (PgUsageWriter::new(options(url).application_name("usage-writer"), Arc::clone(&health)), health)
+}
+
+const WRITER_PIDS: &str = "SELECT coalesce(string_agg(pid::text, ',' ORDER BY pid), '') AS v FROM pg_stat_activity WHERE application_name = 'usage-writer'";
+
+/// The server ends each session of the writer, as a restart or an idle limit of a pooler does.
+async fn kill_writer(db: &DatabaseConnection) {
+    execute(db, "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE application_name = 'usage-writer'").await;
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while !text(db, WRITER_PIDS).await.is_empty() {
+        assert!(std::time::Instant::now() < deadline, "the session of the writer ends");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// SMA-1148: the server closed the kept connection while the writer was idle. The next batch is stored
+/// at once, and nothing reports a fault of the store.
+#[tokio::test]
+async fn a_killed_idle_connection_is_no_fault_of_the_store() {
+    let Some((_pg, url, db)) = usage_pg::migrated_postgres().await else { return };
+    let (writer, health) = named_writer(&url);
+    assert_eq!(write(&writer, &[record(1)]).await, Ok(()));
+    kill_writer(&db).await;
+    let (logs, _capture) = paigasus_logging::test_support::capture_logs();
+    assert_eq!(write(&writer, &[record(2)]).await, Ok(()));
+    assert_eq!(count(&db, "usage_record").await, 2);
+    kill_writer(&db).await;
+    let loss = UsageLoss {
+        org_id: org(1),
+        hour: at(TEN_O_CLOCK),
+        reason: "queue_full",
+        count: 3,
+    };
+    assert_eq!(writer.write_losses(Uuid::from_u128(9), std::slice::from_ref(&loss)).await, Ok(()));
+    assert!(health.up(), "the store stays up");
+    assert!(!logs.text().contains("a write to the usage store failed"), "{}", logs.text());
+}
+
+/// SMA-1148: a NAT gateway forgot the kept connection and sends no reset.
+#[tokio::test]
+async fn a_silently_dropped_connection_is_replaced() {
+    let Some((_pg, url, db)) = usage_pg::migrated_postgres().await else { return };
+    let (address, _) = url.rsplit_once('@').expect("a user").1.split_once('/').expect("a database");
+    let gate = TcpGate::new(tokio::net::lookup_host(address).await.expect("resolve").next().expect("an address"), GateMode::Forward).await;
+    let (writer, health) = writer(&format!("{}?sslmode=disable", gate.url_of(&url)));
+    assert_eq!(write(&writer, &[record(1)]).await, Ok(()));
+    gate.drop_open_silently();
+    let start = std::time::Instant::now();
+    assert_eq!(write(&writer, &[record(2)]).await, Ok(()));
+    assert!(start.elapsed() < Duration::from_secs(15), "{:?}", start.elapsed());
+    assert!(health.up(), "the store stays up");
+    assert_eq!(count(&db, "usage_record").await, 2);
+}
+
+/// SMA-1148: after an idle time the writer opens a new connection, before the network can drop the old one.
+#[tokio::test]
+async fn an_idle_connection_is_not_used_again() {
+    let Some((_pg, url, db)) = usage_pg::migrated_postgres().await else { return };
+    let (writer, _health) = named_writer(&url);
+    let writer = writer.with_idle_limit(Duration::from_secs(1));
+    assert_eq!(write(&writer, &[record(1)]).await, Ok(()));
+    let first = text(&db, WRITER_PIDS).await;
+    assert_eq!(write(&writer, &[record(2)]).await, Ok(()));
+    assert_eq!(text(&db, WRITER_PIDS).await, first, "a connection that was just used stays");
+    tokio::time::sleep(Duration::from_millis(1_500)).await;
+    assert_eq!(write(&writer, &[record(3)]).await, Ok(()));
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        let now = text(&db, WRITER_PIDS).await;
+        if !now.is_empty() && !now.contains(',') && now != first {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "{first} then {now}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// A forwarder that closes the connection in place of the first packet that holds `marker`, so the
+/// server does not get it.
+async fn cut_at(url: &str, marker: &'static str) -> (String, Arc<AtomicUsize>) {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    let (head, tail) = url.rsplit_once('@').expect("a user");
+    let (address, path) = tail.split_once('/').expect("a database");
+    let target = address.to_owned();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let gate = format!("{head}@{}/{path}", listener.local_addr().expect("address"));
+    let cuts = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&cuts);
+    tokio::spawn(async move {
+        while let Ok((mut client, _)) = listener.accept().await {
+            let (target, count) = (target.clone(), Arc::clone(&count));
+            tokio::spawn(async move {
+                let mut server = tokio::net::TcpStream::connect(target).await.expect("connect");
+                let (mut up, mut down) = (vec![0; 65_536], vec![0; 65_536]);
+                loop {
+                    tokio::select! {
+                        n = client.read(&mut up) => {
+                            let Ok(n @ 1..) = n else { return };
+                            let marked = up[..n].windows(marker.len()).any(|w| w == marker.as_bytes());
+                            if marked && count.compare_exchange(0, 1, Ordering::SeqCst, Ordering::SeqCst).is_ok() {
+                                return;
+                            }
+                            if server.write_all(&up[..n]).await.is_err() {
+                                return;
+                            }
+                        }
+                        n = server.read(&mut down) => {
+                            let Ok(n @ 1..) = n else { return };
+                            if client.write_all(&down[..n]).await.is_err() {
+                                return;
+                            }
+                        }
+                    }
+                }
+            });
+        }
+    });
+    (gate, cuts)
+}
+
+fn marked_record(n: u128) -> UsageRecord {
+    UsageRecord {
+        model_name: "the-marked-model".to_owned(),
+        ..record(n)
+    }
+}
+
+/// SMA-1148: the kept connection is lost after `BEGIN`, at the first statement. Nothing of the
+/// transaction stays, so the writer tries it on a new connection.
+#[tokio::test]
+async fn a_connection_lost_at_the_first_statement_is_replaced() {
+    let Some((_pg, url, db)) = usage_pg::migrated_postgres().await else { return };
+    let (gate, cuts) = cut_at(&url, "the-marked-model").await;
+    let (writer, health) = writer(&format!("{gate}?sslmode=disable"));
+    assert_eq!(write(&writer, &[record(1)]).await, Ok(()));
+    assert_eq!(write(&writer, &[marked_record(2)]).await, Ok(()));
+    assert_eq!(cuts.load(Ordering::SeqCst), 1);
+    assert!(health.up());
+    assert_eq!(count(&db, "usage_record").await, 2);
+}
+
+/// SMA-1148: the answer of the commit on a kept connection is lost. The writer does not know the
+/// result, so it reports the fault and does not try again by itself. The next try adds nothing.
+#[tokio::test]
+async fn a_lost_commit_answer_on_a_kept_connection_is_a_fault() {
+    let Some((_pg, url, db)) = usage_pg::migrated_postgres().await else { return };
+    let (gate, lost) = lose_one_commit(&url, "the-marked-model").await;
+    let (writer, _health) = writer(&format!("{gate}?sslmode=disable"));
+    assert_eq!(write(&writer, &[record(1)]).await, Ok(()));
+    assert_eq!(write(&writer, &[marked_record(2)]).await, Err(UsageBackendError::Retry));
+    assert_eq!(lost.load(Ordering::SeqCst), 1);
+    assert_eq!(write(&writer, &[marked_record(2)]).await, Ok(()));
+    assert_eq!(count(&db, "usage_record").await, 2);
+    assert_eq!(scalar_i64(&db, "SELECT sum(requests)::bigint AS n FROM usage_hourly").await, 2);
 }
 
 /// SMA-1148: the commit of the losses is done and its answer is lost. The next try counts nothing again.
