@@ -190,16 +190,17 @@ own bounded `route` template) so scrape/health traffic doesn't dominate the RED 
 | `gateway_agent_events_total` | counter | `result` | SMA-1043. Events that the gateway read from external agents. `result` ∈ `passed` / `dropped` (a `RAW` event, a reserved `CUSTOM` event, or an event after the end of the run). A comment is not an event. Primed at 0 for both. |
 | `gateway_agent_credential_open_failures_total` | counter | `reason` | SMA-1045. Stored credentials of external agents that the gateway could not open. `reason` ∈ `unknown_key_id` / `aad_mismatch` / `format` / `internal`. One count for each call. No label holds an org or an agent. Primed at 0 for all four values with `[agents] enabled = true`. `GatewayAgentCredentialOpenFailure` reads it. |
 | `gateway_mcp_tool_exports_total` | counter | `outcome` | SMA-756. Tool exports of `GET /mcp/{label}/tools`. `outcome` ∈ `ok` / `unauthorized` / `limit` / `too_many` / `unavailable`. Primed at 0 for all five values. |
-| `gateway_usage_records_total` | counter | `kind` | SMA-1122. Usage records that the capture made. `kind` ∈ `model` / `judge`. Primed at 0. The four usage families exist only when usage is on. |
+| `gateway_usage_records_total` | counter | `kind` | SMA-1122. Usage records that the capture made. `kind` ∈ `model` / `judge`. Primed at 0. The five usage families exist only when usage is on. |
 | `gateway_usage_written_total` | counter | `sink` | SMA-1122. Usage records that a backend accepted. `sink` = `store`. Primed at 0. |
 | `gateway_usage_dropped_total` | counter | `sink`, `reason` | SMA-1122. Usage records that were lost. `sink` = `store`. `reason` ∈ `queue_full` / `refusal_shed` / `system_shed` / `rejected` / `backend_panic` / `worker_dead` / `shutdown`. Primed at 0 for all seven values. |
 | `gateway_usage_queue_depth` | gauge | `sink` | SMA-1122. Usage records that wait in the queue and in the batch of the worker. `sink` = `store`. |
+| `gateway_usage_store_up` | gauge | – | SMA-1148. 1 when the migration is done, the last ping was good and the last write did not fail. Each replica sets its own value. It exists only when usage is on. |
 | `gateway_decision_log_generation_check_errors_total` | counter | `kind` | SMA-821. Failed Redis reset checks of the relay against the NATS KV bucket `GATEWAY_DECISIONS_GEN`. `kind` ∈ `timeout` / `permission` / `no_bucket` / `redis` / `foreign_writer` / `other`. Primed at 0 for all six values. See `GatewayDecisionLogGenerationCheckFailing`. |
 | `gateway_decision_log_last_reset_timestamp_seconds` | gauge | — | SMA-821. Unix time in seconds of the last Redis reset that a relay of this pod detected. It is not primed: it does not exist until the pod detects a reset. It is per instance. Use `max()` over the instances. |
 
 **The usage capture (SMA-1122).** The gateway can make one usage record for each model request.
 The capture is off. This version has no usage store, so `[usage] enabled = true` stops the boot. The
-four `gateway_usage_*` families do not exist while the capture is off.
+five `gateway_usage_*` families do not exist while the capture is off.
 
 A record waits in a bounded queue. A request never waits for the queue, and a full queue never
 fails a request. `gateway_usage_dropped_total` counts each lost record with its `reason`:

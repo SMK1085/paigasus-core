@@ -10,12 +10,14 @@ pub mod maintainer;
 pub mod migration;
 pub mod migration_lock;
 mod sql_error;
+pub mod task;
 pub mod writer;
 
 pub use health::StoreHealth;
 pub use maintainer::{TickReport, UsageRetention, tick};
 pub use migration::{MIGRATION_TABLE, Migrator};
 pub use migration_lock::{MIGRATION_LOCK_KEY, PARTITION_LOCK_KEY, migrate_under_lock};
+pub use task::{StoreTaskTimes, UsageStoreTask};
 pub use writer::{PgUsageWriter, WRITE_LIMIT};
 
 #[cfg(test)]

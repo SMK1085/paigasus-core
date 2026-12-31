@@ -5,28 +5,38 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use metrics::gauge;
+use paigasus_observability::names;
+
 /// The store is up when the migration is done, the last ping was good and the last write did not
 /// fail. A ping alone is not enough: a server can answer while each write fails.
+///
+/// Each change sets the gauge `gateway_usage_store_up` and writes one log line when `up` changes.
 #[derive(Debug)]
 pub struct StoreHealth {
     migrated: AtomicBool,
     ping_ok: AtomicBool,
     write_ok: AtomicBool,
+    last_up: AtomicBool,
 }
 
 impl StoreHealth {
     /// Not migrated, no good ping, no failed write.
     #[must_use]
     pub fn new() -> Arc<Self> {
-        Arc::new(StoreHealth {
+        let health = StoreHealth {
             migrated: AtomicBool::new(false),
             ping_ok: AtomicBool::new(false),
             write_ok: AtomicBool::new(true),
-        })
+            last_up: AtomicBool::new(false),
+        };
+        health.publish();
+        Arc::new(health)
     }
 
     pub fn set_migrated(&self) {
         self.migrated.store(true, Ordering::SeqCst);
+        self.publish();
     }
 
     #[must_use]
@@ -36,15 +46,29 @@ impl StoreHealth {
 
     pub fn set_ping(&self, ok: bool) {
         self.ping_ok.store(ok, Ordering::SeqCst);
+        self.publish();
     }
 
     pub fn set_write(&self, ok: bool) {
         self.write_ok.store(ok, Ordering::SeqCst);
+        self.publish();
     }
 
     #[must_use]
     pub fn up(&self) -> bool {
         self.migrated() && self.ping_ok.load(Ordering::SeqCst) && self.write_ok.load(Ordering::SeqCst)
+    }
+
+    fn publish(&self) {
+        let up = self.up();
+        gauge!(names::GATEWAY_USAGE_STORE_UP).set(if up { 1.0 } else { 0.0 });
+        if self.last_up.swap(up, Ordering::SeqCst) != up {
+            if up {
+                tracing::info!("the usage store is up");
+            } else {
+                tracing::warn!("the usage store is down; the usage records wait in the queue");
+            }
+        }
     }
 }
 
