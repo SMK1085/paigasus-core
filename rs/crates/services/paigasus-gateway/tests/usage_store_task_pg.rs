@@ -9,13 +9,18 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use chrono::Utc;
-use paigasus_gateway::adapters::usage_store::{MIGRATION_LOCK_KEY, StoreHealth, StoreTaskTimes, UsageRetention, UsageStoreTask};
+use paigasus_gateway::adapters::usage_store::{MIGRATION_LOCK_KEY, PgUsageWriter, StoreHealth, StoreTaskTimes, UsageRetention, UsageStoreTask};
+use paigasus_gateway::application::usage_fanout::{UsageFanout, UsageQueueSettings};
+use paigasus_gateway::domain::usage::{TokenCounts, UsageKind, UsageOutcome, UsageRecord, UsageSink, UsageSource};
+use paigasus_gateway::domain::usage_cost::CostStatus;
+use paigasus_iam_core::model_registry::Prices;
 use sea_orm::sqlx::postgres::PgConnectOptions;
 use sea_orm::{ConnectionTrait, TransactionTrait};
 use support::tcp_gate::{GateMode, TcpGate};
-use support::usage_pg::{self, connect, scalar_i64};
+use support::usage_pg::{self, connect, execute, scalar_i64};
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
+use uuid::Uuid;
 
 fn times() -> StoreTaskTimes {
     StoreTaskTimes {
@@ -28,10 +33,14 @@ fn times() -> StoreTaskTimes {
 
 /// The task on `url`, its health and the sender that stops it.
 fn spawn(url: &str) -> (JoinHandle<()>, Arc<StoreHealth>, watch::Sender<()>) {
+    spawn_with(url, times())
+}
+
+fn spawn_with(url: &str, times: StoreTaskTimes) -> (JoinHandle<()>, Arc<StoreHealth>, watch::Sender<()>) {
     let options: PgConnectOptions = url.parse().expect("a URL");
     let health = StoreHealth::new();
     let retention = UsageRetention { record_months: 3, rollup_months: 25 };
-    let task = UsageStoreTask::new(options, retention, Duration::from_secs(60), Arc::clone(&health), times());
+    let task = UsageStoreTask::new(options, retention, Duration::from_secs(60), Arc::clone(&health), times);
     let (stop, rx) = watch::channel(());
     (tokio::spawn(task.run(rx)), health, stop)
 }
@@ -100,5 +109,131 @@ async fn up_goes_to_0_when_the_server_goes_away() {
     until("up again", || health.up()).await;
     gate.set(GateMode::Silent);
     until("down when the server is silent", || !health.up()).await;
+    stop_within(task, stop).await;
+}
+
+fn record(n: u128) -> UsageRecord {
+    UsageRecord {
+        id: Uuid::from_u128(n),
+        occurred_at: std::time::SystemTime::now(),
+        kind: UsageKind::Model,
+        parent_id: None,
+        org_id: Uuid::from_u128(1),
+        team_id: None,
+        project_id: None,
+        principal_prn: None,
+        api_key_id: None,
+        endpoint: "chat_completions",
+        stream: false,
+        model_name: "fast".to_owned(),
+        model_id: None,
+        model_credential_id: None,
+        credential_generation: None,
+        provider: None,
+        vendor_model: None,
+        outcome: UsageOutcome::Succeeded,
+        http_status: Some(200),
+        error_code: None,
+        usage_source: UsageSource::None,
+        usage_asked: false,
+        tokens: TokenCounts::default(),
+        prices: Prices::default(),
+        cost_usd: None,
+        cost_status: CostStatus::NoTokens,
+        duration_ms: 1,
+        first_byte_ms: None,
+        request_id: None,
+        correlation_id: None,
+        team_name: None,
+        project_name: None,
+        principal_name: None,
+        key_prefix: None,
+    }
+}
+
+/// Each table of the store, with the table of the migrations: the state of a new or an empty database.
+const DROP_ALL: &str = "DROP TABLE usage_record, usage_hourly, usage_label, usage_loss, gateway_usage_migrations";
+
+/// The number of records of the store. -1 while the table does not exist.
+async fn records(db: &sea_orm::DatabaseConnection) -> i64 {
+    if scalar_i64(db, "SELECT (to_regclass('usage_record') IS NOT NULL)::int::bigint AS n").await == 0 {
+        return -1;
+    }
+    scalar_i64(db, "SELECT count(*)::bigint AS n FROM usage_record").await
+}
+
+async fn until_records(db: &sea_orm::DatabaseConnection, want: i64) {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        let have = records(db).await;
+        if have == want {
+            return;
+        }
+        assert!(Instant::now() < deadline, "want {want} records, have {have}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// SMA-1148: a database that loses its tables while the gateway runs gets them again with no restart, and
+/// the batch that met the loss is stored one time.
+#[tokio::test]
+async fn lost_tables_come_back_and_the_held_batch_arrives_one_time() {
+    let Some((_pg, url)) = usage_pg::empty_postgres().await else { return };
+    let (task, health, stop) = spawn(&url);
+    until("up", || health.up()).await;
+    let writer = PgUsageWriter::new(url.parse().expect("a URL"), Arc::clone(&health));
+    let (fanout, _tasks) = UsageFanout::start(Arc::new(writer), UsageQueueSettings::default());
+    let db = connect(&url).await;
+    fanout.record(record(1));
+    until_records(&db, 1).await;
+    execute(&db, DROP_ALL).await;
+    fanout.record(record(2));
+    until_records(&db, 1).await;
+    until("up again", || health.up()).await;
+    assert_eq!(scalar_i64(&db, "SELECT sum(requests)::bigint AS n FROM usage_hourly").await, 1);
+    fanout.record(record(3));
+    until_records(&db, 2).await;
+    stop_within(task, stop).await;
+}
+
+/// The maintenance tick finds the loss with no traffic.
+#[tokio::test]
+async fn a_tick_that_finds_no_tables_migrates_again() {
+    let Some((_pg, url)) = usage_pg::empty_postgres().await else { return };
+    let (task, health, stop) = spawn_with(
+        &url,
+        StoreTaskTimes {
+            tick: Duration::from_millis(200),
+            ..times()
+        },
+    );
+    until("up", || health.up()).await;
+    let db = connect(&url).await;
+    execute(&db, DROP_ALL).await;
+    until_records(&db, 0).await;
+    until("up again", || health.up()).await;
+    stop_within(task, stop).await;
+}
+
+/// The table of the migrations says that the tables exist, and one does not. The gateway does not say that
+/// the store is up, and it drops nothing.
+#[tokio::test]
+async fn one_lost_table_keeps_the_store_down() {
+    let Some((_pg, url)) = usage_pg::empty_postgres().await else { return };
+    let (logs, _capture) = paigasus_logging::test_support::capture_logs();
+    let (task, health, stop) = spawn_with(
+        &url,
+        StoreTaskTimes {
+            tick: Duration::from_millis(200),
+            ..times()
+        },
+    );
+    until("up", || health.up()).await;
+    let db = connect(&url).await;
+    execute(&db, "DROP TABLE usage_record").await;
+    until("down", || !health.up()).await;
+    until("the cause", || logs.text().contains("a table of the store is missing")).await;
+    assert!(!health.migrated() && !health.up());
+    assert_eq!(scalar_i64(&db, "SELECT (to_regclass('usage_hourly') IS NOT NULL)::int::bigint AS n").await, 1);
     stop_within(task, stop).await;
 }

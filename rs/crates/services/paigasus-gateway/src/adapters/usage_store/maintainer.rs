@@ -16,7 +16,7 @@ use chrono::{DateTime, Datelike, Utc};
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, DbErr, Statement, TransactionTrait};
 
 use super::migration_lock::PARTITION_LOCK_KEY;
-use super::sql_error::db_sqlstate;
+use super::sql_error::{UNDEFINED_TABLE, db_sqlstate};
 
 /// How many full months stay, besides the current month. `0` keeps each month.
 #[derive(Debug, Clone, Copy)]
@@ -37,6 +37,8 @@ pub struct TickReport {
     pub moved: u64,
     /// At least one change failed. The next tick tries again.
     pub failed: bool,
+    /// A change met a table that does not exist. The task then runs the migration again.
+    pub tables_lost: bool,
 }
 
 /// A month as the number of months from year 0.
@@ -177,6 +179,7 @@ async fn make_month(db: &DatabaseConnection, table: Table, month: Month) -> Resu
 
 fn failed(report: &mut TickReport, table: &str, month: Option<Month>, error: &DbErr) {
     report.failed = true;
+    report.tables_lost |= db_sqlstate(error).as_deref() == Some(UNDEFINED_TABLE);
     let month = month.map(|m| format!("{:04}-{:02}", m.year(), m.month()));
     // The SQLSTATE only: a message of Postgres can hold data of a record.
     tracing::warn!(table, month, sqlstate = db_sqlstate(error), "a change of the usage partitions failed; the next tick tries again");

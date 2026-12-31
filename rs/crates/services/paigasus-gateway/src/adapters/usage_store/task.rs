@@ -18,13 +18,14 @@ use chrono::Utc;
 use futures::FutureExt;
 use sea_orm::sqlx::postgres::{PgConnectOptions, PgConnection, PgPoolOptions};
 use sea_orm::sqlx::{ConnectOptions as _, Connection as _};
-use sea_orm::{DatabaseConnection, SqlxPostgresConnector};
+use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, DbErr, SqlxPostgresConnector, Statement};
 use tokio::sync::watch;
 use tokio::time::{Instant, sleep, sleep_until, timeout};
 
 use super::health::StoreHealth;
 use super::maintainer::{UsageRetention, tick};
 use super::migration_lock::{MigrationLockError, migrate_under_lock};
+use super::persistence::migration::{MIGRATION_TABLE, TABLES};
 use super::sql_error::sqlstate;
 
 /// The oldest server that has `NULLS NOT DISTINCT`, as `server_version_num`.
@@ -68,6 +69,7 @@ enum StartError {
     Connect(String),
     Version(String),
     Migration(&'static str, Option<String>),
+    MissingTable,
 }
 
 impl fmt::Display for StartError {
@@ -77,6 +79,7 @@ impl fmt::Display for StartError {
             StartError::Connect(cause) => write!(f, "no connection ({cause})"),
             StartError::Version(text) => f.write_str(text),
             StartError::Migration(step, code) => write!(f, "{step} (sqlstate {})", code.as_deref().unwrap_or("none")),
+            StartError::MissingTable => write!(f, "a table of the store is missing, and {MIGRATION_TABLE} says that the migration ran"),
         }
     }
 }
@@ -139,6 +142,8 @@ impl UsageStoreTask {
         }
     }
 
+    /// Returns when the tables are lost. [`Self::run`] then waits [`FIRST_START_DELAY`] and calls this
+    /// again, so that a fault cannot make a tight loop.
     async fn work(&self) {
         if !self.health.migrated() {
             self.start().await;
@@ -190,6 +195,17 @@ impl UsageStoreTask {
                 return Err(e);
             }
         };
+        match timeout(self.times.ping_limit, all_tables(&db)).await {
+            Ok(Ok(true)) => {}
+            other => {
+                close(db).await;
+                return Err(match other {
+                    Ok(Ok(_)) => StartError::MissingTable,
+                    Ok(Err(e)) => StartError::Migration("the look for the tables failed", super::sql_error::db_sqlstate(&e)),
+                    Err(_) => StartError::Timeout("look for the tables"),
+                });
+            }
+        }
         tracing::info!(applied = outcome.migrations_applied, "the usage store is migrated");
         // A failed tick does not hold the writer: the default partitions exist.
         let _ = timeout(TICK_LIMIT, tick(&db, Utc::now(), self.retention)).await;
@@ -211,7 +227,7 @@ impl UsageStoreTask {
         SqlxPostgresConnector::from_sqlx_postgres_pool(pool)
     }
 
-    /// The pings and the ticks, without an end.
+    /// The pings and the ticks, until the tables are lost.
     async fn watch(&self) {
         let mut connection: Option<PgConnection> = None;
         let mut next_ping = Instant::now();
@@ -229,9 +245,16 @@ impl UsageStoreTask {
                     let db = self.one_connection();
                     let report = timeout(TICK_LIMIT, tick(&db, Utc::now(), self.retention)).await;
                     close(db).await;
+                    if report.as_ref().is_ok_and(|r| r.tables_lost) {
+                        self.health.lose_tables();
+                    }
                     let failed = report.map_or(true, |r| r.failed);
                     next_tick = Instant::now() + if failed { self.times.retry } else { self.times.tick };
                 }
+            }
+            // The writer or the tick saw that a table is gone.
+            if !self.health.migrated() {
+                return;
             }
         }
     }
@@ -251,6 +274,23 @@ impl UsageStoreTask {
         *slot = Some(connection);
         true
     }
+}
+
+/// Each table of the migrations exists.
+async fn all_tables(db: &DatabaseConnection) -> Result<bool, DbErr> {
+    for table in TABLES {
+        let row = db
+            .query_one_raw(Statement::from_sql_and_values(
+                DatabaseBackend::Postgres,
+                "SELECT to_regclass($1) IS NOT NULL AS present",
+                [table.into()],
+            ))
+            .await?;
+        if !row.map_or(Ok(false), |r| r.try_get::<bool>("", "present"))? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 async fn close(db: DatabaseConnection) {

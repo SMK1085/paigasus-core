@@ -7,6 +7,9 @@ use sea_orm::{DbErr, RuntimeErr};
 
 use crate::domain::usage::UsageBackendError;
 
+/// The SQLSTATE `undefined_table`.
+pub(crate) const UNDEFINED_TABLE: &str = "42P01";
+
 /// The SQLSTATE of the error, when the server sent one. It holds no value of a record.
 pub(crate) fn sqlstate(err: &Error) -> Option<String> {
     match err {

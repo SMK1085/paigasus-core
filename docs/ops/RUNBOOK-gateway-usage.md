@@ -105,6 +105,8 @@ gateway starts. You cannot get the data back.
 | `the usage store is not ready` with `the lock is held by another replica` | Another replica runs the migration, or a session holds the advisory lock 5581148. | Wait. If it does not end, find the session in `pg_locks` and stop it. |
 | `the usage store is not ready` with `the migration failed` | The role cannot make tables, or the tables were changed by hand. | Read the SQLSTATE of the line. Repair the rights or the tables. |
 | `a change of the usage partitions failed` | A lock or a right stops the maintenance. | Read the SQLSTATE of the line. The next tick tries again. |
+| `a table of the usage store does not exist` | The database lost its tables: a drop and a new create, or a failover to an empty server. | No action is necessary. The gateway runs the migration again, and the records in the queue wait. The data of the old tables does not come back. |
+| `the usage store is not ready` with `a table of the store is missing` | Some tables are gone, and `gateway_usage_migrations` says that the migration ran. The gateway does not change them. | Restore the table from a backup. Or drop all usage tables and `gateway_usage_migrations`; this erases the usage data. The gateway then makes them again. |
 | Rows in `usage_record_default` or `usage_hourly_default` | The month partition did not exist at the time of the write. | No action is necessary for the current and the next month: the next tick moves the rows. Rows of other months stay until the retention removes them. |
 
 ## Erase data

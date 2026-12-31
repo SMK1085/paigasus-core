@@ -39,6 +39,16 @@ impl StoreHealth {
         self.publish();
     }
 
+    /// A statement met a table that does not exist: the database lost its tables, for example after a
+    /// drop and a new create, or a failover to an empty server. The task then runs the start again, and
+    /// the writer holds its batch until the start is done.
+    pub fn lose_tables(&self) {
+        if self.migrated.swap(false, Ordering::SeqCst) {
+            tracing::warn!("a table of the usage store does not exist; the gateway runs the migration again");
+        }
+        self.publish();
+    }
+
     #[must_use]
     pub fn migrated(&self) -> bool {
         self.migrated.load(Ordering::SeqCst)
@@ -89,5 +99,10 @@ mod tests {
         health.set_write(true);
         health.set_ping(false);
         assert!(!health.up());
+        health.set_ping(true);
+        health.lose_tables();
+        assert!(!health.up() && !health.migrated());
+        health.set_migrated();
+        assert!(health.up(), "a new migration clears the loss");
     }
 }

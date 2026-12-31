@@ -27,7 +27,7 @@ use tokio::time::Instant;
 use uuid::Uuid;
 
 use super::health::StoreHealth;
-use super::sql_error::{classify, sqlstate};
+use super::sql_error::{UNDEFINED_TABLE, classify, sqlstate};
 use crate::application::warn_limit::WarnLimiter;
 use crate::domain::usage::{UsageBackend, UsageBackendError, UsageLoss, UsageRecord};
 
@@ -311,7 +311,7 @@ impl PgUsageWriter {
 
     /// The statements of `work` in one transaction, below the limit of one write.
     async fn transaction(&self, statements: &[(&'static str, String)]) -> Result<(), UsageBackendError> {
-        // While the migration is not done, the tables do not exist. No connection opens.
+        // While the migration is not done, or after a loss of the tables, no connection opens.
         if !self.health.migrated() {
             return Err(UsageBackendError::Retry);
         }
@@ -348,7 +348,11 @@ impl PgUsageWriter {
     /// The class of the error, and one warn with no part of its text.
     fn failed(&self, err: &sea_orm::sqlx::Error) -> UsageBackendError {
         let class = classify(err);
-        self.warn(sqlstate(err).as_deref(), class);
+        let code = sqlstate(err);
+        self.warn(code.as_deref(), class);
+        if code.as_deref() == Some(UNDEFINED_TABLE) {
+            self.health.lose_tables();
+        }
         class
     }
 
