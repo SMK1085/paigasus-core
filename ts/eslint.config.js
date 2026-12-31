@@ -94,6 +94,7 @@ export default tseslint.config(
   ...sourceRules,
   // The chart library is only for packages/paigasus-ui/src/charts/ (SMA-1123, ADR-0037).
   // Only the table layer of @paigasus/ui imports the table library (SMA-1133, ADR-0038).
+  // No app imports the Table primitives of @paigasus/ui (SMA-1138). That block is for the apps only.
   // paigasus-next-config-ts:test asserts this spread too.
   ...libraryRules,
 );

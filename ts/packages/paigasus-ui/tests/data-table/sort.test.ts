@@ -17,6 +17,10 @@ describe('compareValues', () => {
     expect(compareValues(-2, -10, 'ascending')).toBeGreaterThan(0);
   });
 
+  it('puts an accented letter at the position of its base letter', () => {
+    expect(compareValues('älter', 'key', 'ascending')).toBeLessThan(0);
+  });
+
   it.each(['ascending', 'descending'] as const)('puts an absent value last in the %s direction', (direction) => {
     expect(compareValues(null, 'a', direction)).toBeGreaterThan(0);
     expect(compareValues('a', null, direction)).toBeLessThan(0);

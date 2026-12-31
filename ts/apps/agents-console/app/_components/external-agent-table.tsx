@@ -22,7 +22,7 @@ function rowOf(orgId: string, agent: ExternalAgentRow): ExternalAgentTableRow {
   };
 }
 
-export function ExternalAgentTable({ orgId, agents, pager = null }: { readonly orgId: string; readonly agents: readonly ExternalAgentRow[]; readonly pager?: PagerProps | null }): ReactElement {
+export function ExternalAgentTable({ orgId, agents, pager }: { readonly orgId: string; readonly agents: readonly ExternalAgentRow[]; readonly pager: PagerProps | null }): ReactElement {
   return (
     <DataTable
       table={externalAgentsTable}
