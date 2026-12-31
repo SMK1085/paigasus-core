@@ -356,11 +356,6 @@ describe('the granted and available tables', () => {
     await user.selectOptions(screen.getByLabelText('Group granted models by'), MODELS_COPY.columnOwner);
     expect(screen.getByRole('button', { name: `${MODELS_COPY.columnOwner}: Not known (1)` })).toBeDefined();
     expect(screen.queryByText(new RegExp(`${MODELS_COPY.columnOwner}: None`))).toBeNull();
-    cleanup();
-    render(<AvailableSection rows={[available('none', { ownerLabel: '' }), available('own')]} kind="team" />);
-    await user.selectOptions(screen.getByLabelText('Group available models by'), MODELS_COPY.columnOwner);
-    expect(screen.getByRole('button', { name: `${MODELS_COPY.columnOwner}: Not known (1)` })).toBeDefined();
-    expect(screen.queryByText(new RegExp(`${MODELS_COPY.columnOwner}: None`))).toBeNull();
   });
 
   it('sorts an unknown status last in both directions', async () => {

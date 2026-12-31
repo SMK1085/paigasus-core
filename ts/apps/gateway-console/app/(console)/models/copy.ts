@@ -137,8 +137,15 @@ export const MODELS_COPY = {
   filterModels: 'Filter models',
   filterGranted: 'Filter granted models',
   filterAvailable: 'Filter available models',
+  groupKeys: 'Group keys by',
+  groupModels: 'Group models by',
+  groupGranted: 'Group granted models by',
+  groupAvailable: 'Group available models by',
+  grantedTable: 'Granted models',
+  availableTable: 'Available models',
 
   active: 'Active',
   disabled: 'Disabled',
   usable: 'Usable',
+  notKnown: 'Not known',
 } as const;

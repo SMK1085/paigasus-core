@@ -48,5 +48,8 @@ export const PEOPLE_COPY = {
   revokeQuestion: (person: string): string => `Revoke model access of ${person}? The person loses the gateway_user role at this organization.`,
   revoked: 'Model access revoked.',
   columnPerson: 'Person',
+  columnMembership: 'Membership',
   filter: 'Filter people',
+  groupPeople: 'Group people by',
+  notKnown: 'Not known',
 } as const;

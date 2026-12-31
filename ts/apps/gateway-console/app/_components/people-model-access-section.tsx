@@ -110,7 +110,7 @@ export function PeopleModelAccessSection({ view, actions }: { readonly view: Peo
         label={PEOPLE_COPY.title}
         context={{ canRevoke: view.flags.canRevoke, busy, onRevoke: ask }}
         empty={{ title: PEOPLE_COPY.noHolders }}
-        mode={{ kind: 'complete', truncated: view.flags.grantsTruncated, pageSize: view.holders.length, filterLabel: PEOPLE_COPY.filter, groupLabel: 'Group people by' }}
+        mode={{ kind: 'complete', truncated: view.flags.grantsTruncated, pageSize: view.holders.length, filterLabel: PEOPLE_COPY.filter, groupLabel: PEOPLE_COPY.groupPeople }}
       />
       {view.flags.grantsTruncated ? (
         <p data-testid="people-grants-truncated" className="text-muted-foreground text-sm">

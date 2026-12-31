@@ -56,12 +56,6 @@ function submitting(onSubmit: (form: FormData) => void) {
   };
 }
 
-function fields(values: Readonly<Record<string, string>>): FormData {
-  const form = new FormData();
-  for (const [name, value] of Object.entries(values)) form.set(name, value);
-  return form;
-}
-
 type SubmitProps = { readonly saPrn: string; readonly disabled: boolean; readonly pending: boolean; readonly onSubmit: (form: FormData) => void };
 
 function AllowModelCallsForm({ saPrn, disabled, pending, onSubmit }: SubmitProps): ReactElement {
@@ -113,13 +107,15 @@ export function ArchiveServiceAccountButton({
     <Button
       disabled={disabled}
       onClick={(event) => {
+        const form = new FormData();
+        form.set('saPrn', saPrn);
         onAsk(
           {
             testId: 'archive-service-account',
             title: 'Archive service account',
             description: `Archive the service account "${name}"? ${ARCHIVE_CONFIRMATION}`,
             confirmLabel: 'Archive',
-            form: fields({ saPrn }),
+            form,
           },
           event.currentTarget,
         );

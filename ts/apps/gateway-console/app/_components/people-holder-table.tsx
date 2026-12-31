@@ -42,11 +42,10 @@ export const peopleHolderTable = defineDataTable<HolderRowView, PeopleHolderCont
     }),
     col.accessor(membershipValue, {
       id: 'membership',
-      header: 'Membership',
+      header: PEOPLE_COPY.columnMembership,
       sort: true,
       group: true,
-      // The layer writes "None" for a `null` group value. That reads as a fact, so the group has its own text.
-      groupValue: (row) => membershipValue(row) ?? 'Not known',
+      groupValue: (row) => membershipValue(row) ?? PEOPLE_COPY.notKnown,
       cell: ({ row }) =>
         row.original.member === false ? (
           <span data-testid="people-not-member" className="border-input text-muted-foreground rounded-pgs border px-2 py-0.5 text-xs font-medium">

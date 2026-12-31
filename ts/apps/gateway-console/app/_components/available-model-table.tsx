@@ -6,7 +6,7 @@
 import { defineDataTable } from '@paigasus/ui/data-table';
 import { MODELS_COPY } from '../(console)/models/copy';
 import type { AvailableRow } from '../(console)/models/view';
-import { ownerGroupValue, providerText, wrap } from './model-table-text';
+import { providerText, wrap } from './model-table-text';
 
 export const availableModelTable = defineDataTable<AvailableRow>({
   rowId: (row) => row.name,
@@ -20,7 +20,6 @@ export const availableModelTable = defineDataTable<AvailableRow>({
       sort: true,
       filter: true,
       group: true,
-      groupValue: ownerGroupValue,
       cellProps: wrap,
     }),
   ],

@@ -43,7 +43,7 @@ export function KeysSection({
       rows={rows}
       label={MODELS_COPY.keysTitle}
       context={{ showUsedBy, controls }}
-      mode={{ kind: 'complete', truncated: false, pageSize: rows.length, filterLabel: MODELS_COPY.filterKeys, groupLabel: 'Group keys by' }}
+      mode={{ kind: 'complete', truncated: false, pageSize: rows.length, filterLabel: MODELS_COPY.filterKeys, groupLabel: MODELS_COPY.groupKeys }}
     />
   );
 }
@@ -63,7 +63,7 @@ export function ModelsSection({
       rows={rows}
       label={MODELS_COPY.modelsTitle}
       context={{ controls }}
-      mode={{ kind: 'complete', truncated: false, pageSize: rows.length, filterLabel: MODELS_COPY.filterModels, groupLabel: 'Group models by' }}
+      mode={{ kind: 'complete', truncated: false, pageSize: rows.length, filterLabel: MODELS_COPY.filterModels, groupLabel: MODELS_COPY.groupModels }}
     />
   );
 }
@@ -74,8 +74,8 @@ export function GrantedSection({ rows, kind }: { readonly rows: readonly Granted
     <DataTable
       table={grantedModelTable}
       rows={rows}
-      label="Granted models"
-      mode={{ kind: 'complete', truncated: false, pageSize: rows.length, filterLabel: MODELS_COPY.filterGranted, groupLabel: 'Group granted models by' }}
+      label={MODELS_COPY.grantedTable}
+      mode={{ kind: 'complete', truncated: false, pageSize: rows.length, filterLabel: MODELS_COPY.filterGranted, groupLabel: MODELS_COPY.groupGranted }}
     />
   );
 }
@@ -86,8 +86,8 @@ export function AvailableSection({ rows, kind }: { readonly rows: readonly Avail
     <DataTable
       table={availableModelTable}
       rows={rows}
-      label="Available models"
-      mode={{ kind: 'complete', truncated: false, pageSize: rows.length, filterLabel: MODELS_COPY.filterAvailable, groupLabel: 'Group available models by' }}
+      label={MODELS_COPY.availableTable}
+      mode={{ kind: 'complete', truncated: false, pageSize: rows.length, filterLabel: MODELS_COPY.filterAvailable, groupLabel: MODELS_COPY.groupAvailable }}
     />
   );
 }
