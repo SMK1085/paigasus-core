@@ -6,9 +6,10 @@
 // only. They get plain data only. A section heading, a denial and an error are the block's work (../(console)/models/block.tsx).
 //
 // Each section is a DataTable that has all its rows, so a column header sorts it and a filter shows for
-// a long list (SMA-1107 spec § 8, § 9). A key and a model have their own <tbody> with a detail area: the
-// price and limit line, the base URL and the controls of the record. A sort keeps the state of the
-// controls. The definitions are in the *-table.tsx files next to this file (SMA-1138). CLIENT module.
+// a long list (SMA-1107 spec § 8, § 9). A key and a model have their own `<tbody>`. The detail area of
+// a model has the price and limit line and the controls. The detail area of a key, if it has one, has
+// the base URL and the controls. A sort keeps the state of the controls. The definitions are in the
+// *-table.tsx files next to this file (SMA-1138). CLIENT module.
 'use client';
 
 import type { ReactElement, ReactNode } from 'react';

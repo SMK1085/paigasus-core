@@ -8,15 +8,12 @@ import { defineDataTable } from '@paigasus/ui/data-table';
 import type { ReactNode } from 'react';
 import { MODELS_COPY } from '../(console)/models/copy';
 import { API_SUPPORT_LABEL, type ModelRowView } from '../(console)/models/view';
-import { count, plural, priceLine, providerText, statusText } from './model-table-text';
+import { count, plural, priceLine, providerText, statusText, wrap } from './model-table-text';
 
 export type ModelTableContext = {
   /** The controls of one row. `undefined` for a person who cannot change a model or its grants. */
   readonly controls: ((row: ModelRowView) => ReactNode) | undefined;
 };
-
-/** A long value with no space wraps. */
-const wrap = () => ({ className: 'wrap-anywhere' });
 
 export const modelTable = defineDataTable<ModelRowView, ModelTableContext>({
   rowId: (row) => row.id,

@@ -287,6 +287,9 @@ describe('the models table', () => {
   });
 });
 
+/** A row of one of the two tables: its name and the fields that differ from the default. */
+type Named = { readonly name: string; readonly provider?: AvailableRow['provider']; readonly ownerLabel?: string };
+
 describe('the granted and available tables', () => {
   const granted = (name: string, over: Partial<GrantedRow> = {}): GrantedRow => ({ modelId: name, name, provider: 'openai', ownerLabel: 'own', notUsable: null, statusKnown: true, ...over });
   const available = (name: string, over: Partial<AvailableRow> = {}): AvailableRow => ({ name, provider: 'openai', ownerLabel: 'own', maxOutputTokens: 1, contextWindowTokens: 3, ...over });
@@ -338,6 +341,52 @@ describe('the granted and available tables', () => {
   it('groups the available models by provider and owner', () => {
     render(<AvailableSection rows={[available('a1'), available('a2')]} kind="team" />);
     expect(options('Group available models by')).toEqual(['No grouping', MODELS_COPY.columnProvider, MODELS_COPY.columnOwner]);
+  });
+
+  it('groups the granted models by provider, owner and status', () => {
+    render(<GrantedSection rows={[granted('g1'), granted('g2')]} kind="team" />);
+    expect(options('Group granted models by')).toEqual(['No grouping', MODELS_COPY.columnProvider, MODELS_COPY.columnOwner, MODELS_COPY.columnStatus]);
+  });
+
+  /** The two tables have the same provider and owner columns. */
+  const TABLES = [
+    ['granted', MODELS_COPY.filterGranted, (rows: readonly Named[]) => <GrantedSection rows={rows.map(({ name, ...over }) => granted(name, over))} kind="team" />],
+    ['available', MODELS_COPY.filterAvailable, (rows: readonly Named[]) => <AvailableSection rows={rows.map(({ name, ...over }) => available(name, over))} kind="team" />],
+  ] as const;
+
+  it.each(TABLES)('sorts the %s models by provider and by owner', async (_, __, table) => {
+    const user = userEvent.setup();
+    render(
+      table([
+        { name: 'x', provider: 'openai', ownerLabel: 'Beta' },
+        { name: 'y', provider: 'anthropic', ownerLabel: 'Gamma' },
+        { name: 'z', provider: 'openai', ownerLabel: 'Alpha' },
+      ]),
+    );
+    await user.click(screen.getByRole('button', { name: MODELS_COPY.columnProvider }));
+    expect(names()).toEqual(['y', 'x', 'z']);
+    await user.click(screen.getByRole('button', { name: MODELS_COPY.columnOwner }));
+    expect(names()).toEqual(['z', 'x', 'y']);
+  });
+
+  it.each(TABLES)('filters the %s models by owner and by provider', async (_, label, table) => {
+    const user = userEvent.setup();
+    const others: Named[] = Array.from({ length: 9 }, (__, index) => ({ name: `m${String(index)}` }));
+    render(table([...others, { name: 'owned', ownerLabel: 'from Acme' }, { name: 'claude', provider: 'anthropic' }]));
+    const filter = screen.getByRole('searchbox', { name: label });
+    await user.type(filter, 'Acme');
+    expect(names()).toEqual(['owned']);
+    await user.clear(filter);
+    await user.type(filter, 'Anthropic');
+    expect(names()).toEqual(['claude']);
+  });
+
+  it('leaves the status cell empty when the status is not known', () => {
+    render(<GrantedSection rows={[granted('unknown', { statusKnown: false })]} kind="team" />);
+    // The name is the row header. The cells are provider, owner and status.
+    const cells = within(screen.getByTestId('granted-row')).getAllByRole('cell');
+    expect(cells).toHaveLength(3);
+    expect(cells[2]?.textContent).toBe('');
   });
 
   it('has a name for each table', () => {

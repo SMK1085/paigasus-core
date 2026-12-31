@@ -6,10 +6,7 @@
 import { defineDataTable } from '@paigasus/ui/data-table';
 import { MODELS_COPY } from '../(console)/models/copy';
 import type { AvailableRow } from '../(console)/models/view';
-import { providerText } from './model-table-text';
-
-/** A long value with no space wraps. */
-const wrap = () => ({ className: 'wrap-anywhere' });
+import { providerText, wrap } from './model-table-text';
 
 export const availableModelTable = defineDataTable<AvailableRow>({
   rowId: (row) => row.name,

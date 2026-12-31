@@ -8,16 +8,13 @@ import { defineDataTable } from '@paigasus/ui/data-table';
 import type { ReactNode } from 'react';
 import { MODELS_COPY } from '../(console)/models/copy';
 import type { KeyRow } from '../(console)/models/view';
-import { plural, providerText, statusText } from './model-table-text';
+import { plural, providerText, statusText, wrap } from './model-table-text';
 
 export type ModelKeyContext = {
   readonly showUsedBy: boolean;
   /** The controls of one row. `undefined` for a person who cannot change a key. */
   readonly controls: ((row: KeyRow) => ReactNode) | undefined;
 };
-
-/** A long value with no space wraps. */
-const wrap = () => ({ className: 'wrap-anywhere' });
 
 export const modelKeyTable = defineDataTable<KeyRow, ModelKeyContext>({
   rowId: (row) => row.id,

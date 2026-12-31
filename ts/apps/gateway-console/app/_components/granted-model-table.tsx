@@ -6,10 +6,7 @@
 import { defineDataTable } from '@paigasus/ui/data-table';
 import { MODELS_COPY } from '../(console)/models/copy';
 import type { GrantedRow } from '../(console)/models/view';
-import { providerText } from './model-table-text';
-
-/** A long value with no space wraps. */
-const wrap = () => ({ className: 'wrap-anywhere' });
+import { providerText, wrap } from './model-table-text';
 
 /** `null` when the page cannot say if the model is usable. The cell is then empty, and a sort puts the row last. */
 const statusValue = (row: GrantedRow): string | null => (row.statusKnown ? (row.notUsable ?? MODELS_COPY.usable) : null);

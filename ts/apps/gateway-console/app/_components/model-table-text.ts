@@ -4,6 +4,9 @@
 import { MODELS_COPY } from '../(console)/models/copy';
 import { PROVIDER_LABEL, priceText, type ModelRowView, type ProviderName } from '../(console)/models/view';
 
+/** The `cellProps` of a cell with a long value: a value with no space wraps. */
+export const wrap = () => ({ className: 'wrap-anywhere' });
+
 export const count = (value: number): string => value.toLocaleString('en-US');
 
 export const plural = (value: number, word: string): string => `${String(value)} ${word}${value === 1 ? '' : 's'}`;
