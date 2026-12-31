@@ -34,10 +34,12 @@ function sourceFiles(dir: string): string[] {
 
 type Module = { readonly client: boolean; readonly server: boolean; readonly valueImports: readonly string[] };
 
-/** Resolves a relative specifier to a source file, or null for a package or a missing file. */
+/** Resolves a relative or `@/` specifier to a source file, or null for a package or a missing file. */
 function resolve(from: string, specifier: string): string | null {
-  if (!specifier.startsWith('.')) return null;
-  const base = path.resolve(path.dirname(from), specifier);
+  // `@/*` is the alias of `tsconfig.json` for the app root.
+  const alias = specifier.startsWith('@/');
+  if (!alias && !specifier.startsWith('.')) return null;
+  const base = alias ? path.join(APP_ROOT, specifier.slice(2)) : path.resolve(path.dirname(from), specifier);
   for (const candidate of [base, ...EXTENSIONS.map((ext) => base + ext), ...EXTENSIONS.map((ext) => path.join(base, `index${ext}`))]) {
     if (existsSync(candidate) && EXTENSIONS.includes(path.extname(candidate))) return candidate;
   }
@@ -181,6 +183,10 @@ describe('client modules and Server Actions (SMA-976)', () => {
     const client = (imports: string[]): Module => ({ client: true, server: false, valueImports: imports });
     const plain = (imports: string[]): Module => ({ client: false, server: false, valueImports: imports });
     const actions: Module = { client: false, server: true, valueImports: [] };
+
+    it('follows the `@/` alias', () => {
+      expect(resolve(path.join(APP_ROOT, 'app/x.ts'), '@/lib/page-token')).toBe(path.join(APP_ROOT, 'lib/page-token.ts'));
+    });
 
     it('finds a direct import in a client module', () => {
       const modules = new Map([
