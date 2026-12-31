@@ -31,7 +31,7 @@ Process:
 
 Behaviour (values from the design):
 
-- A store fault never fails and never delays a gateway call. `/readyz` does not read the store.
+- A store fault never fails and never delays a gateway call. `/readyz` does not read the store. As built, there is one exception: see R9.
 - Configuration: `kind = "postgres"`, `database_url`, `record_retention_months = 3`, `rollup_retention_months = 25`, `migration_lock_wait_secs = 120`. A retention of `0` means "keep". The losses follow the rollup retention.
 - The secret variable is `GATEWAY_USAGE__STORE__DATABASE_URL`. No log line, no error and no dump holds the URL, the user or the password.
 - `enabled = true` with no store stops the boot. An unknown `kind` stops the boot. A database that is down does not stop the boot.
@@ -60,7 +60,7 @@ The design leaves these points open, or the code on main needs a decision. Follo
 | R6 | Token sums in the rollup are `numeric(38,0)`, not `bigint`. Two vendor numbers near the `bigint` limit overflow a `bigint` sum, and the rollup row then rejects each later record. | 5 to 10 bytes more for each sum, and a cast in the read issue. |
 | R7 | Token numbers above `i64::MAX` are stored as `i64::MAX`. | A nonsense number of a vendor is stored as a different nonsense number. |
 | R8 | The writer owns one raw `PgConnection`, not a pool (the reason is in `paigasus-iam/src/adapters/persistence/db_ping.rs`). The background task uses one connection at a time. | A pool can hold a dead socket until TCP gives up. |
-| R9 | The store address goes into the refused addresses of the model, MCP and external agent clients. The external agent client does **not** wait for this name (`DenyName.wait = false`). | An agent call in the short time before the first DNS answer can reach the database port. With `wait = true`, a DNS fault of the store stops all external agent calls, and that breaks the first behaviour constraint. |
+| R9 | **Not built; the owner decision is open.** Planned: the store address goes into the refused addresses of the model, MCP and external agent clients, and the external agent client does not wait for this name (`DenyName.wait = false`). **As built:** there is no `wait` flag. With `[agents] enabled = true`, the `/agents/` routes answer 503 after a start until the store name resolved one time. Model and MCP calls do not wait. A later DNS fault changes nothing. | As built, a store name that does not resolve after a start stops all external agent calls. With `wait = false`, an agent call before the first DNS answer can reach the database address. |
 | R10 | A database on loopback refuses the whole loopback range for organization targets. That is what `DenyList` does today. The operator's own upstreams stay allowed. | A development setup with an organization model on loopback needs a different database address. |
 | R11 | SQLSTATE classes 22, 23 and 54 are `Rejected`. Class 28, `42501` and `3D000` are `Refused`. Each other error is `Retry`. | A data error in another class blocks the queue until an operator acts. The alert shows it. |
 | R12 | `gateway_usage_store_up` is 1 only when the migration is done, the last ping was good, and the last write did not fail. A ping alone shows 1 while each write fails. | The alert can fire for a write fault while the server answers. That is intended. |
@@ -164,7 +164,7 @@ Decisions:
 - `validate` refuses: `enabled = true` with no store; a missing or blank URL; a URL that does not parse; `migration_lock_wait_secs` outside `1..=3600`; a retention above `1200`; a rollup retention that is not 0 and is less than the record retention; a record retention of 0 with a rollup retention that is not 0. The last two stop a rollup that is shorter than its records (R17).
 - Check the scheme (`postgres` or `postgresql`) yourself. The URL parser of sqlx 0.9.1 does not check it.
 - `get_host()` keeps the brackets of an IPv6 address (`[::1]`). Remove them before the loopback check and in `store_dependency`, because `DenyName.host` holds no brackets.
-- sqlx writes the name and the value of an unknown URL parameter to the log at `warn`. So refuse an unknown parameter before you call the parser, and name only the key in the error. The known keys are in `sqlx-postgres-0.9.1/src/options/parse.rs`.
+- sqlx writes the name and the value of an unknown URL parameter to the log at `warn`. So refuse an unknown parameter before you call the parser, and give a fixed text in the error. (Changed after the code review: with an unescaped `?` in the password, the key holds a part of the password and the host.) The known keys are in `sqlx-postgres-0.9.1/src/options/parse.rs`.
 - The warning of the design comes from `validate`: the host is not loopback, and `sslmode` is not `verify-full`. Loopback is `localhost`, a loopback address, or a Unix socket (`get_socket()` is some, or the host starts with `/`). Read the mode with `get_ssl_mode()`, because `PGSSLMODE` can also set it.
 
 - [ ] **Step 1: Write the failing tests.** Replace `usage_is_off_by_default_and_on_stops_the_boot`. Change the environment test and the example test as needed.
@@ -541,7 +541,7 @@ Decisions:
 - `Losses` gets `tally: std::sync::Mutex<Tally>`. `Tally` is a map from `(Uuid, hour, reason)` to a number, with the two limits of R2. The lock is never held over an `await`.
 - `Losses::lose(&self, reason: Lost, records: &[Arc<UsageRecord>])` counts the metric and the tally. The request path uses it for `queue_full`, `refusal_shed`, `system_shed` and `worker_dead`. The worker uses it for `rejected` and `backend_panic`. `TrySendError` gives the record back, so no clone is necessary.
 - `drop_records(reason, count)` stays for `UsageTasks::drain`. Nothing writes the tally after the drain, so those numbers are in the metric only. The design says that nobody can count them.
-- After each `Wrote::Done`, the worker takes the tally and calls `write_losses` one time. On an error or a panic it puts the numbers back, with the limits. It does not wait and does not repeat, because the next good batch tries again.
+- After each `Wrote::Done`, the worker takes the tally and calls `write_losses` one time. On an error or a panic it puts the numbers back, with the limits. It does not wait and does not repeat, because the next good batch tries again. (Changed after the code review: the worker also writes the losses on a timer, each `max_retry_delay`.)
 - At the end of `Worker::run`, after the queue is empty, the worker tries the tally one more time. The drain budget bounds it.
 - SQL: `INSERT INTO usage_loss … ORDER BY org_id, hour, reason ON CONFLICT (org_id, hour, sink, reason) DO UPDATE SET records = usage_loss.records + EXCLUDED.records`, with the sink `store`. It uses the same connection slot, limit and `classify`.
 

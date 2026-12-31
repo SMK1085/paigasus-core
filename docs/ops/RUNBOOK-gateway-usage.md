@@ -57,7 +57,9 @@ If the store is on loopback, the gateway also refuses the loopback targets of or
 
 With `[agents] enabled = true`, external agent calls wait until each name of the refused list
 resolved one time. The store name is in that list. If the store name does not resolve after a start,
-the routes under `/agents/` answer `503 agent-registry-unavailable`. Model calls are not affected.
+the routes under `/agents/` answer `503 agent-registry-unavailable` until it resolves one time.
+Model calls and MCP calls do not wait. A DNS fault after that changes nothing. This is the only way
+in which the store changes an answer.
 The gateway writes `a name in the list of refused addresses does not resolve` with the key
 `usage.store.database_url`. Repair the name, or set `usage.enabled = false` and restart.
 
@@ -78,10 +80,12 @@ in an hour makes fewer rows. The hourly rows stay for 25 months by default.
 
 ## When the database is down
 
-Requests are not affected. The gateway tries again in the background, and no restart is necessary.
+Requests are not affected, except as in "The store address is a refused address" above. The gateway
+tries again in the background, and no restart is necessary.
 The records wait in a queue of 10 000 records. A full queue loses records.
 `gateway_usage_dropped_total` counts them, and the gateway writes the number for each organization
-and hour into `usage_loss` after the database is back.
+and hour into `usage_loss` after the database is back. It tries that after each good batch and each
+30 seconds.
 
 `usage_loss` cannot be complete in these cases:
 
