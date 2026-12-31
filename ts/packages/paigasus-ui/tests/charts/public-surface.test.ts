@@ -77,6 +77,6 @@ describe('the public surface of the charts', () => {
   });
 
   it('exports exactly the public names', () => {
-    expect(Object.keys(charts).sort()).toEqual(['LineChart', 'Sparkline', 'StackedBarChart']);
+    expect(Object.keys(charts).sort()).toEqual(['LineChart', 'RankingChart', 'Sparkline', 'StackedBarChart']);
   });
 });

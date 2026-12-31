@@ -19,6 +19,7 @@ import { chartHeight } from './frame';
 import { MARGIN } from './margin';
 import { fittingAxisLabels, prepareTimeSeries, type PreparedTimeSeries } from './time-series';
 import { TimeChartFrame, timeTooltip } from './time-chart';
+import { TOOLTIP_CARD_CLASS } from './tooltip-card';
 import type { ChartFormat, TimeSeriesProps } from './types';
 import { stackDomain } from './value-domain';
 
@@ -87,7 +88,7 @@ function definitionOf({ data, bucket, format, valueLabel }: DefinitionInput) {
     },
     // No focus ring: its default fill is white also in the dark theme, and it hides the mark of a
     // missing value. A bar needs no point marker.
-    { ...columnFocus(), focusRing: false, keyboard: false, tooltip: { use: tooltip, sticky: false } },
+    { ...columnFocus(), focusRing: false, keyboard: false, tooltip: { use: tooltip, sticky: false, className: TOOLTIP_CARD_CLASS } },
   );
 }
 

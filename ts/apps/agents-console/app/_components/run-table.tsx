@@ -8,6 +8,6 @@ import { DataTable } from '@paigasus/ui/data-table';
 import type { RunView } from '../../lib/operator-view';
 import { runsTable } from './run-table-definition';
 
-export function RunTable({ runs, pager = null }: { readonly runs: readonly RunView[]; readonly pager?: PagerProps | null }): ReactElement {
+export function RunTable({ runs, pager }: { readonly runs: readonly RunView[]; readonly pager: PagerProps | null }): ReactElement {
   return <DataTable table={runsTable} rows={runs} label="Runs of the inbox" mode={{ kind: 'server', pager }} empty={{ title: 'This inbox has no runs.', headingLevel: 3 }} data-testid="run-table" />;
 }

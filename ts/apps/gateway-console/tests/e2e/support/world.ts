@@ -24,7 +24,7 @@
 // ./iam/types entry.
 import { randomUUID } from 'node:crypto';
 import { Code, ConnectError } from '@connectrpc/connect';
-import { denial, modelWorldHandlers, type FakeIamHandlers } from '@paigasus/console-core/testing';
+import { denial, modelWorldHandlers, type FakeIamHandlers, type FakeUsageHandlers } from '@paigasus/console-core/testing';
 import { ApiKeyStatus, ModelProvider, NodeStatus, PrincipalKind, ToolGrantEnforcement, ToolGrantLevel, ToolGrantNameState } from '@paigasus/sdk/iam/types';
 import { E2E_CREDENTIAL_ID, E2E_CREDENTIAL_NAME, E2E_MODEL, E2E_MODEL_ID, GATEWAY_OPENAI_KEY, modelRouteHandlers, type RouteNodes } from './model-routes';
 
@@ -48,12 +48,45 @@ export const SEEDED_SA_NAME = 'seeded-bot';
 export const SEEDED_KEY_ID = '0190a1e5-0000-7000-8000-0000000000b1';
 export const SEEDED_KEY_PREFIX = 'pgs_seeded_k';
 
+/** The second person of `seedTableRows`. It has a grant and no membership. */
+const SECOND_USER_PRN = 'prn:pgs:iam:::principal/0190a1e5-0000-7000-8000-0000000000e4';
+
+/** The role grants of `seedTableRows`: two people hold model access at the organization. */
+const TABLE_ROW_GRANTS: readonly Grant[] = [
+  { id: '0190a1d4-0000-7000-8000-0000000000f8', principalPrn: PRINCIPAL_PRN, roleKey: 'gateway_user', scopePrn: ORG_PRN },
+  { id: '0190a1d4-0000-7000-8000-0000000000f9', principalPrn: SECOND_USER_PRN, roleKey: 'gateway_user', scopePrn: ORG_PRN },
+];
+
+const SECOND_CREDENTIAL_ID = '0190a1f1-0000-7000-8000-0000000000c2';
+const SECOND_MODEL_ID = '0190a1f2-0000-7000-8000-0000000000d2';
+const SECOND_MODEL = 'claude-e2e';
+
+/** The vendor key and the model of `seedModels`. `seedTableRows` has them as its first row. */
+const FIRST_CREDENTIAL = { id: E2E_CREDENTIAL_ID, scopePrn: ORG_PRN, name: E2E_CREDENTIAL_NAME, provider: ModelProvider.OPENAI, secret: GATEWAY_OPENAI_KEY };
+const FIRST_MODEL = { id: E2E_MODEL_ID, scopePrn: ORG_PRN, name: E2E_MODEL, credentialId: E2E_CREDENTIAL_ID, vendorModel: E2E_MODEL, maxOutputTokens: 4096, contextWindowTokens: 128_000 };
+
+/** The model registry of `seedTableRows`: two vendor keys, one model for each, and both models granted to TEAM. */
+const TABLE_ROW_MODELS = {
+  credentials: [FIRST_CREDENTIAL, { id: SECOND_CREDENTIAL_ID, scopePrn: ORG_PRN, name: 'e2e-anthropic', provider: ModelProvider.ANTHROPIC, secret: 'sk-e2e-anthropic-key' }],
+  models: [
+    FIRST_MODEL,
+    { id: SECOND_MODEL_ID, scopePrn: ORG_PRN, name: SECOND_MODEL, credentialId: SECOND_CREDENTIAL_ID, vendorModel: SECOND_MODEL, maxOutputTokens: 4096, contextWindowTokens: 200_000 },
+  ],
+  grants: [
+    { modelId: E2E_MODEL_ID, granteePrn: TEAM_PRN },
+    { modelId: SECOND_MODEL_ID, granteePrn: TEAM_PRN },
+  ],
+};
+
 /** Every token this world issues is this prefix and then 32 hex digits. */
 export const TOKEN_PREFIX = 'pgs_e2e_';
 
 export type Descriptor = { service: string; version: string; capabilities: string[] } | { status: number };
 export const DEFAULT_IAM_DESCRIPTOR: Descriptor = { service: 'iam', version: '0.0.0-e2e', capabilities: ['iam.authz.cedar', 'iam.apikeys', 'iam.tool.policies', 'iam.models'] };
 export const DEFAULT_GATEWAY_DESCRIPTOR: Descriptor = { service: 'gateway', version: '0.0.0-e2e', capabilities: ['gateway.chat.stream'] };
+
+/** The default gateway with the usage capability (SMA-1149). */
+export const USAGE_GATEWAY_DESCRIPTOR: Descriptor = { service: 'gateway', version: '0.0.0-e2e', capabilities: ['gateway.chat.stream', 'gateway.usage'] };
 
 export type WorldOptions = {
   /** false: a first-time identity with no membership and no grant. Default: true. */
@@ -90,8 +123,17 @@ export type WorldOptions = {
    * one model E2E_MODEL that uses it. The playground project always sets it.
    */
   readonly seedModels?: boolean;
+  /**
+   * true: each complete table of the console has two rows (R46). The people, vendor key, model and
+   * team grant rows.
+   */
+  readonly seedTableRows?: boolean;
   /** The public key of the gateway: with it, the world answers the model route reads. */
   readonly gatewayPublicKey?: Buffer;
+  /** SMA-1149: the answers of the fake UsageService. Default: none, so each call is denied. */
+  readonly usage?: FakeUsageHandlers;
+  /** true: the default gateway descriptor also has `gateway.usage`. Off by default, so no other row changes. */
+  readonly usageCapability?: boolean;
 };
 
 const ACTIVE = { status: NodeStatus.ACTIVE, effectiveStatus: NodeStatus.ACTIVE };
@@ -194,7 +236,7 @@ export function worldHandlers(options: WorldOptions = {}): FakeIamHandlers {
     options.seedServiceAccount === true && options.seedApiKey === true
       ? [{ id: SEEDED_KEY_ID, serviceAccountPrn: SEEDED_SA_PRN, scopePrn: ORG_PRN, prefix: SEEDED_KEY_PREFIX, status: ApiKeyStatus.ACTIVE, expiresAt: undefined }]
       : [];
-  const grants: Grant[] = [];
+  const grants: Grant[] = options.seedTableRows === true ? [...TABLE_ROW_GRANTS] : [];
   let grantFailuresLeft = options.failFirstGrant === true ? 1 : 0;
 
   const accountView = (account: Account) => ({ prn: account.prn, ownerPrn: account.ownerPrn, name: account.name, status: account.status, audit: CREATED });
@@ -238,9 +280,10 @@ export function worldHandlers(options: WorldOptions = {}): FakeIamHandlers {
   const modelWorld = modelWorldHandlers({
     nodes: { organizations: [{ prn: ORG_PRN }], teams: routeNodes.teams, projects: routeNodes.projects },
     ...(options.seedModels === true && {
-      credentials: [{ id: E2E_CREDENTIAL_ID, scopePrn: ORG_PRN, name: E2E_CREDENTIAL_NAME, provider: ModelProvider.OPENAI, secret: GATEWAY_OPENAI_KEY }],
-      models: [{ id: E2E_MODEL_ID, scopePrn: ORG_PRN, name: E2E_MODEL, credentialId: E2E_CREDENTIAL_ID, vendorModel: E2E_MODEL, maxOutputTokens: 4096, contextWindowTokens: 128_000 }],
+      credentials: [FIRST_CREDENTIAL],
+      models: [FIRST_MODEL],
     }),
+    ...(options.seedTableRows === true && TABLE_ROW_MODELS),
   });
   // `secrets` is not an RPC, so it does not go into the handler map.
   const modelHandlers: FakeIamHandlers = Object.fromEntries(Object.entries(modelWorld).filter(([method]) => method !== 'secrets'));

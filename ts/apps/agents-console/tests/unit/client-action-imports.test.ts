@@ -32,25 +32,62 @@ function sourceFiles(dir: string): string[] {
   return found;
 }
 
-type Module = { readonly client: boolean; readonly server: boolean; readonly valueImports: readonly string[] };
+type Module = {
+  readonly client: boolean;
+  readonly server: boolean;
+  readonly valueImports: readonly string[];
+  /** The source text of each `import()` argument that is not a literal. */
+  readonly opaqueImports: readonly string[];
+};
 
-/** Resolves a relative specifier to a source file, or null for a package or a missing file. */
+/** Resolves a relative or `@/` specifier to a source file, or null for a package or a missing file. */
 function resolve(from: string, specifier: string): string | null {
-  if (!specifier.startsWith('.')) return null;
-  const base = path.resolve(path.dirname(from), specifier);
+  // `@/*` is the alias of `tsconfig.json` for the app root.
+  const alias = specifier.startsWith('@/');
+  if (!alias && !specifier.startsWith('.')) return null;
+  const base = alias ? path.join(APP_ROOT, specifier.slice(2)) : path.resolve(path.dirname(from), specifier);
   for (const candidate of [base, ...EXTENSIONS.map((ext) => base + ext), ...EXTENSIONS.map((ext) => path.join(base, `index${ext}`))]) {
     if (existsSync(candidate) && EXTENSIONS.includes(path.extname(candidate))) return candidate;
   }
   return null;
 }
 
-/** The directive and the imports and re-exports that are not type-only. */
+/** The directive prologue: the string statements before the first other statement. */
+function directivePrologue(source: ts.SourceFile): Set<string> {
+  const found = new Set<string>();
+  for (const statement of source.statements) {
+    if (!ts.isExpressionStatement(statement) || !ts.isStringLiteral(statement.expression)) break;
+    found.add(statement.expression.text);
+  }
+  return found;
+}
+
+/**
+ * The `import()` calls at any depth: the fixed specifiers, and the source text of each argument that is
+ * not a literal. A `typeof import('…')` type is not a call.
+ */
+function dynamicImports(node: ts.Node): { literal: string[]; opaque: string[] } {
+  const literal: string[] = [];
+  const opaque: string[] = [];
+  const visit = (current: ts.Node): void => {
+    if (ts.isCallExpression(current) && current.expression.kind === ts.SyntaxKind.ImportKeyword) {
+      // A second argument holds the import options. A template literal with no `${…}` is a fixed text.
+      const [argument] = current.arguments;
+      if (argument !== undefined && ts.isStringLiteralLike(argument)) literal.push(argument.text);
+      else opaque.push(argument?.getText() ?? '');
+    }
+    ts.forEachChild(current, visit);
+  };
+  visit(node);
+  return { literal, opaque };
+}
+
+/** The directive, the imports and re-exports that are not type-only, and the dynamic imports. */
 export function readModule(file: string, text: string): Module {
   const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, file.endsWith('.tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
-  const first = source.statements[0];
-  const directive = first !== undefined && ts.isExpressionStatement(first) && ts.isStringLiteral(first.expression) ? first.expression.text : null;
-  const client = directive === 'use client';
-  const server = directive === 'use server';
+  const directives = directivePrologue(source);
+  const client = directives.has('use client');
+  const server = directives.has('use server');
   const valueImports: string[] = [];
   for (const statement of source.statements) {
     if (ts.isImportDeclaration(statement) && ts.isStringLiteral(statement.moduleSpecifier)) {
@@ -63,7 +100,9 @@ export function readModule(file: string, text: string): Module {
       valueImports.push(statement.moduleSpecifier.text);
     }
   }
-  return { client, server, valueImports };
+  const dynamic = dynamicImports(source);
+  valueImports.push(...dynamic.literal);
+  return { client, server, valueImports, opaqueImports: dynamic.opaque };
 }
 
 /** Every source module of the app, read from `SOURCE_DIRS`. */
@@ -71,6 +110,11 @@ function appModules(): Map<string, Module> {
   const modules = new Map<string, Module>();
   for (const dir of SOURCE_DIRS) for (const file of sourceFiles(path.join(APP_ROOT, dir))) modules.set(file, readModule(file, readFileSync(file, 'utf8')));
   return modules;
+}
+
+/** Each `import()` with a specifier that is not a literal. The guard cannot follow it, so it must not pass. */
+export function unreadableImports(modules: ReadonlyMap<string, Module>): string[] {
+  return [...modules].flatMap(([file, module]) => module.opaqueImports.map((text) => `${path.relative(APP_ROOT, file)}: import(${text}) has a specifier that is not a literal`)).sort();
 }
 
 /** `starts`, and each module of `modules` that they reach through value imports. */
@@ -129,6 +173,10 @@ describe('client modules and Server Actions (SMA-976)', () => {
     expect(clientActionImports(appModules(), resolve)).toEqual([]);
   });
 
+  it('no source file has an import() that the guard cannot read', () => {
+    expect(unreadableImports(appModules())).toEqual([]);
+  });
+
   it('no client module reaches a module that imports server-only', () => {
     const modules = appModules();
     const clients = [...modules].filter(([, module]) => module.client).map(([file]) => file);
@@ -154,9 +202,13 @@ describe('client modules and Server Actions (SMA-976)', () => {
 
   describe('the checker can fail', () => {
     const resolveFake = (_from: string, specifier: string): string | null => (specifier.startsWith('./') ? `/x/${specifier.slice(2)}.ts` : null);
-    const client = (imports: string[]): Module => ({ client: true, server: false, valueImports: imports });
-    const plain = (imports: string[]): Module => ({ client: false, server: false, valueImports: imports });
-    const actions: Module = { client: false, server: true, valueImports: [] };
+    const client = (imports: string[]): Module => ({ client: true, server: false, valueImports: imports, opaqueImports: [] });
+    const plain = (imports: string[]): Module => ({ client: false, server: false, valueImports: imports, opaqueImports: [] });
+    const actions: Module = { client: false, server: true, valueImports: [], opaqueImports: [] };
+
+    it('follows the `@/` alias', () => {
+      expect(resolve(path.join(APP_ROOT, 'app/x.ts'), '@/lib/page-token')).toBe(path.join(APP_ROOT, 'lib/page-token.ts'));
+    });
 
     it('finds a direct import in a client module', () => {
       const modules = new Map([
@@ -189,6 +241,54 @@ describe('client modules and Server Actions (SMA-976)', () => {
       expect(readModule('a.ts', "import { type A } from './actions';").valueImports).toEqual(['./actions']);
       expect(readModule('a.ts', "import { type A, b } from './actions';").valueImports).toEqual(['./actions']);
       expect(readModule('a.ts', "'use client';\nimport { b } from './actions';").client).toBe(true);
+    });
+
+    it('finds a direct dynamic import in a client module', () => {
+      const modules = new Map([
+        ['/x/button.ts', readModule('/x/button.ts', "'use client';\nexport const load = () => import('./actions');")],
+        ['/x/actions.ts', actions],
+      ]);
+      expect(clientActionImports(modules, resolveFake)).toHaveLength(1);
+    });
+
+    it('finds a dynamic import in a plain module that a client module imports', () => {
+      const modules = new Map([
+        ['/x/panel.ts', client(['./calls'])],
+        ['/x/calls.ts', readModule('/x/calls.ts', "export async function call() { const { a } = await import('./actions'); return a(); }")],
+        ['/x/actions.ts', actions],
+      ]);
+      expect(clientActionImports(modules, resolveFake)).toHaveLength(1);
+    });
+
+    it('does not read an import type query as a dependency', () => {
+      expect(readModule('a.ts', "'use client';\nexport type T = typeof import('./actions');").valueImports).toEqual([]);
+    });
+
+    it('reads a directive that another directive comes before', () => {
+      expect(readModule('a.ts', "'use strict';\n'use client';\nexport const a = 1;").client).toBe(true);
+      expect(readModule('a.ts', "'use strict';\n'use server';\nexport async function a() {}").server).toBe(true);
+    });
+
+    it('does not read a string after the directive prologue as a directive', () => {
+      const read = readModule('a.ts', "export const a = 1;\n'use client';\n'use server';");
+      expect([read.client, read.server]).toEqual([false, false]);
+    });
+
+    it.each([
+      ['a template literal', 'export const load = () => import(`./actions`);'],
+      ['two arguments', "export const load = () => import('./actions', { with: { type: 'js' } });"],
+    ])('finds a dynamic import with %s', (_form, text) => {
+      expect(readModule('a.ts', text).valueImports).toEqual(['./actions']);
+    });
+
+    it.each([
+      ['a template literal with a value', 'export const load = (name: string) => import(`./${name}`);', '`./${name}`'],
+      ['an identifier', 'export const load = (name: string) => import(name);', 'name'],
+      ['a concatenation', "export const load = (name: string) => import('./' + name);", "'./' + name"],
+    ])('reports a dynamic import with %s', (_form, text, specifier) => {
+      const file = path.join(APP_ROOT, 'app/x.ts');
+      const modules = new Map([[file, readModule(file, text)]]);
+      expect(unreadableImports(modules)).toEqual([`app/x.ts: import(${specifier}) has a specifier that is not a literal`]);
     });
 
     it('finds an action module by its directive, not by its name', () => {

@@ -28,7 +28,10 @@ export type AppEventName =
   // SMA-795: an agent host ApprovalService call failed. Fields: `method`, `presentation`, `reason`,
   // `code`, `correlation_id`, `request_correlation_id`. Never the path (it holds the approval
   // token), the token, the args or the message.
-  | 'agents.call_failed';
+  | 'agents.call_failed'
+  // SMA-1149: a gateway UsageService call failed. Fields: `method`, `presentation`, `reason`,
+  // `code`, `correlation_id`, `request_correlation_id`. Never the message of the gateway.
+  | 'usage.call_failed';
 
 export type AppEventFields = Readonly<Record<string, string | number | boolean | null>>;
 

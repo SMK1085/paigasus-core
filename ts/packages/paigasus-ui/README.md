@@ -57,16 +57,15 @@ short line below the value. With an `href`, the whole card is one link. The link
 uses `Link`, so an injected `LinkProvider` applies to it. The label is not a
 heading.
 
-## Buttons, dialogs, dates, toasts and table tools (SMA-1110)
+## Buttons, dialogs, dates and toasts (SMA-1110)
 
-| Export                                             | Use                                              | Component type |
-| -------------------------------------------------- | ------------------------------------------------ | -------------- |
-| `Button`                                           | each button that looks like a button             | shared         |
-| `SubmitButton`                                     | the submit button of a form                      | client         |
-| `ConfirmDialog`                                    | the question before a destructive action         | client         |
-| `formatDateTime`, `formatDate`, `DateTime`         | each visible date and time                       | shared         |
-| `ToastProvider`, `useToast`, `useToastAction`      | a success message when the form goes away        | client         |
-| `SortableTableHead`, `TableFilter`, `useTableView` | sort and filter of a table that loads completely | client         |
+| Export                                        | Use                                       | Component type |
+| --------------------------------------------- | ----------------------------------------- | -------------- |
+| `Button`                                      | each button that looks like a button      | shared         |
+| `SubmitButton`                                | the submit button of a form               | client         |
+| `ConfirmDialog`                               | the question before a destructive action  | client         |
+| `formatDateTime`, `formatDate`, `DateTime`    | each visible date and time                | shared         |
+| `ToastProvider`, `useToast`, `useToastAction` | a success message when the form goes away | client         |
 
 `PRIMARY_BUTTON_CLASS` and `SECONDARY_BUTTON_CLASS` are old. A later cleanup removes them. Do not use
 them in new code. Use `Button`.
@@ -122,22 +121,6 @@ holds a link, a token or a list of partial failures. Do not put a secret in a to
   runs.
 - Do not show a toast before a hard navigation (another zone, sign-in, sign-out). The navigation loses
   it.
-
-### Sort and filter
-
-New tables use `DataTable` (see "Tables (SMA-1133)").
-
-Use these only for a list that loads completely. Do not add them to a list that the server pages or
-cuts. A sort of one part of the data gives a wrong picture.
-
-- The first render keeps the order of the server. The first click on a column sorts ascending. The
-  next click sorts descending. `null` is last in both directions.
-- A date column sorts by its ISO text or its number, never by the visible text.
-- `TableFilter` renders nothing while the table has `FILTER_MIN_ROWS` rows or fewer and the value is
-  empty. After it showed the input, it keeps the input, so the focus does not move.
-- When no row matches, show `EmptyState` with "Nothing matches this filter." and keep the filter
-  visible.
-- The filter does not change the URL. A reload removes it.
 
 ## Charts (SMA-1123)
 
@@ -209,6 +192,59 @@ import { Sparkline } from '@paigasus/ui/charts';
 - `summary` is the text for a screen reader. The drawing is hidden from it.
 - Its vertical axis goes from the smallest to the largest value. It does not include zero.
 - It has only `<span>` and `<svg>` elements. So it is valid inside a link and inside a paragraph.
+
+### `RankingChart` (SMA-1130)
+
+`RankingChart` shows a breakdown, such as spend by model, as horizontal bars.
+
+```tsx
+import { RankingChart } from '@paigasus/ui/charts';
+
+<RankingChart
+  title="Spend by model"
+  valueLabel="USD"
+  format="usd"
+  itemLabel="Model"
+  items={[
+    { label: 'gpt-6', value: 10 },
+    { label: 'Other', value: 3, color: 'other' },
+  ]}
+/>;
+```
+
+- The chart does not sort. The order of `items` is the order from top to bottom.
+- All bars have colour 1. Give the "Other" row the colour `'other'`, and a failed item the colour
+  `'danger'`. A number as a colour has no effect.
+- A long label is cut at the axis only. The label space is at most 40 % of the drawing width. The table and
+  the tooltip show the full label. The heading of the tooltip card has at most three lines, in each chart.
+- The label widths are estimates, not measurements. Some characters are wider than the estimate. Then
+  the start of a long label can go out of the drawing on the left. It does not cover another row. The
+  table has the full label. With the macOS system font, the limit is:
+  - Latin, Greek and Cyrillic: 73 rare characters are wider, by 40 % at most (for example "Ѡ", "©").
+  - Other scripts and symbols below U+2E80: a character can be four times its estimate (for example
+    Myanmar "ဪ", Kannada "ೋ", the long dash U+2E3B).
+  - At U+2E80 and above: CJK text and emoji are inside the estimate. Some Arabic ligatures are not
+    (U+FDFD is 35 pixels wide, the estimate is 14).
+- An emoji of many parts is estimated too wide. Its label is cut earlier than necessary.
+- The height comes from the number of items: 28 pixels for each item and 52 pixels for the margins. There
+  is no `height` prop. There is no limit of 120 pixels, but the empty state uses at least that height.
+- A value above zero has a bar at least 1 pixel wide. The table and the tooltip show the true value.
+- Each chart has a tooltip, also a chart of 1 item. The card is in the top layer of the page (the `portal`
+  option of the chart library), so it can extend below the chart. It opens below the hovered row, or
+  above it if the viewport has no room below. It does not cover the hovered row.
+- The left side of the card is at one place, 14 px from the left side of the drawing. If that side is
+  out of the viewport (a scrolled or a zoomed page), the card starts at the left side of the viewport.
+  The card is at most as wide as the drawing less 24 px, and it stays in the viewport. It covers labels
+  and bars of other rows.
+- The card is hidden from a screen reader. The table holds the same numbers.
+- A browser with no popover support (for example Safari 16) gets the card at the end of `<body>`. The
+  place and the width limit are the same there. A theme that is set on a part of the page, and not on
+  `<html>` or `<body>`, does not apply to that card.
+- A row can be partly visible, with its centre out of the viewport. Then the card opens at the side of
+  the row that is visible. A scroll does not move the anchor point. The next pointer move does.
+- A card above its row can be at a wrong height for one frame, when its heading gets more or fewer
+  lines. This occurs only if the viewport has no room below the row.
+- `itemLabel` is the head of the item column in the table. The item axis has no text.
 
 To upgrade the library, change the exact version in the catalog of `ts/pnpm-workspace.yaml`. Dependabot
 opens a separate pull request for it. Run the tests of this package, and add new screenshots of a chart in
@@ -284,8 +320,11 @@ A definition also has these keys:
 Obey these rules for a header and for the sort:
 
 - A hidden header (`headerHidden`) has no sort button, also with `sort: true`.
-- An empty text sorts last in both directions, like `null` and `undefined`. In `useTableView`, an empty
-  text is first in the ascending direction.
+- An empty text sorts last in both directions, like `null` and `undefined`.
+- A date column gives a number or ISO text as the accessor value, never the visible text. A number, for
+  example epoch milliseconds, always sorts by time. The sort compares ISO text as text. Thus ISO text
+  sorts by time only when all values have the same offset (UTC) and the same precision. If you cannot
+  make sure of this, give epoch milliseconds.
 
 The second type parameter of `defineDataTable` is the type of `context`. When you set it, `DataTable`
 needs the `context` prop. A server page passes only serializable values and Server Actions in
@@ -315,7 +354,7 @@ needs the `context` prop. A server page passes only serializable values and Serv
   - `filterLabel` is the label of the filter input. The default is `'Filter'`.
   - `groupLabel` is the label of the group control. The default is `'Group by'`. It is not the column
     option of the same name.
-- The filter input shows when the table has more than `FILTER_MIN_ROWS` (10) rows and a visible column
+- The filter input shows when the table has more than 10 rows and a visible column
   has `filter: true`. After it showed, it stays when the rows become fewer.
 - The filter reads only visible columns. When the last visible filter column hides, the input goes away
   and the table removes the filter.

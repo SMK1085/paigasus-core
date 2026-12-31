@@ -165,6 +165,55 @@ describe('PAIGASUS_AGENTS_GRPC_CA_PATH', () => {
   });
 });
 
+describe('PAIGASUS_GATEWAY_GRPC_URL (SMA-1149)', () => {
+  it('parses an unset variable to undefined', async () => {
+    const { getRuntimeConfig } = await load({ PAIGASUS_GATEWAY_GRPC_URL: undefined });
+    expect(getRuntimeConfig().PAIGASUS_GATEWAY_GRPC_URL).toBeUndefined();
+  });
+
+  it('canonicalizes the address', async () => {
+    const { getRuntimeConfig } = await load({ PAIGASUS_GATEWAY_GRPC_URL: 'http://gateway.internal:8089/' });
+    expect(getRuntimeConfig().PAIGASUS_GATEWAY_GRPC_URL).toBe('http://gateway.internal:8089');
+  });
+
+  it.each([
+    ['a non-http scheme', 'ftp://gateway.internal:8089'],
+    ['credentials', 'http://u:p@gateway.internal:8089'],
+  ])('refuses %s, and never echoes the value', async (_label, value) => {
+    const { getRuntimeConfig } = await load({ PAIGASUS_GATEWAY_GRPC_URL: value });
+    let message = '';
+    try {
+      getRuntimeConfig();
+    } catch (err) {
+      message = err instanceof Error ? err.message : String(err);
+    }
+    expect(message).toMatch(/PAIGASUS_GATEWAY_GRPC_URL/);
+    expect(message).not.toContain(value);
+  });
+});
+
+describe('PAIGASUS_GATEWAY_GRPC_CA_PATH', () => {
+  it('parses an unset variable to undefined', async () => {
+    const { getRuntimeConfig } = await load({ PAIGASUS_GATEWAY_GRPC_CA_PATH: undefined });
+    expect(getRuntimeConfig().PAIGASUS_GATEWAY_GRPC_CA_PATH).toBeUndefined();
+  });
+
+  it('reads the CA file into the config', async () => {
+    const { certPath, cert } = testTls();
+    const { getRuntimeConfig } = await load({ PAIGASUS_GATEWAY_GRPC_URL: 'https://gateway.internal:8089', PAIGASUS_GATEWAY_GRPC_CA_PATH: certPath });
+    expect(getRuntimeConfig().PAIGASUS_GATEWAY_GRPC_CA_PATH).toStrictEqual({ path: certPath, pem: cert });
+    expect(getRuntimeConfig().PAIGASUS_IAM_GRPC_CA_PATH).toBeUndefined();
+  });
+
+  it.each([
+    ['the empty value', ''],
+    ['a file that does not exist', '/no/such/gateway-ca.pem'],
+  ])('fails the parse for %s, and names the variable', async (_label, value) => {
+    const { getRuntimeConfig } = await load({ PAIGASUS_GATEWAY_GRPC_CA_PATH: value });
+    expect(() => getRuntimeConfig()).toThrow(/PAIGASUS_GATEWAY_GRPC_CA_PATH/);
+  });
+});
+
 describe('the import graph', () => {
   // GET /gateway/healthz reads this file. The main entry of @paigasus/console-core loads the wasm of the
   // kernel, so an import of it here makes the health route fail when the kernel does. The image

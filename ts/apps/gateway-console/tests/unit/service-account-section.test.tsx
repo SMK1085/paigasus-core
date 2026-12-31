@@ -19,7 +19,11 @@ import { ServiceAccountSection } from '../../app/_components/service-account-sec
 import type { ApiKeyRowView, IssueKeyState, SectionOk, SelectedView, ServiceAccountActions, ServiceAccountRowView } from '../../app/(console)/service-accounts/view';
 
 vi.mock('next/link', () => ({
-  default: ({ href, children }: { href: string; children?: ReactNode }) => <a href={href}>{children}</a>,
+  default: ({ href, children, 'aria-label': label }: { href: string; children?: ReactNode; 'aria-label'?: string }) => (
+    <a href={href} aria-label={label}>
+      {children}
+    </a>
+  ),
 }));
 vi.mock('next/navigation', async (importOriginal) => ({ ...(await importOriginal<typeof import('next/navigation')>()), usePathname: () => '/orgs/0190a100-0000-7000-8000-00000000000a' }));
 
@@ -799,5 +803,93 @@ describe('what the section shows', () => {
     expect(row.textContent).toContain('Expired');
     expect(within(row).getByTestId('api-key-scope').textContent).toBe(`Scope: ${PROJECT}. The gateway checks model calls against this scope.`);
     expect(within(row).queryByRole('button', { name: 'Revoke' })).toBeNull();
+  });
+});
+
+describe('the two tables (SMA-1138)', () => {
+  const NONE: Partial<SectionOk> = { selected: { kind: 'none' }, sa: null };
+  const keysAt = (rows: readonly ApiKeyRowView[], offset: number): SelectedView => selected({ keys: { kind: 'ok', rows, page: { offset, nextOffset: null } } });
+
+  it('shows the pager below the table, and not in the footer of the card', () => {
+    const { rerender } = render(section(view({ page: { offset: 0, nextOffset: 50 } }), actions()));
+
+    const nav = screen.getByRole('navigation', { name: 'Service account pages' });
+    expect(within(nav).getByRole('link', { name: 'Next' }).getAttribute('href')).toContain('saOffset=50');
+    // In the footer of the card, this element is the card, which contains the heading.
+    const box = nav.parentElement?.parentElement;
+    if (box === null || box === undefined) throw new Error('no element around the pager');
+    expect(within(box).getByRole('table', { name: 'Service accounts' })).toBeDefined();
+    expect(within(box).queryByRole('heading', { name: 'Service accounts' })).toBeNull();
+
+    rerender(section(view(), actions()));
+    expect(screen.queryByRole('navigation', { name: 'Service account pages' })).toBeNull();
+  });
+
+  it('says "No more rows." after the end of the service accounts', () => {
+    render(section(view({ ...NONE, rows: [], saOffset: 50, page: { offset: 50, nextOffset: null } }), actions()));
+
+    expect(screen.getByText('No more rows.')).toBeDefined();
+    expect(within(screen.getByRole('navigation', { name: 'Service account pages' })).getByRole('link', { name: 'Previous' })).toBeDefined();
+    expect(screen.queryByText('No service accounts yet')).toBeNull();
+  });
+
+  it('says "No more rows." after the end of the API keys', () => {
+    render(section(view({ selected: keysAt([], 50), keyOffset: 50 }), actions()));
+
+    expect(within(panel()).getByText('No more rows.')).toBeDefined();
+    expect(within(screen.getByRole('navigation', { name: 'API key pages' })).getByRole('link', { name: 'Previous' })).toBeDefined();
+    expect(screen.queryByText('No API keys yet')).toBeNull();
+  });
+
+  it('marks the row of the selected service account', () => {
+    render(section(view(), actions()));
+
+    expect(screen.getByTestId('sa-row').getAttribute('data-selected')).toBe('true');
+  });
+
+  it('keeps the page of the service accounts, and drops the key page and the tools panel, in the row link', () => {
+    render(section(view({ page: { offset: 50, nextOffset: null }, saOffset: 50, keyOffset: 50 }), actions()));
+
+    const href = within(screen.getByTestId('sa-row')).getByRole('link', { name: 'Select ci-bot' }).getAttribute('href');
+    const query = new URL(href ?? '', 'http://unit.test').searchParams;
+    expect(query.get('saOffset')).toBe('50');
+    expect(query.get('sa')).toBe(SA_ID);
+    expect(query.has('keyOffset')).toBe(false);
+    expect(query.has('tools')).toBe(false);
+  });
+
+  it('does not select an account that has no id', () => {
+    render(section(view({ ...NONE, rows: [{ ...ACCOUNT, id: null }] }), actions()));
+
+    const row = screen.getByTestId('sa-row');
+    expect(row.getAttribute('data-selected')).toBe('false');
+    expect(within(row).queryByRole('link')).toBeNull();
+  });
+
+  it('has the name and the prefix as row headers', () => {
+    render(section(view(), actions()));
+
+    expect(within(screen.getByRole('table', { name: 'Service accounts' })).getByRole('rowheader').textContent).toContain('ci-bot');
+    expect(within(screen.getByRole('table', { name: 'API keys' })).getByRole('rowheader').textContent).toContain('pgs_unit_old');
+  });
+
+  it.each([
+    ['no Revoke column to a viewer', false, 0],
+    ['the Revoke column to a person who can revoke', true, 1],
+  ])('gives %s of the API keys', (_name, revoke, count) => {
+    render(section(view({ selected: selected({ controls: { ...ALL_CONTROLS, revoke } }) }), actions()));
+
+    const table = within(panel()).getByRole('table', { name: 'API keys' });
+    expect(within(table).queryAllByRole('columnheader', { name: 'Revoke' })).toHaveLength(count);
+  });
+
+  it('gives no Revoke to a viewer, and none to a key that is not active', () => {
+    const { rerender } = render(section(view({ selected: selected({ controls: { ...ALL_CONTROLS, revoke: false } }) }), actions()));
+    expect(within(panel()).getByTestId('api-key-row')).toBeDefined();
+    expect(screen.queryByRole('button', { name: 'Revoke' })).toBeNull();
+
+    rerender(section(view({ selected: keysAt([{ ...KEY, status: 'revoked' }], 0) }), actions()));
+    expect(within(panel()).getByTestId('api-key-row')).toBeDefined();
+    expect(screen.queryByRole('button', { name: 'Revoke' })).toBeNull();
   });
 });

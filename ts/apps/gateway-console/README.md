@@ -50,6 +50,7 @@ new each run. On shutdown the command restores `next-env.d.ts` and removes the
 - No page skips its IAM call because `mayI()` said no. `mayI()` (`@paigasus/console-core`'s `authorize.ts`) only hides a button, a section or a nav entry. IAM decides.
 - No code under `app/(approval)` calls `callIam` or reads `requestPath`. They log the request path, and on the approval route the path holds the token. Use `callAgents` (`lib/agents.ts`). It logs the event `agents.call_failed` with no path and no token.
 - No `NEXT_PUBLIC_` anywhere (`repo:next-public-free`). Every deployment value is read at request time.
+- A table is a `DataTable` of `@paigasus/ui/data-table`. Its columns are in a `'use client'` definition file, `app/_components/<name>-table.tsx`. The client parent holds the state and passes callbacks in `context`. A detail area mounts again when the grouping or the filter changes, so it holds no state that must stay. `GrantPanel` is the accepted exception: it loads its list again. A table shows its own pager, so the card has no footer for it.
 
 ## Environment
 
@@ -64,6 +65,8 @@ The image reads these variables at the first request. A parse failure stops ever
 | IAM CA    | optional `PAIGASUS_IAM_GRPC_CA_PATH`: an absolute path to a PEM file with the CA of IAM's gRPC certificate. Read the section below.                                                                                                                    |
 | Agents    | `PAIGASUS_AGENTS_GRPC_URL` (optional; the agent host gRPC address of ApprovalService: absolute `http:` or `https:`, no credentials, no query, no fragment. Unset: the approval page says that approvals are not available)                             |
 | Agents CA | optional `PAIGASUS_AGENTS_GRPC_CA_PATH`: an absolute path to a PEM file with the CA of the agent host's gRPC certificate. Read the section below.                                                                                                      |
+| Usage     | optional `PAIGASUS_GATEWAY_GRPC_URL` (the gRPC address of the gateway `UsageService`: absolute `http:` or `https:`, no credentials, no query, no fragment. Unset: no menu entry "Usage", and the usage page says that usage is not available)          |
+| Usage CA  | optional `PAIGASUS_GATEWAY_GRPC_CA_PATH`: an absolute path to a PEM file with the CA of the gateway's gRPC certificate. Read the section below.                                                                                                        |
 
 ### `PAIGASUS_IAM_GRPC_CA_PATH`
 
@@ -87,7 +90,22 @@ When the parse fails, the console is not ready, and the readiness probe logs onl
 
 Set it when the agent host serves gRPC over TLS with a certificate of a private CA (`[grpc_tls]` of the agent host). It follows each rule of `PAIGASUS_IAM_GRPC_CA_PATH` above, for the connection to `PAIGASUS_AGENTS_GRPC_URL` only. The CA of IAM does not apply to the agent host, and this CA does not apply to IAM. If one CA signs both certificates, set both variables.
 
+### `PAIGASUS_GATEWAY_GRPC_CA_PATH`
+
+Set it when the gateway serves gRPC over TLS with a certificate of a private CA. It follows each rule of `PAIGASUS_IAM_GRPC_CA_PATH` above, for the connection to `PAIGASUS_GATEWAY_GRPC_URL` only. The CA of IAM does not apply to the gateway, and this CA does not apply to IAM or to the agent host.
+
 See `.env.local.example` for a working set of values for `next dev`.
+
+## The usage page
+
+`/gateway/orgs/<org>/usage` shows the requests and the tokens of an organization. It needs a gateway that advertises `gateway.usage` and `PAIGASUS_GATEWAY_GRPC_URL`. Without one of them, the page says that usage is not available, and it makes no usage call.
+
+- The head makes one `GetOrganization` call to IAM. Then one render makes these usage calls:
+  - Usually one `GetUsageReport` call and one `ListUsageFacets` call for the organization.
+  - A filter that the console refuses: the `ListUsageFacets` call only. A refused date range has the lists of the last 90 days.
+  - A team or a project in the URL, when the caller has only the own view of the organization: a second `ListUsageFacets` call for that team or project.
+- The gateway selects the view. A member sees their own calls only. The page asks no `mayI()`. When no answer tells the view, the page shows the filter bar of the own view, without the line of a member.
+- The filter bar is a GET form, so each view has a URL. All times are UTC.
 
 ## The approval page
 
@@ -142,11 +160,11 @@ instead of reporting green having proved nothing.
 
 - **Unit and integration** (`tests/unit`, `tests/integration`, vitest). The integration tests talk real gRPC to an in-process fake IAM and a fake gateway and a fake `ApprovalService` (`@paigasus/console-core`'s `testing/fake-iam.ts`, `testing/fake-gateway.ts` and `startFakeAgents` from `@paigasus/console-core/testing`).
 - **Browser** (`tests/e2e`, Playwright). `gateway-console-ts:test-e2e` runs three Playwright projects, selected by file name:
-  - **`single-zone`** — a production build runs through the standalone server behind an in-process TLS terminator, with the fake IAM, a fake gateway and a fake HTTPS IdP. The session store is `memory`, so the zone map holds one zone. It covers rows R1 through R7, plus R4b, a second capability case that pairs with R4, and rows R13 through R20 for the organization page, the project page and the API keys page (SMA-636, SMA-1095), row R29 (the streaming-off composer), and R31 for the key tool grant of SMA-917. It also covers rows R40 through R43 (SMA-1095): the API keys page answers 403 (R40) or 404 (R41), each organization entry of the side menu opens its page (R42), and an old `?sa=` link ends on the API keys page (R43). `models.spec.ts` covers the Models pages without the real gateway, in rows R32 through R34 (SMA-1019).
+  - **`single-zone`** — a production build runs through the standalone server behind an in-process TLS terminator, with the fake IAM, a fake gateway and a fake HTTPS IdP. The session store is `memory`, so the zone map holds one zone. It covers rows R1 through R7, plus R4b, a second capability case that pairs with R4, and rows R13 through R20 for the organization page, the project page and the API keys page (SMA-636, SMA-1095), row R29 (the streaming-off composer), and R31 for the key tool grant of SMA-917. It also covers rows R40 through R43 (SMA-1095): the API keys page answers 403 (R40) or 404 (R41), each organization entry of the side menu opens its page (R42), and an old `?sa=` link ends on the API keys page (R43). `models.spec.ts` covers the Models pages without the real gateway, in rows R32 through R34 (SMA-1019). `tables.spec.ts` opens each page with a table and makes sure that the 7 tables hydrate with no error, in row R46 (SMA-1138).
   - **`two-zone`** (SMA-512 pull request 4) — a worker fixture starts a `redis:8-alpine` container (the first container this repository starts this way), both apps' standalone servers (`iam-console` and `gateway-console`), and one TLS terminator that path-routes to both. The session store is `redis`, so a session set on one zone is visible on the other. It covers rows R8 through R12, and row R21 for the organization page (SMA-636). Together they prove the cross-zone session, the gateway zone's isolation from an IAM-only session, and that the two apps' static chunks do not collide under one origin.
   - **`playground`** (SMA-635) — the REAL `paigasus-gateway` binary, built from the commit under test by `paigasus-gateway-rs:e2e-bin` (never cached), configured only through `GATEWAY_*` variables, with its own fake IAM and a mock OpenAI server that the test controls step by step. No container. It covers rows R22 through R28: chunk-by-chunk streaming with the gateway's own `auth=oidc` log line, Stop, the `insufficient-permissions` deny, the self-query wiring, the 401 without a session, a failure inside a record, and the token-leak scan of the chat route, and row R30 for the model-access grant of SMA-676. `playground-models.spec.ts` covers the Models pages with the key test, and the leak scan of the vendor key, in rows R35 through R39 (SMA-1019). The fake IAM is not Cedar: the rows prove the wiring, not the decision.
 
-  Each row is one test. `tests/unit/e2e-rows.test.ts` holds the full row list (R1–R7, plus R4b and R7's 403 control, then R8–R12, then R13–R21 for the settings pages of SMA-636, then R22–R29 for the playground of SMA-635 (R29, the streaming-off composer, is in the single-zone project), then R30 for the model-access grant of SMA-676, in the playground project, then R31 for the key tool grant of SMA-917, in the single-zone project, then R32–R39 for the Models pages of SMA-1019, then R40–R43 for the pages and the side menu of SMA-1095, in the single-zone project, then R44 and R45 for the 404 views of SMA-1111, in the single-zone project). It fails when a row is missing, duplicated, or renamed.
+  Each row is one test. `tests/unit/e2e-rows.test.ts` holds the full row list (R1–R7, plus R4b and R7's 403 control, then R8–R12, then R13–R21 for the settings pages of SMA-636, then R22–R29 for the playground of SMA-635 (R29, the streaming-off composer, is in the single-zone project), then R30 for the model-access grant of SMA-676, in the playground project, then R31 for the key tool grant of SMA-917, in the single-zone project, then R32–R39 for the Models pages of SMA-1019, then R40–R43 for the pages and the side menu of SMA-1095, in the single-zone project, then R44 and R45 for the 404 views of SMA-1111, in the single-zone project, then R46 for the data tables of SMA-1138, in the single-zone project). It fails when a row is missing, duplicated, or renamed.
 
 ## Known limits
 

@@ -54,6 +54,14 @@ afterEach(() => {
 });
 
 describe('LineChart', () => {
+  // The library measures the card at its old place. So the width must not depend on that place: else
+  // the card grows over some frames. jsdom has no layout, so this test pins the classes only.
+  it('gives the tooltip card a width that does not depend on its place', async () => {
+    const { container } = render(chart());
+    const tooltip = await hover(container, (plot(container).left + plot(container).right) / 2, (plot(container).top + plot(container).base) / 2);
+    expect(tooltip).toHaveClass('w-max!', 'max-w-[min(30rem,calc(100%-1rem))]!');
+  });
+
   it('breaks the line at a gap and shows single values as dots', () => {
     const { container } = render(chart());
     const dots = marks(container, 'dot', FIRST);
