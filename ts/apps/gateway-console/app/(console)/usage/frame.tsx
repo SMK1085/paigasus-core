@@ -61,7 +61,10 @@ export function UsageUnavailable(): ReactElement {
 export async function UsageFrame({ load, path, page, children }: UsageFrameProps): Promise<ReactElement> {
   const { query, facets } = load;
   const ok = load.kind === 'ok' ? load : null;
-  const own = ok?.report.visibility === 'own';
+  // The report tells the view. With no report, the answer of the lists tells it. An unknown view is
+  // the own view (D6).
+  const view = ok === null ? facets.view : ok.report.visibility;
+  const own = view !== 'scope';
   // A link with no prefetch: each usage view costs two calls.
   const clear =
     usageHref(path, query) === path ? null : (
@@ -72,7 +75,7 @@ export async function UsageFrame({ load, path, page, children }: UsageFrameProps
   return (
     <>
       {own ? <p className="text-sm">{USAGE_COPY.member}</p> : null}
-      <FilterBar path={path} query={query} facets={facets} own={own} node={page === 'node'} message={load.kind === 'refused' ? load.message : null} />
+      <FilterBar path={path} query={query} facets={facets} own={own} unknown={view === null} node={page === 'node'} message={load.kind === 'refused' ? load.message : null} />
       {ok === null || own ? null : (
         <p data-testid="calls-line" className="text-muted-foreground text-sm">
           {callsLine({ page, calls: query.calls, excludedSystem: ok.report.excludedSystem, systemHref: usageHref(path, query, { calls: 'system' }) })}

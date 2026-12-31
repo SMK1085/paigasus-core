@@ -31,6 +31,8 @@ export type FilterBarProps = {
   readonly query: UsageQuery;
   readonly facets: FacetsView;
   readonly own: boolean;
+  /** No answer told the view: a field of a value that the URL has stays, so Apply does not drop it. */
+  readonly unknown: boolean;
   readonly node: boolean;
   readonly message: string | null;
 };
@@ -71,7 +73,8 @@ function DateField({ name, label, value, error }: { readonly name: string; reado
   );
 }
 
-export function FilterBar({ path, query, facets, own, node, message }: FilterBarProps): ReactElement {
+export function FilterBar({ path, query, facets, own, unknown, node, message }: FilterBarProps): ReactElement {
+  const shows = (set: boolean): boolean => !own || (unknown && set);
   const dateMessage = message !== null && isDateMessage(message) ? message : null;
   return (
     // The key makes a new form for new values, so each field shows the values of the URL.
@@ -87,7 +90,7 @@ export function FilterBar({ path, query, facets, own, node, message }: FilterBar
       </Field>
       <DateField name="from" label="From" value={query.from} error={dateMessage} />
       <DateField name="to" label="To" value={query.to} error={null} />
-      {own ? null : (
+      {!shows(query.calls !== 'user') ? null : (
         <Field label="Calls" htmlFor="usage-calls">
           <select name="calls" defaultValue={query.calls} className={SELECT_CLASS}>
             {CALLS.map(([value, label]) => (
@@ -98,9 +101,9 @@ export function FilterBar({ path, query, facets, own, node, message }: FilterBar
           </select>
         </Field>
       )}
-      {own || node ? null : <List name="team" label="Team" all="All teams" selected={query.team} entries={facets.teams} />}
-      {own || node ? null : <List name="project" label="Project" all="All projects" selected={query.project} entries={facets.projects} />}
-      {own ? null : <List name="key" label="API key" all="All keys" selected={query.key} entries={facets.keys} />}
+      {node || !shows(query.team !== null) ? null : <List name="team" label="Team" all="All teams" selected={query.team} entries={facets.teams} />}
+      {node || !shows(query.project !== null) ? null : <List name="project" label="Project" all="All projects" selected={query.project} entries={facets.projects} />}
+      {!shows(query.key !== null) ? null : <List name="key" label="API key" all="All keys" selected={query.key} entries={facets.keys} />}
       <List name="model" label="Model" all="All models" selected={query.model} entries={facets.models} />
       <div className="pt-5">
         <Button type="submit">Apply</Button>

@@ -16,6 +16,7 @@ export function usageAnswers(overrides: FakeUsageHandlers = {}): FakeUsageHandle
       })),
     }),
     listUsageFacets: () => ({
+      visibility: UsageVisibility.SCOPE,
       models: [
         { id: 'm1', name: 'gpt' },
         { id: 'm2', name: 'gpt' },

@@ -85,10 +85,14 @@ describe('loadUsage', () => {
   it.each([
     ['no capability', { state: 'absent' as const }, {}, 'unavailable'],
     ['no address', { client: null }, {}, 'unavailable'],
-    ['a bad filter', {}, { team: 'x' }, 'refused'],
   ])('makes no usage call for %s', async (_name, change, raw, kind) => {
     expect((await loadUsage({ ...deps(), ...change }, ORG, raw)).kind).toBe(kind);
     expect(usage.calls).toEqual([]);
+  });
+
+  it('runs the facets call only for a bad filter, and no report', async () => {
+    expect(await loadUsage(deps(), ORG, { team: 'x' })).toMatchObject({ kind: 'refused', facets: { view: 'scope', teams: [{ value: 't1' }] } });
+    expect(usage.calls.map((call) => [call.method, call.request.scopePrn])).toEqual([['ListUsageFacets', organizationPrn(IDS.orgA)]]);
   });
 
   it('makes both calls for a degraded discovery state', async () => {

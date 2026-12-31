@@ -24,7 +24,7 @@ afterEach(cleanup);
 
 const PATH = '/gateway/orgs/0190a100-0000-7000-8000-00000000000a/usage';
 const NOW = new Date('2026-12-31T23:30:00Z');
-const FACETS: FacetsView = { models: [{ value: 'gpt', label: 'gpt' }], keys: [], teams: [], projects: [], failed: false };
+const FACETS: FacetsView = { models: [{ value: 'gpt', label: 'gpt' }], keys: [], teams: [], projects: [], failed: false, view: 'scope' };
 
 const ALL_BREAKDOWNS = [
   { dimension: UsageDimension.MODEL, rows: [{ id: 'm1', name: 'gpt', totals: { requests: 3n, succeeded: 2n, upstreamErrors: 1n, estimatedRequests: 1n, inputTokens: 100n } }] },
@@ -254,7 +254,7 @@ describe('the filter lists that failed', () => {
     if (load.kind !== 'ok') throw new Error('the load must be ok');
     // What facetsView gives when the call fails: each list holds the selected value only.
     const teams = load.query.team === null ? [] : [{ value: load.query.team, label: load.query.team }];
-    return { ...load, facets: { models: [], keys: [], teams, projects: [], failed: true } };
+    return { ...load, facets: { models: [], keys: [], teams, projects: [], failed: true, view: null } };
   }
 
   it('says so at the filter bar, in a status line that names no service', async () => {

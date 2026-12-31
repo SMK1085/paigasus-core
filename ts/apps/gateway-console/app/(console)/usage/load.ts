@@ -1,19 +1,20 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // The loader of the usage pages (SMA-1149). One report call and one facets call, at the same time.
-// Nothing runs when the gateway has no usage, when there is no address, or when the query is bad.
-// The gateway selects the view. This loader asks no mayI().
+// Nothing runs when the gateway has no usage or when there is no address. A bad query runs the facets
+// call only, so the filter bar keeps its lists and knows the view. The gateway selects the view. This
+// loader asks no mayI().
 import 'server-only';
 import type { CallOptions } from '@connectrpc/connect';
 import type { NavEntryState } from '@paigasus/app-shell';
 import { organizationPrn, projectPrn, teamPrn } from '@paigasus/console-core';
 import type { PaigasusError } from '@paigasus/sdk/errors/types';
 import type { ListUsageFacetsResponse, UsageClient, UsageFacet } from '@paigasus/sdk/usage';
-import { UsageCalls, UsageDimension } from '@paigasus/sdk/usage/types';
-import { callUsage } from '../../../lib/usage';
+import { UsageCalls, UsageDimension, UsageVisibility } from '@paigasus/sdk/usage/types';
+import { callUsage, type UsageResult } from '../../../lib/usage';
 import { USAGE_COPY } from './copy';
 import { optionName } from './names';
-import { parseUsageQuery, type CallsChoice, type RawQuery, type UsageQuery, type UsageRange } from './query';
+import { listRange, parseUsageQuery, type CallsChoice, type RawQuery, type UsageQuery, type UsageRange } from './query';
 import { reportView, type ReportView } from './view';
 
 export type UsageScope =
@@ -29,6 +30,8 @@ export type FacetsView = {
   readonly teams: readonly FacetView[];
   readonly projects: readonly FacetView[];
   readonly failed: boolean;
+  /** The view that the lists are for. null: no answer told it. */
+  readonly view: ReportView['visibility'] | null;
 };
 
 export type UsageLoad =
@@ -80,8 +83,11 @@ function options(entries: readonly FacetView[], selected: string | null): readon
 
 const byId = (facet: UsageFacet): FacetView => ({ value: facet.id, label: optionName(facet.name === '' ? facet.id : facet.name) });
 
-/** `answer` is null when the call failed or was not made. Each list then holds the selected value only. */
-function facetsView(answer: ListUsageFacetsResponse | null, query: UsageQuery, failed: boolean): FacetsView {
+/** An unknown visibility is the own view (D6). */
+const viewOf = (answer: ListUsageFacetsResponse): ReportView['visibility'] => (answer.visibility === UsageVisibility.SCOPE ? 'scope' : 'own');
+
+/** `answer` is null when the call failed. Each list then holds the selected value only. */
+function facetsView(answer: ListUsageFacetsResponse | null, query: UsageQuery): FacetsView {
   // The filter sends a model name, so each name is in the list one time.
   const names = [...new Set((answer?.models ?? []).map((facet) => facet.name))];
   return {
@@ -95,29 +101,62 @@ function facetsView(answer: ListUsageFacetsResponse | null, query: UsageQuery, f
     ),
     teams: options((answer?.teams ?? []).map(byId), query.team),
     projects: options((answer?.projects ?? []).map(byId), query.project),
-    failed,
+    failed: answer === null,
+    view: answer === null ? null : viewOf(answer),
   };
 }
 
-function refusalOf(error: PaigasusError, query: UsageQuery, facets: FacetsView): UsageLoad {
+/** The errors that replace the page or its report part, whichever call gave them. */
+function pageRefusal(error: PaigasusError): UsageLoad | null {
   if (error.presentation === 'forbidden' || error.presentation === 'not-found' || error.presentation === 'relogin') return { kind: 'page-error', error };
   // Unimplemented presents as `generic`, not as `disabled`: a gateway with no UsageService.
   if (error.presentation === 'disabled' || (error.transport.kind === 'grpc' && error.transport.codeName === 'Unimplemented')) return { kind: 'unavailable' };
-  if (error.presentation === 'invalid-input') return { kind: 'refused', query, facets, message: USAGE_COPY.refused };
-  return { kind: 'section-error', query, facets, error };
+  return null;
+}
+
+/**
+ * The lists for the bar. They are the lists of the page scope, so a user can go from one team to
+ * another one (D4). An administrator of a team or a project can have only the own view there. Then
+ * a second call asks for the scope of the report, so the lists agree with the numbers.
+ */
+async function listsFor(
+  first: UsageResult<ListUsageFacetsResponse>,
+  query: UsageQuery,
+  { samePlace, reportIsScope, again }: { readonly samePlace: boolean; readonly reportIsScope: boolean; readonly again: () => Promise<UsageResult<ListUsageFacetsResponse>> },
+): Promise<FacetsView> {
+  if (!first.ok) return facetsView(null, query);
+  if (samePlace || viewOf(first.value) === 'scope') return facetsView(first.value, query);
+  const second = await again();
+  if (second.ok && viewOf(second.value) === 'scope') return facetsView(second.value, query);
+  // A denial here says that the own view is the right one, unless the report says otherwise.
+  if (!reportIsScope && !second.ok && second.error.presentation === 'forbidden') return facetsView(first.value, query);
+  return facetsView(null, query);
 }
 
 /** `principals: true` also asks for the breakdown by principal (Spend). */
 export async function loadUsage(deps: UsageLoadDeps, page: UsageScope, raw: RawQuery, { principals = false }: { readonly principals?: boolean } = {}): Promise<UsageLoad> {
   const { client } = deps;
   if (deps.state === 'absent' || client === null) return { kind: 'unavailable' };
-  const parsed = parseUsageQuery(raw, deps.now, { node: page.kind !== 'organization' });
-  if (!parsed.ok) return { kind: 'refused', query: parsed.query, facets: facetsView(null, parsed.query, false), message: parsed.message };
-
-  const { query, range } = parsed;
+  const node = page.kind !== 'organization';
+  const parsed = parseUsageQuery(raw, deps.now, { node });
+  const { query } = parsed;
+  // A refused range gives no range for the lists. The longest preset holds each other preset.
+  const range = parsed.ok ? parsed.range : listRange(deps.now);
   const scope = reportScope(page, query);
   const times = { since: timestamp(range.since), until: timestamp(range.until) };
   const calls = CALLS[query.calls];
+  const facetsOf = (of: UsageScope): Promise<UsageResult<ListUsageFacetsResponse>> =>
+    callUsage('ListUsageFacets', () => client.listUsageFacets({ scopePrn: scopePrnOf(of), ...times, calls }, deps.options));
+  const lists = { samePlace: scopePrnOf(scope) === scopePrnOf(page), again: () => facetsOf(scope) };
+
+  if (!parsed.ok) {
+    const first = await facetsOf(page);
+    // No report runs, so this answer also tells a caller with no right.
+    const refusal = first.ok ? null : pageRefusal(first.error);
+    if (refusal !== null) return refusal;
+    return { kind: 'refused', query, facets: await listsFor(first, query, { ...lists, reportIsScope: false }), message: parsed.message };
+  }
+
   const [report, facetList] = await Promise.all([
     callUsage('GetUsageReport', () =>
       client.getUsageReport(
@@ -131,11 +170,16 @@ export async function loadUsage(deps: UsageLoadDeps, page: UsageScope, raw: RawQ
         deps.options,
       ),
     ),
-    // The facets use the scope of the page, so a user can go from one team to another one (D4).
-    callUsage('ListUsageFacets', () => client.listUsageFacets({ scopePrn: scopePrnOf(page), ...times, calls }, deps.options)),
+    facetsOf(page),
   ]);
 
-  const facets = facetsView(facetList.ok ? facetList.value : null, query, !facetList.ok);
-  if (!report.ok) return refusalOf(report.error, query, facets);
-  return { kind: 'ok', query, facets, range, scope, report: reportView(report.value, range) };
+  if (!report.ok) {
+    const refusal = pageRefusal(report.error);
+    if (refusal !== null) return refusal;
+  }
+  const view = report.ok ? reportView(report.value, parsed.range) : null;
+  const facets = await listsFor(facetList, query, { ...lists, reportIsScope: view?.visibility === 'scope' });
+  if (view !== null) return { kind: 'ok', query, facets, range: parsed.range, scope, report: view };
+  const { error } = report as Extract<typeof report, { ok: false }>;
+  return error.presentation === 'invalid-input' ? { kind: 'refused', query, facets, message: USAGE_COPY.refused } : { kind: 'section-error', query, facets, error };
 }

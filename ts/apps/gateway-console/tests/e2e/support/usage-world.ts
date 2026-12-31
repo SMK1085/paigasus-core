@@ -42,7 +42,7 @@ export function usageHandlers(options: UsageWorldOptions = {}): FakeUsageHandler
     listUsageFacets: (request) => {
       check(request.scopePrn);
       if (options.facetsFail === true) throw usageError(Code.Unavailable, 'store-unavailable');
-      return { models: [{ id: 'm1', name: 'e2e-model' }] };
+      return { visibility: options.own === true ? UsageVisibility.OWN : UsageVisibility.SCOPE, models: [{ id: 'm1', name: 'e2e-model' }] };
     },
   };
 }

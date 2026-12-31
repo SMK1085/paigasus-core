@@ -100,8 +100,11 @@ See `.env.local.example` for a working set of values for `next dev`.
 
 `/gateway/orgs/<org>/usage` shows the requests and the tokens of an organization. It needs a gateway that advertises `gateway.usage` and `PAIGASUS_GATEWAY_GRPC_URL`. Without one of them, the page says that usage is not available, and it makes no usage call.
 
-- One render makes one `GetUsageReport` call and one `ListUsageFacets` call. The head makes one `GetOrganization` call to IAM.
-- The gateway selects the view. A member sees their own calls only. The page asks no `mayI()`.
+- The head makes one `GetOrganization` call to IAM. Then one render makes these usage calls:
+  - Usually one `GetUsageReport` call and one `ListUsageFacets` call for the organization.
+  - A filter that the console refuses: the `ListUsageFacets` call only. A refused date range has the lists of the last 90 days.
+  - A team or a project in the URL, when the caller has only the own view of the organization: a second `ListUsageFacets` call for that team or project.
+- The gateway selects the view. A member sees their own calls only. The page asks no `mayI()`. When no answer tells the view, the page shows the own view.
 - The filter bar is a GET form, so each view has a URL. All times are UTC.
 
 ## The approval page

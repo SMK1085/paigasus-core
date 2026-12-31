@@ -37,6 +37,10 @@ test('R48: a member sees only the own view, and 403 for a team (SMA-1149)', asyn
   const response = await page.goto(harness.url(`${USAGE_PATH}?team=${TEAM_ID}`));
   expect(response?.status()).toBe(403);
   await expect(page.getByTestId('forbidden-view')).toBeVisible();
+  // A bad date runs no report, and the member still gets the bar of the own view.
+  await page.goto(harness.url(`${USAGE_PATH}?range=custom&from=2026-03-02&to=2026-03-01`));
+  await expect(page.getByText('You see your own calls. Calls of API keys are not included.')).toBeVisible();
+  await expect(page.getByLabel('API key')).toHaveCount(0);
 });
 
 test('R49: with no capability there is no menu entry, and one render makes two usage calls with it (SMA-1149)', async ({ page, harness }) => {

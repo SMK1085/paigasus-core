@@ -178,9 +178,10 @@ describe('UsagePage', () => {
     expect(html).not.toContain('IAM');
   });
 
-  it('shows the message of a bad filter, with no usage call', async () => {
+  it('shows the message of a bad filter, with the facets call only', async () => {
     const html = render(await page({ key: 'x' }));
     expect(html).toContain('A value of the filter is not valid. Select a value from the list.');
-    expect(usage.calls).toEqual([]);
+    expect(html).toContain('seeded-bot (pgs_1a2b)');
+    expect(usage.calls.map((call) => call.method)).toEqual(['ListUsageFacets']);
   });
 });

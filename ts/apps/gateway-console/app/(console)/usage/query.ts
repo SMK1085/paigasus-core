@@ -88,6 +88,11 @@ function customRange(from: string, to: string, now: number): UsageRange | string
   return { since: new Date(since), until: new Date(until), bucket: until - since <= 48 * HOUR ? 'hour' : 'day', open: until > now };
 }
 
+/** The range for the filter lists when the range of the query is refused. */
+export function listRange(now: Date): UsageRange {
+  return presetRange('90d', now.getTime());
+}
+
 /** `node: true` for the tab of a team or a project: `team` and `project` are not read. */
 export function parseUsageQuery(raw: RawQuery, now: Date, options: { readonly node?: boolean } = {}): ParsedUsageQuery {
   let refused = false;
