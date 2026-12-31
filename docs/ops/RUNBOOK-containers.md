@@ -568,7 +568,8 @@ Two more facts about the staged-tree parity check are important:
   after PR 669. It is the only one of the five causes that has occurred. A server component must
   import the action and pass it to the client component as a prop. The test
   `ts/apps/agents-console/tests/unit/client-action-imports.test.ts` fails on such an import, and
-  also on an action id in a built chunk. The IAM and gateway consoles have no such test. When the
+  also on an action id in a built chunk. The IAM console has a test with the same name. It reads
+  the sources only, not the built chunks. The gateway console has no such test. When the
   assumption fails, it fails on every run. In `images.yml` the error then says
   that both builds come from the same commit and names "the chunk-name assumption failing". Read it
   as that, not as a drift between `ts/Dockerfile` and `moon.yml`. Do not delete `.next` to silence

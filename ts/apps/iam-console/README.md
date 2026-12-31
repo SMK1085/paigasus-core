@@ -64,7 +64,7 @@ the working tree as it found it.
 - No `NEXT_PUBLIC_` anywhere (`repo:next-public-free`). Every deployment value is read at request time.
 - Each node page calls the access loader of its level. It gives `NodeTabs` to `ConsolePage`. There is no nested layout for the tabs.
 - Counts load on the Overview tab only.
-- A table is in a `SectionCard`. Its actions are in the card header.
+- A table is in a `SectionCard`. Its actions are in the card header. It is a `DataTable` of `@paigasus/ui/data-table`, with its columns in a `'use client'` definition file. The page or its loader builds the rows field by field, because each field goes to the browser. The table shows its own pager, so the card has no footer for it.
 
 ## UI patterns
 
@@ -132,7 +132,7 @@ No tier needs Docker or a live service.
 
 - **Unit and integration** (`tests/unit`, `tests/integration`, vitest). The integration tests talk real gRPC to an in-process fake IAM (`@paigasus/console-core`'s `testing/fake-iam.ts`), and MSW serves `GET /v1/service-info`. Loaders (`load.ts`) take their IAM client and `mayI` as arguments, and commands (`commands.ts`) take their IAM client only, so the tests call them with no session and no Next runtime.
 - **Client boundary** (`tests/build-guard/client-boundary.test.ts`). `next build` on `tests/fixtures/client-imports-sdk` must fail with the `server-only` error; the same code in a server component (`tests/fixtures/server-imports-sdk`) must build.
-- **Browser** (`tests/e2e`, Playwright). A production build runs through the standalone server behind an in-process TLS terminator, with the fake IAM and a fake HTTPS IdP. The session store is `memory`, so the zone map holds one zone. Each row of the spec's § 9.4 table is one test (`R1`–`R31`); `tests/unit/e2e-rows.test.ts` holds that.
+- **Browser** (`tests/e2e`, Playwright). A production build runs through the standalone server behind an in-process TLS terminator, with the fake IAM and a fake HTTPS IdP. The session store is `memory`, so the zone map holds one zone. Each row of the spec's § 9.4 table is one test (`R1`–`R32`); `tests/unit/e2e-rows.test.ts` holds that.
 
 ## Known limits
 

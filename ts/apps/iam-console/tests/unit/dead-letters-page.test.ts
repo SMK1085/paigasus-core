@@ -80,6 +80,8 @@ function* walk(node: ReactNode): Generator<ReactElement> {
 const all = (tree: ReactNode, type: unknown): ReactElement[] => [...walk(tree)].filter((element) => element.type === type);
 const byTestId = (tree: ReactNode, id: string): ReactElement[] => [...walk(tree)].filter((element) => (element.props as Record<string, unknown>)['data-testid'] === id);
 
+const tableProps = (tree: ReactNode) => all(tree, DeadLetterTable)[0]?.props as { readonly rows: readonly unknown[]; readonly pager: unknown };
+
 function visit(query: Record<string, string | string[] | undefined>): Promise<ReactElement> {
   return DeadLettersPage({ searchParams: Promise.resolve(query) });
 }
@@ -156,13 +158,15 @@ describe('the list', () => {
     // § 6.3: no `action`, so the form submits to the current URL and stays in the /iam zone.
     expect('action' in (form?.props as object)).toBe(false);
 
-    const hrefs = [...walk(tree)].map((element) => (element.props as { href?: unknown }).href).filter((href) => typeof href === 'string');
-    expect(hrefs).toEqual(['/iam/dead-letters?eventType=orders', '/iam/dead-letters?eventType=orders&cursor=c2']);
-    // The pager is the footer of the card, not a part of its body.
+    expect(tableProps(tree).pager).toEqual({
+      label: 'Dead-letter pages',
+      previousHref: '/iam/dead-letters?eventType=orders',
+      previousLabel: 'First page',
+      nextHref: '/iam/dead-letters?eventType=orders&cursor=c2',
+    });
+    // The table shows its own pager, so the card has no footer.
     const [card] = all(frame, SectionCard);
-    const footer = (card?.props as { footer?: ReactElement }).footer;
-    expect(footer?.type).toBe('nav');
-    expect((footer?.props as { 'aria-label'?: string } | undefined)?.['aria-label']).toBe('Dead-letter pages');
+    expect((card?.props as { footer?: unknown }).footer).toBeUndefined();
   });
 
   it('has the page header, and the table in the "Parked events" card inside the frame, below the bulk form', async () => {
@@ -179,15 +183,15 @@ describe('the list', () => {
     expect(all(card, BulkReplayForm)).toHaveLength(0);
   });
 
-  it('shows the empty state and no paging links on an empty first page, and keys the frame "|||"', async () => {
+  it('renders the table with no rows and no links on an empty first page, and keys the frame "|||"', async () => {
     mocks.listDeadLetters.mockResolvedValue({ entries: [], nextCursor: '' });
 
     const tree = await visit({});
 
     expect(all(tree, DeadLettersFrame)[0]?.key).toBe('|||');
-    expect(all(tree, DeadLetterTable)).toHaveLength(0);
-    expect([...walk(tree)].some((element) => (element.props as { title?: unknown }).title === 'No dead letters')).toBe(true);
-    expect([...walk(tree)].filter((element) => typeof (element.props as { href?: unknown }).href === 'string')).toHaveLength(0);
+    expect(all(tree, DeadLetterTable)).toHaveLength(1);
+    expect(tableProps(tree).rows).toEqual([]);
+    expect(tableProps(tree).pager).toMatchObject({ previousHref: null, nextHref: null });
   });
 
   it.each([
@@ -236,8 +240,7 @@ describe('the parked-time filter (SMA-661 § 4.2–§ 4.5)', () => {
     expect(all(tree, DeadLettersFrame)[0]?.key).toBe('orders|2026-09-19T00:00:00.000Z|2026-09-20T00:00:00.000Z|c1');
 
     const bounds = 'parkedFrom=2026-09-19T00%3A00%3A00.000Z&parkedTo=2026-09-20T00%3A00%3A00.000Z';
-    const hrefs = [...walk(tree)].map((element) => (element.props as { href?: unknown }).href).filter((href) => typeof href === 'string');
-    expect(hrefs).toEqual([`/iam/dead-letters?eventType=orders&${bounds}`, `/iam/dead-letters?eventType=orders&${bounds}&cursor=c2`]);
+    expect(tableProps(tree).pager).toMatchObject({ previousHref: `/iam/dead-letters?eventType=orders&${bounds}`, nextHref: `/iam/dead-letters?eventType=orders&${bounds}&cursor=c2` });
 
     // D6: the inputs show what the operator typed. Following a link converges them on the canonical form.
     const inputs = all(tree, Input).map((element) => element.props as { name: string; defaultValue: string });

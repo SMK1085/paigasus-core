@@ -6,8 +6,10 @@
 import type { ReactElement } from 'react';
 import { ZoneLink } from '@paigasus/app-shell';
 import type { IamResult } from '@paigasus/console-core';
-import { EmptyState, SectionCard, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@paigasus/ui';
+import { SectionCard } from '@paigasus/ui';
+import { DataTable } from '@paigasus/ui/data-table';
 import { SectionError } from '../../../_components/section-error';
+import { holdersTable, type HolderTableRow } from './holders-table';
 import type { RoleHolders } from './load';
 
 export type HoldersView = { readonly kind: 'unknown-scope' } | { readonly kind: 'members'; readonly atAgents: boolean } | { readonly kind: 'root'; readonly data: IamResult<RoleHolders> };
@@ -15,30 +17,11 @@ export type HoldersView = { readonly kind: 'unknown-scope' } | { readonly kind: 
 function RootHolders({ data }: { readonly data: IamResult<RoleHolders> }): ReactElement {
   if (!data.ok) return <SectionError error={data.error} />;
   const { holders, cut } = data.value;
-  if (holders.length === 0) return <EmptyState headingLevel={3} title="Nobody has this role" />;
+  const rows = holders.map((holder): HolderTableRow => ({ grantId: holder.grantId, principalPrn: holder.principalPrn, name: holder.name, email: holder.email }));
   return (
     <div className="flex flex-col gap-3">
       {cut ? <p className="text-muted-foreground text-sm">The list shows the first 50 holders.</p> : null}
-      <Table>
-        <TableHeader>
-          <TableRow>
-            <TableHead>Name</TableHead>
-            <TableHead>Email</TableHead>
-            <TableHead>Principal</TableHead>
-          </TableRow>
-        </TableHeader>
-        <TableBody>
-          {holders.map((holder) => (
-            <TableRow key={holder.grantId}>
-              <TableCell>{holder.name === null ? 'Service account' : <span dir="auto">{holder.name}</span>}</TableCell>
-              <TableCell>{holder.email ?? '—'}</TableCell>
-              <TableCell>
-                <code className="text-xs">{holder.principalPrn}</code>
-              </TableCell>
-            </TableRow>
-          ))}
-        </TableBody>
-      </Table>
+      <DataTable table={holdersTable} rows={rows} label="Who has this role" mode={{ kind: 'complete', truncated: cut, filterLabel: 'Filter holders' }} empty={{ title: 'Nobody has this role' }} />
     </div>
   );
 }

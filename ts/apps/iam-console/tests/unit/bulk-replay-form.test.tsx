@@ -131,7 +131,7 @@ function page(a: DeadLetterActions, scope: BulkReplayScope = FULL): ReactNode {
       <ToastProvider>
         <DeadLettersFrame actions={a}>
           <BulkReplayForm scope={scope} ceiling={CEILING} />
-          <DeadLetterTable rows={[ROW_A]} />
+          <DeadLetterTable rows={[ROW_A]} pager={null} />
         </DeadLettersFrame>
       </ToastProvider>
     </ZoneProvider>
