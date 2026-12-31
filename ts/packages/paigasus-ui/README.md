@@ -244,6 +244,8 @@ Obey these rules for a header and for the sort:
 
 - A hidden header (`headerHidden`) has no sort button, also with `sort: true`.
 - An empty text sorts last in both directions, like `null` and `undefined`.
+- A date column gives its ISO text or its number as the accessor value, never the visible text. The sort
+  is then by time.
 
 The second type parameter of `defineDataTable` is the type of `context`. When you set it, `DataTable`
 needs the `context` prop. A server page passes only serializable values and Server Actions in
