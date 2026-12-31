@@ -1,5 +1,7 @@
 # Server-side sort and filter, pull request 1a: the contract and the IAM lists (SMA-1134) Implementation Plan
 
+<!-- moon-diagnosis:ok -->
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Give seven IAM list RPCs a sort, give four of them a text filter, and make the audit list report the time window that the server used.
