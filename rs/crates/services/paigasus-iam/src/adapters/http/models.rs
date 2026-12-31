@@ -270,6 +270,7 @@ fn model_json(m: &pb::Model) -> Value {
         "max_output_tokens": m.max_output_tokens,
         "context_window_tokens": m.context_window_tokens,
         "prices": prices_json(m.prices.as_ref()),
+        "ask_stream_usage": m.ask_stream_usage,
         "created_at": time(&m.created_at),
         "updated_at": time(&m.updated_at),
     });
@@ -327,6 +328,7 @@ fn route_model_json(m: &pb::RouteModel) -> Value {
         "max_output_tokens": m.max_output_tokens,
         "context_window_tokens": m.context_window_tokens,
         "state": state_name(m.state),
+        "ask_stream_usage": m.ask_stream_usage,
     });
     with_api_support(object, m.api_support)
 }

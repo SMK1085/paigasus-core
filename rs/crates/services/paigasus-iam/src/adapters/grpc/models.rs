@@ -25,7 +25,7 @@ use std::time::Instant;
 
 use paigasus_iam_core::model_registry::{
     ApiSupport, CredentialRow, GrantRow, GrantedModelRow, Grantee, ModelProvider, ModelView, OwnerScope, Prices, RecordState, RouteCredential, RouteModel, RouteSet, SourceKind, WireApiSupport,
-    api_support_from_wire, api_support_to_wire, effective_api_support,
+    api_support_from_wire, api_support_to_wire, effective_api_support, effective_ask_stream_usage,
 };
 use paigasus_iam_core::{OrganizationId, ProjectId, TeamId};
 use paigasus_kernel::Prn;
@@ -212,7 +212,8 @@ fn prices_from_wire(p: Option<pb::ModelPrices>) -> PriceInput {
     })
 }
 
-/// The wire form of a model. `api_support` is the value that applies, not the stored value.
+/// The wire form of a model. `api_support` and `ask_stream_usage` are the values that apply, not the
+/// stored values.
 pub(crate) fn model_to_pb(view: &ModelView) -> pb::Model {
     let m = &view.row;
     pb::Model {
@@ -228,7 +229,7 @@ pub(crate) fn model_to_pb(view: &ModelView) -> pb::Model {
         created_at: Some(convert::ts(m.created_at)),
         updated_at: Some(convert::ts(m.updated_at)),
         api_support: api_support_to_wire(view.api_support()),
-        ask_stream_usage: false,
+        ask_stream_usage: view.ask_stream_usage(),
     }
 }
 
@@ -276,20 +277,22 @@ fn route_credential_to_pb(org: Uuid, c: &RouteCredential, blob: Option<Vec<u8>>)
 }
 
 /// The wire form of the route models of organization `org`. The provider of the credential of a
-/// model gives the `api_support` that applies to it.
+/// model gives the `api_support` and the `ask_stream_usage` that apply to it.
 fn route_models_to_pb(org: Uuid, models: &[RouteModel], credentials: &[RouteCredential]) -> Vec<pb::RouteModel> {
     let providers: HashMap<Uuid, ModelProvider> = credentials.iter().map(|c| (c.id, c.provider)).collect();
     models
         .iter()
         .map(|m| {
-            let api_support = providers.get(&m.credential_id).and_then(|&provider| effective_api_support(provider, m.api_support));
-            route_model_to_pb(org, m, api_support)
+            let provider = providers.get(&m.credential_id).copied();
+            let api_support = provider.and_then(|provider| effective_api_support(provider, m.api_support));
+            let ask_stream_usage = provider.is_some_and(|provider| effective_ask_stream_usage(provider, m.ask_stream_usage));
+            route_model_to_pb(org, m, api_support, ask_stream_usage)
         })
         .collect()
 }
 
 /// The wire form of a route model of organization `org`.
-fn route_model_to_pb(org: Uuid, m: &RouteModel, api_support: Option<ApiSupport>) -> pb::RouteModel {
+fn route_model_to_pb(org: Uuid, m: &RouteModel, api_support: Option<ApiSupport>, ask_stream_usage: bool) -> pb::RouteModel {
     pb::RouteModel {
         id: m.id.to_string(),
         scope_prn: owner_prn(org, m.owner),
@@ -302,7 +305,7 @@ fn route_model_to_pb(org: Uuid, m: &RouteModel, api_support: Option<ApiSupport>)
         context_window_tokens: m.context_window_tokens,
         state: state_to_pb(m.state),
         api_support: api_support_to_wire(api_support),
-        ask_stream_usage: false,
+        ask_stream_usage,
     }
 }
 
@@ -878,7 +881,7 @@ mod tests {
                     context_window_tokens: MAX_CONTEXT_WINDOW_TOKENS,
                     prices: prices.clone(),
                     api_support: Some(ApiSupport::Both),
-                    ask_stream_usage: false,
+                    ask_stream_usage: true,
                     created_at: at,
                 });
             }
