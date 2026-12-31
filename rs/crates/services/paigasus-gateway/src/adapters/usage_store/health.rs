@@ -5,7 +5,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use metrics::gauge;
+use metrics::{counter, gauge};
 use paigasus_observability::names;
 
 /// The store is up when the migration is done, the last ping was good and the last write of records
@@ -31,6 +31,8 @@ impl StoreHealth {
             last_up: AtomicBool::new(false),
         };
         health.publish();
+        // Zero, so that the first blocked tick shows as an increase.
+        counter!(names::GATEWAY_USAGE_RETENTION_BLOCKED_TOTAL).increment(0);
         Arc::new(health)
     }
 

@@ -8,7 +8,7 @@ mod support;
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
-use paigasus_gateway::adapters::usage_store::{TickReport, UsageRetention, tick};
+use paigasus_gateway::adapters::usage_store::{TickReport, UsageRetention, tick, tick_at};
 use sea_orm::{ConnectionTrait, DatabaseConnection, TransactionTrait};
 use support::usage_pg::{self, connect, execute, scalar_i64, scalar_text};
 
@@ -51,7 +51,7 @@ async fn loss_at(db: &DatabaseConnection, hour: &str) {
 #[tokio::test]
 async fn a_tick_makes_this_month_and_the_next_one() {
     let Some((_pg, _url, db)) = usage_pg::migrated_postgres().await else { return };
-    let report = tick(&db, at("2026-12-31T23:59:59Z"), KEEP).await;
+    let report = tick_at(&db, at("2026-12-31T23:59:59Z"), KEEP).await;
     assert_eq!(report, TickReport { created: 4, ..TickReport::default() });
     for name in [
         "usage_record_2026_12",
@@ -62,7 +62,7 @@ async fn a_tick_makes_this_month_and_the_next_one() {
     ] {
         assert!(exists(&db, name).await, "{name}");
     }
-    assert_eq!(tick(&db, at("2026-12-31T23:59:59Z"), KEEP).await, TickReport::default());
+    assert_eq!(tick_at(&db, at("2026-12-31T23:59:59Z"), KEEP).await, TickReport::default());
     // The limits are UTC: the last moment of December goes into December.
     record_at(&db, "2026-12-31 23:59:59.999+00").await;
     record_at(&db, "2027-01-01 00:00:00+00").await;
@@ -74,12 +74,12 @@ async fn a_tick_makes_this_month_and_the_next_one() {
 async fn retention_drops_only_older_months() {
     let Some((_pg, _url, db)) = usage_pg::migrated_postgres().await else { return };
     for month in ["08", "09", "10", "11", "12"] {
-        tick(&db, at(&format!("2026-{month}-05T00:00:00Z")), KEEP).await;
+        tick_at(&db, at(&format!("2026-{month}-05T00:00:00Z")), KEEP).await;
         record_at(&db, &format!("2026-{month}-05 00:00:00+00")).await;
     }
     loss_at(&db, "2024-10-31 23:00:00+00").await;
     loss_at(&db, "2024-11-01 00:00:00+00").await;
-    let report = tick(&db, at("2026-12-15T00:00:00Z"), UsageRetention { record_months: 3, rollup_months: 25 }).await;
+    let report = tick_at(&db, at("2026-12-15T00:00:00Z"), UsageRetention { record_months: 3, rollup_months: 25 }).await;
     assert_eq!((report.dropped, report.failed), (1, false), "{report:?}");
     assert!(!exists(&db, "usage_record_2026_08").await);
     assert!(exists(&db, "usage_record_2026_09").await);
@@ -94,7 +94,7 @@ async fn retention_drops_only_older_months() {
     assert_eq!(count(&db, "usage_loss").await, 1);
     // 0 keeps each month and each loss.
     loss_at(&db, "2000-01-01 00:00:00+00").await;
-    let report = tick(&db, at("2030-01-01T00:00:00Z"), KEEP).await;
+    let report = tick_at(&db, at("2030-01-01T00:00:00Z"), KEEP).await;
     assert_eq!((report.dropped, report.failed), (0, false));
     assert!(exists(&db, "usage_record_2026_09").await);
     assert_eq!(count(&db, "usage_loss").await, 2);
@@ -107,7 +107,7 @@ async fn retention_removes_old_rows_of_the_default_partitions() {
     let Some((_pg, _url, db)) = usage_pg::migrated_postgres().await else { return };
     record_at(&db, "2026-08-31 23:59:59.999+00").await;
     record_at(&db, "2026-09-01 00:00:00+00").await;
-    let report = tick(&db, at("2026-12-15T00:00:00Z"), UsageRetention { record_months: 3, rollup_months: 25 }).await;
+    let report = tick_at(&db, at("2026-12-15T00:00:00Z"), UsageRetention { record_months: 3, rollup_months: 25 }).await;
     assert!(!report.failed, "{report:?}");
     assert_eq!(count(&db, "usage_record_default").await, 1);
     assert_eq!(
@@ -130,7 +130,7 @@ async fn rows_in_the_default_partition_move_into_the_new_month() {
     ] {
         record_at(&db, time).await;
     }
-    let report = tick(&db, at("2027-01-10T00:00:00Z"), KEEP).await;
+    let report = tick_at(&db, at("2027-01-10T00:00:00Z"), KEEP).await;
     assert_eq!((report.moved, report.created, report.failed), (3, 4, false), "{report:?}");
     assert_eq!(count(&db, "usage_record_2027_02").await, 3);
     assert_eq!(count(&db, "usage_record_default").await, 2);
@@ -142,7 +142,7 @@ async fn two_ticks_at_the_same_time_make_each_month_once() {
     let Some((_pg, url, db)) = usage_pg::migrated_postgres().await else { return };
     let other = connect(&url).await;
     let now = at("2026-12-10T00:00:00Z");
-    let (a, b) = tokio::join!(tick(&db, now, KEEP), tick(&other, now, KEEP));
+    let (a, b) = tokio::join!(tick_at(&db, now, KEEP), tick_at(&other, now, KEEP));
     assert!(!a.failed && !b.failed, "{a:?} {b:?}");
     assert_eq!(a.created + b.created, 4);
 }
@@ -154,12 +154,12 @@ async fn a_tick_that_waits_for_a_lock_fails_and_the_next_one_works() {
     let held = holder.begin().await.expect("begin");
     held.execute_unprepared("LOCK TABLE usage_record_default IN ACCESS SHARE MODE").await.expect("lock");
     let started = Instant::now();
-    let report = tick(&db, at("2026-12-10T00:00:00Z"), KEEP).await;
+    let report = tick_at(&db, at("2026-12-10T00:00:00Z"), KEEP).await;
     assert!(report.failed, "{report:?}");
     assert!(started.elapsed() < Duration::from_secs(30));
     assert!(exists(&db, "usage_hourly_2026_12").await && exists(&db, "usage_hourly_2027_01").await);
     held.rollback().await.expect("release");
-    let report = tick(&db, at("2026-12-10T00:00:00Z"), KEEP).await;
+    let report = tick_at(&db, at("2026-12-10T00:00:00Z"), KEEP).await;
     assert_eq!((report.failed, report.created), (false, 2), "{report:?}");
 }
 
@@ -174,4 +174,50 @@ async fn a_tick_removes_old_loss_batch_ids() {
     .await;
     assert!(!tick(&db, Utc::now(), KEEP).await.failed);
     assert_eq!(count(&db, "usage_loss_batch").await, 1);
+}
+
+/// SMA-1148: a gateway with a clock that is 6 months ahead deletes nothing. The months and the retention
+/// follow the clock of the database.
+#[tokio::test]
+async fn a_replica_clock_that_is_ahead_deletes_nothing() {
+    let Some((_pg, _url, db)) = usage_pg::migrated_postgres().await else { return };
+    let now = Utc::now();
+    let ago = now - chrono::Duration::days(70);
+    tick_at(&db, ago, KEEP).await;
+    record_at(&db, &ago.to_rfc3339()).await;
+    record_at(&db, "2000-01-01 00:00:00+00").await;
+    loss_at(&db, "2000-01-01 00:00:00+00").await;
+    execute(&db, "INSERT INTO usage_loss_batch (id, written_at) VALUES (gen_random_uuid(), now() - INTERVAL '31 days')").await;
+    let metrics = paigasus_observability::init("test-gateway-usage-clock");
+    let retention = UsageRetention { record_months: 1, rollup_months: 25 };
+    for days in [183, -183] {
+        let report = tick(&db, now + chrono::Duration::days(days), retention).await;
+        assert_eq!((report.blocked, report.dropped, report.failed), (true, 0, false), "{report:?}");
+    }
+    assert_eq!(count(&db, "usage_record").await, 2);
+    assert_eq!(count(&db, "usage_loss").await, 1);
+    assert_eq!(count(&db, "usage_loss_batch").await, 1);
+    let text = metrics.render();
+    let blocked = text.lines().find(|line| line.starts_with("gateway_usage_retention_blocked_total"));
+    assert!(blocked.is_some_and(|line| line.ends_with(" 2")), "{text}");
+    // The months are those of the database.
+    assert!(exists(&db, &format!("usage_record_{}", now.format("%Y_%m"))).await);
+    assert!(!exists(&db, &format!("usage_record_{}", (now + chrono::Duration::days(183)).format("%Y_%m"))).await);
+}
+
+/// A tick with a gateway clock near the database clock applies the retention.
+#[tokio::test]
+async fn a_tick_with_a_near_clock_drops_the_expired_month() {
+    let Some((_pg, _url, db)) = usage_pg::migrated_postgres().await else { return };
+    let now = Utc::now();
+    let old = now - chrono::Duration::days(200);
+    tick_at(&db, old, KEEP).await;
+    record_at(&db, &old.to_rfc3339()).await;
+    record_at(&db, "2000-01-01 00:00:00+00").await;
+    let retention = UsageRetention { record_months: 3, rollup_months: 25 };
+    let report = tick(&db, now + chrono::Duration::minutes(59), retention).await;
+    assert!(!report.blocked && !report.failed && report.dropped > 0, "{report:?}");
+    assert!(!exists(&db, &format!("usage_record_{}", old.format("%Y_%m"))).await);
+    assert!(exists(&db, &format!("usage_record_{}", now.format("%Y_%m"))).await);
+    assert_eq!(count(&db, "usage_record").await, 0);
 }

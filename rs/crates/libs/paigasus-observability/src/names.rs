@@ -217,6 +217,9 @@ pub const GATEWAY_USAGE_DROPPED_TOTAL: &str = "gateway_usage_dropped_total";
 pub const GATEWAY_USAGE_QUEUE_DEPTH: &str = "gateway_usage_queue_depth";
 /// 1 when the usage store is migrated, the last ping was good and the last write of records did not fail (SMA-1148).
 pub const GATEWAY_USAGE_STORE_UP: &str = "gateway_usage_store_up";
+/// Maintenance ticks of the usage store that deleted nothing because the clock of the gateway and the clock
+/// of the database differ (SMA-1148).
+pub const GATEWAY_USAGE_RETENTION_BLOCKED_TOTAL: &str = "gateway_usage_retention_blocked_total";
 // Agent host HTTP
 pub const AGENT_HOST_HTTP_REQUESTS_TOTAL: &str = "agent_host_http_requests_total";
 pub const AGENT_HOST_HTTP_REQUEST_DURATION_SECONDS: &str = "agent_host_http_request_duration_seconds";
@@ -1185,6 +1188,7 @@ pub const ALL: &[&str] = &[
     GATEWAY_USAGE_DROPPED_TOTAL,
     GATEWAY_USAGE_QUEUE_DEPTH,
     GATEWAY_USAGE_STORE_UP,
+    GATEWAY_USAGE_RETENTION_BLOCKED_TOTAL,
     IAM_HTTP_REQUESTS_TOTAL,
     IAM_HTTP_REQUEST_DURATION_SECONDS,
     IAM_HTTP_INFLIGHT_REQUESTS,

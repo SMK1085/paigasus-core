@@ -4,7 +4,9 @@
 //! IAM. All limits are UTC.
 //!
 //! A tick makes the current and the next month of `usage_record` and `usage_hourly`, then applies
-//! the retention. Each change is one short transaction under the advisory lock
+//! the retention. The time of a tick is the time of the database, so that all replicas use one clock.
+//! A tick deletes nothing when the clock of the replica differs from it by more than
+//! [`CLOCK_LIMIT`]: one of the two is wrong, and a delete cannot be undone. Each change is one short transaction under the advisory lock
 //! [`PARTITION_LOCK_KEY`], so that one replica changes the tables at a time. A `lock_timeout` makes
 //! a change fail when it waits for a lock, and the next tick tries again. One failed change does not
 //! stop the others.
@@ -12,7 +14,9 @@
 //! Each table has a default partition. Postgres refuses a new partition while the default partition
 //! holds a row of its month, so a tick moves these rows into the new table before it attaches it.
 
-use chrono::{DateTime, Datelike, Utc};
+use chrono::{DateTime, Datelike, TimeDelta, Utc};
+use metrics::counter;
+use paigasus_observability::names;
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, DbErr, Statement, TransactionTrait};
 
 use super::migration_lock::PARTITION_LOCK_KEY;
@@ -39,7 +43,12 @@ pub struct TickReport {
     pub failed: bool,
     /// A change met a table that does not exist. The task then runs the migration again.
     pub tables_lost: bool,
+    /// The two clocks differ by more than [`CLOCK_LIMIT`], so the tick deleted nothing.
+    pub blocked: bool,
 }
+
+/// The largest difference of the database clock and the replica clock with which a tick deletes.
+const CLOCK_LIMIT: TimeDelta = TimeDelta::hours(1);
 
 /// A month as the number of months from year 0.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -212,9 +221,41 @@ async fn retain(db: &DatabaseConnection, table: Table, limit: Month, report: &mu
     }
 }
 
-/// Makes the months and applies the retention.
-pub async fn tick(db: &DatabaseConnection, now: DateTime<Utc>, retention: UsageRetention) -> TickReport {
+async fn database_now(db: &DatabaseConnection) -> Result<DateTime<Utc>, DbErr> {
+    let row = db.query_one_raw(Statement::from_string(DatabaseBackend::Postgres, "SELECT now() AS now")).await?;
+    row.ok_or_else(|| DbErr::Custom("no row".to_owned()))?.try_get("", "now")
+}
+
+/// Makes the months and applies the retention, at the time of the database. `replica_now` is the clock of
+/// this process: it only decides if the tick can delete.
+pub async fn tick(db: &DatabaseConnection, replica_now: DateTime<Utc>, retention: UsageRetention) -> TickReport {
     let mut report = TickReport::default();
+    let now = match database_now(db).await {
+        Ok(now) => now,
+        Err(e) => {
+            failed(&mut report, "usage_record", None, &e);
+            return report;
+        }
+    };
+    let skew = (replica_now - now).abs();
+    if skew > CLOCK_LIMIT {
+        report.blocked = true;
+        counter!(names::GATEWAY_USAGE_RETENTION_BLOCKED_TOTAL).increment(1);
+        tracing::warn!(
+            skew_seconds = skew.num_seconds(),
+            "the clock of the gateway and the clock of the usage database differ; the gateway deletes no usage data until they agree"
+        );
+    }
+    maintain(db, now, retention, report).await
+}
+
+/// [`tick`] at a time that the caller trusts, with no look at a clock. The tests use it to choose the month.
+#[doc(hidden)]
+pub async fn tick_at(db: &DatabaseConnection, now: DateTime<Utc>, retention: UsageRetention) -> TickReport {
+    maintain(db, now, retention, TickReport::default()).await
+}
+
+async fn maintain(db: &DatabaseConnection, now: DateTime<Utc>, retention: UsageRetention, mut report: TickReport) -> TickReport {
     let current = Month::of(now);
     for month in [current, current.plus(1)] {
         for table in [RECORDS, ROLLUP] {
@@ -227,6 +268,10 @@ pub async fn tick(db: &DatabaseConnection, now: DateTime<Utc>, retention: UsageR
                 Err(e) => failed(&mut report, table.name, Some(month), &e),
             }
         }
+    }
+    // Each delete by time is below this line.
+    if report.blocked {
+        return summary(report);
     }
     // With N months, the current month and the N months before it stay.
     let limit = |months: u32| current.plus(-i32::try_from(months).unwrap_or(i32::MAX / 2));
@@ -247,7 +292,11 @@ pub async fn tick(db: &DatabaseConnection, now: DateTime<Utc>, retention: UsageR
     if let Err(e) = change(db, None, &[delete]).await {
         failed(&mut report, "usage_loss_batch", None, &e);
     }
-    if report != TickReport::default() {
+    summary(report)
+}
+
+fn summary(report: TickReport) -> TickReport {
+    if (report.created, report.dropped, report.moved, report.failed) != (0, 0, 0, false) {
         tracing::info!(
             created = report.created,
             dropped = report.dropped,
