@@ -117,7 +117,7 @@ pub struct UserSearchPage {
     pub next_cursor: Option<String>,
 }
 
-/// Encodes a sort key as base64url (no padding) of the JSON `{"n": name_key, "p": prn}`.
+/// Encodes a sort key as base64url (no padding) of the JSON `{"n": value, "p": prn}`.
 pub(crate) fn encode_cursor(key: &UserSortKey) -> String {
     let json = serde_json::json!({ "n": key.value, "p": key.prn });
     URL_SAFE_NO_PAD.encode(json.to_string())
@@ -232,11 +232,11 @@ impl UserDirectoryService {
     /// steps.
     pub async fn search_sorted(&self, actor: &Prn, query: &str, scope_prn: &str, cursor: &str, limit: u32, order: SortRequest) -> Result<UserSearchPage, TenancyError> {
         let scope = self.authorize_scope(actor, scope_prn, "SearchUsers").await?;
+        let sort: Sort<UserSortField> = order.resolve()?;
         // Bound the input after authorization, so a denied caller still gets `Forbidden`.
         // The query length drives the ILIKE cost. The cursor has no length limit: IAM issues a
         // cursor that holds a long display name, and it must accept that cursor again.
         // A NUL in the text is refused too: Postgres rejects a zero byte in text.
-        let sort: Sort<UserSortField> = order.resolve()?;
         let text = resolve_query_text(query)?.unwrap_or_default();
         let after = decode_after(sort, cursor)?;
         let limit = match u64::from(limit) {

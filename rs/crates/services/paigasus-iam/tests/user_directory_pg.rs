@@ -841,17 +841,22 @@ async fn a_corrupt_row_of_a_user_in_another_organization_is_not_found() {
 
 /// Reads the whole list in pages of `limit`. Each `after` is the key of the last row.
 async fn read_all(dir: &PgUserDirectory, sort: Sort<UserSortField>, limit: u64) -> Vec<PrincipalId> {
+    read_pages(dir, UserSearchQuery { sort, limit, ..q("", None) }).await
+}
+
+/// Reads all pages of `base`, from the first page.
+async fn read_pages(dir: &PgUserDirectory, base: UserSearchQuery) -> Vec<PrincipalId> {
     let mut got = Vec::new();
     let mut after = None;
     for _ in 0..20 {
-        let page = dir.search(&UserSearchQuery { sort, limit, after, ..q("", None) }).await.unwrap();
+        let page = dir.search(&UserSearchQuery { after, ..base.clone() }).await.unwrap();
         if page.is_empty() {
             return got;
         }
         after = page.last().map(|h| h.key.clone());
         got.extend(ids(&page));
     }
-    panic!("the list does not end: {sort:?}, limit {limit}");
+    panic!("the list does not end: {base:?}");
 }
 
 #[tokio::test]
@@ -906,6 +911,33 @@ async fn the_email_sort_keeps_the_scope_and_the_query() {
         field: UserSortField::Email,
         direction: SortDirection::Desc,
     };
-    let hits = dir.search(&UserSearchQuery { sort, ..q("x.io", Some(&tree.o1)) }).await.unwrap();
+    let base = UserSearchQuery { sort, ..q("x.io", Some(&tree.o1)) };
+    let hits = dir.search(&base).await.unwrap();
     assert_eq!(ids(&hits), vec![pid(2), pid(3), pid(1)]);
+    // A later page keeps the scope and the query too.
+    assert_eq!(read_pages(&dir, UserSearchQuery { limit: 1, ..base }).await, vec![pid(2), pid(3), pid(1)]);
+}
+
+/// Two emails that differ only by ASCII case have the same sort value. The PRN orders them.
+#[tokio::test]
+async fn the_email_sort_breaks_a_case_tie_by_prn() {
+    let Some((_node, db)) = support::start_migrated_postgres().await else {
+        return;
+    };
+    // `B@x.io` is before `b@x.io` in byte order. Its PRN is after the PRN of `b@x.io`.
+    for (n, email) in [(1u128, "c@x.io"), (3, "B@x.io"), (2, "b@x.io"), (4, "a@x.io")] {
+        seed_user(&db, n, email, "Name", "active").await;
+    }
+    let dir = PgUserDirectory::new(db.clone());
+    for (direction, expected) in [(SortDirection::Asc, [4u128, 2, 3, 1]), (SortDirection::Desc, [1, 3, 2, 4])] {
+        let sort = Sort {
+            field: UserSortField::Email,
+            direction,
+        };
+        let expected: Vec<PrincipalId> = expected.iter().map(|n| pid(*n)).collect();
+        // A page of one row puts a cursor between the two rows of the tie.
+        for limit in [1, 4] {
+            assert_eq!(read_all(&dir, sort, limit).await, expected, "{sort:?}, limit {limit}");
+        }
+    }
 }
