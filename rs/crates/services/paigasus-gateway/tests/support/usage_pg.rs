@@ -26,6 +26,9 @@ pub async fn own_empty_postgres() -> Option<(TestPostgres, String)> {
     Some((TestPostgres::own(node, url.clone()), url))
 }
 
+/// Keeps the database of a test.
+pub type Guard = TestPostgres;
+
 /// The server guard, the URL and a pool of one test database.
 pub type TestDb = (TestPostgres, String, DatabaseConnection);
 

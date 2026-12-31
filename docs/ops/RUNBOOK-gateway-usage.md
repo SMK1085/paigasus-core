@@ -46,7 +46,8 @@ stop the boot.
 - A role that owns the tables. The gateway makes and drops tables.
 - A direct connection, or a pooler in session mode. The gateway uses session settings and advisory
   locks, so a pooler in transaction mode does not work.
-- Plan for at most 6 connections for each replica.
+- Plan for at most 6 connections for each replica: 2 for the writes and the maintenance, and 4 for
+  the reads.
 
 A database that an earlier build of this change made (before the release) does not have all tables
 and indexes. The gateway does not report a missing index. Drop the usage tables and
@@ -102,6 +103,34 @@ To use less disk, make the retention shorter. Set `usage.store.record_retention_
 gateway. The hourly sums have their own key, `usage.store.rollup_retention_months`. It must not be
 shorter than the record retention. The gateway then drops the old months when it starts, and you
 cannot get them back. See "Retention".
+
+### Read times
+
+The reader of the usage data uses its own pool of at most 4 connections for each replica
+(SMA-1156). The server stops a statement after 5 seconds. Nothing calls the reader yet.
+
+A test on 2026-12-31 measured the reads on PostgreSQL 16.15 (arm64) in Docker (8 CPUs, 8 GB, 1 GB
+of shared memory, default server settings) on an Apple M5 Max. The data was 3 000 000 records over 3
+months and 20 organizations, and 11 900 000 hourly rows over 12 months (about one for each record).
+One organization had 150 000 records in the 3 months and 600 000 hourly rows in the year. Each time
+is the median of 5 reads with a warm cache.
+
+| Read | Organization | Team or project | Own calls |
+|---|---|---|---|
+| Report of 30 days, 5 breakdowns | 102 ms | 20 ms | 10 ms |
+| Report of 366 days, 5 breakdowns | 1486 ms | 779 to 793 ms | 110 ms |
+| First page of the record list | 6 ms | 3 to 4 ms | 3 ms |
+
+The filter lists of an organization took 27 ms for 30 days and 509 ms for 366 days. One record took
+1 ms. A record list with a model filter that matches nothing took 69 ms for 1 month and 134 ms for
+3 months (360 ms at the first read).
+
+The time of a report grows with the number of hourly rows of the organization in the range. From
+these numbers, a report of about 2 000 000 hourly rows takes 5 seconds, and the read then fails as
+too slow. This is an estimate, not a measurement. A record list with a filter on
+the model, the outcome, "no price" or "estimated" has no index of its own. It reads along the index
+of the scope, and it can also pass 5 seconds when very many records match nothing. A shorter range
+helps in both cases.
 
 ## When the database is down
 

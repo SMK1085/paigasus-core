@@ -20,7 +20,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use sea_orm::sqlx::pool::PoolConnection;
 use sea_orm::sqlx::postgres::{PgConnectOptions, PgPool};
-use sea_orm::sqlx::{Connection as _, Error, Postgres};
+use sea_orm::sqlx::{Connection as _, Error, Postgres, QueryBuilder, Row as _};
 use tokio::time::Instant;
 use uuid::Uuid;
 
@@ -37,6 +37,9 @@ const QUERY_CANCELED: &str = "57014";
 
 /// The statements of one read see one state of the database, and they cannot write (ruling R9).
 const SNAPSHOT: &str = "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY";
+
+/// The start of a statement of the plan tests.
+const EXPLAIN: &str = "EXPLAIN (FORMAT JSON) ";
 
 /// At most one warn of a failed read in each window.
 const WARN_WINDOW: Duration = Duration::from_secs(60);
@@ -89,6 +92,30 @@ impl PgUsageReader {
             return Err(UsageReadError::Unavailable);
         }
         self.pool.acquire().await.map_err(|e| self.failed(&e))
+    }
+
+    /// The plan of the real statement of a report, as JSON, for the plan tests.
+    #[doc(hidden)]
+    pub async fn explain_report(&self, view: &UsageView, query: &ReportQuery) -> Result<String, Error> {
+        self.explain(report::statement(EXPLAIN, view, query)).await
+    }
+
+    /// As [`Self::explain_report`], for one page of the record list.
+    #[doc(hidden)]
+    pub async fn explain_records(&self, view: &UsageView, query: &RecordsQuery) -> Result<String, Error> {
+        self.explain(records::page_statement(EXPLAIN, view, query)).await
+    }
+
+    /// As [`Self::explain_report`], for one record. The id must be a UUIDv7.
+    #[doc(hidden)]
+    pub async fn explain_record(&self, view: &UsageView, id: Uuid) -> Result<String, Error> {
+        let statement = records::record_statement(EXPLAIN, view, id).ok_or(Error::RowNotFound)?;
+        self.explain(statement).await
+    }
+
+    async fn explain(&self, mut statement: QueryBuilder<Postgres>) -> Result<String, Error> {
+        // The plan is a `json` value. Its bytes are the text.
+        statement.build().persistent(false).fetch_one(&self.pool).await?.try_get_unchecked(0)
     }
 
     /// The class of the error, and one warn with no part of its text. A missing table stays a
