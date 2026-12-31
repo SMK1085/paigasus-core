@@ -13,13 +13,16 @@
 
 pub mod agent_host;
 pub mod agent_proxy;
+pub mod gateway_process;
 pub mod history_contract;
 pub mod judge_mock;
 pub mod limits;
 pub mod limits_contract;
 pub mod mcp_mock;
 pub mod model_iam;
+pub mod tcp_gate;
 pub mod usage;
+pub mod usage_pg;
 pub mod webhook_mock;
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};

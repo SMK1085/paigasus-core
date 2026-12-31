@@ -1,0 +1,229 @@
+# Gateway usage store runbook
+
+The gateway can write one usage record for each model request into a Postgres database (SMA-1148).
+This runbook describes how to turn it on, what to expect, and how to erase data. The metrics and the
+alerts are in [`RUNBOOK-observability.md`](./RUNBOOK-observability.md).
+
+## Turn usage on
+
+```toml
+[usage]
+enabled = true
+
+[usage.store]
+kind = "postgres"
+# record_retention_months  = 3
+# rollup_retention_months  = 25
+# migration_lock_wait_secs = 120
+```
+
+| Key | Environment variable | Meaning |
+|---|---|---|
+| `usage.enabled` | `GATEWAY_USAGE__ENABLED` | `false` by default. `true` needs `[usage.store]`. |
+| `usage.store.kind` | `GATEWAY_USAGE__STORE__KIND` | `postgres` is the only value. |
+| `usage.store.database_url` | `GATEWAY_USAGE__STORE__DATABASE_URL` | The URL holds credentials. Set it in the environment, not in the file. |
+| `usage.store.record_retention_months` | `GATEWAY_USAGE__STORE__RECORD_RETENTION_MONTHS` | Default 3. `0` keeps each record. At most 1200. |
+| `usage.store.rollup_retention_months` | `GATEWAY_USAGE__STORE__ROLLUP_RETENTION_MONTHS` | Default 25. The hourly sums and the losses. `0` keeps them. It must not be shorter than the record retention. |
+| `usage.store.migration_lock_wait_secs` | `GATEWAY_USAGE__STORE__MIGRATION_LOCK_WAIT_SECS` | Default 120. From 1 to 3600. |
+
+The boot stops for each of these:
+
+- `usage.enabled = true` with no `[usage.store]`.
+- A missing URL, a URL that is not a Postgres URL, or an unknown URL parameter.
+- A URL with a `#`, or with an `@` after the host part. In a user or a password, write `/` as `%2F`,
+  `#` as `%23`, `@` as `%40`, `:` as `%3A` and `?` as `%3F`. In a database name, write `@` as `%40`.
+- A value of the wrong type in `[usage]` or `[usage.store]`. The error names the key, not the value.
+- A value outside its range, or a rollup retention shorter than the record retention.
+- A `kind` that is not `postgres`.
+
+The gateway checks `[usage.store]` also when `enabled = false`. A database that is down does not
+stop the boot.
+
+## The database
+
+- Postgres 15 or newer.
+- A database that belongs to the gateway only.
+- A role that owns the tables. The gateway makes and drops tables.
+- A direct connection, or a pooler in session mode. The gateway uses session settings and advisory
+  locks, so a pooler in transaction mode does not work.
+- Plan for at most 6 connections for each replica.
+
+A database that an earlier build of this change made (before the release) does not have all tables
+and indexes. The gateway does not report a missing index. Drop the usage tables and
+`gateway_usage_migrations` in such a database. This erases its usage data.
+
+### TLS
+
+Use `sslmode=verify-full` and `sslrootcert=<path>` in the URL. If the server is not on loopback and
+`sslmode` is not `verify-full`, the gateway writes a warning at boot.
+
+### The store address is a refused address
+
+The gateway refuses the address of the store as a target of models, MCP servers and external agents.
+If the store is on loopback, the gateway also refuses the loopback targets of organizations.
+
+The gateway resolves the store name in the background. The name stops no start and no call. Until it
+resolved one time after a start, the gateway does not know the address. In that time, an external
+agent URL is refused when it has the port of the store, or the host name of the store (the case and
+a dot at the end do not count). This applies only with `[agents] enabled = true`. After the name
+resolved, the address rule applies: the address is refused on each port, and the port of the store
+is free for other servers.
+
+Until the name resolved, the gateway does not refuse these targets:
+
+- another port of the database server,
+- an IP address of that server, or another DNS name of it, with another port.
+
+Models and MCP servers do not wait and have no port or name rule. The gateway refuses the address for
+them after the name resolved.
+
+The gateway writes `a name in the list of refused addresses does not resolve` with the key
+`usage.store.database_url`. Repair the name.
+
+## Size
+
+Plan about 33 GB of records each month at 10 requests each second. The default record retention
+keeps 3 full months and the current month. So plan about 100 GB for the 3 full months, and up to
+about 135 GB at the end of a month.
+
+A test on 2026-12-31 wrote 3 000 000 records over 3 months into Postgres 16 (20 organizations,
+200 projects, 2 000 principals, 50 models):
+
+| Table | Bytes for each record | Of this, indexes |
+|---|---|---|
+| `usage_record` | 1291 | 860 |
+| `usage_hourly`, worst case | 537 | 234 |
+
+The worst case is one hourly row for each record. Traffic that repeats one principal and one model
+in an hour makes fewer rows. The hourly rows stay for 25 months by default.
+
+To use less disk, make the retention shorter. Set `usage.store.record_retention_months`
+(`GATEWAY_USAGE__STORE__RECORD_RETENTION_MONTHS`) to a smaller number, at least 1, and restart the
+gateway. The hourly sums have their own key, `usage.store.rollup_retention_months`. It must not be
+shorter than the record retention. The gateway then drops the old months when it starts, and you
+cannot get them back. See "Retention".
+
+## When the database is down
+
+Requests are not affected, except as in "The store address is a refused address" above. The gateway
+tries again in the background, and no restart is necessary.
+The records wait in a queue of 10 000 records. A full queue loses records.
+`gateway_usage_dropped_total` counts them, and the gateway writes the number for each organization
+and hour into `usage_loss` after the database is back. It tries that after each good batch and each
+30 seconds.
+
+`usage_loss` cannot be complete in these cases:
+
+- More than 1 000 organizations or 10 000 rows of losses wait at the same time. The metric still
+  counts each loss.
+- The records in the queue when the process stops hard.
+- The losses that the gateway did not write into `usage_loss` before it stopped. The metric has
+  them until the last scrape.
+- The database rejects a batch of numbers, for example because an operator added a constraint to
+  `usage_loss`. The gateway drops that batch, and it does not try it again. The log says
+  `the usage store rejected a batch of loss numbers`, and `gateway_usage_dropped_total` counts the
+  records of the batch with `reason="loss_rejected"`. One bad row drops the full batch.
+
+## The connections to the database
+
+The gateway keeps one connection for its writes. It does not use that connection again after 60 s
+with no write, because a NAT gateway or a load balancer can forget an idle connection. If a kept
+connection is lost, the gateway opens a new one and tries the write one time more, before the
+`COMMIT` only. The log says `the kept connection to the usage store was lost`. This is not a fault
+of the store. A proxy or a server limit that ends idle connections in less than 60 s is also
+permitted.
+
+## Retention
+
+The gateway keeps the current month and the N full months before it. `0` keeps all. If you make the
+value shorter, the gateway deletes the data at the first maintenance tick, which runs when the
+gateway starts. You cannot get the data back.
+
+The months and the retention use the clock of the database, so all replicas use one clock. A tick
+deletes nothing when the clock of its replica differs from the database clock by more than 1 hour.
+This holds for the months, the rows of the default partitions, the losses and the loss batch ids. The
+month partitions are still made. This check cannot see two clocks that are wrong by the same amount,
+for example a gateway and a database on one host. So monitor the time synchronization of these hosts.
+
+## Faults
+
+| What you see | Cause | What to do |
+|---|---|---|
+| `the usage store is not ready` with `needs Postgres 15 or newer` | The server is too old. | Use Postgres 15 or newer. |
+| `the usage store is not ready` with `the lock is held by another replica` | Another replica runs the migration, or a session holds the advisory lock 5581148. | Wait. If it does not end, find the session in `pg_locks` and stop it. |
+| `the usage store is not ready` with `the migration failed` | The role cannot make tables, or the tables were changed by hand. | Read the SQLSTATE of the line. Repair the rights or the tables. |
+| `a change of the usage partitions failed` | A lock or a right stops the maintenance. | Read the SQLSTATE of the line. The next tick tries again. |
+| `the clock of the gateway and the clock of the usage database differ`, and `gateway_usage_retention_blocked_total` increases | One of the two clocks is wrong. The retention does not run on this replica. | Repair the time synchronization of the gateway host and of the database host. The next tick deletes again. The alert `GatewayUsageRetentionBlocked` fires after 3 hours. |
+| Records are gone soon after the write, or stay in `usage_record_default` | The clock of one gateway replica is wrong. It stamps the time of each record. A time in a future month goes into the default partition and stays until that month. A time before the record retention goes into the default partition, and the next tick of a healthy replica deletes it. | Repair the clock of that replica. The hourly sums of a deleted record stay, if their hour is inside the rollup retention. |
+| `a table of the usage store does not exist` | The database lost its tables: a drop and a new create, or a failover to an empty server. | No action is necessary. The gateway runs the migration again, and the records in the queue wait. The data of the old tables does not come back. |
+| `the usage store is not ready` with `a table of the store is missing` | Some tables are gone, and `gateway_usage_migrations` says that the migration ran. The gateway does not change them. | Restore the table from a backup. Or drop all usage tables and `gateway_usage_migrations`; this erases the usage data. The gateway then makes them again. |
+| Rows in `usage_record_default` or `usage_hourly_default` | The month partition did not exist at the time of the write. The gateway writes from the start, also before its first tick made the months. | No action is necessary for the current and the next month: the next tick moves the rows. The writes of that month wait during the move. A failed tick goes again after 60 seconds. Rows of other months stay until the retention removes them. |
+| `a change of the usage partitions failed` with SQLSTATE `57014` again and again | The default partition holds too many rows to move them in 60 seconds. | See "Move many rows by hand". |
+
+## Move many rows by hand
+
+The gateway moves the rows of a month in one transaction with a time limit of 60 seconds. A test
+moved 1 000 000 records in 11 seconds (Postgres 16, one laptop, an emulated image). So the limit
+needs some millions of rows, which is some days of traffic at 10 requests each second. This occurs
+only when each tick failed for that long while the writes succeeded. Repair the cause of the first
+failures, then run the move without a time limit. It is shown for `usage_record` and December 2026.
+For `usage_hourly`, use the column `hour`. The writes of the current month wait during the move and
+stay in the queue of the gateway, so do it at a time with little traffic.
+
+```sql
+BEGIN;
+SET LOCAL statement_timeout = 0;
+SELECT pg_advisory_xact_lock(5581149);
+LOCK TABLE usage_record_default IN ACCESS EXCLUSIVE MODE;
+CREATE TABLE usage_record_2026_12 (LIKE usage_record INCLUDING DEFAULTS INCLUDING CONSTRAINTS);
+WITH moved AS (
+    DELETE FROM usage_record_default
+    WHERE occurred_at >= '2026-12-01 00:00:00+00' AND occurred_at < '2027-01-01 00:00:00+00'
+    RETURNING *
+) INSERT INTO usage_record_2026_12 SELECT * FROM moved;
+ALTER TABLE usage_record ATTACH PARTITION usage_record_2026_12
+    FOR VALUES FROM ('2026-12-01 00:00:00+00') TO ('2027-01-01 00:00:00+00');
+COMMIT;
+```
+
+## Erase data
+
+Run the SQL with the role of the gateway, in the usage database. Records that are still in the queue
+of a gateway can arrive after you erase. Run the SQL again after some minutes, or erase after the
+traffic of that subject stopped. This SQL cannot remove records that were already exported or that
+are in a backup.
+
+### Erase one organization
+
+```sql
+\set org '00000000-0000-0000-0000-000000000000'
+BEGIN;
+DELETE FROM usage_record WHERE org_id = :'org';
+DELETE FROM usage_hourly WHERE org_id = :'org';
+DELETE FROM usage_label  WHERE org_id = :'org';
+DELETE FROM usage_loss   WHERE org_id = :'org';
+COMMIT;
+```
+
+### Erase one principal
+
+The order is important: the first statement reads the API keys of the principal before the rows go
+away.
+
+```sql
+\set org '00000000-0000-0000-0000-000000000000'
+\set principal 'prn:pgs:iam:::principal/00000000-0000-0000-0000-000000000000'
+BEGIN;
+DELETE FROM usage_label WHERE org_id = :'org' AND kind = 'api_key' AND id IN (
+    SELECT api_key_id::text FROM usage_record WHERE org_id = :'org' AND principal_prn = :'principal' AND api_key_id IS NOT NULL
+    UNION
+    SELECT api_key_id::text FROM usage_hourly WHERE org_id = :'org' AND principal_prn = :'principal' AND api_key_id IS NOT NULL
+);
+DELETE FROM usage_label  WHERE org_id = :'org' AND kind = 'service_account' AND id = :'principal';
+DELETE FROM usage_record WHERE org_id = :'org' AND principal_prn = :'principal';
+DELETE FROM usage_hourly WHERE org_id = :'org' AND principal_prn = :'principal';
+COMMIT;
+```
+
+`usage_loss` holds no principal, so there is nothing to erase there. `usage_loss_batch` holds only the
+ids of loss writes and their times. It holds no data of an organization or a principal.

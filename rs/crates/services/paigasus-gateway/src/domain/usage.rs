@@ -169,11 +169,28 @@ pub enum UsageBackendError {
     Refused,
 }
 
+/// Records that the store did not get, of one organization in one UTC hour (SMA-1148). The backend
+/// knows its own sink name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UsageLoss {
+    pub org_id: Uuid,
+    /// The start of the UTC hour of `occurred_at`.
+    pub hour: SystemTime,
+    pub reason: &'static str,
+    pub count: u64,
+}
+
 /// The write side of one backend.
 #[async_trait]
 pub trait UsageBackend: Send + Sync {
     /// Writes one batch, in full or not at all.
     async fn write(&self, batch: &[Arc<UsageRecord>]) -> Result<(), UsageBackendError>;
+
+    /// Adds `losses` to the stored numbers, one time for each `batch`. After an error the caller gives
+    /// the same `batch` with the same `losses` again, also when the backend stored them and the answer
+    /// was lost. So a backend must not add a `batch` two times. There is no default body, so that each
+    /// backend decides what it does with losses.
+    async fn write_losses(&self, batch: Uuid, losses: &[UsageLoss]) -> Result<(), UsageBackendError>;
 }
 
 /// The model name of a client. A name that the model registry accepts (ASCII letters, digits and

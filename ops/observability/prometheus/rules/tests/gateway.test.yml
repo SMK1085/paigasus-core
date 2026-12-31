@@ -742,3 +742,142 @@ tests:
       - eval_time: 14m
         alertname: GatewayAgentCredentialOpenFailure
         exp_alerts: []
+
+  # GatewayUsageStoreDrops: one loss fires at once. The loss of a shutdown does not count.
+  - interval: 1m
+    input_series:
+      - series: 'gateway_usage_dropped_total{job="paigasus-gateway",sink="store",reason="queue_full"}'
+        values: '0 0 0 1 1 1 1'
+      - series: 'gateway_usage_dropped_total{job="paigasus-gateway",sink="store",reason="shutdown"}'
+        values: '0 0 0 5 5 5 5'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: GatewayUsageStoreDrops
+        exp_alerts: []
+      - eval_time: 4m
+        alertname: GatewayUsageStoreDrops
+        exp_alerts:
+          - exp_labels: { severity: warning, job: paigasus-gateway, reason: queue_full }
+            exp_annotations:
+              summary: "Gateway usage records are lost (reason queue_full)"
+              description: 'In the last 15m the gateway lost usage records. The requests got their answers, and the usage data of these records is not in the store. See RUNBOOK-observability.md, section "GatewayUsageStoreDrops".'
+              runbook_url: "docs/ops/RUNBOOK-observability.md#gatewayusagestoredrops--usage-records-are-lost-warning"
+
+  # GatewayUsageStoreDown: one of two replicas is down for more than 5m.
+  - interval: 1m
+    input_series:
+      - series: 'gateway_usage_store_up{job="paigasus-gateway",instance="a"}'
+        values: '1x10'
+      - series: 'gateway_usage_store_up{job="paigasus-gateway",instance="b"}'
+        values: '1 1 0x8'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: GatewayUsageStoreDown
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: GatewayUsageStoreDown
+        exp_alerts:
+          - exp_labels: { severity: warning, job: paigasus-gateway }
+            exp_annotations:
+              summary: "Gateway usage store is down"
+              description: 'For 5m at least one gateway replica had no usable usage store: the migration is not done, the ping failed or the last write of records failed. Requests are not affected, except that until the store host name resolved one time after a start, an external agent URL on the store port or with that host name is refused. The records wait in a bounded queue, and a full queue loses them. See RUNBOOK-observability.md, section "GatewayUsageStoreDown".'
+              runbook_url: "docs/ops/RUNBOOK-observability.md#gatewayusagestoredown--the-usage-store-is-down-warning"
+
+  # GatewayUsageStoreDown quiet: down for 3m only, as at a boot.
+  - interval: 1m
+    input_series:
+      - series: 'gateway_usage_store_up{job="paigasus-gateway",instance="a"}'
+        values: '0 0 0 1x10'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: GatewayUsageStoreDown
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: GatewayUsageStoreDown
+        exp_alerts: []
+
+  # Both usage alerts quiet: usage is off, so no series exists.
+  - interval: 1m
+    input_series:
+      - series: 'gateway_http_requests_total{status_class="2xx"}'
+        values: '0+1x20'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: GatewayUsageStoreDown
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: GatewayUsageStoreDrops
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: GatewayUsageRetentionBlocked
+        exp_alerts: []
+
+  # GatewayUsageRetentionBlocked: one blocked tick does not fire. The counter stays at 1.
+  - interval: 1m
+    input_series:
+      - series: 'gateway_usage_retention_blocked_total{job="paigasus-gateway",instance="a"}'
+        values: '0x9 1x400'
+    alert_rule_test:
+      - eval_time: 2h
+        alertname: GatewayUsageRetentionBlocked
+        exp_alerts: []
+      - eval_time: 3h15m
+        alertname: GatewayUsageRetentionBlocked
+        exp_alerts: []
+      - eval_time: 6h
+        alertname: GatewayUsageRetentionBlocked
+        exp_alerts: []
+
+  # GatewayUsageRetentionBlocked: a tick is blocked each hour, the first one at 10m. The counter is 0 before it,
+  # so the alert counts from the first tick and fires at 3h10m.
+  - interval: 1m
+    input_series:
+      - series: 'gateway_usage_retention_blocked_total{job="paigasus-gateway",instance="a"}'
+        values: '0x9 1x59 2x59 3x59 4x59 5x59'
+    alert_rule_test:
+      - eval_time: 3h
+        alertname: GatewayUsageRetentionBlocked
+        exp_alerts: []
+      - eval_time: 3h20m
+        alertname: GatewayUsageRetentionBlocked
+        exp_alerts:
+          - exp_labels: { severity: warning, job: paigasus-gateway }
+            exp_annotations: &retention_blocked
+              summary: "Gateway usage retention is blocked by a clock difference"
+              description: 'In two or more hourly checks, the clock of a gateway replica and the clock of the usage database differed by more than 1 hour. No usage data is deleted while this lasts, so the disk use of the database grows. See RUNBOOK-observability.md, section "GatewayUsageRetentionBlocked".'
+              runbook_url: "docs/ops/RUNBOOK-observability.md#gatewayusageretentionblocked--the-usage-retention-deletes-nothing-warning"
+
+  # GatewayUsageRetentionBlocked: a restart after 2h. The new replica does not show the 0 of its counter.
+  - interval: 1m
+    input_series:
+      - series: 'gateway_usage_retention_blocked_total{job="paigasus-gateway",instance="a"}'
+        values: '0x9 1x59 2x49'
+      - series: 'gateway_usage_retention_blocked_total{job="paigasus-gateway",instance="b"}'
+        values: '_x120 1x59 2x59 3x59'
+    alert_rule_test:
+      - eval_time: 3h20m
+        alertname: GatewayUsageRetentionBlocked
+        exp_alerts:
+          - exp_labels: { severity: warning, job: paigasus-gateway }
+            exp_annotations: *retention_blocked
+      - eval_time: 4h30m
+        alertname: GatewayUsageRetentionBlocked
+        exp_alerts:
+          - exp_labels: { severity: warning, job: paigasus-gateway }
+            exp_annotations: *retention_blocked
+
+  # GatewayUsageRetentionBlocked ends: two blocked ticks, then the clocks agree. It fires, and it ends 150m after
+  # the last blocked tick.
+  - interval: 1m
+    input_series:
+      - series: 'gateway_usage_retention_blocked_total{job="paigasus-gateway",instance="a"}'
+        values: '0x9 1x59 2x400'
+    alert_rule_test:
+      - eval_time: 3h20m
+        alertname: GatewayUsageRetentionBlocked
+        exp_alerts:
+          - exp_labels: { severity: warning, job: paigasus-gateway }
+            exp_annotations: *retention_blocked
+      - eval_time: 3h45m
+        alertname: GatewayUsageRetentionBlocked
+        exp_alerts: []

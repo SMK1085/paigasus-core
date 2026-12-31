@@ -190,16 +190,19 @@ own bounded `route` template) so scrape/health traffic doesn't dominate the RED 
 | `gateway_agent_events_total` | counter | `result` | SMA-1043. Events that the gateway read from external agents. `result` ∈ `passed` / `dropped` (a `RAW` event, a reserved `CUSTOM` event, or an event after the end of the run). A comment is not an event. Primed at 0 for both. |
 | `gateway_agent_credential_open_failures_total` | counter | `reason` | SMA-1045. Stored credentials of external agents that the gateway could not open. `reason` ∈ `unknown_key_id` / `aad_mismatch` / `format` / `internal`. One count for each call. No label holds an org or an agent. Primed at 0 for all four values with `[agents] enabled = true`. `GatewayAgentCredentialOpenFailure` reads it. |
 | `gateway_mcp_tool_exports_total` | counter | `outcome` | SMA-756. Tool exports of `GET /mcp/{label}/tools`. `outcome` ∈ `ok` / `unauthorized` / `limit` / `too_many` / `unavailable`. Primed at 0 for all five values. |
-| `gateway_usage_records_total` | counter | `kind` | SMA-1122. Usage records that the capture made. `kind` ∈ `model` / `judge`. Primed at 0. The four usage families exist only when usage is on. |
+| `gateway_usage_records_total` | counter | `kind` | SMA-1122. Usage records that the capture made. `kind` ∈ `model` / `judge`. Primed at 0. The five usage families exist only when usage is on. |
 | `gateway_usage_written_total` | counter | `sink` | SMA-1122. Usage records that a backend accepted. `sink` = `store`. Primed at 0. |
-| `gateway_usage_dropped_total` | counter | `sink`, `reason` | SMA-1122. Usage records that were lost. `sink` = `store`. `reason` ∈ `queue_full` / `refusal_shed` / `system_shed` / `rejected` / `backend_panic` / `worker_dead` / `shutdown`. Primed at 0 for all seven values. |
+| `gateway_usage_dropped_total` | counter | `sink`, `reason` | SMA-1122. Usage records that were lost. `sink` = `store`. `reason` ∈ `queue_full` / `refusal_shed` / `system_shed` / `rejected` / `backend_panic` / `worker_dead` / `shutdown` / `loss_rejected`. Primed at 0 for all eight values. |
 | `gateway_usage_queue_depth` | gauge | `sink` | SMA-1122. Usage records that wait in the queue and in the batch of the worker. `sink` = `store`. |
+| `gateway_usage_store_up` | gauge | – | SMA-1148. 1 when the migration is done, the last ping was good and the last write of records did not fail. Each replica sets its own value. It exists only when usage is on. |
+| `gateway_usage_retention_blocked_total` | counter | – | SMA-1148. Maintenance ticks that deleted nothing, because the clock of the gateway and the clock of the usage database differ by more than 1 hour. Primed at 0. It exists only when usage is on. The alert `GatewayUsageRetentionBlocked` reads it. See [`RUNBOOK-gateway-usage.md`](./RUNBOOK-gateway-usage.md). |
 | `gateway_decision_log_generation_check_errors_total` | counter | `kind` | SMA-821. Failed Redis reset checks of the relay against the NATS KV bucket `GATEWAY_DECISIONS_GEN`. `kind` ∈ `timeout` / `permission` / `no_bucket` / `redis` / `foreign_writer` / `other`. Primed at 0 for all six values. See `GatewayDecisionLogGenerationCheckFailing`. |
 | `gateway_decision_log_last_reset_timestamp_seconds` | gauge | — | SMA-821. Unix time in seconds of the last Redis reset that a relay of this pod detected. It is not primed: it does not exist until the pod detects a reset. It is per instance. Use `max()` over the instances. |
 
 **The usage capture (SMA-1122).** The gateway can make one usage record for each model request.
-The capture is off. This version has no usage store, so `[usage] enabled = true` stops the boot. The
-four `gateway_usage_*` families do not exist while the capture is off.
+The capture is off by default. `[usage] enabled = true` needs a Postgres store (SMA-1148), see
+[`RUNBOOK-gateway-usage.md`](./RUNBOOK-gateway-usage.md). The five `gateway_usage_*` families do not
+exist while the capture is off.
 
 A record waits in a bounded queue. A request never waits for the queue, and a full queue never
 fails a request. `gateway_usage_dropped_total` counts each lost record with its `reason`:
@@ -216,6 +219,9 @@ fails a request. `gateway_usage_dropped_total` counts each lost record with its 
   until a restart. This is a defect of the gateway: restart it and report it.
 - `shutdown`: the record arrived after the queue closed, or the worker did not write it in the
   5 s drain budget.
+- `loss_rejected`: the database rejected a batch of loss numbers for `usage_loss`, and the gateway
+  dropped that batch. These records are already in the metric with their first reason. Do not add
+  this reason to the other reasons.
 
 The warning `usage records were dropped` appears at most one time in each minute. The queue is in
 memory only. If the process stops hard, the records in the queue are lost and no counter shows them.
@@ -345,6 +351,9 @@ below are **starting points** — tune `for:` durations and numeric thresholds p
 | `GatewayMcpAddressRefusals` | `sum(increase(gateway_mcp_upstream_refusals_total{reason="address"}[10m])) > 5` for 5m | warning |
 | `GatewayMcpUpstreamUnavailableHigh` | `sum(rate(gateway_mcp_messages_total{direction="to_client",class="tools_call",outcome="upstream_unavailable"}[5m])) / sum(rate(gateway_mcp_messages_total{direction="to_server",class="tools_call"}[5m])) > 0.05` for 10m | warning |
 | `GatewayAgentCredentialOpenFailure` | `sum by (job, reason) (increase(gateway_agent_credential_open_failures_total[10m])) > 0` | warning |
+| `GatewayUsageStoreDrops` | `sum by (job, reason) (increase(gateway_usage_dropped_total{sink="store",reason!="shutdown"}[15m])) > 0` | warning |
+| `GatewayUsageStoreDown` | `min by (job) (gateway_usage_store_up) == 0` for 5m | warning |
+| `GatewayUsageRetentionBlocked` | `sum by (job) (increase(gateway_usage_retention_blocked_total[150m])) > 0` for 3h | warning |
 | `TargetDown` | `up == 0` for 2m | critical |
 
 ### `IamDenialAuditDrops` — denial-audit rows being dropped
@@ -2659,6 +2668,73 @@ credential. The label `reason` of the alert is the same word.
 
 To set a credential again, do "To set an agent credential again" in
 [`RUNBOOK-model-credentials.md`, step 5](./RUNBOOK-model-credentials.md#step-5-handle-each-credential-that-failed).
+
+### `GatewayUsageStoreDrops` — usage records are lost (warning)
+
+**Meaning.** In the last 15 minutes the gateway lost at least one usage record (SMA-1148). Each
+request got its answer. The usage data of the lost records is not in `usage_record`.
+
+**Confirm.** Read the label `reason` of the alert. Read the warning `usage records were dropped` of
+the gateway. The table `usage_loss` of the usage database holds the number of losses per
+organization and hour. It does not hold the losses of the reason `shutdown`, and it can miss losses
+when the process stops before the next good write.
+
+**Remediation:**
+
+| Reason | Cause | What to do |
+|---|---|---|
+| `queue_full` | The store did not take the records as fast as they arrived. | Read `gateway_usage_store_up`. If it is 0, do `GatewayUsageStoreDown`. If it is 1, the database is too slow: look at its load, disk and connections. |
+| `refusal_shed` | A record of a refused request arrived when the queue was at least half full. | The same as `queue_full`. |
+| `system_shed` | A record of a judge call arrived when the queue was at least half full. This version makes no judge record. | The same as `queue_full`. |
+| `rejected` | The database refused the data of a record. | Read the warning of the gateway with the SQLSTATE. This is a defect of the gateway or a manual change of the tables. Report it. |
+| `backend_panic` | The store code panicked. | Report it. The capture goes on with the next batch. |
+| `worker_dead` | The task that writes the records ended. | Restart the gateway and report it. |
+| `loss_rejected` | The database refused a write into `usage_loss` or `usage_loss_batch`. The gateway dropped the batch of numbers. | Read the warning `a write to the usage store failed` with the SQLSTATE. Look for a constraint or a manual change on these tables, and remove it. The dropped numbers are not in `usage_loss`. Their records are also counted under another reason. |
+| `shutdown` | The record was not written in the drain of a shutdown. | This alert does not count it. No action is necessary for a normal restart. |
+
+A lost record cannot be made again. The log line `chat completion metered` still has the tokens per
+organization.
+
+### `GatewayUsageStoreDown` — the usage store is down (warning)
+
+**Meaning.** For 5 minutes at least one replica had `gateway_usage_store_up` 0. The migration is not
+done, the last ping failed, or the last write of records failed. Requests are not affected, except
+that until the store host name resolved one time after a start, an external agent URL on the store
+port or with that host name is refused. The records wait in a queue of 10000 records, and a full
+queue loses them.
+
+**Confirm.** Read the warnings of the gateway: `the usage store is not ready` names the cause of the
+start, and a failed write logs its SQLSTATE and class. Connect to the database from the network of
+the gateway.
+
+**Remediation.** Repair the database or the network path. The gateway connects again by itself, and
+no restart is necessary. For the start causes (version, permissions, lock, rows in a default
+partition), see [`RUNBOOK-gateway-usage.md`](./RUNBOOK-gateway-usage.md).
+
+### `GatewayUsageRetentionBlocked` — the usage retention deletes nothing (warning)
+
+**Meaning.** In two or more hourly checks, a gateway replica found that its clock and the clock of
+the usage database differ by more than 1 hour. That replica deletes no usage data while this lasts. No request is
+affected, and the records are still written. The disk use of the database grows while this lasts.
+One blocked tick does not fire this alert.
+
+**Confirm.** Find the warning `the clock of the gateway and the clock of the usage database differ`
+in the gateway logs. It has the difference in seconds, and its source is the replica. Compare the
+clocks: run `date -u` on the host of that replica, and `SELECT now() AT TIME ZONE 'UTC';` in the
+usage database. Compare each with a trusted time source to find the wrong one.
+
+**Remediation.**
+
+1. Repair the time synchronization (NTP) of the wrong host.
+2. Wait for the next maintenance tick, at most 1 hour, or restart the gateway to run one at once.
+3. At that tick the retention runs again. It deletes each month and row that is older than the
+   retention, also the data that stayed during the fault. You cannot get it back.
+4. If the database clock was wrong, look at the month partitions. Partitions of months in the
+   future can stay. They are empty or hold records with a wrong time.
+
+The counter does not fall, and the alert ends when it did not increase for 150 minutes. A replica
+that restarts more often than each hour can hide this state. See also
+[`RUNBOOK-gateway-usage.md`](./RUNBOOK-gateway-usage.md).
 
 ### `TargetDown` — a scrape target is unreachable (critical)
 
