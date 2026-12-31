@@ -268,8 +268,10 @@ Obey these rules for a header and for the sort:
 
 - A hidden header (`headerHidden`) has no sort button, also with `sort: true`.
 - An empty text sorts last in both directions, like `null` and `undefined`.
-- A date column gives its ISO text or its number as the accessor value, never the visible text. The sort
-  is then by time.
+- A date column gives a number or ISO text as the accessor value, never the visible text. A number, for
+  example epoch milliseconds, always sorts by time. The sort compares ISO text as text. Thus ISO text
+  sorts by time only when all values have the same offset (UTC) and the same precision. If you cannot
+  make sure of this, give epoch milliseconds.
 
 The second type parameter of `defineDataTable` is the type of `context`. When you set it, `DataTable`
 needs the `context` prop. A server page passes only serializable values and Server Actions in
