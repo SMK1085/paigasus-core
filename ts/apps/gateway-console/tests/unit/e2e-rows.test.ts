@@ -19,6 +19,7 @@
 // service-accounts.spec.ts).
 // SMA-1111 adds two: R44 (a 404 page inside the shell) and R45 (an unknown URL), forbidden.spec.ts.
 // SMA-1138 adds R46 (the data tables hydrate, tables.spec.ts, single-zone).
+// SMA-1149 adds R47-R49: the Usage page (usage.spec.ts).
 import { readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -73,6 +74,9 @@ const ROWS = [
   'R44',
   'R45',
   'R46',
+  'R47',
+  'R48',
+  'R49',
 ];
 
 describe('the e2e tier covers every row this zone ships', () => {

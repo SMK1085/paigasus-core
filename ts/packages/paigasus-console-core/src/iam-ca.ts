@@ -8,6 +8,9 @@
 // PAIGASUS_AGENTS_GRPC_CA_PATH (SMA-1064): the same for the gRPC connection to the agent host.
 // gateway-console and agents-console spread `agentsGrpcCaShape` too.
 //
+// PAIGASUS_GATEWAY_GRPC_CA_PATH (SMA-1149): the same for the gRPC connection to the gateway.
+// gateway-console spreads `gatewayGrpcCaShape`.
+//
 // Each CA REPLACES the default roots for its own connection, and it applies to no other connection.
 //
 // This module is its own entry, `@paigasus/console-core/iam-ca`, and the main entry does not export
@@ -86,4 +89,8 @@ export const iamGrpcCaShape = {
 
 export const agentsGrpcCaShape = {
   PAIGASUS_AGENTS_GRPC_CA_PATH: caFile.optional(),
+};
+
+export const gatewayGrpcCaShape = {
+  PAIGASUS_GATEWAY_GRPC_CA_PATH: caFile.optional(),
 };

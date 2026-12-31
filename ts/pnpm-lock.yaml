@@ -387,6 +387,9 @@ importers:
       '@types/react-dom':
         specifier: 'catalog:'
         version: 19.3.0(@types/react@19.3.4)
+      axe-core:
+        specifier: 'catalog:'
+        version: 4.14.1
       jsdom:
         specifier: 'catalog:'
         version: 31.3.0

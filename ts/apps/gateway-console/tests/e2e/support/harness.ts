@@ -13,11 +13,23 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
 import { createServer } from 'node:net';
+import os from 'node:os';
 import path from 'node:path';
 import { test as base } from '@playwright/test';
-import { startFakeGateway, startFakeIam, startFakeIdp, startTlsTerminator, testTls, type FakeGateway, type FakeIam, type FakeIdp } from '@paigasus/console-core/testing';
+import {
+  startFakeGateway,
+  startFakeIam,
+  startFakeIdp,
+  startFakeUsage,
+  startTlsTerminator,
+  testTls,
+  type FakeGateway,
+  type FakeIam,
+  type FakeIdp,
+  type FakeUsage,
+} from '@paigasus/console-core/testing';
 import { STANDALONE_APP_DIR } from './paths';
-import { DEFAULT_GATEWAY_DESCRIPTOR, DEFAULT_IAM_DESCRIPTOR, worldHandlers, type WorldOptions } from './world';
+import { DEFAULT_GATEWAY_DESCRIPTOR, DEFAULT_IAM_DESCRIPTOR, USAGE_GATEWAY_DESCRIPTOR, worldHandlers, type WorldOptions } from './world';
 
 // CI ONLY. iam-console's `moon ci` run showed the e2e tier flaking under CI's concurrent load (Rust
 // compiles plus several `test-e2e` tasks at once). The same loaded runner can just as well stretch
@@ -29,12 +41,16 @@ const READY_TIMEOUT_MS = isCI ? 120_000 : 60_000;
 const PROBE_TIMEOUT_MS = 2_000;
 const STOP_TIMEOUT_MS = 5_000;
 const MAX_START_ATTEMPTS = 3;
+/** Not the default root of testTls(), so the fake UsageService has a certificate of its own. */
+const USAGE_TLS_ROOT = path.join(os.tmpdir(), 'paigasus-gateway-console-usage-tls');
 
 export type Harness = {
   readonly origin: string;
   readonly iam: FakeIam;
   readonly idp: FakeIdp;
   readonly gateway: FakeGateway;
+  /** The fake UsageService of the gateway. It listens with TLS (SMA-1149). */
+  readonly usage: FakeUsage;
   /** `origin + path`. `path` is the full path the browser sees, for example `/gateway/overview`. */
   url(path: string): string;
   /** Everything the server wrote to stdout and stderr since it started. */
@@ -151,6 +167,10 @@ async function startStack(): Promise<{ harness: Harness; close: () => Promise<vo
     const gateway = await startFakeGateway();
     started.unshift(() => gateway.close());
     gateway.setServiceInfo(DEFAULT_GATEWAY_DESCRIPTOR);
+    // Its own certificate, so each usage row proves PAIGASUS_GATEWAY_GRPC_CA_PATH.
+    const usageTls = testTls({ root: USAGE_TLS_ROOT });
+    const usage = await startFakeUsage({ tls: usageTls });
+    started.unshift(() => usage.close());
 
     let output = '';
     const failures: string[] = [];
@@ -177,6 +197,8 @@ async function startStack(): Promise<{ harness: Harness; close: () => Promise<vo
           PAIGASUS_SESSION_STORE: 'memory',
           PAIGASUS_SERVICES: JSON.stringify({ iam: iam.httpUrl, gateway: gateway.url }),
           PAIGASUS_IAM_GRPC_URL: iam.grpcUrl,
+          PAIGASUS_GATEWAY_GRPC_URL: usage.grpcUrl,
+          PAIGASUS_GATEWAY_GRPC_CA_PATH: usageTls.certPath,
           PAIGASUS_DISCOVERY_NEGATIVE_MS: '1',
           PAIGASUS_DISCOVERY_FRESH_MS: '2',
           PAIGASUS_DISCOVERY_STALE_MS: '3',
@@ -198,12 +220,15 @@ async function startStack(): Promise<{ harness: Harness; close: () => Promise<vo
           iam,
           idp,
           gateway,
+          usage,
           url: (fullPath) => `${terminator.origin}${fullPath}`,
           serverOutput: () => output,
           useWorld: (options = {}) => {
             iam.setHandlers(worldHandlers(options));
             iam.setServiceInfo(options.iamDescriptor ?? DEFAULT_IAM_DESCRIPTOR);
-            gateway.setServiceInfo(options.gatewayDescriptor ?? DEFAULT_GATEWAY_DESCRIPTOR);
+            gateway.setServiceInfo(options.gatewayDescriptor ?? (options.usageCapability === true ? USAGE_GATEWAY_DESCRIPTOR : DEFAULT_GATEWAY_DESCRIPTOR));
+            usage.setHandlers(options.usage ?? {});
+            usage.calls.length = 0;
             gateway.setReachable(true);
           },
         };
