@@ -64,7 +64,7 @@ function RevokeKeyButton({
 export const apiKeyTable = defineDataTable<ApiKeyRowView, ApiKeyContext>({
   rowId: (row) => row.id,
   rowProps: (row) => ({ 'data-testid': 'api-key-row', 'data-status': row.status }),
-  columnVisible: (id, { showTools }) => id !== 'tools' || showTools,
+  columnVisible: (id, { showTools, onRevoke }) => (id !== 'tools' || showTools) && (id !== 'revoke' || onRevoke !== undefined),
   columns: (col) => [
     col.accessor('prefix', {
       header: 'Prefix',
