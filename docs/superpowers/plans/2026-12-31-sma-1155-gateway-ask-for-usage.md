@@ -45,14 +45,14 @@ The edit runs only when all are true: chat completions, `stream` is true, the se
 | `stream_options` of the client | Vendor request | Answer filter | `usage_asked` |
 |---|---|---|---|
 | absent | `"stream_options":{"include_usage":true},` directly after the first `{` | on | true |
-| `null` | `null` becomes `{"include_usage":true}` | on | true |
 | an object with no `include_usage` | `"include_usage":true` directly after its `{`, with a `,` when the object has a member | on | true |
-| an object with `include_usage`: `true`, `false`, `null` or another value | no change | off | false |
-| a text, a number, a boolean or a list | no change | off | false |
-| a second top-level `stream` or `stream_options` key | no change | off | false |
+| an object with `include_usage: true` | no change | off | false |
+| an object with another `include_usage` value, `false` included | the value becomes `true` (D18) | on | true |
+| `null`, a text, a number, a boolean or a list | the value becomes `{"include_usage":true}` (D18) | on | true |
+| `stream`, `stream_options` or `include_usage` twice, or in another letter case | 400 `invalid-request-body` (D19) | off | false |
 
-So a client that asked for usage itself gets each record of the vendor, with the usage record. A client that sent `false`
-keeps its choice, and its record is `estimated`.
+So a client that asked for usage itself gets each record of the vendor, with the usage record. Each other client gets no
+usage record, also a client that sent `false`: the setting of the administrator wins.
 
 ## What the client sees when the gateway asked
 
@@ -143,6 +143,9 @@ is complete alone. A merges and deploys first. **No part touches `contracts/`, g
 | D15 | The checkbox also shows for a model with "Supported API" = Responses. The design shows it for each OpenAI-family key. The gateway refuses a chat call for such a model, so the setting has no effect there | One condition |
 | D16 | The table shows the setting in the detail line of the row ("asks for usage"), only when it is on. No new column, because most models have it off. Each reader of the models sees it. It is not a secret | One line |
 | D17 | No detection of an older IAM or gateway. An older IAM ignores the field: the save succeeds, and the row does not show "asks for usage". An older gateway ignores the value. This is the rule of `apiSupport`, and the runbook gives the deploy order | A capability in IAM and one condition |
+| D18 | **Changes the design and the issue text** (ruling of the review of the pull request). With the setting on, the setting wins: each `include_usage` value that is not `true`, `false` included, becomes `true`, and the gateway removes the usage record. A `stream_options` that is not an object, `null` included, is replaced by `{"include_usage":true}`. Else a client with a token budget sends `false` and pays an estimate | A client that relied on its own value: it gets no vendor error for a wrong type, and a client that sent `"true"` or `1` gets no usage record. To undo it, one match arm |
+| D19 | With the setting on, `stream`, `stream_options` or `include_usage` that is there twice, or in another letter case (Go reads it as the same key), gets 400 `invalid-request-body` before the limits. No rewrite is certain for each vendor | A client with such a body can no longer call a model with the setting on |
+| D20 | With the setting off, D18 and D19 change no byte and refuse nothing. The token budget then charges an estimate that the client controls. That is the behaviour before this change | A budget that a client can pass for such a model |
 
 ## Mixed deployments
 

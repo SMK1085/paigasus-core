@@ -252,6 +252,17 @@ pub(crate) async fn proxy(endpoint: &'static Endpoint, state: AppState, caller: 
         }
     }
 
+    // SMA-1155: a chat stream of a model with `ask_stream_usage` asks the vendor for the token
+    // numbers. The edit is built here, so a body that the gateway cannot edit with certainty uses
+    // no quota. It is applied after the admission, so a refused request is never "asked".
+    let metered = draft.is_some() || state.limits.is_some();
+    let asks = stream && endpoint.upstream == Upstream::OpenAi(UpstreamRoute::ChatCompletions) && selected.route.model.ask_stream_usage && metered;
+    let asked = match asks.then(|| ask_for_usage(&body)) {
+        None => None,
+        Some(Ok(asked)) => asked,
+        Some(Err(_)) => return refused(&mut draft, GatewayError::BadRequestBody, &request_entries),
+    };
+
     // SMA-677 D9: the limits run after the body and streaming checks and just before egress, so a
     // refused body never uses quota. `None` (no `[limits]` table) skips them entirely (A6).
     let mut guard = match &state.limits {
@@ -298,10 +309,7 @@ pub(crate) async fn proxy(endpoint: &'static Endpoint, state: AppState, caller: 
     // inactive, and nothing is parsed.
     let mut meter = RequestMeter { guard, usage: draft };
 
-    // SMA-1155: a chat stream of a model with `ask_stream_usage` asks the vendor for the token
-    // numbers. It is the last edit of the body, and a refused request never gets it.
-    let asks = stream && endpoint.upstream == Upstream::OpenAi(UpstreamRoute::ChatCompletions) && selected.route.model.ask_stream_usage && meter.is_active();
-    let asked = asks.then(|| ask_for_usage(&body)).flatten();
+    // SMA-1155: the last edit of the body.
     let usage_asked = asked.is_some();
     if let Some(asked) = asked {
         body = asked;

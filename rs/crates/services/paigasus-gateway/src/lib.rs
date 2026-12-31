@@ -21,8 +21,10 @@
 //! name, the tool policy and tool interception, and one more case (SMA-1155): a chat completions
 //! stream of a model with `ask_stream_usage`. The setting is off by default, and an administrator
 //! of the owner of the model turns it on. Then, when a meter exists (usage capture or `[limits]`)
-//! and the client did not set `include_usage`, the gateway adds `stream_options.include_usage` to
-//! the vendor request and removes the usage record from the answer.
+//! and the client did not set `include_usage` to `true`, the gateway sets
+//! `stream_options.include_usage` to `true` in the vendor request and removes the usage record from
+//! the answer. It does this also when the client sent `false`: the setting wins. A request where one
+//! of these keys is there twice, or in another letter case, gets 400.
 //!
 //! ## Tool-call interception (SMA-749)
 //! With `[tool_interception] enabled = true`, the chat relay runs every response through

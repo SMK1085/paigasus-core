@@ -120,21 +120,95 @@ async fn the_gateway_asks_and_hides_the_answer() {
     assert_eq!((r.tokens.input, r.tokens.cache_read, r.tokens.output), (Some(7), Some(3), Some(5)));
 }
 
+/// [`CLIENT`] with more members after `stream`.
+fn client_with(members: &str) -> String {
+    CLIENT.replace("\"stream\":true,", &format!("\"stream\":true,{members},"))
+}
+
 #[tokio::test]
-async fn the_choice_of_the_client_stays() {
-    let asks_itself = CLIENT.replace("\"stream\":true,", "\"stream\":true,\"stream_options\":{\"include_usage\":true},");
+async fn a_client_that_asks_keeps_its_choice() {
+    let asks_itself = client_with(r#""stream_options":{"include_usage":true}"#);
     let mock = vendor(&[CONTENT, USAGE, DONE]).await;
     let (_, out, r) = chat(&mock, true, &asks_itself).await;
     assert_eq!(vendor_body(&mock), asks_itself);
     assert_eq!(out, [CONTENT, USAGE, DONE].concat(), "the client asked, so it gets the record");
     assert_eq!((r.usage_source, r.usage_asked), (UsageSource::Reported, false));
+}
 
-    let declines = CLIENT.replace("\"stream\":true,", "\"stream\":true,\"stream_options\":{\"include_usage\":false},");
-    let mock = vendor(&[CONTENT, DONE]).await;
-    let (_, out, r) = chat(&mock, true, &declines).await;
-    assert_eq!(vendor_body(&mock), declines);
-    assert_eq!(out, [CONTENT, DONE].concat());
-    assert_eq!((r.usage_source, r.usage_asked), (UsageSource::Estimated, false));
+/// Each value of `stream_options` that does not ask, with the value that the vendor gets.
+const OVERRIDDEN: [(&str, &str); 11] = [
+    (r#"{"include_usage":false}"#, r#"{"include_usage":true}"#),
+    (r#"{"include_usage":null}"#, r#"{"include_usage":true}"#),
+    (r#"{"include_usage":"false"}"#, r#"{"include_usage":true}"#),
+    (r#"{"include_usage":"true"}"#, r#"{"include_usage":true}"#),
+    (r#"{"include_usage":0}"#, r#"{"include_usage":true}"#),
+    (r#"{"include_usage":{"a":1},"x":2}"#, r#"{"include_usage":true,"x":2}"#),
+    ("null", r#"{"include_usage":true}"#),
+    ("false", r#"{"include_usage":true}"#),
+    ("1", r#"{"include_usage":true}"#),
+    (r#""x""#, r#"{"include_usage":true}"#),
+    (r#"[{"include_usage":false}]"#, r#"{"include_usage":true}"#),
+];
+
+/// The setting of the administrator wins: the budget charges the total of the vendor, and the
+/// client gets no usage record.
+#[tokio::test]
+async fn the_setting_wins_over_a_client_that_does_not_ask() {
+    for (sent, wanted) in OVERRIDDEN {
+        let mock = vendor(&[CONTENT, USAGE, DONE]).await;
+        let store = RecordingStore::new();
+        let (mut world, sink) = world(&mock.base_url, true);
+        world.limits = Some(limits(rules(Some(1000), None, Some(1_000_000)), store.clone()));
+        let (status, out) = send(&world.app(), Ep::Chat.path(), &client_with(&format!(r#""stream_options":{sent}"#))).await;
+        assert_eq!(status, StatusCode::OK, "{sent}");
+        assert_eq!(vendor_body(&mock), client_with(&format!(r#""stream_options":{wanted}"#)), "{sent}");
+        assert_eq!(String::from_utf8(out).expect("utf-8"), [CONTENT, DONE].concat(), "{sent}");
+        let r = only(&sink);
+        assert_eq!((r.usage_source, r.usage_asked), (UsageSource::Reported, true), "{sent}");
+        assert_eq!(store.charges(), vec![15], "{sent}");
+    }
+}
+
+/// Members for which the gateway cannot know what the vendor reads: a key that is there twice, or
+/// a key in another letter case, which a Go server reads as the same key.
+const UNCERTAIN: [&str; 6] = [
+    r#""stream_options":{"include_usage":true},"stream_options":{"include_usage":false}"#,
+    r#""stream_options":{"include_usage":true,"include_usage":false}"#,
+    r#""Stream_Options":{"include_usage":false}"#,
+    r#""stream_options":{"INCLUDE_USAGE":false}"#,
+    r#""stream_options":{"include_usage":true,"Include_Usage":false}"#,
+    r#""Stream":false"#,
+];
+
+#[tokio::test]
+async fn an_option_that_the_gateway_cannot_set_is_refused() {
+    for members in UNCERTAIN {
+        let mock = vendor(&[CONTENT, USAGE, DONE]).await;
+        let store = RecordingStore::new();
+        let (mut world, sink) = world(&mock.base_url, true);
+        world.limits = Some(limits(rules(Some(1000), None, Some(1_000_000)), store.clone()));
+        let (status, out) = send(&world.app(), Ep::Chat.path(), &client_with(members)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{members}");
+        assert!(String::from_utf8(out).expect("utf-8").contains("invalid-request-body"), "{members}");
+        assert_eq!(mock.request_count(), 0, "{members}");
+        assert!(store.charges().is_empty(), "{members}");
+        let r = only(&sink);
+        assert_eq!((r.outcome, r.usage_asked), (UsageOutcome::Refused, false), "{members}");
+    }
+}
+
+/// With the setting off, the gateway reads none of this.
+#[tokio::test]
+async fn with_the_setting_off_no_option_changes() {
+    let overridden = OVERRIDDEN.map(|(sent, _)| format!(r#""stream_options":{sent}"#));
+    for members in overridden.iter().map(String::as_str).chain(UNCERTAIN) {
+        let mock = vendor(&[CONTENT, DONE]).await;
+        let body = client_with(members);
+        let (status, out, r) = chat(&mock, false, &body).await;
+        assert_eq!((status, out), (StatusCode::OK, [CONTENT, DONE].concat()), "{members}");
+        assert_eq!(vendor_body(&mock), body, "{members}");
+        assert!(!r.usage_asked, "{members}");
+    }
 }
 
 #[tokio::test]

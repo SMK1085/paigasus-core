@@ -2095,7 +2095,12 @@ estimates the numbers. With the setting on, the gateway asks the server:
 - It removes the usage record from the answer. The usage record has an empty `choices` list and a
   `usage` object. A server can also send `"usage":null` in each other record. The gateway does not
   remove that.
-- It changes nothing when the client sends `include_usage` itself, with any value.
+- The setting wins over the client. When the client sends `include_usage: false`, the gateway sets
+  it to `true` and removes the usage record. It does the same for each other value that is not
+  `true`, and for a `stream_options` that is not an object. It then replaces that value.
+- It changes nothing when the client sends `include_usage: true`. The client gets the usage record.
+- It answers 400 (`invalid-request-body`) when `stream`, `stream_options` or `include_usage` is
+  there twice, or in another letter case. The gateway cannot know which value the server reads.
 - It does not remove a record that has choices. If a server puts the numbers into its last record
   with choices, the client gets them.
 

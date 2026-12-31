@@ -6,47 +6,68 @@
 
 use bytes::Bytes;
 
-use super::json_member::{Member, member};
+use super::json_member::{Member, member, member_in_any_case};
 
 /// The option, as it is added when the body has no `stream_options`.
 const OPTIONS: &[u8] = br#""stream_options":{"include_usage":true},"#;
-/// The value of `stream_options` when the client sent `null`.
+/// The value of `stream_options` when the client sent a value that is not an object.
 const OBJECT: &[u8] = br#"{"include_usage":true}"#;
 /// The member that goes into an object of the client.
 const MEMBER: &[u8] = br#""include_usage":true"#;
 
-/// `body` with `stream_options.include_usage` set to true, or `None` when the gateway changes
-/// nothing: the client set `include_usage`, `stream_options` has another type, or a top-level
-/// `stream` or `stream_options` key is there twice. Every other byte stays the same. The caller has
-/// checked that `stream` is true.
-pub(super) fn ask_for_usage(body: &[u8]) -> Option<Bytes> {
-    if member(body, "stream")? == Member::Duplicate {
-        return None;
+/// The gateway cannot know which value the vendor reads: `stream`, `stream_options` or
+/// `include_usage` is there twice, or in another letter case.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct UncertainOption;
+
+/// The one member `key` of `object`, when each JSON reader finds the same one.
+fn certain(object: &[u8], key: &str) -> Result<Option<Member>, UncertainOption> {
+    let exact = member(object, key);
+    if exact == Some(Member::Duplicate) || exact != member_in_any_case(object, key) {
+        return Err(UncertainOption);
     }
-    let (replaced, insert) = match member(body, "stream_options")? {
-        Member::Duplicate => return None,
-        // `member` accepted the body, so the first `{` opens the object. A member follows it (the
-        // body has `model`), so the comma of `OPTIONS` is correct.
-        Member::Absent => {
-            let at = body.iter().position(|&b| b == b'{')? + 1;
-            (at..at, OPTIONS.to_vec())
-        }
-        Member::One(range) => match &body[range.clone()] {
-            b"null" => (range, OBJECT.to_vec()),
-            options @ [b'{', rest @ ..] => {
-                if member(options, "include_usage")? != Member::Absent {
-                    return None;
-                }
-                let mut insert = MEMBER.to_vec();
-                if rest.iter().find(|b| !b.is_ascii_whitespace()) != Some(&b'}') {
-                    insert.push(b',');
-                }
-                (range.start + 1..range.start + 1, insert)
-            }
-            _ => return None,
-        },
+    Ok(exact)
+}
+
+/// `body` with `stream_options.include_usage` set to true. `None`: the client set it to true, so
+/// the gateway changes nothing. Every other value of the client is replaced, because the setting of
+/// the model wins. Every other byte stays the same. The caller has checked that `stream` is true.
+///
+/// # Errors
+///
+/// [`UncertainOption`] when the gateway cannot set the option with certainty.
+pub(super) fn ask_for_usage(body: &[u8]) -> Result<Option<Bytes>, UncertainOption> {
+    certain(body, "stream")?;
+    // `None` is a body that is not one object. The parse of the endpoint refused it before.
+    let Some(options) = certain(body, "stream_options")? else {
+        return Ok(None);
     };
-    Some(Bytes::from([&body[..replaced.start], &insert, &body[replaced.end..]].concat()))
+    let (replaced, insert) = match options {
+        // `certain` accepted the body, so the first `{` opens the object. A member follows it (the
+        // body has `model`), so the comma of `OPTIONS` is correct.
+        Member::Absent => match body.iter().position(|&b| b == b'{') {
+            Some(at) => (at + 1..at + 1, OPTIONS.to_vec()),
+            None => return Ok(None),
+        },
+        Member::One(range) => match &body[range.clone()] {
+            object @ [b'{', rest @ ..] => match certain(object, "include_usage")? {
+                Some(Member::One(value)) if &object[value.clone()] == b"true" => return Ok(None),
+                Some(Member::One(value)) => (range.start + value.start..range.start + value.end, b"true".to_vec()),
+                Some(Member::Absent) => {
+                    let mut insert = MEMBER.to_vec();
+                    if rest.iter().find(|b| !b.is_ascii_whitespace()) != Some(&b'}') {
+                        insert.push(b',');
+                    }
+                    (range.start + 1..range.start + 1, insert)
+                }
+                // `certain` gives no duplicate, and the value of a valid body is an object.
+                Some(Member::Duplicate) | None => return Ok(None),
+            },
+            _ => (range, OBJECT.to_vec()),
+        },
+        Member::Duplicate => return Ok(None),
+    };
+    Ok(Some(Bytes::from([&body[..replaced.start], &insert, &body[replaced.end..]].concat())))
 }
 
 #[cfg(test)]
@@ -54,7 +75,7 @@ mod tests {
     use super::*;
 
     fn ask(body: &str) -> Option<String> {
-        ask_for_usage(body.as_bytes()).map(|b| String::from_utf8(b.to_vec()).expect("utf-8"))
+        ask_for_usage(body.as_bytes()).expect("certain").map(|b| String::from_utf8(b.to_vec()).expect("utf-8"))
     }
 
     fn with_options(options: &str) -> String {
@@ -97,31 +118,43 @@ mod tests {
     }
 
     #[test]
-    fn the_choice_of_the_client_stays() {
-        for options in [
-            r#"{"include_usage":true}"#,
-            r#"{"include_usage":false}"#,
-            r#"{"include_usage":null}"#,
-            r#"{"include_usage":1}"#,
-            r#"{"include\u005fusage":false}"#,
-            r#"{"include_usage":false,"include_usage":true}"#,
+    fn a_client_that_asks_keeps_its_bytes() {
+        for options in [r#"{"include_usage":true}"#, r#"{"x":1, "include\u005fusage" : true }"#] {
+            assert_eq!(ask(&with_options(options)), None, "{options}");
+        }
+    }
+
+    #[test]
+    fn another_value_of_the_option_becomes_true() {
+        for value in ["false", "null", "0", r#""false""#, r#""true""#, "[1,2]", r#"{"a":1}"#] {
+            assert_eq!(
+                ask(&with_options(&format!(r#"{{"a":1,"include_usage" : {value} ,"b":2}}"#))),
+                Some(with_options(r#"{"a":1,"include_usage" : true ,"b":2}"#)),
+                "{value}"
+            );
+        }
+    }
+
+    #[test]
+    fn options_of_another_type_are_replaced() {
+        for options in [r#""x""#, "1", "true", "false", "[]", r#"[{"include_usage":false}]"#] {
+            assert_eq!(ask(&with_options(options)), Some(with_options(r#"{"include_usage":true}"#)), "{options}");
+        }
+    }
+
+    #[test]
+    fn a_key_that_a_vendor_can_read_in_two_ways_is_uncertain() {
+        for body in [
+            r#"{"model":"m","stream":true,"stream":true}"#,
+            r#"{"model":"m","stream":true,"Stream":false}"#,
+            r#"{"model":"m","stream":true,"stream_options":{},"stream_options":{}}"#,
+            r#"{"model":"m","stream":true,"Stream_Options":{}}"#,
+            r#"{"model":"m","stream":true,"stream_options":{"include_usage":true,"include_usage":true}}"#,
+            r#"{"model":"m","stream":true,"stream_options":{"Include_Usage":false}}"#,
         ] {
-            assert_eq!(ask(&with_options(options)), None, "{options}");
+            assert_eq!(ask_for_usage(body.as_bytes()), Err(UncertainOption), "{body}");
         }
-    }
-
-    #[test]
-    fn another_type_stays() {
-        for options in [r#""x""#, "1", "true", "[]"] {
-            assert_eq!(ask(&with_options(options)), None, "{options}");
-        }
-    }
-
-    #[test]
-    fn a_duplicate_key_stays() {
-        assert_eq!(ask(r#"{"model":"m","stream":true,"stream":true}"#), None);
-        assert_eq!(ask(r#"{"model":"m","stream":true,"stream_options":{},"stream_options":{}}"#), None);
-        assert_eq!(ask("[]"), None);
+        assert_eq!(ask_for_usage(b"[]"), Ok(None));
     }
 
     #[test]

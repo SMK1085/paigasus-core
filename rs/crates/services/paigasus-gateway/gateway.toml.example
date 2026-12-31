@@ -178,7 +178,8 @@
 # stream_options: {"include_usage": true} (the console playground does). Otherwise the gateway
 # charges an estimate: about one token per streamed record plus the prompt text / 4.
 # The model setting "Ask for usage in chat streams" (off by default) changes this for one model:
-# the gateway then adds the option itself and removes the usage record from the answer.
+# the gateway then adds the option itself, also when the client sent include_usage false, and removes
+# the usage record from the answer.
 
 # --- Tool-call interception (SMA-749): hold, check and rewrite model tool calls ---
 #

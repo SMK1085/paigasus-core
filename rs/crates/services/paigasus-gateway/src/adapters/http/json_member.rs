@@ -38,9 +38,24 @@ fn is_key(raw: &[u8], key: &str) -> bool {
     }
 }
 
+/// Whether the raw JSON string `raw` is `key` in any letter case. `key` is lower case. Some JSON
+/// readers (Go) compare keys in this way, with `ſ` equal to `s`.
+fn is_key_in_any_case(raw: &[u8], key: &str) -> bool {
+    serde_json::from_slice::<String>(raw).is_ok_and(|k| k.to_uppercase().to_lowercase() == key)
+}
+
 /// The member `key` of the one JSON object `object`. `None`: not one object. A key compares after
 /// JSON unescaping. A nested key does not count.
 pub(super) fn member(object: &[u8], key: &str) -> Option<Member> {
+    find(object, |raw| is_key(raw, key))
+}
+
+/// [`member`], where a key in another letter case counts too. `key` is lower case.
+pub(super) fn member_in_any_case(object: &[u8], key: &str) -> Option<Member> {
+    find(object, |raw| is_key_in_any_case(raw, key))
+}
+
+fn find(object: &[u8], wanted: impl Fn(&[u8]) -> bool) -> Option<Member> {
     let mut i = 0;
     while i < object.len() && object[i].is_ascii_whitespace() {
         i += 1;
@@ -65,7 +80,7 @@ pub(super) fn member(object: &[u8], key: &str) -> Option<Member> {
             b'"' => {
                 let end = string_end(object, i)?;
                 if depth == 1 && expect_key {
-                    if is_key(&object[i..end], key) {
+                    if wanted(&object[i..end]) {
                         keys += 1;
                         value_next = true;
                     }
@@ -154,6 +169,15 @@ mod tests {
     fn an_escaped_key_is_the_same_key() {
         assert_eq!(member(br#"{"k":1,"\u006b":2}"#, "k"), Some(Member::Duplicate));
         assert_eq!(value(r#"{"\u006b":2}"#, "k").as_deref(), Some("2"));
+    }
+
+    #[test]
+    fn another_letter_case_counts_only_in_any_case() {
+        for body in [r#"{"Stream":1}"#, r#"{"STREAM":1}"#, r#"{"\u0053tream":1}"#, "{\"\u{17f}tream\":1}"] {
+            assert_eq!(member(body.as_bytes(), "stream"), Some(Member::Absent), "{body}");
+            assert!(matches!(member_in_any_case(body.as_bytes(), "stream"), Some(Member::One(_))), "{body}");
+        }
+        assert_eq!(member_in_any_case(br#"{"k":1,"K":2}"#, "k"), Some(Member::Duplicate));
     }
 
     #[test]
