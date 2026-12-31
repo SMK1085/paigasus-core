@@ -75,7 +75,8 @@ The gateway writes `a name in the list of refused addresses does not resolve` wi
 
 ## Size
 
-Plan about 30 GB of records each month at 10 requests each second.
+Plan about 30 GB of records each month at 10 requests each second. With the default record retention
+of 3 months, plan about 90 GB of records.
 
 A test on 2026-12-31 wrote 3 000 000 records over 3 months into Postgres 16 (20 organizations,
 200 projects, 2 000 principals, 50 models):
