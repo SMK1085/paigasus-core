@@ -3975,6 +3975,9 @@ class ListDeadLettersRequest(betterproto2.Message):
     )
 
     cursor: "str" = betterproto2.field(4, betterproto2.TYPE_STRING)
+    """
+    A cursor is valid only for the sort that made it: with another sort it is INVALID_ARGUMENT "invalid-cursor".
+    """
 
     limit: "int" = betterproto2.field(5, betterproto2.TYPE_UINT32)
     """
@@ -6145,6 +6148,9 @@ class SearchUsersRequest(betterproto2.Message):
     scope_prn: "str" = betterproto2.field(2, betterproto2.TYPE_STRING)
 
     cursor: "str" = betterproto2.field(3, betterproto2.TYPE_STRING)
+    """
+    A cursor is valid only for the sort that made it: with another sort it is INVALID_ARGUMENT "invalid-cursor".
+    """
 
     limit: "int" = betterproto2.field(4, betterproto2.TYPE_UINT32)
 

@@ -2942,6 +2942,8 @@ export type SearchUsersRequest = Message<"paigasus.iam.v1.SearchUsersRequest"> &
   scopePrn: string;
 
   /**
+   * A cursor is valid only for the sort that made it: with another sort it is INVALID_ARGUMENT "invalid-cursor".
+   *
    * @generated from field: string cursor = 3;
    */
   cursor: string;
@@ -3398,6 +3400,8 @@ export type ListDeadLettersRequest = Message<"paigasus.iam.v1.ListDeadLettersReq
   parkedTo?: Timestamp | undefined;
 
   /**
+   * A cursor is valid only for the sort that made it: with another sort it is INVALID_ARGUMENT "invalid-cursor".
+   *
    * @generated from field: string cursor = 4;
    */
   cursor: string;

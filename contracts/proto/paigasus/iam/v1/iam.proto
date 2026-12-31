@@ -838,6 +838,7 @@ enum UserSortField {
 message SearchUsersRequest {
   string query = 1;
   string scope_prn = 2;
+  // A cursor is valid only for the sort that made it: with another sort it is INVALID_ARGUMENT "invalid-cursor".
   string cursor = 3;
   uint32 limit = 4;
   // order_by and order_direction are set together, or not at all. Not set: the default sort.
@@ -993,6 +994,7 @@ message ListDeadLettersRequest {
   string event_type = 1;
   google.protobuf.Timestamp parked_from = 2;
   google.protobuf.Timestamp parked_to = 3;
+  // A cursor is valid only for the sort that made it: with another sort it is INVALID_ARGUMENT "invalid-cursor".
   string cursor = 4;
   uint32 limit = 5; // 0 => server default; clamped to 200
   // order_by and order_direction are set together, or not at all. Not set: the default sort.
