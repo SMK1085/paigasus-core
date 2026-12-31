@@ -64,8 +64,8 @@ const ROWS: Readonly<Partial<Record<UsageDimension, readonly Row[]>>> = {
     { id: 'm3', name: 'llama-local', share: 12n, priced: false },
   ],
   [UsageDimension.API_KEY]: [
-    { id: 'k1', name: 'ci-bot', keyPrefix: 'pgs_dev_ci01', share: 40n },
-    { id: 'k2', name: 'batch-worker', keyPrefix: 'pgs_dev_bw02', share: 25n },
+    { id: '0190a1e5-0000-7000-8000-0000000000b1', name: 'ci-bot', keyPrefix: 'pgs_dev_ci01', share: 40n },
+    { id: '0190a1e5-0000-7000-8000-0000000000b2', name: 'batch-worker', keyPrefix: 'pgs_dev_bw02', share: 25n },
   ],
   [UsageDimension.TEAM]: [{ id: '0190a1b2-0000-7000-8000-00000000d003', name: 'Platform Team', share: 65n }],
   [UsageDimension.PROJECT]: [{ id: '0190a1c3-0000-7000-8000-00000000d004', name: 'Inference Gateway', share: 45n }],
