@@ -846,6 +846,51 @@ async fn a_bad_cursor_is_invalid_argument_with_reason_invalid_cursor() {
     server.abort();
 }
 
+/// SMA-1134: the email sort pages with its own cursor format over the wire.
+#[tokio::test]
+async fn search_users_sorts_by_email_and_pages_with_a_sorted_cursor() {
+    let Some((_node, db)) = support::start_migrated_postgres().await else {
+        return;
+    };
+    let idp = support::start_mock_idp().await;
+    let state = AppState::new(db, &support::test_config(&idp)).await.unwrap();
+    let admin = idp.bearer("grpc-sort-admin", Some("grpc-sort-admin@example.com"), "paigasus", 3600);
+    support::provision_platform_admin(&state, &admin).await;
+    let (addr, server) = spawn_server(state).await;
+    let mut client = UserServiceClient::new(channel(addr).await);
+    for email in ["aa@example.com", "zz@example.com"] {
+        client.create_user(authed(create_user_request(email), &admin)).await.unwrap();
+    }
+    let request = |cursor: &str, order_by: i32, order_direction: i32| SearchUsersRequest {
+        limit: 1,
+        order_by,
+        order_direction,
+        ..search_request("", "", cursor)
+    };
+
+    let mut emails = Vec::new();
+    let mut cursor = String::new();
+    for _ in 0..10 {
+        let page = client.search_users(authed(request(&cursor, 2, 2), &admin)).await.unwrap().into_inner();
+        emails.extend(page.users.into_iter().map(|u| u.email));
+        cursor = page.next_cursor;
+        if cursor.is_empty() {
+            break;
+        }
+    }
+    assert_eq!(emails, vec!["zz@example.com", "grpc-sort-admin@example.com", "aa@example.com"]);
+
+    let old = client.search_users(authed(request("", 0, 0), &admin)).await.unwrap().into_inner().next_cursor;
+    let err = client.search_users(authed(request(&old, 2, 1), &admin)).await.unwrap_err();
+    assert_eq!(err.code(), Code::InvalidArgument, "{err:?}");
+    assert_eq!(reason_of(&err), "invalid-cursor");
+    let err = client.search_users(authed(request("", 2, 0), &admin)).await.unwrap_err();
+    assert_eq!(err.code(), Code::InvalidArgument, "{err:?}");
+    assert_eq!(reason_of(&err), "invalid-sort");
+
+    server.abort();
+}
+
 /// The org admin finds a user by exact email, and a miss is `NotFound`.
 #[tokio::test]
 async fn lookup_user_for_membership_finds_by_exact_email_for_the_org_admin() {

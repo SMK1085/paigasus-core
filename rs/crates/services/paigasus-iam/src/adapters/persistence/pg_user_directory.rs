@@ -11,6 +11,8 @@
 //!   PRNs bind as one text array, so the parameter count does not grow with the input, and a PRN with a region slot does not match a stored PRN.
 //! - The order and the keyset cursor use `COLLATE "C"`, so they compare in byte order. The
 //!   in-memory fake sorts by bytes too.
+//! - A sort field selects one of two fixed sort expressions. The email expression is the one of
+//!   `ix_user_email_lower` (m0022), so it folds only ASCII letters (SMA-1134).
 //! - Only the `"user"` table is read, so a service account never matches.
 //! - A stored email that does not parse is returned as it is (`UserSummary::email` is a `String`).
 //!
@@ -22,7 +24,10 @@
 
 use super::map_err;
 use async_trait::async_trait;
-use paigasus_iam_core::{OrganizationId, PrincipalId, PrincipalStatus, RepositoryError, TenancyNodeRef, UserBatchQuery, UserDirectory, UserSearchHit, UserSearchQuery, UserSortKey, UserSummary};
+use paigasus_iam_core::{
+    OrganizationId, PrincipalId, PrincipalStatus, RepositoryError, Sort, SortDirection, TenancyNodeRef, UserBatchQuery, UserDirectory, UserSearchHit, UserSearchQuery, UserSortField, UserSortKey,
+    UserSummary,
+};
 use paigasus_kernel::Prn;
 use sea_orm::{ConnectionTrait, DatabaseConnection, DbBackend, Statement, Value};
 
@@ -49,17 +54,50 @@ fn backend(message: &'static str) -> RepositoryError {
     RepositoryError::Backend(Box::new(std::io::Error::other(message)))
 }
 
-/// Builds the statement text. `$5` is the node uuid when the scope predicate uses it.
-fn search_sql(scope_predicate: &str) -> String {
+/// Builds the statement text. `$5` is the node uuid when the scope predicate uses it. The sort
+/// selects fixed text only. No text from a request goes into the statement.
+fn search_sql(sort: Sort<UserSortField>, scope_predicate: &str) -> String {
+    let key = match sort.field {
+        UserSortField::Name => r#"lower(u.display_name) COLLATE "C""#,
+        // No outer COLLATE: this is the expression of `ix_user_email_lower`.
+        UserSortField::Email => r#"lower(u.email COLLATE "C")"#,
+    };
+    let (after, direction) = match sort.direction {
+        SortDirection::Asc => (">", ""),
+        SortDirection::Desc => ("<", " DESC"),
+    };
     format!(
-        r#"SELECT p.prn AS prn, u.email AS email, u.display_name AS display_name, p.status AS status, lower(u.display_name) AS name_key
+        r#"SELECT p.prn AS prn, u.email AS email, u.display_name AS display_name, p.status AS status, {key} AS sort_key
   FROM "user" u JOIN "principal" p ON p.id = u.principal_id
  WHERE (lower(u.email) LIKE lower($1) ESCAPE '\' OR lower(u.display_name) LIKE lower($1) ESCAPE '\')
-   AND ($2::text IS NULL OR (lower(u.display_name) COLLATE "C", p.prn COLLATE "C") > ($2::text COLLATE "C", $3::text COLLATE "C"))
+   AND ($2::text IS NULL OR ({key}, p.prn COLLATE "C") {after} ($2::text, $3::text))
    {scope_predicate}
- ORDER BY lower(u.display_name) COLLATE "C", p.prn COLLATE "C"
+ ORDER BY {key}{direction}, p.prn COLLATE "C"{direction}
  LIMIT $4"#
     )
+}
+
+/// The search statement and its binds.
+///
+/// `pub` but `#[doc(hidden)]`, so `tests/list_sort_plans_pg.rs` can `EXPLAIN` the exact
+/// statement, not a copy that can drift.
+#[doc(hidden)]
+#[must_use]
+pub fn search_statement(query: &UserSearchQuery) -> Statement {
+    let (after_value, after_prn): (Option<String>, Option<String>) = match &query.after {
+        Some(k) => (Some(k.value.clone()), Some(k.prn.clone())),
+        None => (None, None),
+    };
+    let limit = i64::try_from(query.limit).unwrap_or(i64::MAX);
+    let mut values: Vec<Value> = vec![like_pattern(&query.text).into(), after_value.into(), after_prn.into(), limit.into()];
+    let predicate = match &query.scope {
+        None => String::new(),
+        Some(node) => {
+            values.push(node.resource_uuid().into());
+            scope_predicate(node, 5)
+        }
+    };
+    Statement::from_sql_and_values(DbBackend::Postgres, search_sql(query.sort, &predicate), values)
 }
 
 /// The scope filter for `u.principal_id`, with `$<param>` as the node uuid. It is
@@ -127,27 +165,14 @@ fn summary_from_row(row: &sea_orm::QueryResult) -> Result<UserSummary, Repositor
 #[async_trait]
 impl UserDirectory for PgUserDirectory {
     async fn search(&self, query: &UserSearchQuery) -> Result<Vec<UserSearchHit>, RepositoryError> {
-        let (after_name, after_prn): (Option<String>, Option<String>) = match &query.after {
-            Some(k) => (Some(k.name_key.clone()), Some(k.prn.clone())),
-            None => (None, None),
-        };
-        let limit = i64::try_from(query.limit).unwrap_or(i64::MAX);
-        let mut values: Vec<Value> = vec![like_pattern(&query.text).into(), after_name.into(), after_prn.into(), limit.into()];
-        let predicate = match &query.scope {
-            None => String::new(),
-            Some(node) => {
-                values.push(node.resource_uuid().into());
-                scope_predicate(node, 5)
-            }
-        };
-        let stmt = Statement::from_sql_and_values(DbBackend::Postgres, search_sql(&predicate), values);
+        let stmt = search_statement(query);
         let rows = self.db.query_all_raw(stmt).await.map_err(map_err)?;
         rows.into_iter()
             .map(|row| {
-                let name_key: String = row.try_get("", "name_key").map_err(map_err)?;
+                let value: String = row.try_get("", "sort_key").map_err(map_err)?;
                 let user = summary_from_row(&row)?;
                 let key = UserSortKey {
-                    name_key,
+                    value,
                     prn: row.try_get("", "prn").map_err(map_err)?,
                 };
                 Ok(UserSearchHit { user, key })

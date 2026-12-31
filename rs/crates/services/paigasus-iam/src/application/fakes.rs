@@ -31,7 +31,7 @@ use paigasus_iam_core::{
 use paigasus_iam_core::{ApiKeySortField, ListQuery, NodeSortField, ServiceAccountSortField, Sort, SortDirection};
 use paigasus_iam_core::{
     Email, EmailChange, ExternalIdentity, INVITATION_RETENTION_DAYS, IdentityLinkStore, Invitation, InvitationLink, InvitationStore, Issuer, LinkHash, UserBatchQuery, UserDirectory, UserSearchHit,
-    UserSearchQuery, UserSortKey, UserSummary, UserWithIdentities,
+    UserSearchQuery, UserSortField, UserSortKey, UserSummary, UserWithIdentities,
 };
 use paigasus_iam_core::{EntitySliceLoader, GrantScope, PlatformAccess, PlatformAccessGuard};
 use paigasus_kernel::{Prn, to_cedar_uid};
@@ -2259,8 +2259,9 @@ impl InvitationStore for InMemoryInvitations {
 /// In-memory `UserDirectory` (SMA-928). Users are seeded here. Memberships, node grants and the node tree
 /// come from the shared `store`. A principal seeded as a service account never matches.
 ///
-/// It lowercases with Rust `to_lowercase`. Postgres `lower()` differs outside ASCII, so a
-/// parity test between the two uses ASCII names only.
+/// The name sort lowercases with Rust `to_lowercase`. Postgres `lower()` differs outside ASCII, so
+/// a parity test between the two uses ASCII names only. The email sort folds only ASCII letters, as
+/// the Postgres expression does.
 #[derive(Clone, Default)]
 pub struct InMemoryUserDirectory {
     pub store: TenancyStore,
@@ -2343,14 +2344,25 @@ impl UserDirectory for InMemoryUserDirectory {
                     status: *status,
                 },
                 key: UserSortKey {
-                    name_key: u.display_name.to_lowercase(),
+                    value: match query.sort.field {
+                        UserSortField::Name => u.display_name.to_lowercase(),
+                        UserSortField::Email => u.email.as_str().to_ascii_lowercase(),
+                    },
                     prn: u.principal_id.canonical(),
                 },
             })
             .collect();
-        hits.sort_by(|a, b| (a.key.name_key.as_bytes(), a.key.prn.as_bytes()).cmp(&(b.key.name_key.as_bytes(), b.key.prn.as_bytes())));
+        let descending = query.sort.direction == SortDirection::Desc;
+        hits.sort_by(|a, b| (a.key.value.as_bytes(), a.key.prn.as_bytes()).cmp(&(b.key.value.as_bytes(), b.key.prn.as_bytes())));
+        if descending {
+            hits.reverse();
+        }
         if let Some(after) = &query.after {
-            hits.retain(|h| (h.key.name_key.as_bytes(), h.key.prn.as_bytes()) > (after.name_key.as_bytes(), after.prn.as_bytes()));
+            let after = (after.value.as_bytes(), after.prn.as_bytes());
+            hits.retain(|h| {
+                let key = (h.key.value.as_bytes(), h.key.prn.as_bytes());
+                if descending { key < after } else { key > after }
+            });
         }
         hits.truncate(usize::try_from(query.limit).unwrap_or(usize::MAX));
         Ok(hits)
@@ -2492,6 +2504,7 @@ mod tests {
             scope,
             after,
             limit,
+            sort: Sort::default(),
         }
     }
 
@@ -2502,11 +2515,11 @@ mod tests {
         dir.seed_user(directory_user(2, "b@x.io", "amy"), PrincipalStatus::Active);
         dir.seed_user(directory_user(1, "a@x.io", "Amy"), PrincipalStatus::Active);
         let all = dir.search(&query("", None, None, 10)).await.unwrap();
-        let order: Vec<(String, String)> = all.iter().map(|h| (h.key.name_key.clone(), h.key.prn.clone())).collect();
+        let order: Vec<(String, String)> = all.iter().map(|h| (h.key.value.clone(), h.key.prn.clone())).collect();
         let mut expected = order.clone();
         expected.sort();
         assert_eq!(order, expected);
-        assert_eq!(all[0].key.name_key, "amy");
+        assert_eq!(all[0].key.value, "amy");
         assert_eq!(all[0].user.principal_id, principal(1), "equal name keys fall back to the smaller prn");
         assert_eq!(all[2].user.principal_id, principal(3));
 

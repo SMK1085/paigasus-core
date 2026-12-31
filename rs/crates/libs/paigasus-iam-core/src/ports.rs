@@ -9,7 +9,7 @@ use crate::authn::{AuthnError, ExternalIdentity, Issuer, Jkt, ProofDefect, Token
 use crate::authz::model::RoleGrant;
 use crate::domain_event::DomainEvent;
 use crate::invitation::{Invitation, InvitationLink, LinkHash};
-use crate::list_sort::{ApiKeySortField, ListQuery, NodeSortField, ServiceAccountSortField, Sort};
+use crate::list_sort::{ApiKeySortField, ListQuery, NodeSortField, ServiceAccountSortField, Sort, UserSortField};
 use crate::principal::{Principal, PrincipalKind, PrincipalStatus};
 use crate::service_account::{ServiceAccount, ServiceAccountRecord};
 use crate::tenancy::{Membership, NodeStatus, Organization, OrganizationId, Project, ProjectId, Slug, Team, TeamId, TenancyNodeRef};
@@ -187,11 +187,12 @@ pub trait IdentityLinkStore: Send + Sync {
     async fn user_view_in(&self, tx: &dyn Transaction, id: &PrincipalId) -> Result<Option<UserWithIdentities>, RepositoryError>;
 }
 
-/// The sort key of a user search hit: the lowercased display name, then the stored PRN. Both
-/// compare in byte order, so the keyset cursor is stable (SMA-928).
+/// The sort key of a user search hit: the folded value of the sort column, then the stored PRN.
+/// Both compare in byte order, so the keyset cursor is stable (SMA-928, SMA-1134).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UserSortKey {
-    pub name_key: String,
+    /// The folded display name or the folded email, as the sort of the query selects.
+    pub value: String,
     pub prn: String,
 }
 
@@ -220,6 +221,8 @@ pub struct UserSearchQuery {
     pub scope: Option<TenancyNodeRef>,
     pub after: Option<UserSortKey>,
     pub limit: u64,
+    /// `after` holds a value of this sort.
+    pub sort: Sort<UserSortField>,
 }
 
 /// A batch read of users by PRN. `prns` holds 1..=200 distinct principal PRNs. `scope` is a
@@ -233,7 +236,8 @@ pub struct UserBatchQuery {
 /// Read port for the user directory (SMA-928). A hit is a USER; service accounts never match.
 /// With a scope, a user matches when it holds a membership OR a node role grant on the scope node
 /// or on any node below it. A Root grant never matches a node scope.
-/// A user appears once, however many memberships it has. Order: `(name_key, prn)` in byte order.
+/// A user appears once, however many memberships it has. Order: `(value, prn)` in byte order, in the
+/// direction of `UserSearchQuery::sort`.
 #[async_trait]
 pub trait UserDirectory: Send + Sync {
     async fn search(&self, query: &UserSearchQuery) -> Result<Vec<UserSearchHit>, RepositoryError>;
