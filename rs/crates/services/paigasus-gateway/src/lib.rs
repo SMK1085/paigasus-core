@@ -14,7 +14,15 @@
 //! `budget-exhausted` (`x-should-retry: false`). `backend = "memory"` keeps counts in one process.
 //! `backend = "redis"` shares the counts across replicas. It is fail-open: when Redis is
 //! unavailable, the gateway admits requests with no limit. A stream is charged its reported usage
-//! only when the client sends `stream_options: {"include_usage": true}`.
+//! only when the client sends `stream_options: {"include_usage": true}`, or when the model has the
+//! setting below.
+//!
+//! The gateway does not change the bytes of a request or of a stream, except the vendor model
+//! name, the tool policy and tool interception, and one more case (SMA-1155): a chat completions
+//! stream of a model with `ask_stream_usage`. The setting is off by default, and an administrator
+//! of the owner of the model turns it on. Then, when a meter exists (usage capture or `[limits]`)
+//! and the client did not set `include_usage`, the gateway adds `stream_options.include_usage` to
+//! the vendor request and removes the usage record from the answer.
 //!
 //! ## Tool-call interception (SMA-749)
 //! With `[tool_interception] enabled = true`, the chat relay runs every response through

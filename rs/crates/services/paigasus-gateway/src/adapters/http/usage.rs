@@ -2,7 +2,9 @@
 
 //! The OpenAI wire readers for the charge (SMA-677 D14, § 4.6): the request estimate, the
 //! non-stream completion estimate, and `UsageScanner`, which reads a COPY of a forwarded SSE
-//! stream. None of them changes a byte that reaches the client (A5).
+//! stream. None of them changes a byte that reaches the client (A5). The one exception to A5 is
+//! the model setting `ask_stream_usage` (SMA-1155): `ask_usage` edits the request, and
+//! `usage_filter` removes the usage record after these readers read it.
 
 use metrics::counter;
 use paigasus_observability::names;

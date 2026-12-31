@@ -5,6 +5,10 @@
 //! too. They do not depend on an endpoint; the endpoint gives its terminal frame and its usage
 //! reader.
 //!
+//! The relay forwards the bytes of the vendor. The one exception is a chat stream for which the
+//! gateway asked for the usage numbers (SMA-1155): a `UsageRecordFilter` removes the usage
+//! record.
+//!
 //! ## Mid-stream terminal SSE error (spec §5)
 //! Once a stream's `200 OK` head has been sent and `data:` frames are flowing, the HTTP status can
 //! no longer change — so a mid-stream upstream failure cannot become a `502`. Instead the stream is
