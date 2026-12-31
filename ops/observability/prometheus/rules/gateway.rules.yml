@@ -127,3 +127,11 @@ groups:
         for: 5m
         labels: { severity: warning }
         annotations: { summary: "Gateway usage store is down", description: "For 5m at least one gateway replica had no usable usage store: the migration is not done, the ping failed or the last write of records failed. Requests are not affected, except that until the store host name resolved one time after a start, an external agent URL on the store port or with that host name is refused. The records wait in a bounded queue, and a full queue loses them. See RUNBOOK-observability.md, section \"GatewayUsageStoreDown\".", runbook_url: "docs/ops/RUNBOOK-observability.md#gatewayusagestoredown--the-usage-store-is-down-warning" }
+      - alert: GatewayUsageRetentionBlocked
+        # SMA-1148. A blocked maintenance tick counts one time, and a tick runs each hour. The window of 150m holds two
+        # ticks, and it is shorter than the for: so one blocked tick does not fire. It also covers the start of a
+        # replica, whose first count can have no increase. The counter is primed at 0, so increase() sees the first one.
+        expr: sum by (job) (increase(gateway_usage_retention_blocked_total[150m])) > 0
+        for: 3h
+        labels: { severity: warning }
+        annotations: { summary: "Gateway usage retention is blocked by a clock difference", description: "In two or more hourly checks, the clock of a gateway replica and the clock of the usage database differed by more than 1 hour. No usage data is deleted while this lasts, so the disk use of the database grows. See RUNBOOK-observability.md, section \"GatewayUsageRetentionBlocked\".", runbook_url: "docs/ops/RUNBOOK-observability.md#gatewayusageretentionblocked--the-usage-retention-deletes-nothing-warning" }

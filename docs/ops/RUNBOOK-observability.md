@@ -195,7 +195,7 @@ own bounded `route` template) so scrape/health traffic doesn't dominate the RED 
 | `gateway_usage_dropped_total` | counter | `sink`, `reason` | SMA-1122. Usage records that were lost. `sink` = `store`. `reason` ∈ `queue_full` / `refusal_shed` / `system_shed` / `rejected` / `backend_panic` / `worker_dead` / `shutdown`. Primed at 0 for all seven values. |
 | `gateway_usage_queue_depth` | gauge | `sink` | SMA-1122. Usage records that wait in the queue and in the batch of the worker. `sink` = `store`. |
 | `gateway_usage_store_up` | gauge | – | SMA-1148. 1 when the migration is done, the last ping was good and the last write of records did not fail. Each replica sets its own value. It exists only when usage is on. |
-| `gateway_usage_retention_blocked_total` | counter | – | SMA-1148. Maintenance ticks that deleted nothing, because the clock of the gateway and the clock of the usage database differ by more than 1 hour. Primed at 0. It exists only when usage is on. No alert reads it. See [`RUNBOOK-gateway-usage.md`](./RUNBOOK-gateway-usage.md). |
+| `gateway_usage_retention_blocked_total` | counter | – | SMA-1148. Maintenance ticks that deleted nothing, because the clock of the gateway and the clock of the usage database differ by more than 1 hour. Primed at 0. It exists only when usage is on. The alert `GatewayUsageRetentionBlocked` reads it. See [`RUNBOOK-gateway-usage.md`](./RUNBOOK-gateway-usage.md). |
 | `gateway_decision_log_generation_check_errors_total` | counter | `kind` | SMA-821. Failed Redis reset checks of the relay against the NATS KV bucket `GATEWAY_DECISIONS_GEN`. `kind` ∈ `timeout` / `permission` / `no_bucket` / `redis` / `foreign_writer` / `other`. Primed at 0 for all six values. See `GatewayDecisionLogGenerationCheckFailing`. |
 | `gateway_decision_log_last_reset_timestamp_seconds` | gauge | — | SMA-821. Unix time in seconds of the last Redis reset that a relay of this pod detected. It is not primed: it does not exist until the pod detects a reset. It is per instance. Use `max()` over the instances. |
 
@@ -350,6 +350,7 @@ below are **starting points** — tune `for:` durations and numeric thresholds p
 | `GatewayAgentCredentialOpenFailure` | `sum by (job, reason) (increase(gateway_agent_credential_open_failures_total[10m])) > 0` | warning |
 | `GatewayUsageStoreDrops` | `sum by (job, reason) (increase(gateway_usage_dropped_total{sink="store",reason!="shutdown"}[15m])) > 0` | warning |
 | `GatewayUsageStoreDown` | `min by (job) (gateway_usage_store_up) == 0` for 5m | warning |
+| `GatewayUsageRetentionBlocked` | `sum by (job) (increase(gateway_usage_retention_blocked_total[150m])) > 0` for 3h | warning |
 | `TargetDown` | `up == 0` for 2m | critical |
 
 ### `IamDenialAuditDrops` — denial-audit rows being dropped
@@ -2705,6 +2706,31 @@ the gateway.
 **Remediation.** Repair the database or the network path. The gateway connects again by itself, and
 no restart is necessary. For the start causes (version, permissions, lock, rows in a default
 partition), see [`RUNBOOK-gateway-usage.md`](./RUNBOOK-gateway-usage.md).
+
+### `GatewayUsageRetentionBlocked` — the usage retention deletes nothing (warning)
+
+**Meaning.** In two or more hourly checks, a gateway replica found that its clock and the clock of
+the usage database differ by more than 1 hour. That replica deletes no usage data while this lasts. No request is
+affected, and the records are still written. The disk use of the database grows while this lasts.
+One blocked tick does not fire this alert.
+
+**Confirm.** Find the warning `the clock of the gateway and the clock of the usage database differ`
+in the gateway logs. It has the difference in seconds, and its source is the replica. Compare the
+clocks: run `date -u` on the host of that replica, and `SELECT now() AT TIME ZONE 'UTC';` in the
+usage database. Compare each with a trusted time source to find the wrong one.
+
+**Remediation.**
+
+1. Repair the time synchronization (NTP) of the wrong host.
+2. Wait for the next maintenance tick, at most 1 hour, or restart the gateway to run one at once.
+3. At that tick the retention runs again. It deletes each month and row that is older than the
+   retention, also the data that stayed during the fault. You cannot get it back.
+4. If the database clock was wrong, look at the month partitions. Partitions of months in the
+   future can stay. They are empty or hold records with a wrong time.
+
+The counter does not fall, and the alert ends when it did not increase for 150 minutes. A replica
+that restarts more often than each hour can hide this state. See also
+[`RUNBOOK-gateway-usage.md`](./RUNBOOK-gateway-usage.md).
 
 ### `TargetDown` — a scrape target is unreachable (critical)
 

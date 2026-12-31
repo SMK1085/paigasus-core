@@ -808,3 +808,76 @@ tests:
       - eval_time: 15m
         alertname: GatewayUsageStoreDrops
         exp_alerts: []
+      - eval_time: 15m
+        alertname: GatewayUsageRetentionBlocked
+        exp_alerts: []
+
+  # GatewayUsageRetentionBlocked: one blocked tick does not fire. The counter stays at 1.
+  - interval: 1m
+    input_series:
+      - series: 'gateway_usage_retention_blocked_total{job="paigasus-gateway",instance="a"}'
+        values: '0x9 1x400'
+    alert_rule_test:
+      - eval_time: 2h
+        alertname: GatewayUsageRetentionBlocked
+        exp_alerts: []
+      - eval_time: 3h15m
+        alertname: GatewayUsageRetentionBlocked
+        exp_alerts: []
+      - eval_time: 6h
+        alertname: GatewayUsageRetentionBlocked
+        exp_alerts: []
+
+  # GatewayUsageRetentionBlocked: a tick is blocked each hour, the first one at 10m. The counter is 0 before it,
+  # so the alert counts from the first tick and fires at 3h10m.
+  - interval: 1m
+    input_series:
+      - series: 'gateway_usage_retention_blocked_total{job="paigasus-gateway",instance="a"}'
+        values: '0x9 1x59 2x59 3x59 4x59 5x59'
+    alert_rule_test:
+      - eval_time: 3h
+        alertname: GatewayUsageRetentionBlocked
+        exp_alerts: []
+      - eval_time: 3h20m
+        alertname: GatewayUsageRetentionBlocked
+        exp_alerts:
+          - exp_labels: { severity: warning, job: paigasus-gateway }
+            exp_annotations: &retention_blocked
+              summary: "Gateway usage retention is blocked by a clock difference"
+              description: 'In two or more hourly checks, the clock of a gateway replica and the clock of the usage database differed by more than 1 hour. No usage data is deleted while this lasts, so the disk use of the database grows. See RUNBOOK-observability.md, section "GatewayUsageRetentionBlocked".'
+              runbook_url: "docs/ops/RUNBOOK-observability.md#gatewayusageretentionblocked--the-usage-retention-deletes-nothing-warning"
+
+  # GatewayUsageRetentionBlocked: a restart after 2h. The new replica does not show the 0 of its counter.
+  - interval: 1m
+    input_series:
+      - series: 'gateway_usage_retention_blocked_total{job="paigasus-gateway",instance="a"}'
+        values: '0x9 1x59 2x49'
+      - series: 'gateway_usage_retention_blocked_total{job="paigasus-gateway",instance="b"}'
+        values: '_x120 1x59 2x59 3x59'
+    alert_rule_test:
+      - eval_time: 3h20m
+        alertname: GatewayUsageRetentionBlocked
+        exp_alerts:
+          - exp_labels: { severity: warning, job: paigasus-gateway }
+            exp_annotations: *retention_blocked
+      - eval_time: 4h30m
+        alertname: GatewayUsageRetentionBlocked
+        exp_alerts:
+          - exp_labels: { severity: warning, job: paigasus-gateway }
+            exp_annotations: *retention_blocked
+
+  # GatewayUsageRetentionBlocked ends: two blocked ticks, then the clocks agree. It fires, and it ends 150m after
+  # the last blocked tick.
+  - interval: 1m
+    input_series:
+      - series: 'gateway_usage_retention_blocked_total{job="paigasus-gateway",instance="a"}'
+        values: '0x9 1x59 2x400'
+    alert_rule_test:
+      - eval_time: 3h20m
+        alertname: GatewayUsageRetentionBlocked
+        exp_alerts:
+          - exp_labels: { severity: warning, job: paigasus-gateway }
+            exp_annotations: *retention_blocked
+      - eval_time: 3h45m
+        alertname: GatewayUsageRetentionBlocked
+        exp_alerts: []
