@@ -24,6 +24,7 @@ export const modelTable = defineDataTable<ModelRowView, ModelTableContext>({
         <span>{priceLine(row.prices)}</span>
         <span>{`max output ${count(row.maxOutputTokens)}`}</span>
         <span>{`context ${count(row.contextWindowTokens)}`}</span>
+        {row.askStreamUsage ? <span>{MODELS_COPY.asksForUsage}</span> : null}
         {row.grantCount === null ? null : <span>{plural(row.grantCount, 'grant')}</span>}
       </p>
       {controls?.(row)}
