@@ -461,6 +461,7 @@ async fn put_model<L: ScopeLevel>(
         context_window_tokens: b.context_window_tokens,
         prices: prices_from_body(b.prices),
         api_support: api_support_from_text(b.api_support.as_deref())?,
+        ask_stream_usage: b.ask_stream_usage,
     };
     let out = svc.put_model(&actor_prn(&ctx), &scope, input).await?;
     Ok(Json(json!({"model": model_json(&model_to_pb(&out.record)), "created": out.created})))

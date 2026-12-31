@@ -482,6 +482,7 @@ impl ModelService for ModelGrpc {
                 context_window_tokens: req.context_window_tokens,
                 prices: prices_from_wire(req.prices),
                 api_support: api_support_input(req.api_support)?,
+                ask_stream_usage: req.ask_stream_usage,
             };
             let out = svc.put_model(&actor, &scope, input).await.map_err(invalid)?;
             Ok(Response::new(pb::PutModelResponse {

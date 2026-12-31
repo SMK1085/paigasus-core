@@ -650,6 +650,7 @@ mod tests {
             context_window_tokens: 200_000,
             prices: PriceInput::default(),
             api_support: ApiSupportInput::Set(ApiSupport::Responses),
+            ask_stream_usage: None,
         };
         h.svc.put_model(&h.actor, &h.org_prn(), input).await.unwrap();
 

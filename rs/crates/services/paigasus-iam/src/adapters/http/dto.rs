@@ -1080,6 +1080,27 @@ mod tests {
     use paigasus_iam_core::{ApiKeyId, AuthnPrincipal, Issuer, PrincipalKind, PrincipalStatus, ProjectId, Slug, TeamId};
     use paigasus_kernel::Prn;
 
+    /// SMA-1124: a body without the key keeps the stored value. A text is not a boolean.
+    #[test]
+    fn a_put_model_body_reads_ask_stream_usage_as_an_optional_boolean() {
+        let body = |extra: serde_json::Value| {
+            let mut json = serde_json::json!({
+                "credential_id": "00000000-0000-0000-0000-000000000001",
+                "vendor_model": "gpt-4o",
+                "state": "active",
+                "max_output_tokens": 16,
+                "context_window_tokens": 64,
+            });
+            json.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            serde_json::from_value::<PutModelBody>(json).map(|b| b.ask_stream_usage)
+        };
+        assert_eq!(body(serde_json::json!({})).unwrap(), None);
+        assert_eq!(body(serde_json::json!({"ask_stream_usage": null})).unwrap(), None);
+        assert_eq!(body(serde_json::json!({"ask_stream_usage": true})).unwrap(), Some(true));
+        assert_eq!(body(serde_json::json!({"ask_stream_usage": false})).unwrap(), Some(false));
+        assert!(body(serde_json::json!({"ask_stream_usage": "true"})).is_err());
+    }
+
     #[test]
     fn debug_of_a_reseal_body_hides_the_blob() {
         let body = ResealModelCredentialBody {
@@ -1554,4 +1575,7 @@ pub struct PutModelBody {
     /// `chat_completions`, `responses` or `both`. Absent or `null` keeps the stored value.
     #[serde(default)]
     pub api_support: Option<String>,
+    /// Ask for usage in chat streams (SMA-1124). Absent or `null` keeps the stored value.
+    #[serde(default)]
+    pub ask_stream_usage: Option<bool>,
 }

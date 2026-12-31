@@ -11,7 +11,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
-use super::{ApiSupport, CallerScope, Grantee, ModelProvider, OwnerScope, Prices, RecordState, RouteCredential, RouteSet, SourceKind, effective_api_support};
+use super::{ApiSupport, CallerScope, Grantee, ModelProvider, OwnerScope, Prices, RecordState, RouteCredential, RouteSet, SourceKind, effective_api_support, effective_ask_stream_usage};
 use crate::{RepositoryError, Transaction};
 
 /// A stored credential. `sealed` is the HPKE blob. `Debug` never shows it.
@@ -72,8 +72,7 @@ pub struct ModelRow {
     pub prices: Prices,
     /// The stored value. [`ModelView::api_support`] gives the value that applies.
     pub api_support: Option<ApiSupport>,
-    /// The stored value. [`effective_ask_stream_usage`](super::effective_ask_stream_usage) gives the
-    /// value that applies.
+    /// The stored value. [`ModelView::ask_stream_usage`] gives the value that applies.
     pub ask_stream_usage: bool,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
@@ -93,6 +92,11 @@ impl ModelView {
     /// the provider.
     pub fn api_support(&self) -> Option<ApiSupport> {
         effective_api_support(self.provider, self.row.api_support)
+    }
+
+    /// The value of `ask_stream_usage` that applies to the model.
+    pub fn ask_stream_usage(&self) -> bool {
+        effective_ask_stream_usage(self.provider, self.row.ask_stream_usage)
     }
 }
 
