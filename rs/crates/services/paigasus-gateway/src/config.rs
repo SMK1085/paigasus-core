@@ -103,7 +103,7 @@ pub struct GatewayConfig {
     #[serde(default)]
     pub agents: AgentsConfig,
     /// SMA-1122: the usage capture. Off by default. The `Defaults` layer has no entry on purpose.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "table_only")]
     pub usage: UsageConfig,
 }
 
@@ -115,7 +115,67 @@ pub struct UsageConfig {
     /// `GATEWAY_USAGE__ENABLED`. `true` needs `[usage.store]`.
     pub enabled: bool,
     /// Checked also with `enabled = false`, so that a fault shows before the switch.
+    #[serde(deserialize_with = "optional_table_only")]
     pub store: Option<UsageStoreConfig>,
+}
+
+/// SMA-1148: reads a table and nothing else. The error of serde for another value holds the value,
+/// and an operator can set the database URL at the key of a table. So this error is a fixed text.
+fn table_only<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    struct TableOnly<T>(std::marker::PhantomData<T>);
+
+    const NOT_A_TABLE: &str = "this key is a table, and it has another value";
+
+    impl<'de, T: Deserialize<'de>> serde::de::Visitor<'de> for TableOnly<T> {
+        type Value = T;
+
+        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str("a table")
+        }
+
+        fn visit_map<A: serde::de::MapAccess<'de>>(self, map: A) -> Result<T, A::Error> {
+            T::deserialize(serde::de::value::MapAccessDeserializer::new(map))
+        }
+
+        fn visit_str<E: serde::de::Error>(self, _: &str) -> Result<T, E> {
+            Err(E::custom(NOT_A_TABLE))
+        }
+
+        fn visit_bool<E: serde::de::Error>(self, _: bool) -> Result<T, E> {
+            Err(E::custom(NOT_A_TABLE))
+        }
+
+        fn visit_i64<E: serde::de::Error>(self, _: i64) -> Result<T, E> {
+            Err(E::custom(NOT_A_TABLE))
+        }
+
+        fn visit_u64<E: serde::de::Error>(self, _: u64) -> Result<T, E> {
+            Err(E::custom(NOT_A_TABLE))
+        }
+
+        fn visit_f64<E: serde::de::Error>(self, _: f64) -> Result<T, E> {
+            Err(E::custom(NOT_A_TABLE))
+        }
+
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(self, _: A) -> Result<T, A::Error> {
+            Err(serde::de::Error::custom(NOT_A_TABLE))
+        }
+    }
+
+    deserializer.deserialize_any(TableOnly(std::marker::PhantomData))
+}
+
+/// [`table_only`] for a table that can be absent.
+fn optional_table_only<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    table_only(deserializer).map(Some)
 }
 
 /// The `kind` selects the backend. A new backend is a new variant.
@@ -184,6 +244,9 @@ const POSTGRES_URL_PARAMETERS: [&str; 18] = [
     "options",
 ];
 
+/// The fixed text of a parameter that sqlx does not read.
+const UNKNOWN_PARAMETER: &str = "usage.store.database_url has an unknown parameter (in a user or a password, write ? as %3F, # as %23 and / as %2F)";
+
 /// The fixed text of a URL that is not usable. It never holds a part of the URL.
 const NOT_A_POSTGRES_URL: &str = "usage.store.database_url is not a Postgres URL";
 
@@ -200,7 +263,8 @@ impl PostgresUsageStoreConfig {
     ///
     /// # Errors
     ///
-    /// A fixed text that never holds a part of the URL. An unknown parameter is named by its key.
+    /// A fixed text that never holds a part of the URL. It names no unknown parameter: with a `?`
+    /// in the password, the key of the "parameter" is a part of the password and the host.
     pub fn connect_options(&self) -> Result<PgConnectOptions, String> {
         let raw = self.url()?;
         let url = reqwest::Url::parse(raw).map_err(|_| NOT_A_POSTGRES_URL.to_string())?;
@@ -209,7 +273,7 @@ impl PostgresUsageStoreConfig {
         }
         for (key, _) in url.query_pairs() {
             if !POSTGRES_URL_PARAMETERS.contains(&&*key) && !(key.starts_with("options[") && key.ends_with(']')) {
-                return Err(format!("usage.store.database_url has an unknown parameter: {key:?}"));
+                return Err(UNKNOWN_PARAMETER.to_string());
             }
         }
         raw.parse().map_err(|_| NOT_A_POSTGRES_URL.to_string())
@@ -3203,7 +3267,7 @@ mod tests {
             (String::new(), "GATEWAY_USAGE__STORE__DATABASE_URL"),
             ("database_url = \" \"\n".to_owned(), "GATEWAY_USAGE__STORE__DATABASE_URL"),
             ("database_url = \"mysql://u:canary-pw@db/usage\"\n".to_owned(), "usage.store.database_url is not a Postgres URL"),
-            ("database_url = \"postgres://u:p@db/usage?pasword=canary-pw\"\n".to_owned(), "pasword"),
+            ("database_url = \"postgres://u:p@db/usage?pasword=canary-pw\"\n".to_owned(), "has an unknown parameter"),
             (
                 "database_url = \"postgres://u:canary-pw@db:notaport/usage\"\n".to_owned(),
                 "usage.store.database_url is not a Postgres URL",
@@ -3223,6 +3287,68 @@ mod tests {
         let cfg = tp_load(&format!("{}\n{STORE}{ok}", valid_toml())).unwrap();
         for text in [format!("{cfg:?}"), serde_json::to_string(&cfg).unwrap()] {
             assert!(!text.contains("canary-pw") && !text.contains("db.example.test"), "{text}");
+        }
+    }
+
+    /// A secret and a host that no boot text may hold.
+    const CANARY: &str = "S3cretCanary";
+    const CANARY_HOST: &str = "db-canary.example.test";
+
+    /// SMA-1148: a password that is not escaped moves a part of the password and the host into another
+    /// part of the URL. No error, warning, log line or dump holds a part of it.
+    #[test]
+    fn no_malformed_url_puts_a_part_of_the_url_into_a_boot_text() {
+        let (logs, _capture) = paigasus_logging::test_support::capture_logs();
+        let mut texts = Vec::new();
+        for url in [
+            "postgres://usage:?S3cretCanary@db-canary.example.test/usage",
+            "postgres://usage:12?S3cretCanary@db-canary.example.test/usage",
+            "postgres://usage:#S3cretCanary@db-canary.example.test/usage",
+            "postgres://usage:12#S3cretCanary@db-canary.example.test/usage",
+            "postgres://usage:/S3cretCanary@db-canary.example.test/usage",
+            "postgres://usage:pa@S3cretCanary@db-canary.example.test/usage",
+            "postgres://usage:pa S3cretCanary@db-canary.example.test/usage",
+            "postgres://usage:S3cretCanary@/usage",
+            "postgres://usage:p@db-canary.example.test:S3cretCanary/usage",
+            "postgres://usage:p@db-canary.example.test/usage?sslmode=S3cretCanary",
+            "postgres://usage:p@db-canary.example.test/usage?port=S3cretCanary",
+            "postgres://usage:p@db-canary.example.test/usage?statement-cache-capacity=S3cretCanary",
+            "postgres://usage:p@db-canary.example.test/usage?S3cretCanary=1",
+            "postgres://usage:p@db-canary.example.test/usage?sslmode=require&S3cretCanary",
+        ] {
+            let cfg = tp_load(&format!("{}\n{STORE}database_url = \"{url}\"\n", valid_toml())).unwrap();
+            match cfg.validate() {
+                Ok(warnings) => texts.extend(warnings),
+                Err(err) => texts.push(err),
+            }
+            texts.push(format!("{cfg:?}"));
+            texts.push(serde_json::to_string(&cfg).unwrap());
+        }
+        texts.push(logs.text());
+        for text in texts {
+            assert!(!text.contains(CANARY) && !text.contains(CANARY_HOST), "{text}");
+        }
+    }
+
+    /// SMA-1148: the URL in place of the table is an operator mistake. The load error holds no part of it.
+    #[test]
+    fn a_url_in_place_of_the_store_table_is_not_in_the_load_error() {
+        let url = format!("postgres://usage:{CANARY}@{CANARY_HOST}/usage");
+        for (file, env) in [
+            (String::new(), Some("GATEWAY_USAGE__STORE")),
+            (String::new(), Some("GATEWAY_USAGE")),
+            (format!("[usage]\nstore = \"{url}\"\n"), None),
+        ] {
+            figment::Jail::expect_with(|jail| {
+                jail.create_file("gateway.toml", &format!("{}\n{file}", valid_toml()))?;
+                if let Some(name) = env {
+                    jail.set_env(name, &url);
+                }
+                let err = GatewayConfig::load().expect_err("not a table");
+                let text = format!("{err} {err:?}");
+                assert!(!text.contains(CANARY) && !text.contains(CANARY_HOST), "{text}");
+                Ok(())
+            });
         }
     }
 

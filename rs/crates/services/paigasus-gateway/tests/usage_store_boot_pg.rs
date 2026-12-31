@@ -120,3 +120,48 @@ async fn a_wrong_kind_stops_the_binary() {
     let log = gateway.log();
     assert!(!status.success() && log.contains("mysql") && !log.contains(PASSWORD), "{status}: {log}");
 }
+
+/// A secret and a host that no output of the process may hold.
+const CANARY: &str = "S3cretCanary";
+const CANARY_HOST: &str = "db-canary.invalid";
+
+/// The boot errors, the boot log, the TLS warning, the list of refused addresses and the connect errors at
+/// `log_level = "debug"`: none of them holds a part of a malformed database URL.
+#[tokio::test]
+async fn no_output_of_the_binary_holds_a_part_of_the_database_url() {
+    let (iam, upstream) = (fake_iam().await, upstream().await);
+    let closed = closed_addr().await;
+    // (the URL, the gateway starts)
+    for (url, starts) in [
+        (format!("postgres://usage:?{CANARY}@{CANARY_HOST}/usage"), false),
+        (format!("postgres://usage:12?{CANARY}@{CANARY_HOST}/usage"), false),
+        (format!("postgres://usage:{CANARY}@/usage"), false),
+        (format!("postgres://usage:p@{CANARY_HOST}/usage?sslmode={CANARY}"), false),
+        // A `#` or a `/` moves the rest of the password and the host: the URL parses, with another host.
+        (format!("postgres://usage:#{CANARY}@{CANARY_HOST}/usage"), true),
+        (format!("postgres://usage:12#{CANARY}@{CANARY_HOST}/usage"), true),
+        (format!("postgres://usage:/{CANARY}@{CANARY_HOST}/usage"), true),
+        (format!("postgres://usage:pa@{CANARY}@{CANARY_HOST}/usage"), true),
+        (format!("postgres://usage:pa {CANARY}@{CANARY_HOST}/usage"), true),
+        (format!("postgres://usage:{CANARY}@{closed}/usage?application_name={CANARY}"), true),
+    ] {
+        let mut gateway = spawn("postgres", &url, &iam, &upstream.base_url).await;
+        if starts {
+            gateway.wait_ready().await;
+            assert_eq!(gateway.chat().await, StatusCode::OK, "{}", gateway.log());
+            let deadline = Instant::now() + Duration::from_secs(30);
+            while !gateway.log().contains("the usage store is not ready") {
+                assert!(Instant::now() < deadline, "{}", gateway.log());
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        } else {
+            let deadline = Instant::now() + Duration::from_secs(30);
+            while gateway.child.try_wait().unwrap().is_none() {
+                assert!(Instant::now() < deadline, "the gateway did not stop: {}", gateway.log());
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        }
+        let log = gateway.log();
+        assert!(!log.contains(CANARY) && !log.contains(CANARY_HOST), "{url}: {log}");
+    }
+}
