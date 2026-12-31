@@ -25,6 +25,7 @@ pub mod dto;
 pub(crate) mod duplicates;
 pub mod error;
 pub mod interception;
+mod json_member;
 pub mod mcp;
 pub mod messages;
 pub mod model_rewrite;
