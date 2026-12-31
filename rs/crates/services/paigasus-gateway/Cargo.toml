@@ -172,7 +172,10 @@ paigasus-redis = { workspace = true, features = ["test-support"] }
 # through tracing-subscriber.
 tracing-log = "0.2"
 # SMA-677 D22: the one Docker-skip policy (SMA-538), shared with paigasus-iam. Dev-only.
-paigasus-test-docker = { workspace = true }
+paigasus-test-docker = { workspace = true, features = ["postgres"] }
+# SMA-1148: `adapters::usage_store::tests::sqlx_is_built_with_tls` reads
+# `sqlx_core::net::tls::available()`.
+sqlx-core = { version = "0.9", default-features = false }
 # SMA-677: the Redis image type, `ContainerAsync` and `ExecCommand` for the raw `redis-cli` reads
 # (the single-site gate bans a second Rust Redis client in tests). Already in Cargo.lock via IAM.
 # SMA-752 Task 18 (preflight F11): `nats` for the tool-policy NATS tests. Already in Cargo.lock via IAM.
