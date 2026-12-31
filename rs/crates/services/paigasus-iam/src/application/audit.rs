@@ -9,8 +9,9 @@
 
 use crate::application::authorize::Authorize;
 use crate::application::error::TenancyError;
+use crate::application::list_cursor::decode_uuid;
 use paigasus_iam_core::authz::model::root_prn;
-use paigasus_iam_core::{Action, AuditEntry, AuditFilter, AuditLog};
+use paigasus_iam_core::{Action, AuditFilter, AuditLog, AuditPage};
 use paigasus_kernel::Prn;
 use std::sync::Arc;
 
@@ -33,8 +34,16 @@ impl AuditQueryService {
     /// Authorizes `actor` for `Action::ListAuditLog` at `root_prn()`, then queries the audit
     /// log with `filter`. The Root-only restriction lives here, not in the Cedar schema (see
     /// module doc) — mirrors `PolicyService::list`'s authorize-then-query shape exactly.
-    pub async fn list(&self, actor: &Prn, filter: AuditFilter) -> Result<Vec<AuditEntry>, TenancyError> {
+    pub async fn list(&self, actor: &Prn, filter: AuditFilter) -> Result<AuditPage, TenancyError> {
         self.authorize.check(actor, Action::ListAuditLog, &root_prn()).await?;
+        Ok(self.audit.query(&filter).await?)
+    }
+
+    /// `list` with the cursor as text, for gRPC. The cursor check comes after the
+    /// authorization. `cursor` replaces `filter.cursor`.
+    pub async fn list_from(&self, actor: &Prn, mut filter: AuditFilter, cursor: &str) -> Result<AuditPage, TenancyError> {
+        self.authorize.check(actor, Action::ListAuditLog, &root_prn()).await?;
+        filter.cursor = decode_uuid(cursor)?;
         Ok(self.audit.query(&filter).await?)
     }
 }
@@ -45,7 +54,7 @@ mod tests {
     use crate::application::fakes::FakeAuthorizer;
     use async_trait::async_trait;
     use chrono::Utc;
-    use paigasus_iam_core::{AuditOutcome, RepositoryError, Transaction};
+    use paigasus_iam_core::{AuditEntry, AuditOutcome, RepositoryError, Transaction};
     use std::sync::Mutex;
     use uuid::Uuid;
 
@@ -87,6 +96,8 @@ mod tests {
     #[derive(Default)]
     struct FakeAuditLog {
         rows: Mutex<Vec<AuditEntry>>,
+        /// The cursor of each `query` call.
+        cursors: Arc<Mutex<Vec<Option<Uuid>>>>,
     }
 
     #[async_trait]
@@ -101,8 +112,13 @@ mod tests {
             Ok(())
         }
 
-        async fn query(&self, _f: &AuditFilter) -> Result<Vec<AuditEntry>, RepositoryError> {
-            Ok(self.rows.lock().unwrap().clone())
+        async fn query(&self, f: &AuditFilter) -> Result<AuditPage, RepositoryError> {
+            self.cursors.lock().unwrap().push(f.cursor);
+            Ok(AuditPage {
+                entries: self.rows.lock().unwrap().clone(),
+                effective_from: f.from,
+                effective_to: f.to,
+            })
         }
     }
 
@@ -121,7 +137,27 @@ mod tests {
         fake_audit.rows.lock().unwrap().push(entry(2));
 
         let svc = AuditQueryService::new(Arc::new(fake_audit), Authorize::new(Arc::new(fake_authz)));
-        let rows = svc.list(&actor_prn(1), filter()).await.unwrap();
+        let rows = svc.list(&actor_prn(1), filter()).await.unwrap().entries;
         assert_eq!(rows.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn list_from_authorizes_before_it_checks_the_cursor() {
+        let fake_authz = FakeAuthorizer::default();
+        let fake_audit = FakeAuditLog::default();
+        let cursors = fake_audit.cursors.clone();
+        let svc = AuditQueryService::new(Arc::new(fake_audit), Authorize::new(Arc::new(fake_authz.clone())));
+
+        let denied = svc.list_from(&actor_prn(1), filter(), "nope").await.unwrap_err();
+        assert_eq!(denied, TenancyError::Forbidden);
+
+        fake_authz.allow(Action::ListAuditLog, &root_prn());
+        let bad = svc.list_from(&actor_prn(1), filter(), "nope").await.unwrap_err();
+        assert_eq!(bad, TenancyError::InvalidCursor("cursor"));
+        assert!(cursors.lock().unwrap().is_empty());
+
+        let id = Uuid::from_u128(7);
+        svc.list_from(&actor_prn(1), filter(), &id.to_string()).await.unwrap();
+        assert_eq!(*cursors.lock().unwrap(), vec![Some(id)]);
     }
 }

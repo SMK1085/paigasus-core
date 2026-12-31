@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! `AuditGrpc`: the `AuditService` gRPC server (SMA-446 Task A10) — a thin adapter over
-//! `AppState.audit_query`: parse the wire request -> `AuditQueryService::list` -> convert the
+//! `AppState.audit_query`: parse the wire request -> `AuditQueryService::list_from` -> convert the
 //! result, no business logic in this layer (mirrors `grpc::authz`/`grpc::service_accounts`'s
 //! posture). `ListAuditEntries` is Root-only, enforced INSIDE `AuditQueryService` itself (see
 //! its module doc) — this adapter just forwards the bearer-resolved actor and lets that check
@@ -20,7 +20,6 @@ use paigasus_observability::record_grpc;
 use paigasus_proto::paigasus::iam::v1::audit_service_server::AuditService;
 use paigasus_proto::paigasus::iam::v1::{AuditEntry as ProtoAuditEntry, ListAuditEntriesRequest, ListAuditEntriesResponse};
 use tonic::{Request, Response, Status};
-use uuid::Uuid;
 
 use super::convert;
 use crate::adapters::auth::AuthContext;
@@ -63,18 +62,10 @@ pub(crate) fn parse_outcome(raw: &str) -> Result<Option<AuditOutcome>, TenancyEr
     AuditOutcome::parse(raw).map(Some).ok_or(TenancyError::InvalidAuditOutcome("outcome"))
 }
 
-/// Parses the wire `cursor`: empty means "first page" (`None`); a non-empty value must be a
-/// valid uuid. `InvalidCursor` rather than `InvalidUuid`: a cursor is server-issued, so a
-/// client recovers by restarting pagination rather than by asking the user to fix input
-/// (SMA-586).
-pub(crate) fn parse_cursor(raw: &str) -> Result<Option<Uuid>, TenancyError> {
-    if raw.is_empty() {
-        return Ok(None);
-    }
-    Uuid::parse_str(raw).map(Some).map_err(|_| TenancyError::InvalidCursor("cursor"))
-}
-
-/// Maps the wire request into the kernel [`AuditFilter`] `AuditQueryService::list` consumes.
+/// Maps the wire request into the kernel [`AuditFilter`] `AuditQueryService::list_from`
+/// consumes. It does not read the cursor: `list_from` does that after the authorization, so
+/// `AuditFilter::cursor` is `None` here.
+///
 /// `limit == 0` is the wire's "server default" sentinel (proto doc on
 /// `ListAuditEntriesRequest.limit`) — mapped to [`DEFAULT_LIMIT`] (50) HERE, mirroring
 /// `convert::to_page`'s identical `limit == 0 => None => Page`'s-own-default` translation for
@@ -94,7 +85,7 @@ pub(crate) fn to_filter(req: ListAuditEntriesRequest) -> Result<AuditFilter, Ten
         outcome: parse_outcome(&req.outcome)?,
         from: convert::parse_opt_ts(req.from, "from")?,
         to: convert::parse_opt_ts(req.to, "to")?,
-        cursor: parse_cursor(&req.cursor)?,
+        cursor: None,
         limit: if req.limit == 0 { DEFAULT_LIMIT } else { u64::from(req.limit) },
     })
 }
@@ -120,7 +111,7 @@ fn to_proto_entry(e: &AuditEntry) -> ProtoAuditEntry {
 
 #[tonic::async_trait]
 impl AuditService for AuditGrpc {
-    /// `ListAuditEntries`: Root-only (enforced inside `AuditQueryService::list`, see its module
+    /// `ListAuditEntries`: Root-only (enforced inside `AuditQueryService::list_from`, see its module
     /// doc — a non-Root-authorized actor gets `PermissionDenied` via `convert::status_to_grpc`,
     /// nothing about the audit log's contents ever reaching the wire). `next_cursor` is the
     /// last returned entry's id when the page came back FULL (a full page implies more rows may
@@ -131,9 +122,11 @@ impl AuditService for AuditGrpc {
         let result: Result<Response<ListAuditEntriesResponse>, Status> = async {
             let actor = actor_context(&request)?.principal_id.prn().clone();
             let req = request.into_inner();
+            let cursor = req.cursor.clone();
             let filter = to_filter(req).map_err(convert::status_to_grpc)?;
             let limit = filter.capped_limit();
-            let entries = self.state.audit_query.list(&actor, filter).await.map_err(convert::status_to_grpc)?;
+            let page = self.state.audit_query.list_from(&actor, filter, &cursor).await.map_err(convert::status_to_grpc)?;
+            let entries = page.entries;
             let next_cursor = if entries.len() as u64 == limit {
                 entries.last().map_or_else(String::new, |e| e.id.to_string())
             } else {
@@ -142,8 +135,8 @@ impl AuditService for AuditGrpc {
             Ok(Response::new(ListAuditEntriesResponse {
                 entries: entries.iter().map(to_proto_entry).collect(),
                 next_cursor,
-                effective_from: None,
-                effective_to: None,
+                effective_from: page.effective_from.map(convert::ts),
+                effective_to: page.effective_to.map(convert::ts),
             }))
         }
         .await;
@@ -155,6 +148,7 @@ impl AuditService for AuditGrpc {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use uuid::Uuid;
 
     #[test]
     fn to_filter_treats_empty_wire_fields_as_unfiltered() {
@@ -190,16 +184,13 @@ mod tests {
     }
 
     #[test]
-    fn to_filter_parses_a_present_outcome_and_cursor() {
-        let id = Uuid::from_u128(7);
+    fn to_filter_parses_a_present_outcome() {
         let filter = to_filter(ListAuditEntriesRequest {
             outcome: "denied".to_string(),
-            cursor: id.to_string(),
             ..default_request()
         })
         .unwrap();
         assert_eq!(filter.outcome, Some(AuditOutcome::Denied));
-        assert_eq!(filter.cursor, Some(id));
     }
 
     #[test]
@@ -210,16 +201,6 @@ mod tests {
         })
         .unwrap_err();
         assert!(matches!(err, TenancyError::InvalidAuditOutcome(_)));
-    }
-
-    #[test]
-    fn to_filter_rejects_a_malformed_cursor() {
-        let err = to_filter(ListAuditEntriesRequest {
-            cursor: "not-a-uuid".to_string(),
-            ..default_request()
-        })
-        .unwrap_err();
-        assert!(matches!(err, TenancyError::InvalidCursor(_)));
     }
 
     /// The case that catches a fix which rejects malformed bounds but drops VALID ones: both

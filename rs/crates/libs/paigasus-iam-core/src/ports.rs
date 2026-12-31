@@ -4,7 +4,7 @@
 //! use cases depend on abstractions, not on SeaORM/axum (ADR-0005).
 
 use crate::api_key::{ApiKey, ApiKeyId};
-use crate::audit::{AuditEntry, AuditFilter};
+use crate::audit::{AuditEntry, AuditFilter, AuditPage};
 use crate::authn::{AuthnError, ExternalIdentity, Issuer, Jkt, ProofDefect, TokenScheme, ValidatedClaims};
 use crate::authz::model::RoleGrant;
 use crate::domain_event::DomainEvent;
@@ -627,7 +627,8 @@ pub trait AuditLog: Send + Sync {
     /// Results are newest-first by `id` (UUIDv7, so creation-time-ordered); keyset paging via
     /// [`AuditFilter::cursor`] also pages on that same `id`. `occurred_at` is assigned
     /// independently at entry-construction time and does not affect ordering or paging.
-    async fn query(&self, f: &AuditFilter) -> Result<Vec<AuditEntry>, RepositoryError>;
+    /// The page also holds the time window that the store applied.
+    async fn query(&self, f: &AuditFilter) -> Result<AuditPage, RepositoryError>;
 }
 
 /// Opens one atomic unit of work backed by a single database transaction (SMA-446, Slice B).

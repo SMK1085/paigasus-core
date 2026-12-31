@@ -28,7 +28,7 @@ use super::uow::recover_txn;
 use async_trait::async_trait;
 use chrono::Utc;
 use metrics::counter;
-use paigasus_iam_core::{AuditEntry, AuditFilter, AuditLog, AuditOutcome, RepositoryError, Transaction};
+use paigasus_iam_core::{AuditEntry, AuditFilter, AuditLog, AuditOutcome, AuditPage, RepositoryError, Transaction};
 use paigasus_observability::names;
 use sea_orm::{ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, QueryOrder, QuerySelect, Set};
 
@@ -160,7 +160,7 @@ impl AuditLog for PgAuditLog {
         }
     }
 
-    async fn query(&self, f: &AuditFilter) -> Result<Vec<AuditEntry>, RepositoryError> {
+    async fn query(&self, f: &AuditFilter) -> Result<AuditPage, RepositoryError> {
         let mut q = audit_log::Entity::find();
 
         // SMA-467 §3.6: bound an otherwise-unfiltered scan. `from`/`to` from the filter win; the
@@ -206,6 +206,10 @@ impl AuditLog for PgAuditLog {
         }
 
         let models = q.order_by_desc(audit_log::Column::Id).limit(f.capped_limit()).all(&self.db).await.map_err(map_err)?;
-        models.into_iter().map(model_to_entry).collect()
+        Ok(AuditPage {
+            entries: models.into_iter().map(model_to_entry).collect::<Result<_, _>>()?,
+            effective_from: eff_from,
+            effective_to: eff_to,
+        })
     }
 }

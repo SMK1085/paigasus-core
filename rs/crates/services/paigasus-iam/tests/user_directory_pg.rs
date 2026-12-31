@@ -647,7 +647,8 @@ async fn a_lookup_writes_one_audit_row_for_a_hit_and_one_for_a_miss() {
             limit: 50,
         })
         .await
-        .unwrap();
+        .unwrap()
+        .entries;
     assert_eq!(rows.len(), 2, "one row for the hit and one for the miss: {rows:?}");
     let mut found: Vec<(String, bool)> = rows.iter().map(|r| (r.detail["email"].as_str().unwrap().to_string(), r.detail["found"].as_bool().unwrap())).collect();
     found.sort();
@@ -747,7 +748,8 @@ async fn a_lookup_answers_only_for_a_user_of_the_organization_of_the_node() {
             limit: 50,
         })
         .await
-        .unwrap();
+        .unwrap()
+        .entries;
     let shape = |email: &str| {
         let row = rows.iter().find(|r| r.detail["email"] == email).unwrap_or_else(|| panic!("no audit row for {email}: {rows:?}"));
         row.detail.clone()

@@ -1533,11 +1533,7 @@ mod tests {
                     ..audit_query()
                 })
                 .unwrap_err(),
-                gaudit::to_filter(ListAuditEntriesRequest {
-                    cursor: "not-a-uuid".into(),
-                    ..audit_req()
-                })
-                .unwrap_err(),
+                crate::application::list_cursor::decode_uuid("not-a-uuid").unwrap_err(),
                 ErrorReason::InvalidCursor,
             ),
             (

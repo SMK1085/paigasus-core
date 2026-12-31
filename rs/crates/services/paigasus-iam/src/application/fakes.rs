@@ -22,12 +22,12 @@ use paigasus_iam_core::tool_policy::{
     StoredTool, ToolEntry, ToolPolicyRepository, ToolPolicySetKey, ToolPolicySettings, ToolPolicyState, ToolPolicyVersion, VersionStatus, failed_report,
 };
 use paigasus_iam_core::{
-    AccessRequest, Action, AgentGrantRemover, ApiKey, ApiKeyId, ApiKeyRepository, ApiKeyStatus, AuditEntry, AuditFilter, AuditLog, Authorizer, AuthzError, BulkReplayRequest, Clock, ConflictKind,
-    DeadLetterEntry, DeadLetterFilter, DeadLetterSortField, DeadLetters, Decision, DomainEvent, Effect, EntityGenBumper, IdGenerator, KeyEntropy, Membership, MembershipAxis, MembershipListQuery,
-    MembershipRecord, MembershipRepository, Mutated, NodeStatus, NodeView, Organization, OrganizationId, OrganizationRepository, Outbox, PolicyDocument, PolicyGenBumper, PolicyStore,
-    PreconditionKind, Principal, PrincipalId, PrincipalKind, PrincipalRepository, PrincipalStatus, Project, ProjectId, ProjectRepository, PutOutcome, RepositoryError, RoleGrant, RoleGrantFilter,
-    RoleGrantQuery, RoleGrantStore, Savepoint, SecretHasher, ServiceAccount, ServiceAccountRecord, ServiceAccountRepository, Slug, Stamp, Team, TeamId, TeamRepository, TenancyNodeRef, Transaction,
-    UnitOfWork, User,
+    AccessRequest, Action, AgentGrantRemover, ApiKey, ApiKeyId, ApiKeyRepository, ApiKeyStatus, AuditEntry, AuditFilter, AuditLog, AuditPage, Authorizer, AuthzError, BulkReplayRequest, Clock,
+    ConflictKind, DeadLetterEntry, DeadLetterFilter, DeadLetterSortField, DeadLetters, Decision, DomainEvent, Effect, EntityGenBumper, IdGenerator, KeyEntropy, Membership, MembershipAxis,
+    MembershipListQuery, MembershipRecord, MembershipRepository, Mutated, NodeStatus, NodeView, Organization, OrganizationId, OrganizationRepository, Outbox, PolicyDocument, PolicyGenBumper,
+    PolicyStore, PreconditionKind, Principal, PrincipalId, PrincipalKind, PrincipalRepository, PrincipalStatus, Project, ProjectId, ProjectRepository, PutOutcome, RepositoryError, RoleGrant,
+    RoleGrantFilter, RoleGrantQuery, RoleGrantStore, Savepoint, SecretHasher, ServiceAccount, ServiceAccountRecord, ServiceAccountRepository, Slug, Stamp, Team, TeamId, TeamRepository,
+    TenancyNodeRef, Transaction, UnitOfWork, User,
 };
 use paigasus_iam_core::{ApiKeySortField, ListQuery, NodeSortField, ServiceAccountSortField, Sort, SortDirection};
 use paigasus_iam_core::{
@@ -1674,7 +1674,7 @@ impl AuditLog for FakeAuditLog {
         Ok(())
     }
 
-    async fn query(&self, _f: &AuditFilter) -> Result<Vec<AuditEntry>, RepositoryError> {
+    async fn query(&self, _f: &AuditFilter) -> Result<AuditPage, RepositoryError> {
         unimplemented!("application-layer unit tests never call query")
     }
 }
@@ -1693,7 +1693,7 @@ impl AuditLog for FailingRecord {
         Err(RepositoryError::Backend(Box::new(std::io::Error::other("audit sink down"))))
     }
 
-    async fn query(&self, _f: &AuditFilter) -> Result<Vec<AuditEntry>, RepositoryError> {
+    async fn query(&self, _f: &AuditFilter) -> Result<AuditPage, RepositoryError> {
         unimplemented!("the callers never query")
     }
 }
@@ -1713,7 +1713,7 @@ impl AuditLog for FailingAuditLog {
         unimplemented!("FailingAuditLog is only used for the out-of-band path")
     }
 
-    async fn query(&self, _f: &AuditFilter) -> Result<Vec<AuditEntry>, RepositoryError> {
+    async fn query(&self, _f: &AuditFilter) -> Result<AuditPage, RepositoryError> {
         unimplemented!("FailingAuditLog is only used for the out-of-band path")
     }
 }
