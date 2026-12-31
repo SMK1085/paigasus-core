@@ -71,6 +71,8 @@ export type ModelRowView = {
   readonly apiSupport: ApiSupportName | null;
   /** IAM holds a value that this build does not know. An edit must then send no value. */
   readonly apiSupportUnknown?: true;
+  /** "Ask for usage in chat streams": the value that applies. An older IAM sends false. */
+  readonly askStreamUsage: boolean;
 };
 
 export type GrantedRow = {

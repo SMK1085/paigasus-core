@@ -44,6 +44,7 @@ const ROW: ModelRowView = {
   prices: { input: '3.5', output: null, cacheRead: '0', cacheWrite: null },
   grantCount: 2,
   apiSupport: null,
+  askStreamUsage: false,
 };
 
 function errorWith(presentation: Presentation, reason: ErrorReason | null = null, metadata: Record<string, string> = {}): PaigasusError {

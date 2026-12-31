@@ -64,6 +64,7 @@ async function stored(name: string) {
 
 const FIELDS: Record<'scopePrn' | 'name' | 'credentialId' | 'vendorModel' | 'maxOutputTokens' | 'contextWindowTokens' | 'priceInput' | 'priceOutput' | 'priceCacheRead' | 'priceCacheWrite', string> & {
   apiSupport?: string;
+  askStreamUsage?: string;
 } = {
   scopePrn: ORG,
   name: 'new-model',
@@ -309,6 +310,62 @@ describe('apiSupport', () => {
     expect(await setModelState(deps(), stateInput('gpt-main', OPENAI_MODEL))).toEqual({ ok: true });
     expect((calls('models.putModel')[0]?.request as { apiSupport?: unknown }).apiSupport).toBeUndefined();
     expect(await stored('gpt-main')).toMatchObject({ apiSupport: ModelApiSupport.RESPONSES });
+  });
+});
+
+describe('askStreamUsage', () => {
+  const OPENAI_KEY = id(3);
+  const OPENAI_MODEL = id(13);
+  const asks = async (name: string): Promise<boolean> => (await stored(name))!.askStreamUsage;
+  const sent = (request: unknown): unknown => (request as { askStreamUsage?: unknown }).askStreamUsage;
+
+  beforeEach(() => {
+    iam.setHandlers(
+      modelWorldHandlers({
+        credentials: [{ id: OPENAI_KEY, scopePrn: ORG, name: 'openai-main', provider: ModelProvider.OPENAI }],
+        models: [{ id: OPENAI_MODEL, scopePrn: ORG, name: 'gpt-main', credentialId: OPENAI_KEY, vendorModel: 'vendor-o', askStreamUsage: true, maxOutputTokens: 100, contextWindowTokens: 200 }],
+      }),
+    );
+  });
+
+  const edit = (value: unknown) => editModelForm.parse({ ...FIELDS, name: 'gpt-main', modelId: OPENAI_MODEL, credentialId: OPENAI_KEY, askStreamUsage: value });
+
+  it.each([
+    ['true', true],
+    ['false', false],
+  ])('sends askStreamUsage %s', async (value, wire) => {
+    const calls = callsSince(iam);
+    expect(await addModel(deps(), addInput({ credentialId: OPENAI_KEY, askStreamUsage: value }))).toEqual({ ok: true, replacedExisting: false });
+    expect(sent(calls('models.putModel')[0]?.request)).toBe(wire);
+    expect(await asks('new-model')).toBe(wire);
+  });
+
+  it.each([
+    ['no field', undefined],
+    ['the null of an absent form field', null],
+  ])('omits askStreamUsage when the form has none (%s)', async (_label, value) => {
+    const calls = callsSince(iam);
+    expect(await editModel(deps(), edit(value))).toMatchObject({ ok: true });
+    expect(sent(calls('models.putModel')[0]?.request)).toBeUndefined();
+    expect(await asks('gpt-main')).toBe(true);
+  });
+
+  it('turns the setting off with false', async () => {
+    expect(await editModel(deps(), edit('false'))).toMatchObject({ ok: true });
+    expect(await asks('gpt-main')).toBe(false);
+  });
+
+  it('refuses a value that is not in the list, at its field', () => {
+    const parsed = addModelForm.safeParse({ ...FIELDS, askStreamUsage: 'on' });
+    expect(parsed.success).toBe(false);
+    if (!parsed.success) expect(modelFormFailure(parsed.error)).toMatchObject({ ok: false, error: { reason: ErrorReason.MODEL_FIELD_INVALID, metadata: { field: 'ask_stream_usage' } } });
+  });
+
+  it('setModelState sends no askStreamUsage', async () => {
+    const calls = callsSince(iam);
+    expect(await setModelState(deps(), stateInput('gpt-main', OPENAI_MODEL))).toEqual({ ok: true });
+    expect(sent(calls('models.putModel')[0]?.request)).toBeUndefined();
+    expect(await asks('gpt-main')).toBe(true);
   });
 });
 

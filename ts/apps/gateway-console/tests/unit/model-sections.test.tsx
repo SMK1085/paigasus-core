@@ -27,6 +27,7 @@ const MODEL: ModelRowView = {
   prices: { input: '3', output: null, cacheRead: null, cacheWrite: null },
   grantCount: 2,
   apiSupport: null,
+  askStreamUsage: false,
 };
 
 afterEach(cleanup);

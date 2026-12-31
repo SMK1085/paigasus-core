@@ -5,7 +5,7 @@
 //
 // PutModel REPLACES THE FULL RECORD that has the name, and IAM has no version field. So each write
 // sends each field and each price, and IAM clears a price that a request leaves out. The supported API
-// is different: IAM keeps the stored value when a request leaves it out. A change that
+// and "ask for usage" are different: IAM keeps the stored value when a request leaves one out. A change that
 // another person makes between the read and the write of a command is lost.
 //
 // EDIT, SET STATE AND DELETE act on the model that the page showed: the form sends its id, and a
@@ -58,6 +58,14 @@ export const addModelForm = z.object({
     .enum(['chat_completions', 'responses', 'both', 'unspecified'])
     .nullish()
     .transform((value) => value ?? undefined),
+  /**
+   * The setting "ask for usage in chat streams" (SMA-1155). The form of a key of the OpenAI family
+   * always sends it, because an unchecked checkbox sends no field. FormData gives null for none.
+   */
+  askStreamUsage: z
+    .enum(['true', 'false'])
+    .nullish()
+    .transform((value) => (value == null ? undefined : value === 'true')),
 });
 /** The fields of add, and the id of the model. No field changes the name or the state. */
 export const editModelForm = addModelForm.extend({ modelId: modelIdField });
@@ -81,6 +89,7 @@ const IAM_FIELDS: Readonly<Record<string, string>> = {
   priceCacheRead: 'prices.cache_read',
   priceCacheWrite: 'prices.cache_write',
   apiSupport: 'api_support',
+  askStreamUsage: 'ask_stream_usage',
 };
 
 /**
@@ -137,6 +146,8 @@ function formRecord(input: ModelInput, state: ModelState) {
     prices: presentPrices({ input: given(input.priceInput), output: given(input.priceOutput), cacheRead: given(input.priceCacheRead), cacheWrite: given(input.priceCacheWrite) }),
     // Absent keeps the stored value in IAM. UNSPECIFIED clears it.
     ...(input.apiSupport !== undefined && { apiSupport: API_SUPPORT[input.apiSupport] }),
+    // Absent keeps the stored value in IAM. `false` is a value, and it clears the setting.
+    ...(input.askStreamUsage !== undefined && { askStreamUsage: input.askStreamUsage }),
   };
 }
 
