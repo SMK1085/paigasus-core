@@ -11,7 +11,7 @@ import { RankingChart } from '../../src/charts/ranking';
 import { textWidth } from '../../src/charts/ranking-items';
 import type { ChartItem, ItemChartProps } from '../../src/charts/types';
 import { expectNoAxeViolations } from '../axe';
-import { axisTexts, drawing, hover, marks, movePointer, openTooltip, stubWidth, tooltipElement } from './support';
+import { axisTexts, drawing, hover, marks, movePointer, openTooltip, stubWidth } from './support';
 
 const FIRST = 'var(--pgs-chart-1)';
 const OTHER = 'var(--pgs-chart-other)';
