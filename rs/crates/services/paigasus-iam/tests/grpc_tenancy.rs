@@ -1308,7 +1308,18 @@ async fn an_ungranted_caller_cannot_tell_a_forged_prn_from_a_correct_one() {
         expect_denied(&mut failures, label, err);
     }
     for (label, prn) in [("ListTeams correct", org.prn.clone()), ("ListTeams forged", forged_org.clone())] {
-        let err = client.list_teams(authed(ListTeamsRequest { org_prn: prn, limit: 100, offset: 0 }, &stranger)).await.unwrap_err();
+        let err = client
+            .list_teams(authed(
+                ListTeamsRequest {
+                    org_prn: prn,
+                    limit: 100,
+                    offset: 0,
+                    ..Default::default()
+                },
+                &stranger,
+            ))
+            .await
+            .unwrap_err();
         expect_denied(&mut failures, label, err);
     }
     for (label, prn) in [("CreateProject correct", team.prn.clone()), ("CreateProject forged", forged_team.clone())] {
@@ -1326,7 +1337,18 @@ async fn an_ungranted_caller_cannot_tell_a_forged_prn_from_a_correct_one() {
         expect_denied(&mut failures, label, err);
     }
     for (label, prn) in [("ListProjects correct", team.prn.clone()), ("ListProjects forged", forged_team.clone())] {
-        let err = client.list_projects(authed(ListProjectsRequest { team_prn: prn, limit: 100, offset: 0 }, &stranger)).await.unwrap_err();
+        let err = client
+            .list_projects(authed(
+                ListProjectsRequest {
+                    team_prn: prn,
+                    limit: 100,
+                    offset: 0,
+                    ..Default::default()
+                },
+                &stranger,
+            ))
+            .await
+            .unwrap_err();
         expect_denied(&mut failures, label, err);
     }
 
@@ -1413,6 +1435,7 @@ async fn a_forged_org_parent_never_creates_a_team() {
                         org_prn: org.prn.clone(),
                         limit: 100,
                         offset: 0,
+                        ..Default::default()
                     },
                     &token,
                 ))
@@ -1476,6 +1499,7 @@ async fn a_forged_org_parent_never_lists_teams() {
                         org_prn: forged,
                         limit: 100,
                         offset: 0,
+                        ..Default::default()
                     },
                     &token,
                 ))
@@ -1493,6 +1517,7 @@ async fn a_forged_org_parent_never_lists_teams() {
                     org_prn: org.prn.clone(),
                     limit: 100,
                     offset: 0,
+                    ..Default::default()
                 },
                 &token,
             ))
@@ -1574,6 +1599,7 @@ async fn a_forged_team_parent_never_creates_a_project() {
                         team_prn: team.prn.clone(),
                         limit: 100,
                         offset: 0,
+                        ..Default::default()
                     },
                     &token,
                 ))
@@ -1644,6 +1670,7 @@ async fn a_forged_team_parent_never_lists_projects() {
                         team_prn: forged,
                         limit: 100,
                         offset: 0,
+                        ..Default::default()
                     },
                     &token,
                 ))
@@ -1660,6 +1687,7 @@ async fn a_forged_team_parent_never_lists_projects() {
                     team_prn: team.prn.clone(),
                     limit: 100,
                     offset: 0,
+                    ..Default::default()
                 },
                 &token,
             ))
@@ -1726,6 +1754,7 @@ async fn an_upper_case_uuid_in_a_correct_parent_prn_still_works() {
                 org_prn: upper_uuid(&org.prn),
                 limit: 100,
                 offset: 0,
+                ..Default::default()
             },
             &token,
         ))
@@ -1766,6 +1795,7 @@ async fn an_upper_case_uuid_in_a_correct_parent_prn_still_works() {
                 team_prn: upper_uuid(&team.prn),
                 limit: 100,
                 offset: 0,
+                ..Default::default()
             },
             &token,
         ))
@@ -1778,6 +1808,7 @@ async fn an_upper_case_uuid_in_a_correct_parent_prn_still_works() {
                 team_prn: upper_org_slot,
                 limit: 100,
                 offset: 0,
+                ..Default::default()
             },
             &token,
         ))
@@ -1826,6 +1857,7 @@ async fn an_unknown_parent_is_not_found_for_a_list() {
                     org_prn: absent_org_prn.clone(),
                     limit: 100,
                     offset: 0,
+                    ..Default::default()
                 },
                 &token,
             ))
@@ -1841,6 +1873,7 @@ async fn an_unknown_parent_is_not_found_for_a_list() {
                     team_prn: absent_team_prn.clone(),
                     limit: 100,
                     offset: 0,
+                    ..Default::default()
                 },
                 &token,
             ))
@@ -1935,6 +1968,7 @@ async fn a_forged_parent_outranks_a_later_error() {
                     org_prn: forged_org.clone(),
                     limit: 9999,
                     offset: 0,
+                    ..Default::default()
                 },
                 &token,
             ))
@@ -1948,6 +1982,7 @@ async fn a_forged_parent_outranks_a_later_error() {
                     team_prn: forged_team,
                     limit: 9999,
                     offset: 0,
+                    ..Default::default()
                 },
                 &token,
             ))

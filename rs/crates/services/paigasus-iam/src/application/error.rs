@@ -74,6 +74,9 @@ pub enum TenancyError {
     /// "your input is wrong".
     #[error("{0} is not a valid pagination cursor")]
     InvalidCursor(&'static str),
+    /// A list request named an unknown sort, or only one of the two sort fields.
+    #[error("{0} is not a valid sort")]
+    InvalidSort(&'static str),
     #[error("{0} is not a known audit outcome")]
     InvalidAuditOutcome(&'static str),
     /// SMA-676 D7: a `principal_kind` filter named no known kind. Refused, never read as "any".
@@ -366,6 +369,7 @@ impl TenancyError {
             Self::InvalidTimestamp(_) => "invalid-timestamp",
             Self::InvalidUuid(_) => "invalid-uuid",
             Self::InvalidCursor(_) => "invalid-cursor",
+            Self::InvalidSort(_) => "invalid-sort",
             Self::InvalidAuditOutcome(_) => "invalid-audit-outcome",
             Self::InvalidPrincipalKind(_) => "invalid-principal-kind",
             Self::MissingRequiredField(_) => "missing-required-field",
@@ -450,6 +454,7 @@ impl TenancyError {
             | Self::InvalidTimestamp(_)
             | Self::InvalidUuid(_)
             | Self::InvalidCursor(_)
+            | Self::InvalidSort(_)
             | Self::InvalidAuditOutcome(_)
             | Self::InvalidPrincipalKind(_)
             | Self::MissingRequiredField(_)
@@ -544,6 +549,7 @@ impl TenancyError {
             Self::InvalidTimestamp(f)
             | Self::InvalidUuid(f)
             | Self::InvalidCursor(f)
+            | Self::InvalidSort(f)
             | Self::InvalidAuditOutcome(f)
             | Self::InvalidPrincipalKind(f)
             | Self::MissingRequiredField(f)
@@ -1007,6 +1013,7 @@ mod tests {
             (TenancyError::InvalidTimestamp("from"), "invalid-timestamp"),
             (TenancyError::InvalidUuid("membership_id"), "invalid-uuid"),
             (TenancyError::InvalidCursor("cursor"), "invalid-cursor"),
+            (TenancyError::InvalidSort("order_by"), "invalid-sort"),
             (TenancyError::InvalidAuditOutcome("outcome"), "invalid-audit-outcome"),
             (TenancyError::MissingRequiredField("owner_prn"), "missing-required-field"),
             (TenancyError::MutuallyExclusiveFields("principal|node"), "mutually-exclusive-fields"),
@@ -1024,6 +1031,7 @@ mod tests {
         assert_eq!(TenancyError::InvalidTimestamp("parked_to").to_string(), "invalid timestamp for parked_to");
         assert_eq!(TenancyError::InvalidUuid("api_key_id").to_string(), "api_key_id must be a uuid");
         assert_eq!(TenancyError::InvalidCursor("cursor").to_string(), "cursor is not a valid pagination cursor");
+        assert_eq!(TenancyError::InvalidSort("order_by").to_string(), "order_by is not a valid sort");
         assert_eq!(TenancyError::InvalidAuditOutcome("outcome").to_string(), "outcome is not a known audit outcome");
         assert_eq!(TenancyError::MissingRequiredField("scope_prn").to_string(), "scope_prn is required");
         assert_eq!(TenancyError::MutuallyExclusiveFields("principal|node").to_string(), "provide exactly one of principal|node");

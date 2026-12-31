@@ -721,7 +721,15 @@ async fn the_size_budget_rejects_a_save_and_fails_create_project() {
     assert_eq!(support::reason_of(&status), "tool-grant-set-too-large", "{status:?}");
     let listed = env
         .tenancy()
-        .list_projects(authed(ListProjectsRequest { team_prn: team, limit: 0, offset: 0 }, &env.admin))
+        .list_projects(authed(
+            ListProjectsRequest {
+                team_prn: team,
+                limit: 0,
+                offset: 0,
+                ..Default::default()
+            },
+            &env.admin,
+        ))
         .await
         .expect("list")
         .into_inner();

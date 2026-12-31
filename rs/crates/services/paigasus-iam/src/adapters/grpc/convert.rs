@@ -1471,6 +1471,7 @@ mod tests {
                 parked_to: None,
                 cursor: String::new(),
                 limit: 0,
+                ..Default::default()
             }
         }
         fn dl_query() -> DeadLetterQuery {

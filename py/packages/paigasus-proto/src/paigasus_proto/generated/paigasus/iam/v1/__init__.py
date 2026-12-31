@@ -10,6 +10,7 @@ __all__ = (
     "AcceptInvitationResponse",
     "AgentPolicySetVersion",
     "ApiKey",
+    "ApiKeySortField",
     "ApiKeyStatus",
     "ArchiveOrganizationRequest",
     "ArchiveOrganizationResponse",
@@ -57,6 +58,7 @@ __all__ = (
     "CreateUserRequest",
     "CreateUserResponse",
     "DeadLetterEntry",
+    "DeadLetterSortField",
     "DeleteMcpServerRequest",
     "DeleteMcpServerResponse",
     "DeleteModelCredentialRequest",
@@ -195,6 +197,7 @@ __all__ = (
     "NameDiff",
     "NodeStatus",
     "Organization",
+    "OrganizationSortField",
     "OutboxServiceStub",
     "Policy",
     "PredicatePair",
@@ -203,6 +206,7 @@ __all__ = (
     "PrincipalKind",
     "Project",
     "ProjectParent",
+    "ProjectSortField",
     "PutAgentPolicySetRequest",
     "PutAgentPolicySetResponse",
     "PutFloorPolicySetRequest",
@@ -270,11 +274,13 @@ __all__ = (
     "SecretSourceKind",
     "ServiceAccount",
     "ServiceAccountServiceStub",
+    "ServiceAccountSortField",
     "ServiceInfo",
     "SkippedImportEntry",
     "SumWithinShape",
     "SurvivingGrant",
     "Team",
+    "TeamSortField",
     "TenancyServiceStub",
     "Tool",
     "ToolGrantEnforcement",
@@ -302,6 +308,7 @@ __all__ = (
     "UnlinkExternalIdentityResponse",
     "User",
     "UserServiceStub",
+    "UserSortField",
     "UserSummary",
     "WebhookOptIn",
     "WhoAmIRequest",
@@ -324,6 +331,46 @@ if TYPE_CHECKING:
 
 _COMPILER_VERSION = "0.10.1"
 betterproto2.check_compiler_version(_COMPILER_VERSION)
+
+
+class ApiKeySortField(betterproto2.Enum):
+    """
+    The sort fields of ListApiKeys. UNSPECIFIED is the default sort: CREATED_AT ascending.
+    """
+
+    UNSPECIFIED = 0
+
+    CREATED_AT = 1
+
+    EXPIRES_AT = 2
+    """
+    A key without this time comes last in both directions.
+    """
+
+    LAST_USED_AT = 3
+    """
+    A key without this time comes last in both directions.
+    This value can change between two page requests. A reader can then miss a changed row or see it
+    two times.
+    """
+
+    @classmethod
+    def betterproto_value_to_renamed_proto_names(cls) -> dict[int, str]:
+        return {
+            0: "API_KEY_SORT_FIELD_UNSPECIFIED",
+            1: "API_KEY_SORT_FIELD_CREATED_AT",
+            2: "API_KEY_SORT_FIELD_EXPIRES_AT",
+            3: "API_KEY_SORT_FIELD_LAST_USED_AT",
+        }
+
+    @classmethod
+    def betterproto_renamed_proto_names_to_value(cls) -> dict[str, int]:
+        return {
+            "API_KEY_SORT_FIELD_UNSPECIFIED": 0,
+            "API_KEY_SORT_FIELD_CREATED_AT": 1,
+            "API_KEY_SORT_FIELD_EXPIRES_AT": 2,
+            "API_KEY_SORT_FIELD_LAST_USED_AT": 3,
+        }
 
 
 class ApiKeyStatus(betterproto2.Enum):
@@ -387,6 +434,42 @@ class ComparisonOp(betterproto2.Enum):
             "COMPARISON_OP_GE": 4,
             "COMPARISON_OP_GT": 5,
             "COMPARISON_OP_NE": 6,
+        }
+
+
+class DeadLetterSortField(betterproto2.Enum):
+    """
+    The sort fields of ListDeadLetters. UNSPECIFIED is the default sort: RECORDED descending.
+    """
+
+    UNSPECIFIED = 0
+
+    RECORDED = 1
+    """
+    The id of the event, which is its time order.
+    """
+
+    PARKED_AT = 2
+    """
+    An event without a park time counts as the oldest.
+    This value can change between two page requests: a replayed event can park again. A reader can
+    then miss a changed row or see it two times.
+    """
+
+    @classmethod
+    def betterproto_value_to_renamed_proto_names(cls) -> dict[int, str]:
+        return {
+            0: "DEAD_LETTER_SORT_FIELD_UNSPECIFIED",
+            1: "DEAD_LETTER_SORT_FIELD_RECORDED",
+            2: "DEAD_LETTER_SORT_FIELD_PARKED_AT",
+        }
+
+    @classmethod
+    def betterproto_renamed_proto_names_to_value(cls) -> dict[str, int]:
+        return {
+            "DEAD_LETTER_SORT_FIELD_UNSPECIFIED": 0,
+            "DEAD_LETTER_SORT_FIELD_RECORDED": 1,
+            "DEAD_LETTER_SORT_FIELD_PARKED_AT": 2,
         }
 
 
@@ -690,6 +773,45 @@ class NodeStatus(betterproto2.Enum):
         }
 
 
+class OrganizationSortField(betterproto2.Enum):
+    """
+    The sort fields of ListOrganizations. UNSPECIFIED is the default sort: CREATED_AT ascending.
+    """
+
+    UNSPECIFIED = 0
+
+    CREATED_AT = 1
+
+    NAME = 2
+    """
+    This value can change between two page requests. A reader can then miss a changed row or see it
+    two times.
+    """
+
+    SLUG = 3
+    """
+    Can change between two page requests, as NAME.
+    """
+
+    @classmethod
+    def betterproto_value_to_renamed_proto_names(cls) -> dict[int, str]:
+        return {
+            0: "ORGANIZATION_SORT_FIELD_UNSPECIFIED",
+            1: "ORGANIZATION_SORT_FIELD_CREATED_AT",
+            2: "ORGANIZATION_SORT_FIELD_NAME",
+            3: "ORGANIZATION_SORT_FIELD_SLUG",
+        }
+
+    @classmethod
+    def betterproto_renamed_proto_names_to_value(cls) -> dict[str, int]:
+        return {
+            "ORGANIZATION_SORT_FIELD_UNSPECIFIED": 0,
+            "ORGANIZATION_SORT_FIELD_CREATED_AT": 1,
+            "ORGANIZATION_SORT_FIELD_NAME": 2,
+            "ORGANIZATION_SORT_FIELD_SLUG": 3,
+        }
+
+
 class PrincipalKind(betterproto2.Enum):
     """
     SMA-676 D7. The kind of a principal, as IAM stores it. UNSPECIFIED on a
@@ -717,6 +839,45 @@ class PrincipalKind(betterproto2.Enum):
             "PRINCIPAL_KIND_UNSPECIFIED": 0,
             "PRINCIPAL_KIND_USER": 1,
             "PRINCIPAL_KIND_SERVICE_ACCOUNT": 2,
+        }
+
+
+class ProjectSortField(betterproto2.Enum):
+    """
+    The sort fields of ListProjects. UNSPECIFIED is the default sort: CREATED_AT ascending.
+    """
+
+    UNSPECIFIED = 0
+
+    CREATED_AT = 1
+
+    NAME = 2
+    """
+    This value can change between two page requests. A reader can then miss a changed row or see it
+    two times.
+    """
+
+    SLUG = 3
+    """
+    Can change between two page requests, as NAME.
+    """
+
+    @classmethod
+    def betterproto_value_to_renamed_proto_names(cls) -> dict[int, str]:
+        return {
+            0: "PROJECT_SORT_FIELD_UNSPECIFIED",
+            1: "PROJECT_SORT_FIELD_CREATED_AT",
+            2: "PROJECT_SORT_FIELD_NAME",
+            3: "PROJECT_SORT_FIELD_SLUG",
+        }
+
+    @classmethod
+    def betterproto_renamed_proto_names_to_value(cls) -> dict[str, int]:
+        return {
+            "PROJECT_SORT_FIELD_UNSPECIFIED": 0,
+            "PROJECT_SORT_FIELD_CREATED_AT": 1,
+            "PROJECT_SORT_FIELD_NAME": 2,
+            "PROJECT_SORT_FIELD_SLUG": 3,
         }
 
 
@@ -805,6 +966,77 @@ class SecretSourceKind(betterproto2.Enum):
         return {
             "SECRET_SOURCE_KIND_UNSPECIFIED": 0,
             "SECRET_SOURCE_KIND_SEALED": 1,
+        }
+
+
+class ServiceAccountSortField(betterproto2.Enum):
+    """
+    The sort fields of ListServiceAccounts. UNSPECIFIED is the default sort: CREATED_AT ascending.
+    """
+
+    UNSPECIFIED = 0
+
+    CREATED_AT = 1
+
+    NAME = 2
+    """
+    This value can change between two page requests. A reader can then miss a changed row or see it
+    two times.
+    """
+
+    @classmethod
+    def betterproto_value_to_renamed_proto_names(cls) -> dict[int, str]:
+        return {
+            0: "SERVICE_ACCOUNT_SORT_FIELD_UNSPECIFIED",
+            1: "SERVICE_ACCOUNT_SORT_FIELD_CREATED_AT",
+            2: "SERVICE_ACCOUNT_SORT_FIELD_NAME",
+        }
+
+    @classmethod
+    def betterproto_renamed_proto_names_to_value(cls) -> dict[str, int]:
+        return {
+            "SERVICE_ACCOUNT_SORT_FIELD_UNSPECIFIED": 0,
+            "SERVICE_ACCOUNT_SORT_FIELD_CREATED_AT": 1,
+            "SERVICE_ACCOUNT_SORT_FIELD_NAME": 2,
+        }
+
+
+class TeamSortField(betterproto2.Enum):
+    """
+    The sort fields of ListTeams. UNSPECIFIED is the default sort: CREATED_AT ascending.
+    """
+
+    UNSPECIFIED = 0
+
+    CREATED_AT = 1
+
+    NAME = 2
+    """
+    This value can change between two page requests. A reader can then miss a changed row or see it
+    two times.
+    """
+
+    SLUG = 3
+    """
+    Can change between two page requests, as NAME.
+    """
+
+    @classmethod
+    def betterproto_value_to_renamed_proto_names(cls) -> dict[int, str]:
+        return {
+            0: "TEAM_SORT_FIELD_UNSPECIFIED",
+            1: "TEAM_SORT_FIELD_CREATED_AT",
+            2: "TEAM_SORT_FIELD_NAME",
+            3: "TEAM_SORT_FIELD_SLUG",
+        }
+
+    @classmethod
+    def betterproto_renamed_proto_names_to_value(cls) -> dict[str, int]:
+        return {
+            "TEAM_SORT_FIELD_UNSPECIFIED": 0,
+            "TEAM_SORT_FIELD_CREATED_AT": 1,
+            "TEAM_SORT_FIELD_NAME": 2,
+            "TEAM_SORT_FIELD_SLUG": 3,
         }
 
 
@@ -1147,6 +1379,41 @@ class ToolSource(betterproto2.Enum):
             "TOOL_SOURCE_MANUAL": 1,
             "TOOL_SOURCE_OPENAI": 2,
             "TOOL_SOURCE_MCP": 3,
+        }
+
+
+class UserSortField(betterproto2.Enum):
+    """
+    The sort fields of SearchUsers. UNSPECIFIED is the default sort: NAME ascending.
+    """
+
+    UNSPECIFIED = 0
+
+    NAME = 1
+    """
+    This value can change between two page requests. A reader can then miss a changed row or see it
+    two times.
+    """
+
+    EMAIL = 2
+    """
+    Can change between two page requests, as NAME.
+    """
+
+    @classmethod
+    def betterproto_value_to_renamed_proto_names(cls) -> dict[int, str]:
+        return {
+            0: "USER_SORT_FIELD_UNSPECIFIED",
+            1: "USER_SORT_FIELD_NAME",
+            2: "USER_SORT_FIELD_EMAIL",
+        }
+
+    @classmethod
+    def betterproto_renamed_proto_names_to_value(cls) -> dict[str, int]:
+        return {
+            "USER_SORT_FIELD_UNSPECIFIED": 0,
+            "USER_SORT_FIELD_NAME": 1,
+            "USER_SORT_FIELD_EMAIL": 2,
         }
 
 
@@ -3544,6 +3811,20 @@ class ListApiKeysRequest(betterproto2.Message):
 
     offset: "int" = betterproto2.field(3, betterproto2.TYPE_UINT64)
 
+    order_by: "ApiKeySortField" = betterproto2.field(
+        4, betterproto2.TYPE_ENUM, default_factory=lambda: ApiKeySortField(0)
+    )
+    """
+    order_by and order_direction are set together, or not at all. Not set: the default sort.
+    Another combination, or an unknown number, is INVALID_ARGUMENT "invalid-sort".
+    """
+
+    order_direction: "__common__v1__.SortDirection" = betterproto2.field(
+        5,
+        betterproto2.TYPE_ENUM,
+        default_factory=lambda: __common__v1__.SortDirection(0),
+    )
+
 
 default_message_pool.register_message(
     "paigasus.iam.v1", "ListApiKeysRequest", ListApiKeysRequest
@@ -3618,6 +3899,24 @@ class ListAuditEntriesResponse(betterproto2.Message):
 
     next_cursor: "str" = betterproto2.field(2, betterproto2.TYPE_STRING)
 
+    effective_from: "datetime.datetime | None" = betterproto2.field(
+        3,
+        betterproto2.TYPE_MESSAGE,
+        unwrap=lambda: ___google__protobuf__.Timestamp,
+        optional=True,
+    )
+    """
+    The time window that the server applied. It can be shorter than the window of the request: the
+    server applies a default window, and it limits a long window. Not set: no limit on that side.
+    """
+
+    effective_to: "datetime.datetime | None" = betterproto2.field(
+        4,
+        betterproto2.TYPE_MESSAGE,
+        unwrap=lambda: ___google__protobuf__.Timestamp,
+        optional=True,
+    )
+
 
 default_message_pool.register_message(
     "paigasus.iam.v1", "ListAuditEntriesResponse", ListAuditEntriesResponse
@@ -3681,6 +3980,20 @@ class ListDeadLettersRequest(betterproto2.Message):
     """
     0 => server default; clamped to 200
     """
+
+    order_by: "DeadLetterSortField" = betterproto2.field(
+        6, betterproto2.TYPE_ENUM, default_factory=lambda: DeadLetterSortField(0)
+    )
+    """
+    order_by and order_direction are set together, or not at all. Not set: the default sort.
+    Another combination, or an unknown number, is INVALID_ARGUMENT "invalid-sort".
+    """
+
+    order_direction: "__common__v1__.SortDirection" = betterproto2.field(
+        7,
+        betterproto2.TYPE_ENUM,
+        default_factory=lambda: __common__v1__.SortDirection(0),
+    )
 
 
 default_message_pool.register_message(
@@ -3946,6 +4259,26 @@ class ListOrganizationsRequest(betterproto2.Message):
 
     offset: "int" = betterproto2.field(2, betterproto2.TYPE_UINT64)
 
+    order_by: "OrganizationSortField" = betterproto2.field(
+        3, betterproto2.TYPE_ENUM, default_factory=lambda: OrganizationSortField(0)
+    )
+    """
+    order_by and order_direction are set together, or not at all. Not set: the default sort.
+    Another combination, or an unknown number, is INVALID_ARGUMENT "invalid-sort".
+    """
+
+    order_direction: "__common__v1__.SortDirection" = betterproto2.field(
+        4,
+        betterproto2.TYPE_ENUM,
+        default_factory=lambda: __common__v1__.SortDirection(0),
+    )
+
+    query: "str" = betterproto2.field(5, betterproto2.TYPE_STRING)
+    """
+    Text filter on name and slug: a substring match without case. Empty: no filter. At most 200
+    characters, no NUL.
+    """
+
 
 default_message_pool.register_message(
     "paigasus.iam.v1", "ListOrganizationsRequest", ListOrganizationsRequest
@@ -3995,6 +4328,26 @@ class ListProjectsRequest(betterproto2.Message):
     limit: "int" = betterproto2.field(2, betterproto2.TYPE_UINT32)
 
     offset: "int" = betterproto2.field(3, betterproto2.TYPE_UINT64)
+
+    order_by: "ProjectSortField" = betterproto2.field(
+        4, betterproto2.TYPE_ENUM, default_factory=lambda: ProjectSortField(0)
+    )
+    """
+    order_by and order_direction are set together, or not at all. Not set: the default sort.
+    Another combination, or an unknown number, is INVALID_ARGUMENT "invalid-sort".
+    """
+
+    order_direction: "__common__v1__.SortDirection" = betterproto2.field(
+        5,
+        betterproto2.TYPE_ENUM,
+        default_factory=lambda: __common__v1__.SortDirection(0),
+    )
+
+    query: "str" = betterproto2.field(6, betterproto2.TYPE_STRING)
+    """
+    Text filter on name and slug: a substring match without case. Empty: no filter. At most 200
+    characters, no NUL.
+    """
 
 
 default_message_pool.register_message(
@@ -4117,6 +4470,26 @@ class ListServiceAccountsRequest(betterproto2.Message):
 
     offset: "int" = betterproto2.field(3, betterproto2.TYPE_UINT64)
 
+    order_by: "ServiceAccountSortField" = betterproto2.field(
+        4, betterproto2.TYPE_ENUM, default_factory=lambda: ServiceAccountSortField(0)
+    )
+    """
+    order_by and order_direction are set together, or not at all. Not set: the default sort.
+    Another combination, or an unknown number, is INVALID_ARGUMENT "invalid-sort".
+    """
+
+    order_direction: "__common__v1__.SortDirection" = betterproto2.field(
+        5,
+        betterproto2.TYPE_ENUM,
+        default_factory=lambda: __common__v1__.SortDirection(0),
+    )
+
+    query: "str" = betterproto2.field(6, betterproto2.TYPE_STRING)
+    """
+    Text filter on name: a substring match without case. Empty: no filter. At most 200
+    characters, no NUL.
+    """
+
 
 default_message_pool.register_message(
     "paigasus.iam.v1", "ListServiceAccountsRequest", ListServiceAccountsRequest
@@ -4142,6 +4515,26 @@ class ListTeamsRequest(betterproto2.Message):
     limit: "int" = betterproto2.field(2, betterproto2.TYPE_UINT32)
 
     offset: "int" = betterproto2.field(3, betterproto2.TYPE_UINT64)
+
+    order_by: "TeamSortField" = betterproto2.field(
+        4, betterproto2.TYPE_ENUM, default_factory=lambda: TeamSortField(0)
+    )
+    """
+    order_by and order_direction are set together, or not at all. Not set: the default sort.
+    Another combination, or an unknown number, is INVALID_ARGUMENT "invalid-sort".
+    """
+
+    order_direction: "__common__v1__.SortDirection" = betterproto2.field(
+        5,
+        betterproto2.TYPE_ENUM,
+        default_factory=lambda: __common__v1__.SortDirection(0),
+    )
+
+    query: "str" = betterproto2.field(6, betterproto2.TYPE_STRING)
+    """
+    Text filter on name and slug: a substring match without case. Empty: no filter. At most 200
+    characters, no NUL.
+    """
 
 
 default_message_pool.register_message(
@@ -5732,6 +6125,20 @@ class SearchUsersRequest(betterproto2.Message):
     cursor: "str" = betterproto2.field(3, betterproto2.TYPE_STRING)
 
     limit: "int" = betterproto2.field(4, betterproto2.TYPE_UINT32)
+
+    order_by: "UserSortField" = betterproto2.field(
+        5, betterproto2.TYPE_ENUM, default_factory=lambda: UserSortField(0)
+    )
+    """
+    order_by and order_direction are set together, or not at all. Not set: the default sort.
+    Another combination, or an unknown number, is INVALID_ARGUMENT "invalid-sort".
+    """
+
+    order_direction: "__common__v1__.SortDirection" = betterproto2.field(
+        6,
+        betterproto2.TYPE_ENUM,
+        default_factory=lambda: __common__v1__.SortDirection(0),
+    )
 
 
 default_message_pool.register_message(

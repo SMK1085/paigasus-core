@@ -201,6 +201,7 @@ mod tests {
             parked_to: None,
             cursor: String::new(),
             limit: 0,
+            ..Default::default()
         }
     }
 
@@ -238,6 +239,7 @@ mod tests {
             parked_to: Some(convert::ts(to)),
             cursor: Uuid::from_u128(7).to_string(),
             limit: 5,
+            ..Default::default()
         })
         .unwrap();
         assert_eq!(f.event_type, Some("iam.principal.created".to_string()));

@@ -5,6 +5,7 @@ package paigasus.iam.v1;
 
 import "google/protobuf/timestamp.proto";
 import "paigasus/common/v1/audit.proto";
+import "paigasus/common/v1/list.proto";
 
 // IAM v1 wire model.
 //
@@ -95,9 +96,28 @@ message GetOrganizationRequest {
 message GetOrganizationResponse {
   Organization organization = 1;
 }
+
+// The sort fields of ListOrganizations. UNSPECIFIED is the default sort: CREATED_AT ascending.
+enum OrganizationSortField {
+  ORGANIZATION_SORT_FIELD_UNSPECIFIED = 0;
+  ORGANIZATION_SORT_FIELD_CREATED_AT = 1;
+  // This value can change between two page requests. A reader can then miss a changed row or see it
+  // two times.
+  ORGANIZATION_SORT_FIELD_NAME = 2;
+  // Can change between two page requests, as NAME.
+  ORGANIZATION_SORT_FIELD_SLUG = 3;
+}
+
 message ListOrganizationsRequest {
   uint32 limit = 1;
   uint64 offset = 2;
+  // order_by and order_direction are set together, or not at all. Not set: the default sort.
+  // Another combination, or an unknown number, is INVALID_ARGUMENT "invalid-sort".
+  OrganizationSortField order_by = 3;
+  paigasus.common.v1.SortDirection order_direction = 4;
+  // Text filter on name and slug: a substring match without case. Empty: no filter. At most 200
+  // characters, no NUL.
+  string query = 5;
 } // limit 0 => server default 50
 message ListOrganizationsResponse {
   repeated Organization organizations = 1;
@@ -137,10 +157,29 @@ message GetTeamRequest {
 message GetTeamResponse {
   Team team = 1;
 }
+
+// The sort fields of ListTeams. UNSPECIFIED is the default sort: CREATED_AT ascending.
+enum TeamSortField {
+  TEAM_SORT_FIELD_UNSPECIFIED = 0;
+  TEAM_SORT_FIELD_CREATED_AT = 1;
+  // This value can change between two page requests. A reader can then miss a changed row or see it
+  // two times.
+  TEAM_SORT_FIELD_NAME = 2;
+  // Can change between two page requests, as NAME.
+  TEAM_SORT_FIELD_SLUG = 3;
+}
+
 message ListTeamsRequest {
   string org_prn = 1;
   uint32 limit = 2;
   uint64 offset = 3;
+  // order_by and order_direction are set together, or not at all. Not set: the default sort.
+  // Another combination, or an unknown number, is INVALID_ARGUMENT "invalid-sort".
+  TeamSortField order_by = 4;
+  paigasus.common.v1.SortDirection order_direction = 5;
+  // Text filter on name and slug: a substring match without case. Empty: no filter. At most 200
+  // characters, no NUL.
+  string query = 6;
 }
 message ListTeamsResponse {
   repeated Team teams = 1;
@@ -180,10 +219,29 @@ message GetProjectRequest {
 message GetProjectResponse {
   Project project = 1;
 }
+
+// The sort fields of ListProjects. UNSPECIFIED is the default sort: CREATED_AT ascending.
+enum ProjectSortField {
+  PROJECT_SORT_FIELD_UNSPECIFIED = 0;
+  PROJECT_SORT_FIELD_CREATED_AT = 1;
+  // This value can change between two page requests. A reader can then miss a changed row or see it
+  // two times.
+  PROJECT_SORT_FIELD_NAME = 2;
+  // Can change between two page requests, as NAME.
+  PROJECT_SORT_FIELD_SLUG = 3;
+}
+
 message ListProjectsRequest {
   string team_prn = 1;
   uint32 limit = 2;
   uint64 offset = 3;
+  // order_by and order_direction are set together, or not at all. Not set: the default sort.
+  // Another combination, or an unknown number, is INVALID_ARGUMENT "invalid-sort".
+  ProjectSortField order_by = 4;
+  paigasus.common.v1.SortDirection order_direction = 5;
+  // Text filter on name and slug: a substring match without case. Empty: no filter. At most 200
+  // characters, no NUL.
+  string query = 6;
 }
 message ListProjectsResponse {
   repeated Project projects = 1;
@@ -542,10 +600,27 @@ message GetServiceAccountRequest {
 message GetServiceAccountResponse {
   ServiceAccount service_account = 1;
 }
+
+// The sort fields of ListServiceAccounts. UNSPECIFIED is the default sort: CREATED_AT ascending.
+enum ServiceAccountSortField {
+  SERVICE_ACCOUNT_SORT_FIELD_UNSPECIFIED = 0;
+  SERVICE_ACCOUNT_SORT_FIELD_CREATED_AT = 1;
+  // This value can change between two page requests. A reader can then miss a changed row or see it
+  // two times.
+  SERVICE_ACCOUNT_SORT_FIELD_NAME = 2;
+}
+
 message ListServiceAccountsRequest {
   string owner_prn = 1;
   uint32 limit = 2;
   uint64 offset = 3;
+  // order_by and order_direction are set together, or not at all. Not set: the default sort.
+  // Another combination, or an unknown number, is INVALID_ARGUMENT "invalid-sort".
+  ServiceAccountSortField order_by = 4;
+  paigasus.common.v1.SortDirection order_direction = 5;
+  // Text filter on name: a substring match without case. Empty: no filter. At most 200
+  // characters, no NUL.
+  string query = 6;
 }
 message ListServiceAccountsResponse {
   repeated ServiceAccount service_accounts = 1;
@@ -574,10 +649,27 @@ message RevokeApiKeyRequest {
   string id = 1;
 }
 message RevokeApiKeyResponse {}
+
+// The sort fields of ListApiKeys. UNSPECIFIED is the default sort: CREATED_AT ascending.
+enum ApiKeySortField {
+  API_KEY_SORT_FIELD_UNSPECIFIED = 0;
+  API_KEY_SORT_FIELD_CREATED_AT = 1;
+  // A key without this time comes last in both directions.
+  API_KEY_SORT_FIELD_EXPIRES_AT = 2;
+  // A key without this time comes last in both directions.
+  // This value can change between two page requests. A reader can then miss a changed row or see it
+  // two times.
+  API_KEY_SORT_FIELD_LAST_USED_AT = 3;
+}
+
 message ListApiKeysRequest {
   string service_account_prn = 1;
   uint32 limit = 2;
   uint64 offset = 3;
+  // order_by and order_direction are set together, or not at all. Not set: the default sort.
+  // Another combination, or an unknown number, is INVALID_ARGUMENT "invalid-sort".
+  ApiKeySortField order_by = 4;
+  paigasus.common.v1.SortDirection order_direction = 5;
 }
 message ListApiKeysResponse {
   repeated ApiKey api_keys = 1;
@@ -630,6 +722,10 @@ message ListAuditEntriesRequest {
 message ListAuditEntriesResponse {
   repeated AuditEntry entries = 1;
   string next_cursor = 2;
+  // The time window that the server applied. It can be shorter than the window of the request: the
+  // server applies a default window, and it limits a long window. Not set: no limit on that side.
+  google.protobuf.Timestamp effective_from = 3;
+  google.protobuf.Timestamp effective_to = 4;
 }
 
 service AuditService {
@@ -729,11 +825,25 @@ message UserSummary {
   string status = 4;
 }
 
+// The sort fields of SearchUsers. UNSPECIFIED is the default sort: NAME ascending.
+enum UserSortField {
+  USER_SORT_FIELD_UNSPECIFIED = 0;
+  // This value can change between two page requests. A reader can then miss a changed row or see it
+  // two times.
+  USER_SORT_FIELD_NAME = 1;
+  // Can change between two page requests, as NAME.
+  USER_SORT_FIELD_EMAIL = 2;
+}
+
 message SearchUsersRequest {
   string query = 1;
   string scope_prn = 2;
   string cursor = 3;
   uint32 limit = 4;
+  // order_by and order_direction are set together, or not at all. Not set: the default sort.
+  // Another combination, or an unknown number, is INVALID_ARGUMENT "invalid-sort".
+  UserSortField order_by = 5;
+  paigasus.common.v1.SortDirection order_direction = 6;
 }
 message SearchUsersResponse {
   repeated UserSummary users = 1;
@@ -864,6 +974,17 @@ message DeadLetterEntry {
   string last_error = 11; // empty => none
 }
 
+// The sort fields of ListDeadLetters. UNSPECIFIED is the default sort: RECORDED descending.
+enum DeadLetterSortField {
+  DEAD_LETTER_SORT_FIELD_UNSPECIFIED = 0;
+  // The id of the event, which is its time order.
+  DEAD_LETTER_SORT_FIELD_RECORDED = 1;
+  // An event without a park time counts as the oldest.
+  // This value can change between two page requests: a replayed event can park again. A reader can
+  // then miss a changed row or see it two times.
+  DEAD_LETTER_SORT_FIELD_PARKED_AT = 2;
+}
+
 // Optional filters use absent/empty/zero sentinels, mirroring
 // ListAuditEntriesRequest. An ABSENT timestamp means unfiltered; a PRESENT
 // but unrepresentable one is INVALID_ARGUMENT and never silently
@@ -874,6 +995,10 @@ message ListDeadLettersRequest {
   google.protobuf.Timestamp parked_to = 3;
   string cursor = 4;
   uint32 limit = 5; // 0 => server default; clamped to 200
+  // order_by and order_direction are set together, or not at all. Not set: the default sort.
+  // Another combination, or an unknown number, is INVALID_ARGUMENT "invalid-sort".
+  DeadLetterSortField order_by = 6;
+  paigasus.common.v1.SortDirection order_direction = 7;
 }
 message ListDeadLettersResponse {
   repeated DeadLetterEntry entries = 1;

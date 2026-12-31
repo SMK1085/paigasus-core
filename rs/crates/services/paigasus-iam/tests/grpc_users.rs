@@ -754,6 +754,7 @@ fn search_request(query: &str, scope_prn: &str, cursor: &str) -> SearchUsersRequ
         scope_prn: scope_prn.to_string(),
         cursor: cursor.to_string(),
         limit: 0,
+        ..Default::default()
     }
 }
 

@@ -142,6 +142,8 @@ impl AuditService for AuditGrpc {
             Ok(Response::new(ListAuditEntriesResponse {
                 entries: entries.iter().map(to_proto_entry).collect(),
                 next_cursor,
+                effective_from: None,
+                effective_to: None,
             }))
         }
         .await;

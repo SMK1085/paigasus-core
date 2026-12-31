@@ -100,6 +100,7 @@ fn list_req() -> ListDeadLettersRequest {
         parked_to: None,
         cursor: String::new(),
         limit: 0,
+        ..Default::default()
     }
 }
 
