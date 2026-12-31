@@ -8,6 +8,48 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 A maintainer writes this file by hand. release-plz does not process this crate, because its Cargo
 manifest sets `publish = false`.
 
+## [0.12.0] - 2026-12-31
+
+Before this version, deploy IAM 0.14.0 or later. It knows the action `ResealAgentCredentials`. With an older IAM, only
+the two reseal calls fail.
+
+### Added
+
+- One stored bearer credential for each external agent (SMA-1045, #800). The host seals it to the public key of the
+  gateway and stores only the sealed value. It cannot open it, and no answer shows it. `credential_set` of an agent
+  shows only if there is one. Set, replace and remove it with `PUT` and `DELETE` on
+  `/v1/external-agents/{agent}/credential`, at the registration, or over gRPC. See the README, "The credential of an
+  external agent".
+- The setting `external_agents.recipient_public_key_file`, the absolute path of the public key of the gateway (32
+  bytes). **There is no default, and the host then refuses each new credential.** The chart value is
+  `agentHost.externalAgents.recipientPublicKeySecret`.
+- The capability `agents.external.credential` (22). The host reports it when `grpc_addr` and the new setting are set.
+- The gRPC calls `ListExternalAgentCredentialsToReseal` and `ResealExternalAgentCredential` for a rotation of the
+  gateway key. They need the action `ResealAgentCredentials` at Root.
+- The error reasons `agent-credential-decision-required`, `agent-credential-not-configured`,
+  `agent-credential-sealing-failed` and `agent-credential-changed`.
+
+### Changed
+
+- `ListAgentRoutes` leaves out an agent with a credential when the gateway does not say that it can use the
+  credential. Gateway 0.12.0 and earlier do not say it, so they answer 404 for such an agent. The metric
+  `agent_host_agent_routes_skipped_total` counts it.
+- A change of the URL of an agent with a credential needs a decision: a new credential, or no credential. An archive
+  removes the credential.
+- Dependency updates, with tokio 1.55.1 and lettre 0.11.27 (#812).
+
+### Upgrade notes
+
+- **There is a migration, m0017.** It adds two columns to `agent_external`. Each existing external agent has no
+  credential. The new version of the egress sidecar waits for this migration. **An older agent host does not start on
+  a database with this migration.**
+- Set the first credential only after three steps: replace all replicas of the agent host, deploy gateway 0.13.0 on
+  all replicas, and then set the public key. An older replica gives the route without the credential, so the gateway
+  calls the agent without it. See `docs/ops/RUNBOOK-agent-host.md`, "The credentials of external agents".
+- A rollback to 0.11.1 needs the SQL block of the README, section "Rollback", `#### m0017`. **The block deletes each
+  stored credential.** First remove the new setting: 0.11.1 does not start with it, and the chart refuses the value
+  with an image tag up to 0.11.1.
+
 ## [0.11.1] - 2026-12-30
 
 ### Fixed

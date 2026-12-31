@@ -8,6 +8,44 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 A maintainer writes this file by hand. release-plz does not process this crate, because its Cargo
 manifest sets `publish = false` (SMA-658, spec § 3.1).
 
+## [0.13.0] - 2026-12-31
+
+### Added
+
+- The gateway opens the stored credential of an external agent and sends it as `Authorization: Bearer` with each call
+  to this agent (SMA-1045, #810). The credential needs agent host 0.12.0 with the public key of the gateway. An agent
+  with no credential gets its calls as before. The gateway uses the private keys of `model_credentials`, and there is
+  no new setting.
+- The answer 502 `agent-credential-unavailable` when the credential does not open. The agent then gets no call. The
+  metric `gateway_agent_credential_open_failures_total` and the alert `GatewayAgentCredentialOpenFailure` show it. The
+  label `outcome` of the run metrics has the new value `credential_unavailable`.
+- `model-credentials reseal` also covers the credentials of the external agents in the agent host. For an agent host,
+  the command needs IAM 0.14.0 and agent host 0.12.0.
+
+### Changed
+
+- **`model-credentials reseal` needs one more argument (#810):** `--agent-host-credential-file <path|->`, or
+  `--no-agent-host` when no agent host exists. Without it, the exit code is 1 when the gateway has `[agents.host]`,
+  and 2 when it does not. The output has a heading for each store. Change a script that runs the command or reads its
+  output.
+- The gateway decodes a list of agent routes up to 8 MiB. The limit was 4 MiB.
+- The text of `agent-credential-refused` says "the authentication of the gateway", because the agent can also refuse a
+  call with no credential.
+- Dependency updates, with tokio 1.55.1 and redis 1.8.6 (#812).
+
+### Upgrade notes
+
+- There is no migration and no new setting. A gateway 0.12.0 starts with the configuration of this version.
+- Set the first credential only when each gateway has this version. After a rollback to 0.12.0, each agent with a
+  credential gives 404 `agent-not-found`. The credentials stay in the agent host, and they work again with 0.13.0.
+- **Before you remove an old gateway key, run `model-credentials reseal` of this version.** The command of 0.12.0 and
+  earlier covers only the vendor keys in IAM. Its exit code 0 is no proof for the agent credentials. See
+  `docs/ops/RUNBOOK-model-credentials.md` section 5.
+- **For an agent with an `http` URL, the credential goes over the network with no encryption.** The gateway permits
+  `http` only to an address in `[[agents.private_target]]`. Use `https` when you can.
+- **Known limit of the external agents:** the gateway refuses each request with `resume`, so nobody can answer an
+  approval of an agent (SMA-1083).
+
 ## [0.12.0] - 2026-12-30
 
 ### Added

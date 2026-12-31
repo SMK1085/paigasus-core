@@ -8,6 +8,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 A maintainer writes this file by hand. release-plz does not process this crate, because its Cargo
 manifest sets `publish = false` (SMA-658, spec § 3.1).
 
+## [0.15.0] - 2026-12-31
+
+### Added
+
+- The actions `ReadUsage` and `ReadOwnUsage` for the usage records of the gateway (SMA-1121, #792). The roles
+  `org_admin`, `team_admin` and `project_admin` have `ReadUsage` in their scope. `org_member` has `ReadOwnUsage` in
+  its organization. `platform_admin` has both. **No service records or shows the usage yet.**
+- The answer of the API key introspection has `principal_name` (the name of the service account) and `key_prefix` (the
+  display prefix, never the token) (#792). IAM reads the name when the key is not in its cache. If IAM cannot read the
+  name, the field is empty, and the key stays valid.
+- The model routes of a scope have the id and the name of the team, and the name of the project (#792).
+
+### Changed
+
+- The `Debug` text of a resolved API key and of the names of a scope shows no display name (#792).
+- Dependency updates, with tokio 1.55.1 and redis 1.8.6 (#812).
+
+### Upgrade notes
+
+- The starter policy has the revision 21, and IAM loads it at the start. This version has no new role, so there is no
+  new policy id.
+- There is no migration and no new configuration. After a rollback to 0.14.0, the policies of revision 21 stay in the
+  database, and IAM 0.14.0 reports them with the outcome `stale_binary`. A rollback was not tested.
+- Make no API key whose own list of actions holds `ReadUsage` or `ReadOwnUsage` while a rollback is possible. IAM
+  0.14.0 cannot read such a key.
+
 ## [0.14.0] - 2026-12-30
 
 ### Added

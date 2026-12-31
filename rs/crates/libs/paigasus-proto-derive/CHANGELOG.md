@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.12.0](https://github.com/SMK1085/paigasus-core/compare/paigasus-proto-derive-v0.11.0...paigasus-proto-derive-v0.12.0) - 2026-12-31
+
+### Added
+
+- *(rs)* send the sealed credential of an external agent ([#810](https://github.com/SMK1085/paigasus-core/pull/810))
+- *(rs)* usage read contract and IAM rights for the gateway usage record (SMA-1121) ([#792](https://github.com/SMK1085/paigasus-core/pull/792))
+- *(rs)* store a sealed credential for each external agent ([#800](https://github.com/SMK1085/paigasus-core/pull/800))
+- *(rs)* limits, keep-alive and one final event for agent streams (SMA-1043) ([#768](https://github.com/SMK1085/paigasus-core/pull/768))
+- *(rs)* call a registered agent over AG-UI through the gateway (SMA-1040) ([#764](https://github.com/SMK1085/paigasus-core/pull/764))
+- *(rs)* add the permission for one agent to IAM (SMA-1073) ([#757](https://github.com/SMK1085/paigasus-core/pull/757))
+- *(rs)* add the registry of external agents to the agent host (SMA-1039) ([#759](https://github.com/SMK1085/paigasus-core/pull/759))
+- *(rs)* seal the stored vendor keys to a new gateway key (SMA-994) ([#746](https://github.com/SMK1085/paigasus-core/pull/746))
+- *(rs)* run agents on the responses api ([#729](https://github.com/SMK1085/paigasus-core/pull/729))
+
 ## [0.11.0](https://github.com/SMK1085/paigasus-core/compare/paigasus-proto-derive-v0.10.0...paigasus-proto-derive-v0.11.0) - 2026-12-25
 
 ### Added
