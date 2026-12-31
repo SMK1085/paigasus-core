@@ -197,7 +197,7 @@ fn a_wrong_store_stops_the_boot_and_no_text_holds_the_secret() {
         ("", "GATEWAY_USAGE__STORE__DATABASE_URL"),
         ("database_url = \" \"\n", "GATEWAY_USAGE__STORE__DATABASE_URL"),
         ("database_url = \"mysql://u:canary-pw@db/usage\"\n", "usage.store.database_url is not a Postgres URL"),
-        ("database_url = \"postgres://u:p@db/usage?pasword=canary-pw\"\n", "pasword"),
+        ("database_url = \"postgres://u:p@db/usage?pasword=canary-pw\"\n", "has an unknown parameter"),
         (&*format!("{ok}migration_lock_wait_secs = 0\n"), "migration_lock_wait_secs"),
         (&*format!("{ok}record_retention_months = 26\n"), "rollup_retention_months"),
         (&*format!("{ok}record_retention_months = 0\n"), "rollup_retention_months"),
