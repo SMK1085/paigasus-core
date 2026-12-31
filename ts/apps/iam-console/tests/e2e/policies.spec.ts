@@ -9,10 +9,16 @@ import { expect, test } from './support/harness';
 
 /** An id with characters that a URL gives a meaning to, and a text that hides a part of a line. */
 const ODD_ID = 'team/a?b=c&d 100%#ä';
+/** IAM accepts both ids (SMA-1119 review). Each link must have a name and open its policy. */
+const BLANK_IDS = [
+  { policyId: '', name: '(empty id)' },
+  { policyId: ' ', name: 'U+0020' },
+];
+const BLANK_POLICIES = BLANK_IDS.map(({ policyId }) => ({ policyId, kind: 'static', source: `// id "${policyId}"\npermit(principal, action, resource);`, description: 'Blank id.', system: false }));
 const ODD_POLICY = { policyId: ODD_ID, kind: 'static', source: '// a\u202Eb <script>x</script>\npermit(principal, action, resource);', description: 'Odd id.', system: false };
 
 test('R33: Root opens a custom policy from the menu and reads its text (SMA-1119)', async ({ page, harness }) => {
-  harness.useWorld({ overrides: { 'authz.listPolicies': () => ({ policies: [...WORLD_POLICIES, ODD_POLICY] }) } });
+  harness.useWorld({ overrides: { 'authz.listPolicies': () => ({ policies: [...WORLD_POLICIES, ODD_POLICY, ...BLANK_POLICIES] }) } });
   await signIn(page, harness);
   await page.getByRole('navigation', { name: 'Primary' }).getByRole('link', { name: 'Policies', exact: true }).click();
   await page.waitForURL((url) => url.pathname === '/iam/policies');
@@ -27,6 +33,14 @@ test('R33: Root opens a custom policy from the menu and reads its text (SMA-1119
   await page.waitForURL((url) => url.pathname === '/iam/policies/detail' && url.searchParams.get('id') === ODD_ID);
   await expect(page.locator('h1')).toHaveText(ODD_ID);
   await expect(page.getByRole('region', { name: 'Text of the policy' })).toContainText('// aU+202Eb <script>x</script>');
+
+  for (const { policyId, name } of BLANK_IDS) {
+    await page.goto(harness.url('/iam/policies'));
+    await custom.getByRole('link', { name, exact: true }).click();
+    await page.waitForURL((url) => url.pathname === '/iam/policies/detail' && url.searchParams.get('id') === policyId);
+    await expect(page.locator('h1')).toHaveText(name);
+    await expect(page.getByRole('region', { name: 'Text of the policy' })).toContainText(`// id "${policyId}"`);
+  }
 });
 
 test('R34: the policies pages answer 403 to a user who is not Root, and 404 for an unknown id or no capability (SMA-1119)', async ({ page, harness }) => {
@@ -51,5 +65,10 @@ test('R34: the policies pages answer 403 to a user who is not Root, and 404 for 
   harness.useWorld({ descriptor: { status: 503 } });
   expect((await page.goto(harness.url('/iam/policies')))?.status()).toBe(200);
   await expect(page.getByTestId('policies-degraded')).toBeVisible();
+  // The degraded view makes no IAM call, so it shows no text of the URL.
+  expect((await page.goto(harness.url('/iam/policies/detail?id=call-this-number')))?.status()).toBe(200);
+  await expect(page.getByTestId('policy-degraded')).toBeVisible();
+  await expect(page.locator('h1')).toHaveText('Policy');
+  await expect(page.locator('main')).not.toContainText('call-this-number');
   expect(harness.iam.callsTo('authz.listPolicies').length).toBe(before);
 });

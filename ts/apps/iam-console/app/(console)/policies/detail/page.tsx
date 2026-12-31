@@ -16,7 +16,7 @@ import { accessGate, readPolicies, type PolicyDoc } from '../../_access/load';
 import { roleLabel } from '../../orgs/_members/roles';
 import { isKnownRole } from '../../roles/role-catalog';
 import { MarkedText } from '../marked-text';
-import { isKnownPolicy, kindLabel, visibleText } from '../model';
+import { isKnownPolicy, kindLabel, visibleId } from '../model';
 import { UnknownBadge } from '../unknown-badge';
 
 export const metadata: Metadata = { title: 'Policy' };
@@ -69,14 +69,12 @@ function PolicyBadges({ policy }: { readonly policy: PolicyDoc }): ReactElement 
 
 export default async function PolicyPage({ searchParams }: Props): Promise<ReactElement> {
   const [{ id }, token] = await Promise.all([searchParams, sessionToken()]);
-  // No id, an empty id or two ids name no policy, so the page makes no IAM call.
-  if (typeof id !== 'string' || id === '') notFound();
+  // No id or two ids name no policy, so the page makes no IAM call. IAM accepts an empty id.
+  if (typeof id !== 'string') notFound();
   const gate = accessGate(await discovery().getServiceState('iam', token));
   if (gate === 'not-found') notFound();
-  // A title and a breadcrumb take text only.
-  const name = visibleText(id);
-  const crumbs = [LIST_CRUMB, { label: name }];
-  if (gate === 'degraded') return <AccessDegraded title={name} crumbs={crumbs} testId="policy-degraded" />;
+  // No IAM call shows that the policy exists, so the view shows no text of the URL.
+  if (gate === 'degraded') return <AccessDegraded title="Policy" crumbs={[LIST_CRUMB, { label: 'Policy' }]} testId="policy-degraded" />;
 
   const clients = await iamClients();
   const data = await readPolicies({ authz: clients.authz });
@@ -87,8 +85,14 @@ export default async function PolicyPage({ searchParams }: Props): Promise<React
     notFound();
   }
 
+  // A title and a breadcrumb take text only.
+  const name = visibleId(id);
+  // The breadcrumb component collapses two spaces to one. A no-break space keeps them.
+  const crumbs = [LIST_CRUMB, { label: name.replaceAll('  ', ' \u00a0') }];
+  const header = <PageHeader title={name} badge={<PolicyBadges policy={policy} />} className="[&_h1]:whitespace-pre-wrap" />;
+
   return (
-    <ConsolePage crumbs={crumbs} className="gap-6" header={<PageHeader title={name} badge={<PolicyBadges policy={policy} />} />}>
+    <ConsolePage crumbs={crumbs} className="gap-6" header={header}>
       <DetailsCard policy={policy} />
       <SectionCard title="Policy text">
         {/* A long policy line scrolls sideways. A keyboard user needs the focus to scroll it. */}

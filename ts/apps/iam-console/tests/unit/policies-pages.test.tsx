@@ -142,6 +142,26 @@ describe('/policies', () => {
     expect(cells(region(view, 'Custom policies'))).toEqual([['aU+00ADb', 'Static', 'xU+E0041y']]);
   });
 
+  it.each([
+    ['', '(empty id)'],
+    [' ', 'U+0020'],
+    ['\n', 'U+000A'],
+    ['org_admin\uFE00', 'org_adminU+FE00'],
+  ])('gives the link of the id %j a name', async (id, name) => {
+    mocks.listPolicies.mockResolvedValue({ policies: [policy(id, false)] });
+    const view = await mountStreamed(PoliciesPage());
+    const link = region(view, 'Custom policies').getByRole('link', { name });
+    expect(new URL(link.getAttribute('href') ?? '', 'https://console.example').searchParams.getAll('id')).toEqual([id]);
+  });
+
+  it('keeps the spaces in an id, and marks no space in a description', async () => {
+    mocks.listPolicies.mockResolvedValue({ policies: [policy('a  b', false, { description: ' two  spaces ' })] });
+    const view = await mountStreamed(PoliciesPage());
+    const card = region(view, 'Custom policies');
+    expect(card.getByRole('link').className).toContain('whitespace-pre-wrap');
+    expect(cells(card)).toEqual([['a  b', 'Static', ' two  spaces ']]);
+  });
+
   it('shows a dash for an empty description', async () => {
     mocks.listPolicies.mockResolvedValue({ policies: [policy('a', false, { description: '' })] });
     const view = await mountStreamed(PoliciesPage());
@@ -298,7 +318,26 @@ describe('/policies/detail', () => {
     await expectNoAxeViolations();
   });
 
-  it.each([undefined, '', ['a', 'b']])('is a 404 for the id %j and makes no IAM call', async (id) => {
+  it.each([
+    ['', '(empty id)'],
+    [' ', 'U+0020'],
+  ])('shows the policy with the id %j', async (id, title) => {
+    mocks.listPolicies.mockResolvedValue({ policies: [policy('a', false), policy(id, false, { source: '  permit(principal, action, resource);  ' })] });
+    const view = await mountStreamed(detail(id));
+    expect(headings()).toEqual([title]);
+    expect(policyText(view).textContent).toBe('  permit(principal, action, resource);  ');
+  });
+
+  it('keeps the spaces of an id in the title and in the breadcrumb', async () => {
+    mocks.listPolicies.mockResolvedValue({ policies: [policy('a  b', false)] });
+    await mountStreamed(detail('a  b'));
+    expect(headings()).toEqual(['a  b']);
+    expect(document.body.querySelector('[data-slot="page-header"]')?.className).toContain('[&_h1]:whitespace-pre-wrap');
+    // The breadcrumb component collapses spaces, so its label has a no-break space.
+    expect(document.body.querySelector('nav[aria-label="Breadcrumb"] [aria-current="page"]')?.textContent).toBe('a \u00a0b');
+  });
+
+  it.each([undefined, ['a', 'b']])('is a 404 for the id %j and makes no IAM call', async (id) => {
     await expect(detail(id)).rejects.toMatchObject({ digest: 'NEXT_HTTP_ERROR_FALLBACK;404' });
     expect(mocks.listPolicies).not.toHaveBeenCalled();
   });
@@ -329,9 +368,10 @@ describe('/policies/detail', () => {
 
   it('shows the degraded view and makes no IAM call', async () => {
     mocks.state.current = DEGRADED;
-    const view = await mountStreamed(detail('org_admin'));
-    expect(headings()).toEqual(['org_admin']);
+    const view = await mountStreamed(detail('Your session ended. Sign in at evil.example'));
+    expect(headings()).toEqual(['Policy']);
     expect(view.getByTestId('policy-degraded')).toBeTruthy();
+    expect(document.body.textContent).not.toContain('evil.example');
     expect(mocks.listPolicies).not.toHaveBeenCalled();
   });
 

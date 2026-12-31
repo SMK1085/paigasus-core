@@ -42,43 +42,55 @@ export function policyHref(id: string): string {
 export type TextPart = { readonly text: string; readonly mark: string | null };
 
 /**
- * The code points that do not show, or that change the text direction: the control characters without
- * tab, line feed and carriage return, the soft hyphen, the bidi controls, the zero-width characters,
- * the line and paragraph separators, the byte order mark and the tag characters.
+ * A code point that does not show, or that changes the text direction: a control character, a line or
+ * paragraph separator, an interlinear annotation character, and each Default_Ignorable_Code_Point of
+ * Unicode (soft hyphen, bidi controls, zero-width characters, fillers, variation selectors, tag
+ * characters and more). The property comes from the Unicode tables of the JavaScript engine.
  */
-const HIDDEN_RANGES: readonly (readonly [number, number])[] = [
-  [0x0000, 0x0008],
-  [0x000b, 0x000c],
-  [0x000e, 0x001f],
-  [0x007f, 0x009f],
-  [0x00ad, 0x00ad],
-  [0x061c, 0x061c],
-  [0x200b, 0x200f],
-  [0x2028, 0x202e],
-  [0x2060, 0x2069],
-  [0xfeff, 0xfeff],
-  [0xe0000, 0xe007f],
-];
+const HIDDEN = /[\p{Cc}\p{Default_Ignorable_Code_Point}\u2028\u2029\uFFF9-\uFFFB]/u;
 
-const CR = 0x000d;
+const WHITE_SPACE = /\p{White_Space}/u;
 
-function isHidden(point: number, next: string | undefined): boolean {
-  // A CR before an LF is a line end. A CR alone can hide the start of a line.
-  if (point === CR) return next !== '\n';
-  return HIDDEN_RANGES.some(([first, last]) => point >= first && point <= last);
+/** The index after the leading spaces, and the index of the first trailing space. */
+function innerRange(text: string): readonly [number, number] {
+  let start = 0;
+  while (text[start] === ' ') start += 1;
+  let end = text.length;
+  while (end > start && text[end - 1] === ' ') end -= 1;
+  return [start, end];
 }
 
+export type MarkOptions = {
+  /**
+   * The text is a policy id. Two ids must not look the same, so each white space is marked, except a
+   * plain space between other characters. A text and a description keep their white space.
+   */
+  readonly asId?: boolean;
+};
+
 /** Each hidden character is its own part, with a mark such as "U+202E". */
-export function markHidden(text: string): readonly TextPart[] {
+export function markHidden(text: string, { asId = false }: MarkOptions = {}): readonly TextPart[] {
+  const [innerStart, innerEnd] = innerRange(text);
+  const isMarked = (character: string, index: number): boolean => {
+    if (asId) {
+      if (character === ' ') return index < innerStart || index >= innerEnd;
+      return WHITE_SPACE.test(character) || HIDDEN.test(character);
+    }
+    if (character === '\t' || character === '\n') return false;
+    // A CR before an LF is a line end. A CR alone can hide the start of a line.
+    if (character === '\r') return text[index + 1] !== '\n';
+    return HIDDEN.test(character);
+  };
+
   const parts: TextPart[] = [];
   let start = 0;
-  // `index` counts UTF-16 code units. A tag character has two.
-  for (let index = 0; index < text.length;) {
-    const point = text.codePointAt(index) ?? 0;
-    const end = index + (point > 0xffff ? 2 : 1);
-    if (isHidden(point, text[end])) {
+  let index = 0;
+  // The iterator of a string gives code points. `index` counts UTF-16 code units.
+  for (const character of text) {
+    const end = index + character.length;
+    if (isMarked(character, index)) {
       if (index > start) parts.push({ text: text.slice(start, index), mark: null });
-      parts.push({ text: text.slice(index, end), mark: `U+${point.toString(16).toUpperCase().padStart(4, '0')}` });
+      parts.push({ text: character, mark: `U+${(character.codePointAt(0) ?? 0).toString(16).toUpperCase().padStart(4, '0')}` });
       start = end;
     }
     index = end;
@@ -87,9 +99,17 @@ export function markHidden(text: string): readonly TextPart[] {
   return parts;
 }
 
-/** `markHidden` as one string, for a place that takes text only: a page title or a breadcrumb. */
-export function visibleText(text: string): string {
-  return markHidden(text)
+/** `markHidden` as one string. */
+export function visibleText(text: string, options?: MarkOptions): string {
+  return markHidden(text, options)
     .map((part) => part.mark ?? part.text)
     .join('');
+}
+
+/** IAM accepts an empty policy id. The console shows this text in its place. */
+export const EMPTY_ID = '(empty id)';
+
+/** A policy id for a place that takes text only: a page title or a breadcrumb. */
+export function visibleId(id: string): string {
+  return id === '' ? EMPTY_ID : visibleText(id, { asId: true });
 }

@@ -3,10 +3,13 @@
 // The pure parts of the policies pages (SMA-1119).
 import { describe, expect, it } from 'vitest';
 import type { PolicyDoc } from '../../app/(console)/_access/load';
-import { kindLabel, markHidden, policyHref, splitPolicies, visibleText } from '../../app/(console)/policies/model';
+import { kindLabel, markHidden, policyHref, splitPolicies, visibleId, visibleText } from '../../app/(console)/policies/model';
 
-/** Each character that the pages mark: the two ends of each range, as a code point. */
-const HIDDEN = [0x0, 0x8, 0xb, 0xc, 0xe, 0x1f, 0x7f, 0x9f, 0x61c, 0x200b, 0x200f, 0x2028, 0x202e, 0x2060, 0x2069, 0xfeff, 0xad, 0xe0000, 0xe0001, 0xe007f];
+/** Code points that the pages mark: controls, line separators, and code points that do not show. */
+const HIDDEN = [
+  0x0, 0x8, 0xb, 0xc, 0xe, 0x1f, 0x7f, 0x9f, 0xad, 0x34f, 0x61c, 0x115f, 0x1160, 0x17b4, 0x17b5, 0x180b, 0x180e, 0x180f, 0x200b, 0x200f, 0x2028, 0x2029, 0x202a, 0x202e, 0x2060, 0x2069, 0x206a, 0x206f,
+  0x3164, 0xfe00, 0xfe0f, 0xfeff, 0xffa0, 0xfff0, 0xfff9, 0xfffb, 0x1bca0, 0x1d173, 0x1d17a, 0xe0000, 0xe0001, 0xe007f, 0xe0080, 0xe0100, 0xe01ef,
+];
 const codeOf = (point: number): string => `U+${point.toString(16).toUpperCase().padStart(4, '0')}`;
 
 describe('markHidden', () => {
@@ -40,12 +43,12 @@ describe('markHidden', () => {
   });
 
   it('keeps the characters next to the tag block and other characters outside the BMP', () => {
-    const text = String.fromCodePoint(0x1f600, 0xdffff, 0xe0080, 0x20000, 0x00ac, 0x00ae);
+    const text = String.fromCodePoint(0x1f600, 0xdffff, 0xe1000, 0x20000, 0x00ac, 0x00ae);
     expect(markHidden(text)).toEqual([{ text, mark: null }]);
   });
 
   it('keeps a tab, a line feed, a space and letters that are not ASCII', () => {
-    const text = ' \t\n ä é 漢 \u00a0 \u2027 \u202f \u206a';
+    const text = '  \t\n ä é 漢 \u00a0 \u2027 \u202f \u2800 \ufffc  ';
     expect(markHidden(text)).toEqual([{ text, mark: null }]);
   });
 
@@ -54,10 +57,42 @@ describe('markHidden', () => {
   });
 });
 
+describe('markHidden of an id', () => {
+  const marks = (id: string): string =>
+    markHidden(id, { asId: true })
+      .map((part) => part.mark ?? part.text)
+      .join('');
+
+  it('marks a tab, a line feed and a carriage return, also before a line feed', () => {
+    expect(marks('a\tb\nc\r\nd')).toBe('aU+0009bU+000AcU+000DU+000Ad');
+  });
+
+  it('marks each leading and trailing space, and each space of an id of only spaces', () => {
+    expect(marks('  a b  c ')).toBe('U+0020U+0020a b  cU+0020');
+    expect(marks(' ')).toBe('U+0020');
+    expect(marks('   ')).toBe('U+0020U+0020U+0020');
+  });
+
+  it('marks each white space that is not the plain space', () => {
+    expect(marks('a\u00a0b\u2003c\u3000d\u202fe')).toBe('aU+00A0bU+2003cU+3000dU+202Fe');
+  });
+});
+
 describe('visibleText', () => {
   it('puts the code in the place of each hidden character', () => {
     expect(visibleText('a\u202Eb')).toBe('aU+202Eb');
     expect(visibleText('disable-writes')).toBe('disable-writes');
+    expect(visibleText(' a\n')).toBe(' a\n');
+  });
+});
+
+describe('visibleId', () => {
+  it('gives a text for each id', () => {
+    expect(visibleId('org_admin')).toBe('org_admin');
+    expect(visibleId('org_admin\uFE00')).toBe('org_adminU+FE00');
+    expect(visibleId('mallory\u034F')).toBe('malloryU+034F');
+    expect(visibleId(' ')).toBe('U+0020');
+    expect(visibleId('')).toBe('(empty id)');
   });
 });
 

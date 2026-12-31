@@ -19,8 +19,8 @@ export const policiesTable = defineDataTable<PolicyRow>({
       filter: true,
       cell: ({ row }) => (
         <span className="flex flex-wrap items-center gap-2">
-          <ZoneLink href={policyHref(row.original.id)} prefetch={false} className="break-all hover:underline">
-            <MarkedText text={row.original.id} />
+          <ZoneLink href={policyHref(row.original.id)} prefetch={false} className="break-all whitespace-pre-wrap hover:underline">
+            <MarkedText text={row.original.id} asId />
           </ZoneLink>
           {row.original.known ? null : <UnknownBadge />}
         </span>
