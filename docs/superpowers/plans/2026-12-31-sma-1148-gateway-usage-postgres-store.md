@@ -70,6 +70,7 @@ The design leaves these points open, or the code on main needs a decision. Follo
 | R16 | The `kind` CHECK also allows the reserved values `mcp` and `agent`. | None. |
 | R17 | The configuration refuses a rollup retention that is shorter than the record retention (`0` is "keep"). The design does not say this. | An operator who wants long records and a short rollup gets a boot error. |
 | R18 | Added after the third review. A tick takes its time from the database, for the months and for the retention. It deletes nothing (months, rows of the default partitions, losses, loss batch ids) when the replica clock differs from the database clock by more than 1 hour. It logs a warning and counts `gateway_usage_retention_blocked_total`. The alert `GatewayUsageRetentionBlocked` (owner decision 2026-12-31) fires when the state lasts 3 hours. | A clock difference that is not repaired keeps data longer than the retention, and uses more disk. Two clocks that are wrong by the same amount, for example on one host, still delete data that cannot come back. A replica with a slow record clock can still write records that a healthy replica deletes. |
+| R19 | Added before the merge. `m0001` also makes `usage_record_org_team_time (org_id, team_id, occurred_at DESC, id DESC)`, for the record list of a team in the read API. It goes into `m0001` because a second migration stops an older binary after a rollback: sea-orm 2.0.4 refuses to migrate a database that holds a version that the binary does not have. The index costs 138 bytes for each record (1291 in total, was 1153). | A deployment that never reads a team pays the write time and the disk for nothing. |
 
 ---
 
@@ -852,7 +853,7 @@ Decisions:
   - How to turn usage on: each key, the environment variable, and what stops the boot.
   - The database: Postgres 15 or newer, its own database, a role that owns the tables (the gateway makes and drops tables), a direct connection or a pooler in session mode, at most 6 connections for each replica.
   - TLS: `sslmode=verify-full&sslrootcert=…`, and the warning at boot.
-  - Size: 20 to 30 GB each month at 10 requests each second. Add the measured number of Step 2.
+  - Size: 20 to 30 GB each month at 10 requests each second. Add the measured number of Step 2. (Measured with the index of R19: about 33 GB.)
   - What the gateway does when the database is down. Which losses nobody can count: the queue after a hard stop, and drops that were not written before a stop.
   - Retention: the meaning of 0, and that a shorter value deletes data at the next tick.
   - The refused address: a store on loopback refuses loopback targets of organizations.

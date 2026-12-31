@@ -45,6 +45,10 @@ stop the boot.
   locks, so a pooler in transaction mode does not work.
 - Plan for at most 6 connections for each replica.
 
+A database that an earlier build of this change made (before the release) does not have all tables
+and indexes. The gateway does not report a missing index. Drop the usage tables and
+`gateway_usage_migrations` in such a database. This erases its usage data.
+
 ### TLS
 
 Use `sslmode=verify-full` and `sslrootcert=<path>` in the URL. If the server is not on loopback and
@@ -75,15 +79,16 @@ The gateway writes `a name in the list of refused addresses does not resolve` wi
 
 ## Size
 
-Plan about 30 GB of records each month at 10 requests each second. With the default record retention
-of 3 months, plan about 90 GB of records.
+Plan about 33 GB of records each month at 10 requests each second. The default record retention
+keeps 3 full months and the current month. So plan about 100 GB for the 3 full months, and up to
+about 135 GB at the end of a month.
 
 A test on 2026-12-31 wrote 3 000 000 records over 3 months into Postgres 16 (20 organizations,
 200 projects, 2 000 principals, 50 models):
 
 | Table | Bytes for each record | Of this, indexes |
 |---|---|---|
-| `usage_record` | 1153 | 722 |
+| `usage_record` | 1291 | 860 |
 | `usage_hourly`, worst case | 537 | 234 |
 
 The worst case is one hourly row for each record. Traffic that repeats one principal and one model
@@ -142,8 +147,8 @@ for example a gateway and a database on one host. So monitor the time synchroniz
 ## Move many rows by hand
 
 The gateway moves the rows of a month in one transaction with a time limit of 60 seconds. A test
-moved 1 000 000 records in 7 seconds (Postgres 16, one laptop, an emulated image). So the limit
-needs many millions of rows, which is some days of traffic at 10 requests each second. This occurs
+moved 1 000 000 records in 11 seconds (Postgres 16, one laptop, an emulated image). So the limit
+needs some millions of rows, which is some days of traffic at 10 requests each second. This occurs
 only when each tick failed for that long while the writes succeeded. Repair the cause of the first
 failures, then run the move without a time limit. It is shown for `usage_record` and December 2026.
 For `usage_hourly`, use the column `hour`. The writes of the current month wait during the move and

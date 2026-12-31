@@ -15,7 +15,7 @@ use sea_orm_migration::prelude::*;
 pub struct Migration;
 
 /// The statements of `up`, in order.
-const UP: [&str; 13] = [
+const UP: [&str; 14] = [
     "CREATE TABLE usage_record (
         id uuid NOT NULL,
         occurred_at timestamptz NOT NULL,
@@ -57,6 +57,7 @@ const UP: [&str; 13] = [
     ) PARTITION BY RANGE (occurred_at)",
     "CREATE TABLE usage_record_default PARTITION OF usage_record DEFAULT",
     "CREATE INDEX usage_record_org_time ON usage_record (org_id, occurred_at DESC, id DESC)",
+    "CREATE INDEX usage_record_org_team_time ON usage_record (org_id, team_id, occurred_at DESC, id DESC)",
     "CREATE INDEX usage_record_org_project_time ON usage_record (org_id, project_id, occurred_at DESC, id DESC)",
     "CREATE INDEX usage_record_org_key_time ON usage_record (org_id, api_key_id, occurred_at DESC, id DESC)",
     "CREATE INDEX usage_record_org_principal_time ON usage_record (org_id, principal_prn, occurred_at DESC, id DESC)",

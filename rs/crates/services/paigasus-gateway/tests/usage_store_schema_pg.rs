@@ -1,18 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! The tables of the usage store (SMA-1148): the migration with two replicas, the CHECK lists and
-//! the rollup key.
+//! The tables of the usage store (SMA-1148): the migration with two replicas, the CHECK lists, the
+//! rollup key and the indexes.
 
 mod support;
 
 use std::time::Duration;
 
-use paigasus_gateway::adapters::usage_store::{Migrator, migrate_under_lock};
+use paigasus_gateway::adapters::usage_store::{Migrator, UsageRetention, migrate_under_lock, tick_at};
 use paigasus_gateway::domain::usage::{UsageKind, UsageOutcome, UsageSource};
 use paigasus_gateway::domain::usage_cost::CostStatus;
-use sea_orm::{ConnectionTrait, DatabaseConnection, DbErr, RuntimeErr, SqlxError};
+use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, DbErr, RuntimeErr, SqlxError, Statement};
 use sea_orm_migration::MigratorTrait;
-use support::usage_pg::{self, connect, scalar_i64};
+use support::usage_pg::{self, connect, execute, scalar_i64, scalar_text};
 
 #[tokio::test]
 async fn two_replicas_migrate_once() {
@@ -125,4 +125,67 @@ async fn two_null_keys_are_the_same_rollup_row() {
          '00000000-0000-0000-0000-000000000001', '', 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)";
     assert_eq!(sqlstate(&db, insert).await, None);
     assert_eq!(sqlstate(&db, insert).await.as_deref(), Some("23505"));
+}
+
+/// Makes December 2026 and January 2027.
+async fn make_months(db: &DatabaseConnection) {
+    let keep = UsageRetention { record_months: 0, rollup_months: 0 };
+    let report = tick_at(db, "2026-12-15T00:00:00Z".parse().expect("a time"), keep).await;
+    assert_eq!((report.created, report.failed), (4, false));
+}
+
+/// The columns of each index of `table`, sorted.
+async fn indexes(db: &DatabaseConnection, table: &str) -> String {
+    let sql = format!(
+        "SELECT string_agg(split_part(indexdef, ' USING btree ', 2), '; ' ORDER BY split_part(indexdef, ' USING btree ', 2)) AS v \
+         FROM pg_indexes WHERE tablename = '{table}'"
+    );
+    scalar_text(db, &sql).await.unwrap_or_default()
+}
+
+/// The default partitions and a new month have the same indexes, and no other one.
+#[tokio::test]
+async fn each_partition_has_the_indexes_of_the_reads() {
+    let Some((_pg, _url, db)) = usage_pg::migrated_postgres().await else { return };
+    make_months(&db).await;
+    let record = "(id, occurred_at); (org_id, api_key_id, occurred_at DESC, id DESC); (org_id, occurred_at DESC, id DESC); \
+                  (org_id, principal_prn, occurred_at DESC, id DESC); (org_id, project_id, occurred_at DESC, id DESC); (org_id, request_id); \
+                  (org_id, team_id, occurred_at DESC, id DESC)";
+    for table in ["usage_record_default", "usage_record_2026_12", "usage_record_2027_01"] {
+        assert_eq!(indexes(&db, table).await, record, "{table}");
+    }
+    let hourly = "(hour, kind, org_id, team_id, project_id, principal_prn, api_key_id, model_name, model_id, provider) NULLS NOT DISTINCT; (org_id, hour)";
+    for table in ["usage_hourly_default", "usage_hourly_2026_12", "usage_hourly_2027_01"] {
+        assert_eq!(indexes(&db, table).await, hourly, "{table}");
+    }
+}
+
+/// The record list of a small team reads the team index of one month, not all rows of the organization.
+#[tokio::test]
+async fn a_team_list_uses_the_team_index() {
+    let Some((_pg, _url, db)) = usage_pg::migrated_postgres().await else { return };
+    make_months(&db).await;
+    execute(
+        &db,
+        "INSERT INTO usage_record (id, occurred_at, kind, org_id, team_id, endpoint, stream, model_name, outcome, usage_source, usage_asked, \
+         cost_status, duration_ms) SELECT gen_random_uuid(), TIMESTAMPTZ '2026-12-01 00:00:00+00' + n * INTERVAL '20 seconds', 'model', \
+         '00000000-0000-0000-0000-000000000001', \
+         CASE WHEN n % 1000 = 0 THEN '00000000-0000-0000-0000-000000000002'::uuid ELSE '00000000-0000-0000-0000-000000000003'::uuid END, \
+         'chat_completions', false, 'm', 'succeeded', 'none', false, 'no_tokens', 1 FROM generate_series(1, 100000) n",
+    )
+    .await;
+    execute(&db, "ANALYZE usage_record").await;
+    let rows = db
+        .query_all_raw(Statement::from_string(
+            DatabaseBackend::Postgres,
+            "EXPLAIN SELECT * FROM usage_record WHERE org_id = '00000000-0000-0000-0000-000000000001' \
+             AND team_id = '00000000-0000-0000-0000-000000000002' AND occurred_at >= '2026-12-01 00:00:00+00' \
+             AND occurred_at < '2027-01-01 00:00:00+00' ORDER BY occurred_at DESC, id DESC LIMIT 51",
+        ))
+        .await
+        .expect("explain");
+    let plan: Vec<String> = rows.iter().map(|r| r.try_get("", "QUERY PLAN").expect("a line")).collect();
+    let plan = plan.join("\n");
+    assert!(plan.contains("usage_record_2026_12_org_id_team_id_occurred_at_id_idx"), "{plan}");
+    assert!(!plan.contains("usage_record_default") && !plan.contains("usage_record_2027_01"), "{plan}");
 }
