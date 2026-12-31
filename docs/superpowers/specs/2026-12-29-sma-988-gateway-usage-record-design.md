@@ -317,12 +317,15 @@ true, the setting of the model is on, and a meter exists (usage or `[limits]`).
 | `stream_options` in the request | The gateway |
 |---|---|
 | absent | adds `"stream_options":{"include_usage":true}` |
-| `null` | replaces `null` with `{"include_usage":true}` |
+| `null`, or a value of another type | replaces the value with `{"include_usage":true}` |
 | an object without `include_usage` | adds `"include_usage":true` to the object |
-| an object with `include_usage`, with any value | **changes nothing, in the request and in the answer** |
-| another type, or a duplicate `stream` or `stream_options` key | changes nothing. The server decides |
+| an object with `include_usage: true` | **changes nothing, in the request and in the answer** |
+| an object with another `include_usage` value, `false` included | replaces the value with `true` |
+| `stream`, `stream_options` or `include_usage` twice, or in another letter case | 400 `invalid-request-body`, before the limits |
 
-- So a client that sends `include_usage: false` keeps its choice, and its record is `estimated`.
+- The setting wins over the client. A client that sends `include_usage: false` gets no usage record,
+  as it asked, and the budget charges the reported total (coordinator ruling 2026-12-31, security:
+  the token budget).
 - The edit changes a byte range, as `rewrite_model` does. It does not parse and write the body again.
   All other bytes stay the same.
 - The edit is the last change of the body, after the tool policy and the model rewrite. So the tool
