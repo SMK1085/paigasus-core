@@ -204,6 +204,7 @@ type ListedModel = {
   readonly contextWindowTokens: number;
   /** The value that applies: the list of the world gives it, as `GetScopeModelRoutes` of IAM does. */
   readonly apiSupport: ModelApiSupport;
+  readonly askStreamUsage: boolean;
 };
 type ListedGrant = { readonly modelId: string };
 
@@ -317,6 +318,7 @@ export function modelRouteHandlers(world: FakeIamHandlers & { readonly secrets: 
           maxOutputTokens: model.maxOutputTokens,
           contextWindowTokens: model.contextWindowTokens,
           apiSupport: model.apiSupport,
+          askStreamUsage: model.askStreamUsage,
         })),
       };
     },

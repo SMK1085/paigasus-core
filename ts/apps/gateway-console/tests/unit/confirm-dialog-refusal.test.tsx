@@ -131,6 +131,7 @@ const MODEL: ModelRowView = {
   prices: { input: null, output: null, cacheRead: null, cacheWrite: null },
   grantCount: 1,
   apiSupport: null,
+  askStreamUsage: false,
 };
 
 const none = () => Promise.resolve(null);

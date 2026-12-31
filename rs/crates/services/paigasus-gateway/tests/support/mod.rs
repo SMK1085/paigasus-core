@@ -23,6 +23,7 @@ pub mod model_iam;
 pub mod tcp_gate;
 pub mod usage;
 pub mod usage_pg;
+pub mod usage_world;
 pub mod webhook_mock;
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};

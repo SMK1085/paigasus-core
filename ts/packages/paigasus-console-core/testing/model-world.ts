@@ -64,6 +64,8 @@ export type SeedModel = {
   readonly prices?: Prices;
   /** The stored value. When it is absent, the model stores no value. */
   readonly apiSupport?: ModelApiSupport;
+  /** The stored value. The default is false. */
+  readonly askStreamUsage?: boolean;
 };
 
 export type SeedGrant = { readonly modelId: string; readonly granteePrn: string };
@@ -117,6 +119,8 @@ type Model = {
   prices: Prices;
   /** The STORED value. A read gives the value that applies (`effectiveApiSupport`). */
   apiSupport: ModelApiSupport | undefined;
+  /** The STORED value. A read gives false for a model of an Anthropic key. */
+  askStreamUsage: boolean;
   createdAt: Timestamp;
   updatedAt: Timestamp;
 };
@@ -325,6 +329,8 @@ export function modelWorldHandlers(seed: ModelWorldSeed = {}): FakeIamHandlers &
   // A model cannot exist without its key: the delete of a used key is refused.
   const apiSupportOf = (m: Model): ModelApiSupport => effectiveApiSupport(credentials.get(m.credentialId)!.provider, m.apiSupport);
 
+  const asksForUsage = (m: Model): boolean => credentials.get(m.credentialId)!.provider !== ModelProvider.ANTHROPIC && m.askStreamUsage;
+
   const modelView = (m: Model) => ({
     id: m.id,
     scopePrn: m.scope.prn,
@@ -336,6 +342,7 @@ export function modelWorldHandlers(seed: ModelWorldSeed = {}): FakeIamHandlers &
     contextWindowTokens: m.contextWindowTokens,
     prices: { ...m.prices },
     apiSupport: apiSupportOf(m),
+    askStreamUsage: asksForUsage(m),
     createdAt: m.createdAt,
     updatedAt: m.updatedAt,
   });
@@ -390,6 +397,7 @@ export function modelWorldHandlers(seed: ModelWorldSeed = {}): FakeIamHandlers &
     contextWindowTokens: number;
     prices?: Prices | undefined;
     apiSupport?: number | undefined;
+    askStreamUsage?: boolean | undefined;
   };
 
   /** `put_model`. `newId` is the id of a model that the call makes. */
@@ -430,7 +438,10 @@ export function modelWorldHandlers(seed: ModelWorldSeed = {}): FakeIamHandlers &
       if (credential.provider === ModelProvider.ANTHROPIC) throw badField('api_support');
       apiSupport = written;
     }
-    const fields = { credentialId, vendorModel: req.vendorModel, state, maxOutputTokens, contextWindowTokens, prices, apiSupport };
+    // No field keeps the stored value, and a create with no field stores false.
+    if (req.askStreamUsage === true && credential.provider === ModelProvider.ANTHROPIC) throw badField('ask_stream_usage');
+    const askStreamUsage = req.askStreamUsage ?? existing?.askStreamUsage ?? false;
+    const fields = { credentialId, vendorModel: req.vendorModel, state, maxOutputTokens, contextWindowTokens, prices, apiSupport, askStreamUsage };
     if (existing !== undefined) {
       const model = { ...existing, ...fields, updatedAt: now() };
       models.set(model.id, model);

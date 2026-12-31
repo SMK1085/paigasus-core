@@ -37,6 +37,7 @@ const MODEL_FIELDS = [
   'priceCacheRead',
   'priceCacheWrite',
   'apiSupport',
+  'askStreamUsage',
 ] as const;
 
 export async function addKeyAction(_previous: KeySaveState, form: FormData): Promise<KeySaveState> {

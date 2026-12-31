@@ -186,6 +186,7 @@ export async function loadModels(deps: ModelsDeps, scope: ModelScope): Promise<M
         grantCount: ownGrants?.ok === true ? ownGrants.value.grants.filter((grant) => grant.modelId === model.id).length : null,
         apiSupport: apiSupportName(model.apiSupport, provider),
         ...(unknownApiSupport(model.apiSupport) && { apiSupportUnknown: true as const }),
+        askStreamUsage: model.askStreamUsage,
       };
     }),
   );

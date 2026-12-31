@@ -109,7 +109,7 @@ async fn routes_maps_the_resolved_models_and_their_credentials() {
     assert!(!format!("{routes:?}").contains("[1, 2, 3]"), "the Debug output shows no bytes");
 }
 
-/// SMA-1124: the route carries `ask_stream_usage` of the model. No gateway code acts on it yet.
+/// SMA-1124: the route carries `ask_stream_usage` of the model. The pipeline acts on it (SMA-1155).
 #[tokio::test]
 async fn routes_maps_ask_stream_usage_of_each_model() {
     let iam = FakeModelIam::start().await;

@@ -78,6 +78,16 @@ describe('the model actions', () => {
     expect((await stored()).apiSupport).toBe(ModelApiSupport.RESPONSES);
   });
 
+  it('passes askStreamUsage through the action', async () => {
+    env.iam.setHandlers(modelWorldHandlers({ credentials: [{ id: KEY, scopePrn: ORG, name: 'main', provider: ModelProvider.OPENAI }] }));
+    await installSession();
+    const stored = async () => (await clientsFor(env.iam).models.listModels({ scopePrn: ORG })).models[0]!;
+    expect(await addModelAction(null, form({ ...MODEL, askStreamUsage: 'true' }))).toEqual({ ok: true, replacedExisting: false });
+    expect((await stored()).askStreamUsage).toBe(true);
+    expect(await editModelAction(null, form({ ...MODEL, modelId: (await stored()).id, askStreamUsage: 'false' }))).toEqual({ ok: true, replacedExisting: false });
+    expect((await stored()).askStreamUsage).toBe(false);
+  });
+
   it('refuses an edit, state and delete form with no id', async () => {
     await installSession();
     expect(await editModelAction(null, form(MODEL))).toMatchObject({ ok: false, error: { presentation: 'invalid-input' } });

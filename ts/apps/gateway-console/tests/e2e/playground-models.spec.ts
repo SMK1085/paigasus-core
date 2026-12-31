@@ -251,3 +251,37 @@ test('R39: the key never comes back', async ({ page, harness }) => {
   expect(seen.filter((response) => new URL(response.url).pathname === TEST_PATH && response.bodyRead && response.body.includes('outcome'))).toHaveLength(3);
   expect(seen.filter((response) => response.action && response.bodyRead && response.body.length > 0).length).toBeGreaterThanOrEqual(5);
 });
+
+test('R53: an admin turns ask for usage on and off again', async ({ page, harness }) => {
+  await signIn(page, harness, ORG_MODELS);
+  await addKey(page, 'usage-openai', E2E_TYPED_KEY);
+  await expect(keyRow(page, 'usage-openai')).toContainText(ANSWERED);
+
+  await page.getByRole('button', { name: 'Add a model' }).click();
+  const form = page.getByRole('form', { name: 'Add a model' });
+  await form.getByLabel('Name').fill('gpt-usage');
+  await form.getByLabel('Vendor key').selectOption({ label: 'usage-openai (OpenAI)' });
+  await form.getByLabel('Vendor model').fill('gpt-4o-mini');
+  await form.getByLabel('Max output tokens').fill('4096');
+  await form.getByLabel('Context window tokens').fill('128000');
+  await form.getByRole('checkbox', { name: 'Ask for usage in chat streams' }).check();
+  await form.getByRole('button', { name: 'Save' }).click();
+  await expect(page.getByTestId('toast-region')).toContainText('Model saved.');
+
+  const row = page.getByTestId('model-row').filter({ has: page.getByText('gpt-usage', { exact: true }) });
+  await expect(row).toContainText('asks for usage');
+
+  // A full load: the value comes from IAM and not from the state of the form.
+  await open(page, harness, ORG_MODELS);
+  await row.getByRole('button', { name: 'Edit gpt-usage', exact: true }).click();
+  const edit = page.getByRole('form', { name: 'Edit "gpt-usage"' });
+  const box = edit.getByRole('checkbox', { name: 'Ask for usage in chat streams' });
+  await expect(box).toBeChecked();
+  await box.uncheck();
+  await edit.getByRole('button', { name: 'Save' }).click();
+  await expect(edit).toHaveCount(0);
+
+  await open(page, harness, ORG_MODELS);
+  await expect(row).toBeVisible();
+  await expect(row).not.toContainText('asks for usage');
+});

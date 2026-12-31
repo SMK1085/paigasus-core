@@ -84,8 +84,8 @@ pub static CHAT: Endpoint = Endpoint {
     cap_key: "max_response_bytes",
 };
 
-/// Parse a COPY of the body only to read `model` and `stream`; the ORIGINAL bytes flow upstream
-/// verbatim. SMA-588 splits the failure: `serde_json` classifies its own errors, so a body that
+/// Parse a COPY of the body only to read `model` and `stream`; the parse changes no byte of the
+/// ORIGINAL body. The later edits of the body are in [`pipeline::proxy`]. SMA-588 splits the failure: `serde_json` classifies its own errors, so a body that
 /// PARSED but did not match the type is reported distinctly from one that could not be read at
 /// all. `Category::Io` cannot arise from a `&[u8]`, but is grouped with the unreadable cases so
 /// the match is exhaustive without a wildcard.
@@ -120,7 +120,7 @@ pub(crate) mod tests {
 
     /// The plain relay as the pipeline builds it for chat (no interception).
     fn plain_relay(inner: UpstreamByteStream, guard: Option<ChargeGuard>) -> impl Stream<Item = Result<Bytes, Infallible>> + Send + 'static {
-        terminal_sse_error_stream(inner, RequestMeter { guard, usage: None }, StreamUsage::Chat(UsageScanner::new()), TERMINAL_SSE_ERROR)
+        terminal_sse_error_stream(inner, RequestMeter { guard, usage: None }, StreamUsage::Chat(UsageScanner::new()), None, TERMINAL_SSE_ERROR)
     }
 
     /// Section 4.6: the relay never changes a forwarded byte, with or without a scanner (A5).

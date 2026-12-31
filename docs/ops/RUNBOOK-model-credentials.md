@@ -403,8 +403,8 @@ This is the model setting "ask for usage in chat streams". An older IAM does not
 that holds this migration. The error is `Migration file of version 'm0028_model_ask_stream_usage' is
 missing`.
 
-**At the upgrade**, deploy IAM first, then the gateway. The gateway does not use the setting yet. An
-older gateway ignores it.
+**At the upgrade**, deploy IAM first, then the gateway. A gateway release after 0.14.0 uses the
+setting (section 12.3). An older gateway ignores it.
 
 **You lose the stored values.** After the next upgrade, an administrator must set them again.
 
@@ -2083,6 +2083,45 @@ request. When IAM fails, the gateway can use old routes for 300 s (section 1.1).
 **Two administrators who change the same model at the same time overwrite each other.** The last
 write wins, and IAM does not warn. "Edit", "Disable" and "Enable" send all fields of the model.
 Before you edit a model, reload the page.
+
+**Ask for usage in chat streams.** The model form has this checkbox for a key of the OpenAI family.
+It is off by default. A person who can manage the models of the level can turn it on and off.
+
+A chat stream gives no token numbers when the client does not ask for them. The gateway then
+estimates the numbers. With the setting on, the gateway asks the server:
+
+- It adds `stream_options.include_usage: true` to the request to the server. It does this only for a
+  chat completions stream, and only when usage capture or `[limits]` is on.
+- It removes the usage record from the answer. The usage record has an empty `choices` list and a
+  `usage` object. A server can also send `"usage":null` in each other record. The gateway does not
+  remove that.
+- The setting wins over the client. When the client sends `include_usage: false`, the gateway sets
+  it to `true` and removes the usage record. It does the same for each other value that is not
+  `true`, and for a `stream_options` that is not an object. It then replaces that value.
+- It changes nothing when the client sends `include_usage: true`. The client gets the usage record.
+- It answers 400 (`invalid-request-body`) when `stream`, `stream_options` or `include_usage` is
+  there twice, or in another letter case. The gateway cannot know which value the server reads.
+- It does not remove a record that has choices. If a server puts the numbers into its last record
+  with choices, the client gets them.
+
+**When to turn it on.** The server must accept the option, and the estimate must not be good enough
+for you.
+
+**Test it first.** Send a message to the model in the playground. The playground always sends the
+option. So an answer in the playground shows that the server accepts it.
+
+**What a refusal looks like.** Chat streams of the model fail with the error of the server, usually
+status 400. The log line "chat completion proxied" of such a call has `usage_asked=true`. With
+`[usage] enabled = true`, the stored record has `usage_asked` too. There is no automatic second
+request without the option. Turn the setting off. The change applies after 30 s
+at the latest. If IAM does not answer, the gateway can use the old setting for 300 s (section 1.1).
+
+**The token budget** of `[limits]` then charges the total that the server reports. This number can
+be higher or lower than the estimate. A client that leaves before the end of a stream gives an
+estimate, because the usage record comes last.
+
+**Deploy order:** IAM, then the gateway, then the console. The release pull request of each service
+gives its version.
 
 ### 12.4 The key test
 

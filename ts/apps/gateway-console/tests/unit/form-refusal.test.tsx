@@ -98,6 +98,7 @@ const MODEL: ModelRowView = {
   prices: { input: null, output: null, cacheRead: null, cacheWrite: null },
   grantCount: 1,
   apiSupport: null,
+  askStreamUsage: false,
 };
 
 const ACCOUNT = { prn: 'prn:pgs:iam:::principal/sa', id: 'sa', name: 'ci-bot', created: 0, active: true };
