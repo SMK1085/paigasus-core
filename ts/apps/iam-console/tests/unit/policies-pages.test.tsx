@@ -28,6 +28,7 @@ vi.mock('../../lib/console', () => ({
 }));
 
 const { default: PoliciesPage } = await import('../../app/(console)/policies/page');
+const { default: PolicyPage } = await import('../../app/(console)/policies/detail/page');
 const { Providers } = await import('../../app/providers');
 
 const CAPABILITIES = ['iam.authz.cedar'];
@@ -196,5 +197,122 @@ describe('/policies', () => {
   it('gives the 403 of IAM to PageError', async () => {
     mocks.listPolicies.mockRejectedValue(new ConnectError('nope', Code.PermissionDenied));
     await expect(mountStreamed(PoliciesPage())).rejects.toMatchObject({ digest: 'NEXT_HTTP_ERROR_FALLBACK;403' });
+  });
+});
+
+const detail = (id?: string | string[]): Promise<ReactElement> => PolicyPage({ searchParams: Promise.resolve(id === undefined ? {} : { id }) });
+const badge = (): string | undefined => document.body.querySelector('[data-slot="page-header-badge"]')?.textContent;
+/** The text of each `dt`/`dd` pair of the Details card. */
+const facts = (view: View): string[] => [...view.getByRole('region', { name: 'Details' }).querySelectorAll('dt, dd')].map((element) => element.textContent);
+const policyText = (view: View): HTMLElement => view.getByRole('region', { name: 'Text of the policy' });
+
+describe('/policies/detail', () => {
+  it('shows a custom policy and its text', async () => {
+    const view = await mountStreamed(detail('disable-identity-link-writes'));
+    expect(headings()).toEqual(['disable-identity-link-writes']);
+    expect(badge()).toBe('Custom');
+    expect(facts(view)).toEqual(['Kind', 'Static', 'Description', 'Stop the link writes.']);
+    const text = policyText(view);
+    expect(text.tagName).toBe('PRE');
+    expect(text.getAttribute('tabindex')).toBe('0');
+    expect(text.getAttribute('dir')).toBe('ltr');
+    expect(text.textContent).toBe('forbid(principal, action, resource);');
+    expect(within(view.getByRole('region', { name: 'Policy text' })).getByRole('region', { name: 'Text of the policy' })).toBe(text);
+    expect(view.queryByRole('link', { name: /^Role: / })).toBeNull();
+    expect(view.queryByRole('button')).toBeNull();
+    // next/link adds the base path /iam only in a Next build.
+    expect(view.getByRole('link', { name: 'Policies' }).getAttribute('href')).toBe('/policies');
+    expect(mocks.listPolicies).toHaveBeenCalledTimes(1);
+  });
+
+  it('links a role template to its role page', async () => {
+    const view = await mountStreamed(detail('org_admin'));
+    expect(badge()).toBe('System');
+    expect(view.getByRole('link', { name: 'Role: Org admin' }).getAttribute('href')).toBe('/roles/org_admin');
+  });
+
+  it('gives no role link for the system static policy', async () => {
+    const view = await mountStreamed(detail('forbid-archived-writes'));
+    expect(badge()).toBe('System');
+    expect(view.queryByRole('link', { name: /^Role: / })).toBeNull();
+  });
+
+  it('gives no role link for a custom policy with the id of a role', async () => {
+    mocks.listPolicies.mockResolvedValue({ policies: [policy('org_admin', false)] });
+    const view = await mountStreamed(detail('org_admin'));
+    expect(badge()).toBe('Custom');
+    expect(view.queryByRole('link', { name: /^Role: / })).toBeNull();
+  });
+
+  it('shows the text of another person as text, and marks a character that hides text', async () => {
+    mocks.listPolicies.mockResolvedValue({ policies: [policy('x', false, { source: '// <script>alert(1)</script>\u202E\npermit(principal, action, resource);', description: '' })] });
+    const view = await mountStreamed(detail('x'));
+    const text = policyText(view);
+    expect(text.textContent).toBe('// <script>alert(1)</script>U+202E\npermit(principal, action, resource);');
+    expect([...text.querySelectorAll('mark')].map((mark) => mark.textContent)).toEqual(['U+202E']);
+    expect(text.querySelector('script')).toBeNull();
+    expect(document.body.innerHTML).not.toContain('\u202E');
+    expect(facts(view)).toEqual(['Kind', 'Static', 'Description', '—']);
+  });
+
+  it('finds a policy by an id with special characters', async () => {
+    const id = 'a/b?c=d&e 100%#ä';
+    mocks.listPolicies.mockResolvedValue({ policies: [policy('a', false), policy(id, false)] });
+    await mountStreamed(detail(id));
+    expect(headings()).toEqual([id]);
+  });
+
+  it('marks a character that hides text in the title and in the breadcrumb', async () => {
+    mocks.listPolicies.mockResolvedValue({ policies: [policy('a\u202Eb', false, { description: 'plain' })] });
+    await mountStreamed(detail('a\u202Eb'));
+    expect(headings()).toEqual(['aU+202Eb']);
+    expect(document.body.querySelector('nav[aria-label="Breadcrumb"]')?.textContent).toContain('aU+202Eb');
+  });
+
+  it('has no axe violation', async () => {
+    await mountStreamed(detail('org_admin'));
+    await expectNoAxeViolations();
+  });
+
+  it.each([undefined, '', ['a', 'b']])('is a 404 for the id %j and makes no IAM call', async (id) => {
+    await expect(detail(id)).rejects.toMatchObject({ digest: 'NEXT_HTTP_ERROR_FALLBACK;404' });
+    expect(mocks.listPolicies).not.toHaveBeenCalled();
+  });
+
+  it('is a 404 for an unknown id', async () => {
+    await expect(detail('nobody')).rejects.toMatchObject({ digest: 'NEXT_HTTP_ERROR_FALLBACK;404' });
+  });
+
+  it('says that it cannot find the policy when the list is cut', async () => {
+    cutPolicies(false);
+    const view = await mountStreamed(detail('nobody'));
+    expect(headings()).toEqual(['Policy']);
+    expect(view.getByText('IAM has more than 1000 policies. This page cannot find the policy.')).toBeTruthy();
+    expect(view.queryByRole('region', { name: 'Text of the policy' })).toBeNull();
+  });
+
+  it('shows a policy that is in a cut list', async () => {
+    cutPolicies(false, [policy('mine', false)]);
+    await mountStreamed(detail('mine'));
+    expect(headings()).toEqual(['mine']);
+  });
+
+  it('is a 404 without the capability and makes no IAM call', async () => {
+    mocks.state.current = { state: 'absent', service: 'iam' };
+    await expect(detail('org_admin')).rejects.toMatchObject({ digest: 'NEXT_HTTP_ERROR_FALLBACK;404' });
+    expect(mocks.listPolicies).not.toHaveBeenCalled();
+  });
+
+  it('shows the degraded view and makes no IAM call', async () => {
+    mocks.state.current = DEGRADED;
+    const view = await mountStreamed(detail('org_admin'));
+    expect(headings()).toEqual(['org_admin']);
+    expect(view.getByTestId('policy-degraded')).toBeTruthy();
+    expect(mocks.listPolicies).not.toHaveBeenCalled();
+  });
+
+  it('gives the 403 of IAM to PageError', async () => {
+    mocks.listPolicies.mockRejectedValue(new ConnectError('nope', Code.PermissionDenied));
+    await expect(mountStreamed(detail('org_admin'))).rejects.toMatchObject({ digest: 'NEXT_HTTP_ERROR_FALLBACK;403' });
   });
 });
