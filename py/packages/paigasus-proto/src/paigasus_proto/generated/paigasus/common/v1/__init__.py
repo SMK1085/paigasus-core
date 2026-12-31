@@ -178,8 +178,8 @@ class Capability(betterproto2.Enum):
 
     GATEWAY_USAGE = 20
     """
-    "gateway.usage" — the gateway keeps usage records and serves UsageService (SMA-1121). No
-    service advertises it yet.
+    "gateway.usage" — the gateway keeps usage records and serves UsageService (SMA-1121). The
+    gateway advertises it when usage is on and its gRPC listener is configured.
     """
 
     IAM_AUTHZ_GUARDS = 21
@@ -1161,6 +1161,23 @@ class ErrorReason(betterproto2.Enum):
     "mcp-capability-removed" — in `error.data.reason` of a JSON-RPC `-32021` that the MCP gateway passes on; the gateway removes every client capability (SMA-934). No HTTP status of its own.
     """
 
+    USAGE_REQUEST_INVALID = 338
+    """
+    "usage-request-invalid" — a field of a usage read is missing or not valid (SMA-1157).
+    `metadata["field"]` names the field. gRPC INVALID_ARGUMENT.
+    """
+
+    USAGE_RECORD_NOT_FOUND = 339
+    """
+    "usage-record-not-found" — the usage record does not exist in the view of the caller
+    (SMA-1157). gRPC NOT_FOUND.
+    """
+
+    USAGE_DPOP_UNSUPPORTED = 340
+    """
+    "usage-dpop-unsupported" — a usage read accepts no DPoP token (SMA-1157). gRPC UNAUTHENTICATED.
+    """
+
     INTERNAL = 900
     """
     ---- Shared (900-999) ----------------------------------------------------
@@ -1250,7 +1267,8 @@ class ErrorReason(betterproto2.Enum):
 
     STORE_UNAVAILABLE = 910
     """
-    In the shared range (900-999). Emitted by the agent host (SMA-787).
+    In the shared range (900-999). Emitted by the agent host (SMA-787) and by the usage reads of
+    the gateway (SMA-1157).
     "store-unavailable" — the service cannot reach its database. Retryable (503).
     """
 
@@ -1694,6 +1712,9 @@ class ErrorReason(betterproto2.Enum):
             335: "ERROR_REASON_MODEL_CREDENTIAL_TEST_NOT_FOUND",
             336: "ERROR_REASON_MODEL_CREDENTIAL_TEST_CALLER_UNSUPPORTED",
             337: "ERROR_REASON_MCP_CAPABILITY_REMOVED",
+            338: "ERROR_REASON_USAGE_REQUEST_INVALID",
+            339: "ERROR_REASON_USAGE_RECORD_NOT_FOUND",
+            340: "ERROR_REASON_USAGE_DPOP_UNSUPPORTED",
             900: "ERROR_REASON_INTERNAL",
             901: "ERROR_REASON_INVALID_REQUEST_BODY",
             902: "ERROR_REASON_REQUEST_TOO_LARGE",
@@ -1894,6 +1915,9 @@ class ErrorReason(betterproto2.Enum):
             "ERROR_REASON_MODEL_CREDENTIAL_TEST_NOT_FOUND": 335,
             "ERROR_REASON_MODEL_CREDENTIAL_TEST_CALLER_UNSUPPORTED": 336,
             "ERROR_REASON_MCP_CAPABILITY_REMOVED": 337,
+            "ERROR_REASON_USAGE_REQUEST_INVALID": 338,
+            "ERROR_REASON_USAGE_RECORD_NOT_FOUND": 339,
+            "ERROR_REASON_USAGE_DPOP_UNSUPPORTED": 340,
             "ERROR_REASON_INTERNAL": 900,
             "ERROR_REASON_INVALID_REQUEST_BODY": 901,
             "ERROR_REASON_REQUEST_TOO_LARGE": 902,
