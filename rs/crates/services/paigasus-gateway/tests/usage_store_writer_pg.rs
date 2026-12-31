@@ -702,11 +702,15 @@ fn named_writer(url: &str) -> (PgUsageWriter, Arc<StoreHealth>) {
     (PgUsageWriter::new(options(url).application_name("usage-writer"), Arc::clone(&health)), health)
 }
 
-const WRITER_PIDS: &str = "SELECT coalesce(string_agg(pid::text, ',' ORDER BY pid), '') AS v FROM pg_stat_activity WHERE application_name = 'usage-writer'";
+const WRITER_PIDS: &str = "SELECT coalesce(string_agg(pid::text, ',' ORDER BY pid), '') AS v FROM pg_stat_activity WHERE datname = current_database() AND application_name = 'usage-writer'";
 
 /// The server ends each session of the writer, as a restart or an idle limit of a pooler does.
 async fn kill_writer(db: &DatabaseConnection) {
-    execute(db, "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE application_name = 'usage-writer'").await;
+    execute(
+        db,
+        "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = current_database() AND application_name = 'usage-writer'",
+    )
+    .await;
     let deadline = std::time::Instant::now() + Duration::from_secs(30);
     while !text(db, WRITER_PIDS).await.is_empty() {
         assert!(std::time::Instant::now() < deadline, "the session of the writer ends");
