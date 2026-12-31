@@ -16,7 +16,7 @@ export type PeopleHolderContext = {
 };
 
 /** `null` when the member list is cut, so a sort puts the row last. */
-const membershipValue = (row: HolderRowView): string | null => (row.member === null ? null : row.member ? 'Member' : PEOPLE_COPY.notMember);
+const membershipValue = (row: HolderRowView): string | null => (row.member === null ? null : row.member ? PEOPLE_COPY.member : PEOPLE_COPY.notMember);
 
 /** A submit control renders only after hydration. */
 function RevokeCell({ row, context }: { readonly row: HolderRowView; readonly context: PeopleHolderContext }): ReactElement | null {

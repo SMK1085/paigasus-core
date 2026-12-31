@@ -38,6 +38,7 @@ export const PEOPLE_COPY = {
   readOnly: 'This organization is not active. IAM refuses changes to its role grants.',
   noHolders: 'No person holds model access.',
   noCandidates: 'No other person to grant model access to.',
+  member: 'Member',
   notMember: 'Not a member',
   grantsTruncated: 'Showing the first 1000 role grants at this organization.',
   membersTruncated: 'Showing the first 1000 members of this organization.',
