@@ -5,8 +5,8 @@
 //! The format is base64url (no padding) of the JSON
 //! `{"v":2,"s":<sort field number>,"d":<1|2>,"k":"<sort value>","i":"<tiebreak value>"}`.
 //!
-//! A list keeps its old cursor format for its default sort, and it uses this format for each
-//! other sort. So one cursor belongs to one effective sort only.
+//! The default sort uses the list's own format: a bare uuid, or `{"n","p"}` for the user
+//! directory. Each other sort uses this format. So one cursor belongs to one effective sort only.
 
 use crate::application::error::TenancyError;
 use base64::Engine;
@@ -27,6 +27,25 @@ pub(crate) struct SortedPosition {
     pub tiebreak: String,
 }
 
+/// Decodes base64url (no padding) of a JSON value. Any error is `InvalidCursor("cursor")`.
+pub(crate) fn decode_json(raw: &str) -> Result<serde_json::Value, TenancyError> {
+    let bad = || TenancyError::InvalidCursor("cursor");
+    let bytes = URL_SAFE_NO_PAD.decode(raw).map_err(|_| bad())?;
+    serde_json::from_slice(&bytes).map_err(|_| bad())
+}
+
+/// The text field `name` of a cursor. A missing field, a value that is not text, or a NUL is
+/// `InvalidCursor("cursor")`.
+pub(crate) fn text_field(value: &serde_json::Value, name: &str) -> Result<String, TenancyError> {
+    // Postgres refuses a zero byte in text, so a NUL would become a server error.
+    value
+        .get(name)
+        .and_then(serde_json::Value::as_str)
+        .filter(|v| !v.contains('\0'))
+        .map(str::to_string)
+        .ok_or(TenancyError::InvalidCursor("cursor"))
+}
+
 /// Encodes the sort and the position of the last row of a page.
 pub(crate) fn encode_sorted<F: SortField>(sort: Sort<F>, key: &str, tiebreak: &str) -> String {
     let json = serde_json::json!({ "v": 2, "s": sort.field.number(), "d": sort.direction.number(), "k": key, "i": tiebreak });
@@ -36,21 +55,18 @@ pub(crate) fn encode_sorted<F: SortField>(sort: Sort<F>, key: &str, tiebreak: &s
 /// Refuses each cursor whose `v`, `s` or `d` does not agree with `sort`, and a NUL in `k` or `i`.
 pub(crate) fn decode_sorted<F: SortField>(sort: Sort<F>, raw: &str) -> Result<SortedPosition, TenancyError> {
     let bad = || TenancyError::InvalidCursor("cursor");
-    let bytes = URL_SAFE_NO_PAD.decode(raw).map_err(|_| bad())?;
-    let value: serde_json::Value = serde_json::from_slice(&bytes).map_err(|_| bad())?;
+    let value = decode_json(raw)?;
     let number = |name: &str| value.get(name).and_then(serde_json::Value::as_i64);
     if number("v") != Some(2) || number("s") != Some(sort.field.number().into()) || number("d") != Some(sort.direction.number().into()) {
         return Err(bad());
     }
-    // Postgres refuses a zero byte in text, so a NUL would become a server error.
-    let text = |name: &str| value.get(name).and_then(serde_json::Value::as_str).filter(|v| !v.contains('\0')).map(str::to_string).ok_or_else(bad);
     Ok(SortedPosition {
-        key: text("k")?,
-        tiebreak: text("i")?,
+        key: text_field(&value, "k")?,
+        tiebreak: text_field(&value, "i")?,
     })
 }
 
-/// The bare uuid cursor of today. Empty: `None`.
+/// The bare uuid cursor of the default sort. Empty: `None`.
 pub(crate) fn decode_uuid(raw: &str) -> Result<Option<Uuid>, TenancyError> {
     if raw.is_empty() {
         return Ok(None);

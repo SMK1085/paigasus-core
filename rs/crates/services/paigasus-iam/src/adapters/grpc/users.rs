@@ -237,17 +237,7 @@ impl UserService for UserGrpc {
             let page = self
                 .state
                 .user_directory
-                .search_sorted(
-                    &actor,
-                    &req.query,
-                    &req.scope_prn,
-                    &req.cursor,
-                    req.limit,
-                    SortRequest {
-                        field: req.order_by,
-                        direction: req.order_direction,
-                    },
-                )
+                .search_sorted(&actor, &req.query, &req.scope_prn, &req.cursor, req.limit, SortRequest::new(req.order_by, req.order_direction))
                 .await
                 .map_err(convert::status_to_grpc)?;
             Ok(Response::new(SearchUsersResponse {

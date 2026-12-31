@@ -18,6 +18,14 @@ pub struct SortRequest {
 }
 
 impl SortRequest {
+    /// From the `order_by` and `order_direction` fields of a request.
+    pub fn new(order_by: i32, order_direction: i32) -> Self {
+        Self {
+            field: order_by,
+            direction: order_direction,
+        }
+    }
+
     /// The effective sort. Two zeros give the default sort. One zero or an unknown number is
     /// refused. The error names `order_by` first.
     pub fn resolve<F: SortField>(self) -> Result<Sort<F>, TenancyError> {
@@ -38,6 +46,14 @@ pub struct ListArgs {
 }
 
 impl ListArgs {
+    /// From the `order_by`, `order_direction` and `query` fields of a request.
+    pub fn new(order_by: i32, order_direction: i32, query: String) -> Self {
+        Self {
+            order: SortRequest::new(order_by, order_direction),
+            query,
+        }
+    }
+
     /// Checks the sort first, then the query.
     pub fn resolve<F: SortField>(&self, page: Page) -> Result<ListQuery<F>, TenancyError> {
         Ok(ListQuery {

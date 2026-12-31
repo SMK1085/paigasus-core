@@ -120,10 +120,7 @@ impl OutboxService for OutboxGrpc {
         let result: Result<Response<ListDeadLettersResponse>, Status> = async {
             let actor = actor_prn(&actor_context(&request)?);
             let req = request.into_inner();
-            let order = SortRequest {
-                field: req.order_by,
-                direction: req.order_direction,
-            };
+            let order = SortRequest::new(req.order_by, req.order_direction);
             let cursor = req.cursor.clone();
             let filter = to_filter(req).map_err(convert::status_to_grpc)?;
             let page = self.state.dead_letters.list_page(&actor, filter, order, &cursor).await.map_err(convert::status_to_grpc)?;

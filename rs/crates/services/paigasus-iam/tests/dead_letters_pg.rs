@@ -425,10 +425,11 @@ async fn list_and_bulk_replay_agree_on_the_same_filtered_id_set() {
     let uow = SeaOrmUnitOfWork::new(db.clone());
 
     // `list` and `replay_matching_in` (pg_dead_letters.rs) both build the
-    // `event_type`/`parked_from`/`parked_to` semantics with `filter_clauses`. They agree today,
-    // but nothing pins that a future edit to either one keeps them in sync — a divergence means
-    // "what an operator listed" no longer equals "what a bulk replay actually un-parked",
-    // discovered only after the fact.
+    // `event_type`/`parked_from`/`parked_to` predicate with `filter_clauses`. This test gives both
+    // the same filter and compares the listed rows with the replayed rows. So it detects a caller
+    // that stops using `filter_clauses`, or adds its own clause, if that changes which of the rows
+    // below match. A difference means "what an operator listed" is not equal to "what a bulk
+    // replay un-parked".
     //
     // Ids are deliberately INTERLEAVED (matches at 700/702/704, decoys at 701/703/705/706)
     // rather than grouped at one end of the id range, and both calls below pass a limit/max_rows

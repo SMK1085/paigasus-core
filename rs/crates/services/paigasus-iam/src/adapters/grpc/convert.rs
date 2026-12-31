@@ -1527,16 +1527,6 @@ mod tests {
                 ErrorReason::InvalidTimestamp,
             ),
             (
-                "audit cursor",
-                haudit::to_filter(AuditQuery {
-                    cursor: Some("not-a-uuid".into()),
-                    ..audit_query()
-                })
-                .unwrap_err(),
-                crate::application::list_cursor::decode_uuid("not-a-uuid").unwrap_err(),
-                ErrorReason::InvalidCursor,
-            ),
-            (
                 "audit outcome",
                 haudit::to_filter(AuditQuery {
                     outcome: Some("not-a-real-outcome".into()),
@@ -1563,16 +1553,6 @@ mod tests {
                 })
                 .unwrap_err(),
                 ErrorReason::InvalidTimestamp,
-            ),
-            (
-                "dead-letter cursor",
-                hdl::to_filter(DeadLetterQuery {
-                    cursor: Some("not-a-uuid".into()),
-                    ..dl_query()
-                })
-                .unwrap_err(),
-                crate::application::list_cursor::decode_uuid("not-a-uuid").unwrap_err(),
-                ErrorReason::InvalidCursor,
             ),
             (
                 "membership filter, neither set",

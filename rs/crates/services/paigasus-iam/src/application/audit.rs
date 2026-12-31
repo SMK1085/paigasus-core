@@ -35,15 +35,21 @@ impl AuditQueryService {
     /// log with `filter`. The Root-only restriction lives here, not in the Cedar schema (see
     /// module doc) — mirrors `PolicyService::list`'s authorize-then-query shape exactly.
     pub async fn list(&self, actor: &Prn, filter: AuditFilter) -> Result<AuditPage, TenancyError> {
-        self.authorize.check(actor, Action::ListAuditLog, &root_prn()).await?;
-        Ok(self.audit.query(&filter).await?)
+        self.authorize_and_query(actor, filter, None).await
     }
 
     /// `list` with the cursor as text, for gRPC. The cursor check comes after the
     /// authorization. `cursor` replaces `filter.cursor`.
-    pub async fn list_from(&self, actor: &Prn, mut filter: AuditFilter, cursor: &str) -> Result<AuditPage, TenancyError> {
+    pub async fn list_from(&self, actor: &Prn, filter: AuditFilter, cursor: &str) -> Result<AuditPage, TenancyError> {
+        self.authorize_and_query(actor, filter, Some(cursor)).await
+    }
+
+    /// `Some(cursor)` is checked after the authorization and replaces `filter.cursor`.
+    async fn authorize_and_query(&self, actor: &Prn, mut filter: AuditFilter, cursor: Option<&str>) -> Result<AuditPage, TenancyError> {
         self.authorize.check(actor, Action::ListAuditLog, &root_prn()).await?;
-        filter.cursor = decode_uuid(cursor)?;
+        if let Some(raw) = cursor {
+            filter.cursor = decode_uuid(raw)?;
+        }
         Ok(self.audit.query(&filter).await?)
     }
 }

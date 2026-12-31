@@ -41,19 +41,17 @@
 //! | ascending | 3.115 | 2.180 |
 //! | descending | 3.566 | 2.470 |
 //!
-//! Users, sort `EMAIL`, 10 000 rows, limit 50, median in ms, without and with the one more term
-//! of the keyset:
+//! Users, sort `EMAIL`, 10 000 rows, limit 50, median in ms:
 //!
-//! | case | without the term | with the term |
-//! |---|---|---|
-//! | ascending, first page | 0.156 | 0.123 |
-//! | ascending, page after row 9 000 | 8.924 | 1.840 |
-//! | descending, first page | 0.115 | 0.119 |
-//! | descending, page after row 9 000 | 8.891 | 1.833 |
+//! | case | median |
+//! |---|---|
+//! | ascending, first page | 0.123 |
+//! | ascending, page after row 9 000 | 1.840 |
+//! | descending, first page | 0.119 |
+//! | descending, page after row 9 000 | 1.833 |
 //!
-//! Without the term, the deep page read 9 051 index rows and 29 000 buffers. With the term, it
-//! reads the 1 001 index rows from the cursor to the end, and about 200 buffers. So the cost of
-//! a later page still grows with the number of rows after the cursor.
+//! The page after row 9 000 reads the 1 001 index rows from the cursor to the end, and about
+//! 200 buffers. So the cost of a later page grows with the number of rows after the cursor.
 //!
 //! The test has its own Postgres server. The binary has `retries = 0` (`.config/nextest.toml`),
 //! so a plan that changes from run to run is red at once.

@@ -16,7 +16,7 @@
 //! 6. Set `next_cursor` from the last hit only when the page is full.
 //!
 //! **One cursor format for each effective sort** (SMA-1134). The default sort (name, ascending)
-//! uses `{"n","p"}`, the format from before the sorts. Each other sort uses the format of
+//! uses its own format, `{"n","p"}`. Each other sort uses the format of
 //! `list_cursor`. A cursor of one sort is refused with another sort.
 //!
 //! **Authorization runs before the sort, the query and the cursor are read.** A denied caller learns
@@ -65,7 +65,7 @@
 use crate::application::authorize::Authorize;
 use crate::application::error::TenancyError;
 use crate::application::list_args::{SortRequest, resolve_query_text};
-use crate::application::list_cursor::{decode_sorted, encode_sorted};
+use crate::application::list_cursor::{decode_json, decode_sorted, encode_sorted, text_field};
 use crate::application::memberships::parse_principal_prn;
 use crate::application::pagination::{DEFAULT_LIMIT, MAX_LIMIT};
 use crate::application::tenancy_nodes::TenancyNodes;
@@ -129,18 +129,10 @@ pub(crate) fn decode_cursor(raw: &str) -> Result<Option<UserSortKey>, TenancyErr
     if raw.is_empty() {
         return Ok(None);
     }
-    let bad = || TenancyError::InvalidCursor("cursor");
-    let bytes = URL_SAFE_NO_PAD.decode(raw).map_err(|_| bad())?;
-    let value: serde_json::Value = serde_json::from_slice(&bytes).map_err(|_| bad())?;
-    let name = value.get("n").and_then(|v| v.as_str()).ok_or_else(bad)?;
-    let prn = value.get("p").and_then(|v| v.as_str()).ok_or_else(bad)?;
-    // Postgres refuses a zero byte in text, so a NUL would become a server error.
-    if name.contains('\0') || prn.contains('\0') {
-        return Err(bad());
-    }
+    let value = decode_json(raw)?;
     Ok(Some(UserSortKey {
-        value: name.to_string(),
-        prn: prn.to_string(),
+        value: text_field(&value, "n")?,
+        prn: text_field(&value, "p")?,
     }))
 }
 
@@ -233,10 +225,9 @@ impl UserDirectoryService {
     pub async fn search_sorted(&self, actor: &Prn, query: &str, scope_prn: &str, cursor: &str, limit: u32, order: SortRequest) -> Result<UserSearchPage, TenancyError> {
         let scope = self.authorize_scope(actor, scope_prn, "SearchUsers").await?;
         let sort: Sort<UserSortField> = order.resolve()?;
-        // Bound the input after authorization, so a denied caller still gets `Forbidden`.
-        // The query length drives the ILIKE cost. The cursor has no length limit: IAM issues a
-        // cursor that holds a long display name, and it must accept that cursor again.
-        // A NUL in the text is refused too: Postgres rejects a zero byte in text.
+        // Check the input after authorization, so a denied caller still gets `Forbidden`.
+        // The cursor has no length limit: IAM issues a cursor that holds a long display name, and
+        // it must accept that cursor again.
         let text = resolve_query_text(query)?.unwrap_or_default();
         let after = decode_after(sort, cursor)?;
         let limit = match u64::from(limit) {
@@ -784,16 +775,22 @@ mod tests {
         f.user(10, "a@x.io", "Amy");
         f.user(11, "b@x.io", "Ben");
         f.user(12, "c@x.io", "Cat");
-        let old = f.svc.search(&actor(), "", "", "", 1).await.unwrap().next_cursor.unwrap();
+        let bare = f.svc.search(&actor(), "", "", "", 1).await.unwrap().next_cursor.unwrap();
         let explicit = sorted_search(&f, "", 1, request(1, 1)).await.unwrap().next_cursor.unwrap();
-        assert_eq!(explicit, old, "the explicit default sort makes the cursor of today");
-        let new = sorted_search(&f, "", 1, EMAIL_ASC).await.unwrap().next_cursor.unwrap();
+        assert_eq!(explicit, bare, "the explicit default sort makes the cursor of the default sort");
+        let sorted = sorted_search(&f, "", 1, EMAIL_ASC).await.unwrap().next_cursor.unwrap();
 
-        for (cursor, order) in [(&old, SortRequest::default()), (&old, request(1, 1)), (&new, EMAIL_ASC)] {
+        for (cursor, order) in [(&bare, SortRequest::default()), (&bare, request(1, 1)), (&sorted, EMAIL_ASC)] {
             let page = sorted_search(&f, cursor, 1, order).await.unwrap();
             assert_eq!(ids(&page), vec![pid(11)], "{order:?}");
         }
-        for (cursor, order) in [(&old, EMAIL_ASC), (&new, SortRequest::default()), (&new, request(1, 1)), (&new, request(2, 2)), (&new, request(1, 2))] {
+        for (cursor, order) in [
+            (&bare, EMAIL_ASC),
+            (&sorted, SortRequest::default()),
+            (&sorted, request(1, 1)),
+            (&sorted, request(2, 2)),
+            (&sorted, request(1, 2)),
+        ] {
             assert_eq!(sorted_search(&f, cursor, 1, order).await.unwrap_err(), TenancyError::InvalidCursor("cursor"), "{order:?}");
         }
     }
@@ -825,7 +822,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_fake_and_the_email_sort_fold_only_ascii() {
+    async fn the_email_sort_of_the_fake_puts_an_upper_case_non_ascii_letter_first() {
         let f = fixture();
         f.allow_root();
         f.user(14, "\u{c4}nna@x.io", "\u{c4}rger");
@@ -834,8 +831,15 @@ mod tests {
         assert_eq!(ids(&first), vec![pid(14)]);
         let second = sorted_search(&f, &first.next_cursor.unwrap(), 1, EMAIL_ASC).await.unwrap();
         assert_eq!(ids(&second), vec![pid(15)]);
+    }
 
-        // A very long display name is a part of the cursor, and the next page accepts it.
+    #[tokio::test]
+    async fn a_2003_character_name_goes_through_the_cursor() {
+        let f = fixture();
+        f.allow_root();
+        f.user(14, "a@x.io", "cat");
+        f.user(15, "b@x.io", "bob");
+        // The long name is a part of the cursor, and the next page accepts it.
         f.user(16, "z@x.io", &format!("\"q\u{201c}{}", "\u{fc}".repeat(2000)));
         let mut got = Vec::new();
         let mut cursor = String::new();

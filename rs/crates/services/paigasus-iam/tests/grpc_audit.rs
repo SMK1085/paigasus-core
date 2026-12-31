@@ -28,6 +28,7 @@ use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 use tonic::Code;
 use tonic::transport::Channel;
+use tonic_types::StatusExt;
 use uuid::Uuid;
 
 /// Spawns the full `grpc::router` (health, tenancy, authn, authorization, service-account, and
@@ -261,6 +262,8 @@ async fn list_audit_entries_over_grpc_rejects_a_malformed_cursor() {
         .unwrap_err();
 
     assert_eq!(err.code(), Code::InvalidArgument, "{err:?}");
+    let reason = err.get_details_error_info().expect("error info").reason;
+    assert_eq!(reason, "invalid-cursor");
 
     server.abort();
 }
