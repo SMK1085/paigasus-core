@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.0](https://github.com/SMK1085/paigasus-core/compare/paigasus-kernel-v0.6.0...paigasus-kernel-v0.7.0) - 2026-12-31
+
+### Added
+
+- *(rs)* add the permission for one agent to IAM (SMA-1073) ([#757](https://github.com/SMK1085/paigasus-core/pull/757))
+
 ## [0.6.0](https://github.com/SMK1085/paigasus-core/compare/paigasus-kernel-v0.5.0...paigasus-kernel-v0.6.0) - 2026-12-25
 
 ### Added

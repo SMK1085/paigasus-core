@@ -138,6 +138,54 @@ describe('fittingAxisLabels', () => {
     expect([...fittingAxisLabels(hours(48), 'hour', 50, 4).values()]).toEqual(['28 Dec 14:00']);
   });
 
+  it('gives no labels that touch when a bucket is missing', () => {
+    // 24 hours, then one hour 10 days later (SMA-1129).
+    const list = [...points(24, '2026-12-28T14:00:00Z', 1), at('2027-01-07T14:00:00Z', 1)];
+    const { rows } = prepare(list);
+    const first = rows[0]!.time!.getTime();
+    const span = rows.at(-1)!.time!.getTime() - first;
+    const place = (row: (typeof rows)[number]): number => (row.time!.getTime() - first) / span;
+    const width = 640;
+    const entries = [...fittingAxisLabels(rows, 'hour', width, 8, place)];
+    entries.slice(1).forEach(([index, label], at) => {
+      const [before, text] = entries[at]!;
+      const distance = (place(rows[index]!) - place(rows[before]!)) * (width - 100);
+      expect(distance).toBeGreaterThanOrEqual(((text.length + label.length) / 2) * 7 + 4);
+    });
+    // Without the place, the labels would touch.
+    expect(fittingAxisLabels(rows, 'hour', width, 8).size).toBeGreaterThan(entries.length);
+  });
+
+  /*
+   * The contract is all buckets, with null for no data. A caller can still leave out buckets. Then a time
+   * scale needs labels by time: rows with an equal index step can all be at one end.
+   */
+  it.each([640, 1000])('gives more than one label when buckets are left out, at %s px', (width) => {
+    const list = [...points(24, '2026-12-28T20:00:00Z', 1), at('2027-01-08T20:00:00Z', 1)];
+    const { rows } = prepare(list);
+    const first = rows[0]!.time!.getTime();
+    const span = rows.at(-1)!.time!.getTime() - first;
+    const place = (row: (typeof rows)[number]): number => (row.time!.getTime() - first) / span;
+    const entries = [...fittingAxisLabels(rows, 'hour', width, 8, place)];
+    expect(entries.map(([, label]) => label)).toEqual(['28 Dec 20:00', '8 Jan 20:00']);
+    entries.slice(1).forEach(([index, label], at) => {
+      const [before, text] = entries[at]!;
+      expect((place(rows[index]!) - place(rows[before]!)) * (width - 100)).toBeGreaterThanOrEqual(((text.length + label.length) / 2) * 7 + 4);
+    });
+  });
+
+  it('spreads the labels over the time when a long part is left out', () => {
+    // 24 hours, then 24 hours two days later.
+    const { rows } = prepare([...points(24, '2026-12-28T00:00:00Z', 1), ...points(24, '2026-12-31T00:00:00Z', 1)]);
+    const first = rows[0]!.time!.getTime();
+    const span = rows.at(-1)!.time!.getTime() - first;
+    const labels = fittingAxisLabels(rows, 'hour', 1000, 8, (row) => (row.time!.getTime() - first) / span);
+    // Labels at both parts, and none with a wrong day.
+    expect([...labels.values()].filter((label) => label.startsWith('28 Dec')).length).toBeGreaterThan(0);
+    expect([...labels.values()].filter((label) => label.startsWith('31 Dec')).length).toBe(1);
+    expect(labels.size).toBeGreaterThanOrEqual(4);
+  });
+
   it('has no label with no drawn row', () => {
     expect(fittingAxisLabels([], 'hour', 640, 8).size).toBe(0);
   });

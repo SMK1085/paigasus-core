@@ -5,6 +5,11 @@ import { scaleLinear } from '@tanstack/charts/scales/linear';
 const TICK_SPACE = 45;
 const TOLERANCE = 1e-9;
 
+/** The number of ticks that a plot of `pixels` pixels gets. */
+function tickCount(pixels: number): number {
+  return Math.min(5, Math.max(2, Math.round(pixels / TICK_SPACE)));
+}
+
 /**
  * The value domain of stacked bars (SMA-1123). The domain is from zero to `top`. `ticks` are round
  * numbers, and the last one is `top`, so the top grid line is the top of the plot. `floor` is the value
@@ -20,7 +25,7 @@ export function stackDomain(stacks: readonly (readonly number[])[], pixels: numb
   const most = positive.reduce((max, stack) => Math.max(max, stack.length), 0);
   // With very many series a segment is less than 1 px. Then raised segments take at most half of the plot.
   const share = Math.max(pixels, 2 * most, 1);
-  const count = Math.min(5, Math.max(2, Math.round(pixels / TICK_SPACE)));
+  const count = tickCount(pixels);
   const highest = (floor: number): number =>
     positive.reduce(
       (max, stack) =>
@@ -45,4 +50,30 @@ export function stackDomain(stacks: readonly (readonly number[])[], pixels: numb
     }
     scale = scaleTo(needed);
   }
+}
+
+/**
+ * The value domain of a line (SMA-1129). It includes zero, and zero is always a tick. `ticks` are round
+ * numbers, and they start at `low` and end at `high`. So the lowest and the top grid line are the edges
+ * of the plot.
+ */
+export function lineDomain(values: readonly number[], pixels: number): { readonly low: number; readonly high: number; readonly ticks: readonly number[] } {
+  let smallest = 0;
+  let largest = 0;
+  for (const value of values) {
+    smallest = Math.min(smallest, value);
+    largest = Math.max(largest, value);
+  }
+  // With zeros only, or with no value, the domain is 0 to 1.
+  const count = tickCount(pixels);
+  const scale = scaleLinear()
+    .domain([smallest, smallest === largest ? 1 : largest])
+    .nice(count);
+  const [low, high] = scale.domain();
+  const ticks = scale.ticks(count);
+  // A floating point error can remove the first or the last tick, as in `stackDomain`.
+  const slack = (high - low) * TOLERANCE;
+  if ((ticks[0] ?? high) > low + slack) ticks.unshift(low);
+  if ((ticks.at(-1) ?? low) < high - slack) ticks.push(high);
+  return { low, high, ticks };
 }
