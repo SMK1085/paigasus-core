@@ -73,7 +73,7 @@ export function markHidden(text: string): readonly TextPart[] {
   const parts: TextPart[] = [];
   let start = 0;
   // `index` counts UTF-16 code units. A tag character has two.
-  for (let index = 0; index < text.length; ) {
+  for (let index = 0; index < text.length;) {
     const point = text.codePointAt(index) ?? 0;
     const end = index + (point > 0xffff ? 2 : 1);
     if (isHidden(point, text[end])) {
