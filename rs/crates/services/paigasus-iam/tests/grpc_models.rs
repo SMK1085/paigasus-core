@@ -307,6 +307,7 @@ fn put_model(scope: &str, name: &str, credential_id: &str) -> pb::PutModelReques
         context_window_tokens: 8192,
         prices: None,
         api_support: None,
+        ..Default::default()
     }
 }
 
@@ -1041,6 +1042,71 @@ async fn a_provider_change_hides_and_shows_api_support_in_all_four_reads() {
 
     change_provider(&env, "main", pb::ModelProvider::Openai).await;
     assert_eq!(support_in_the_reads(&env, "gpt").await, [responses; 4], "the stored value stays");
+}
+
+// --- ask_stream_usage (SMA-1124) -----------------------------------------------------------------
+
+/// Puts `name` with `ask_stream_usage` and returns the value of the answer.
+async fn put_with_ask(env: &Env, name: &str, credential_id: &str, ask_stream_usage: Option<bool>) -> Result<bool, Status> {
+    let request = pb::PutModelRequest {
+        ask_stream_usage,
+        ..put_model(&env.org_prn, name, credential_id)
+    };
+    Ok(env.client().put_model(authed(request, &env.admin)).await?.into_inner().model.unwrap().ask_stream_usage)
+}
+
+/// The value of model `name` in `ListModels`, `GetModelRoutes` and `GetScopeModelRoutes`.
+/// `ListAvailableModels` does not carry the setting.
+async fn ask_in_the_reads(env: &Env, name: &str) -> [bool; 3] {
+    let mut c = env.client();
+    let org = env.org_prn.clone();
+    let listed = c.list_models(authed(pb::ListModelsRequest { scope_prn: org.clone() }, &env.admin)).await.unwrap().into_inner();
+    let routes = c.get_model_routes(authed(pb::GetModelRoutesRequest { org_prn: org.clone() }, &env.admin)).await.unwrap().into_inner();
+    let scoped = c
+        .get_scope_model_routes(authed(pb::GetScopeModelRoutesRequest { scope_prn: org }, &env.admin))
+        .await
+        .unwrap()
+        .into_inner();
+    [
+        listed.models.iter().find(|m| m.name == name).expect("listed").ask_stream_usage,
+        routes.models.iter().find(|m| m.name == name).expect("routed").ask_stream_usage,
+        scoped.models.iter().find(|m| m.name == name).expect("routed for the scope").ask_stream_usage,
+    ]
+}
+
+#[tokio::test]
+async fn a_provider_change_hides_and_shows_ask_stream_usage_in_all_four_reads() {
+    let Some(env) = setup(true).await else { return };
+    let cred = credential_of(&env, "main", pb::ModelProvider::Openai).await;
+    assert!(!put_with_ask(&env, "gpt", &cred, None).await.unwrap(), "a create with no value");
+    assert_eq!(ask_in_the_reads(&env, "gpt").await, [false; 3]);
+    assert!(put_with_ask(&env, "gpt", &cred, Some(true)).await.unwrap(), "PutModel");
+    assert_eq!(ask_in_the_reads(&env, "gpt").await, [true; 3]);
+    // A writer that does not know the field sends none.
+    assert!(put_with_ask(&env, "gpt", &cred, None).await.unwrap(), "an update with no value keeps it");
+
+    change_provider(&env, "main", pb::ModelProvider::Anthropic).await;
+    assert_eq!(ask_in_the_reads(&env, "gpt").await, [false; 3], "an Anthropic model reads false");
+
+    change_provider(&env, "main", pb::ModelProvider::Openai).await;
+    assert_eq!(ask_in_the_reads(&env, "gpt").await, [true; 3], "the stored value stays");
+}
+
+#[tokio::test]
+async fn ask_stream_usage_with_an_anthropic_credential_is_model_field_invalid() {
+    let Some(env) = setup(true).await else { return };
+    let cred = credential_of(&env, "main", pb::ModelProvider::Anthropic).await;
+    let status = put_with_ask(&env, "claude", &cred, Some(true)).await.unwrap_err();
+    assert_status(&status, Code::InvalidArgument, "model-field-invalid");
+    assert_eq!(field_of(&status).as_deref(), Some("ask_stream_usage"));
+    let listed = env
+        .client()
+        .list_models(authed(pb::ListModelsRequest { scope_prn: env.org_prn.clone() }, &env.admin))
+        .await
+        .unwrap()
+        .into_inner();
+    assert!(listed.models.is_empty(), "nothing was stored");
+    assert!(!put_with_ask(&env, "claude", &cred, Some(false)).await.unwrap(), "false is accepted");
 }
 
 // --- the reseal RPCs (SMA-994) -------------------------------------------------------------------

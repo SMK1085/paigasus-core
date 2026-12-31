@@ -770,6 +770,68 @@ async fn the_api_support_key_is_absent_for_anthropic() {
     }
 }
 
+// --- ask_stream_usage (SMA-1124) -----------------------------------------------------------------
+
+/// The key is always there, with `true` or `false`. `available-models` does not carry the setting.
+#[tokio::test]
+async fn ask_stream_usage_is_in_the_reads_and_is_refused_for_anthropic() {
+    let Some(env) = setup(true).await else { return };
+    let base = format!("/v1/organizations/{}", env.org);
+    let mut cred = cred_body(Some(SECRET));
+    cred["provider"] = json!("openai");
+    let (status, put) = env.call("PUT", &format!("{base}/model-credentials/openai"), Some(cred)).await;
+    assert_eq!(status, StatusCode::OK, "{put}");
+    let openai = put["credential"]["id"].as_str().unwrap().to_owned();
+    let (status, put) = env.call("PUT", &format!("{base}/model-credentials/main"), Some(cred_body(Some(SECRET)))).await;
+    assert_eq!(status, StatusCode::OK, "{put}");
+    let anthropic = put["credential"]["id"].as_str().unwrap().to_owned();
+    let uri = format!("{base}/models/gpt");
+    let body = |cred_id: &str, value: Value| {
+        let mut body = model_body(cred_id);
+        body["ask_stream_usage"] = value;
+        body
+    };
+    let reads = |name: &'static str| {
+        let (env, base) = (&env, &base);
+        async move {
+            let mut found = Vec::new();
+            for path in ["models", "model-routes", "scope-model-routes"] {
+                let (status, body) = env.call("GET", &format!("{base}/{path}"), None).await;
+                assert_eq!(status, StatusCode::OK, "{path}: {body}");
+                let model = body["models"].as_array().unwrap().iter().find(|m| m["name"] == name);
+                found.push(model.unwrap_or_else(|| panic!("{path} has no {name}: {body}")).clone());
+            }
+            found
+        }
+    };
+
+    let (status, model) = env.call("PUT", &uri, Some(model_body(&openai))).await;
+    assert_eq!((status, &model["model"]["ask_stream_usage"]), (StatusCode::OK, &json!(false)), "{model}");
+    for read in reads("gpt").await {
+        assert_eq!(read["ask_stream_usage"], json!(false), "{read}");
+    }
+    // Set it, then keep it with an absent field and with `null`.
+    for sent in [body(&openai, json!(true)), model_body(&openai), body(&openai, Value::Null)] {
+        let (status, model) = env.call("PUT", &uri, Some(sent)).await;
+        assert_eq!((status, &model["model"]["ask_stream_usage"]), (StatusCode::OK, &json!(true)), "{model}");
+        for read in reads("gpt").await {
+            assert_eq!(read["ask_stream_usage"], json!(true), "{read}");
+        }
+    }
+
+    let (status, answer) = env.call("PUT", &format!("{base}/models/claude"), Some(body(&anthropic, json!(true)))).await;
+    assert_eq!(
+        (status, answer["error"]["code"].as_str(), answer["error"]["message"].as_str()),
+        (StatusCode::BAD_REQUEST, Some("model-field-invalid"), Some("the field ask_stream_usage is not valid")),
+        "{answer}"
+    );
+    let (status, model) = env.call("PUT", &format!("{base}/models/claude"), Some(model_body(&anthropic))).await;
+    assert_eq!((status, &model["model"]["ask_stream_usage"]), (StatusCode::OK, &json!(false)), "{model}");
+    for read in reads("claude").await {
+        assert_eq!(read["ask_stream_usage"], json!(false), "{read}");
+    }
+}
+
 // --- the reseal routes (SMA-994) -----------------------------------------------------------------
 
 const CANDIDATES: &str = "/v1/model-credentials/reseal-candidates";

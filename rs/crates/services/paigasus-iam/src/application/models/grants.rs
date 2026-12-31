@@ -392,6 +392,7 @@ mod tests {
                     context_window_tokens: 200_000,
                     prices: PriceInput::default(),
                     api_support: ApiSupportInput::Absent,
+                    ask_stream_usage: None,
                 },
             )
             .await

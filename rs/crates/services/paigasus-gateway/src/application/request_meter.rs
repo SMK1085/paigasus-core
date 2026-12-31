@@ -484,6 +484,7 @@ mod tests {
                 cache_write: price("3.75"),
             },
             api_support: None,
+            ask_stream_usage: false,
             created_at: Default::default(),
         };
         let selected = Selected {
