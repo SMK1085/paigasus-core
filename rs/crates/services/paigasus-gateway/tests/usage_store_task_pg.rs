@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use chrono::Utc;
 use paigasus_gateway::adapters::usage_store::{MIGRATION_LOCK_KEY, PgUsageWriter, StoreHealth, StoreTaskTimes, UsageRetention, UsageStoreTask};
 use paigasus_gateway::application::usage_fanout::{UsageFanout, UsageQueueSettings};
-use paigasus_gateway::domain::usage::{TokenCounts, UsageKind, UsageOutcome, UsageRecord, UsageSink, UsageSource};
+use paigasus_gateway::domain::usage::{TokenCounts, UsageBackend as _, UsageKind, UsageOutcome, UsageRecord, UsageSink, UsageSource};
 use paigasus_gateway::domain::usage_cost::CostStatus;
 use paigasus_iam_core::model_registry::Prices;
 use sea_orm::sqlx::postgres::PgConnectOptions;
@@ -253,9 +253,18 @@ async fn a_failed_tick_of_the_start_goes_again_soon() {
             ..times()
         },
     );
-    until("migrated", || health.migrated()).await;
     let month = format!("usage_record_{}", Utc::now().format("%Y_%m"));
     let exists = format!("SELECT (to_regclass('{month}') IS NOT NULL)::int::bigint AS n");
+    // The hourly table of the next month is the last change of a tick. Then the tick of the start failed.
+    let next = Utc::now().checked_add_months(chrono::Months::new(1)).expect("a month").format("%Y_%m");
+    let done = format!("SELECT (to_regclass('usage_hourly_{next}') IS NOT NULL)::int::bigint AS n");
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while scalar_i64(&db, &done).await == 0 {
+        assert!(Instant::now() < deadline, "no first tick");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(health.migrated());
     assert_eq!(scalar_i64(&db, &exists).await, 0, "the tick of the start failed");
     holder.rollback().await.expect("release");
     let deadline = Instant::now() + Duration::from_secs(30);
@@ -263,5 +272,24 @@ async fn a_failed_tick_of_the_start_goes_again_soon() {
         assert!(Instant::now() < deadline, "no new tick");
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
+    stop_within(task, stop).await;
+}
+
+/// SMA-1148: a maintenance tick that waits does not hold the records. The store is up, and the writer writes
+/// into the default partitions while the tick of the start runs.
+#[tokio::test]
+async fn a_tick_that_waits_does_not_hold_the_writer() {
+    let Some((_pg, url, db)) = usage_pg::migrated_postgres().await else { return };
+    // The lock of the partition changes: each change of the tick waits 5 s for it, so the tick runs 20 s or more.
+    let holder = db.begin().await.expect("begin");
+    holder.execute_unprepared("SELECT pg_advisory_xact_lock(5581149)").await.expect("lock");
+    let (task, health, stop) = spawn(&url);
+    let started = Instant::now();
+    until("up", || health.up()).await;
+    assert!(started.elapsed() < Duration::from_secs(4), "up after {:?}", started.elapsed());
+    let writer = PgUsageWriter::new(url.parse().expect("a URL"), Arc::clone(&health));
+    writer.write(&[Arc::new(record(1))]).await.expect("a write during the tick");
+    assert_eq!(scalar_i64(&db, "SELECT count(*)::bigint AS n FROM usage_record_default").await, 1);
+    holder.rollback().await.expect("release");
     stop_within(task, stop).await;
 }

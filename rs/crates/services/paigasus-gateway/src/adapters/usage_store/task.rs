@@ -207,11 +207,17 @@ impl UsageStoreTask {
             }
         }
         tracing::info!(applied = outcome.migrations_applied, "the usage store is migrated");
-        // A failed tick does not hold the writer: the default partitions exist. But it must go again soon,
-        // because without the month partition each record goes into the default partition.
+        // The writer does not wait for the tick: the default partitions take its records, and a tick can run
+        // for minutes. The server just answered, so the store is up from now.
+        self.health.set_migrated();
+        self.health.set_ping(true);
+        // A failed tick must go again soon, because without the month partition each record goes into the
+        // default partition.
         let report = timeout(TICK_LIMIT, tick(&db, Utc::now(), self.retention)).await;
         close(db).await;
-        self.health.set_migrated();
+        if report.as_ref().is_ok_and(|report| report.tables_lost) {
+            self.health.lose_tables();
+        }
         Ok(report.is_ok_and(|report| !report.failed))
     }
 
