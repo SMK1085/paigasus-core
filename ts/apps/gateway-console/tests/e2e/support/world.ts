@@ -24,7 +24,7 @@
 // ./iam/types entry.
 import { randomUUID } from 'node:crypto';
 import { Code, ConnectError } from '@connectrpc/connect';
-import { denial, modelWorldHandlers, type FakeIamHandlers } from '@paigasus/console-core/testing';
+import { denial, modelWorldHandlers, type FakeIamHandlers, type FakeUsageHandlers } from '@paigasus/console-core/testing';
 import { ApiKeyStatus, ModelProvider, NodeStatus, PrincipalKind, ToolGrantEnforcement, ToolGrantLevel, ToolGrantNameState } from '@paigasus/sdk/iam/types';
 import { E2E_CREDENTIAL_ID, E2E_CREDENTIAL_NAME, E2E_MODEL, E2E_MODEL_ID, GATEWAY_OPENAI_KEY, modelRouteHandlers, type RouteNodes } from './model-routes';
 
@@ -54,6 +54,9 @@ export const TOKEN_PREFIX = 'pgs_e2e_';
 export type Descriptor = { service: string; version: string; capabilities: string[] } | { status: number };
 export const DEFAULT_IAM_DESCRIPTOR: Descriptor = { service: 'iam', version: '0.0.0-e2e', capabilities: ['iam.authz.cedar', 'iam.apikeys', 'iam.tool.policies', 'iam.models'] };
 export const DEFAULT_GATEWAY_DESCRIPTOR: Descriptor = { service: 'gateway', version: '0.0.0-e2e', capabilities: ['gateway.chat.stream'] };
+
+/** The default gateway with the usage capability (SMA-1149). */
+export const USAGE_GATEWAY_DESCRIPTOR: Descriptor = { service: 'gateway', version: '0.0.0-e2e', capabilities: ['gateway.chat.stream', 'gateway.usage'] };
 
 export type WorldOptions = {
   /** false: a first-time identity with no membership and no grant. Default: true. */
@@ -92,6 +95,10 @@ export type WorldOptions = {
   readonly seedModels?: boolean;
   /** The public key of the gateway: with it, the world answers the model route reads. */
   readonly gatewayPublicKey?: Buffer;
+  /** SMA-1149: the answers of the fake UsageService. Default: none, so each call is denied. */
+  readonly usage?: FakeUsageHandlers;
+  /** true: the default gateway descriptor also has `gateway.usage`. Off by default, so no other row changes. */
+  readonly usageCapability?: boolean;
 };
 
 const ACTIVE = { status: NodeStatus.ACTIVE, effectiveStatus: NodeStatus.ACTIVE };

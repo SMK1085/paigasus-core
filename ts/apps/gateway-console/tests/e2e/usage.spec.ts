@@ -1,0 +1,45 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// The Usage page in a browser (SMA-1149): the menu entry, the GET form, the own view of a member and
+// the capability gate. The fake UsageService listens with TLS.
+import { signIn } from './support/login';
+import { expect, test } from './support/harness';
+import { usageHandlers } from './support/usage-world';
+import { ORG_ID, TEAM_ID } from './support/world';
+
+const USAGE_PATH = `/gateway/orgs/${ORG_ID}/usage`;
+
+test('R47: an administrator opens Usage from the menu and changes the range (SMA-1149)', async ({ page, harness }) => {
+  harness.useWorld({ usageCapability: true, usage: usageHandlers() });
+  await signIn(page, harness, `/gateway/orgs/${ORG_ID}`);
+  await page.getByRole('navigation', { name: 'Primary' }).getByRole('link', { name: 'Usage', exact: true }).click();
+  await page.waitForURL((url) => url.pathname === USAGE_PATH);
+  await expect(page.locator('h1')).toHaveText('Usage');
+  await expect(page.getByRole('region', { name: 'Requests' }).locator('svg').first()).toBeVisible();
+  await page.getByLabel('Range').selectOption('24h');
+  await page.getByRole('button', { name: 'Apply' }).click();
+  await page.waitForURL((url) => url.pathname === USAGE_PATH && url.searchParams.get('range') === '24h');
+  await page.getByRole('region', { name: 'Requests' }).getByText('Show data').click();
+  await expect(page.getByRole('table', { name: 'Requests' }).getByRole('row')).toHaveCount(25);
+});
+
+test('R48: a member sees only the own view, and 403 for a team (SMA-1149)', async ({ page, harness }) => {
+  harness.useWorld({ usageCapability: true, usage: usageHandlers({ own: true }) });
+  await signIn(page, harness, USAGE_PATH);
+  await expect(page.getByText('You see your own calls. Calls of API keys are not included.')).toBeVisible();
+  await expect(page.getByRole('region', { name: 'By API key' })).toHaveCount(0);
+  const response = await page.goto(harness.url(`${USAGE_PATH}?team=${TEAM_ID}`));
+  expect(response?.status()).toBe(403);
+  await expect(page.getByTestId('forbidden-view')).toBeVisible();
+});
+
+test('R49: with no capability there is no menu entry, and one render makes two usage calls with it (SMA-1149)', async ({ page, harness }) => {
+  await signIn(page, harness, USAGE_PATH);
+  await expect(page.getByTestId('usage-unavailable')).toHaveText('Usage is not available on this deployment.');
+  await expect(page.getByRole('navigation', { name: 'Primary' }).getByRole('link', { name: 'Usage', exact: true })).toHaveCount(0);
+  expect(harness.usage.calls).toEqual([]);
+  harness.useWorld({ usageCapability: true, usage: usageHandlers() });
+  await page.request.get(harness.url(USAGE_PATH));
+  expect(harness.usage.calls.map((call) => call.method).sort()).toEqual(['GetUsageReport', 'ListUsageFacets']);
+  expect(new Set(harness.usage.calls.map((call) => call.correlationId)).size).toBe(1);
+});
