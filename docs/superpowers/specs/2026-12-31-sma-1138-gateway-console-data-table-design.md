@@ -452,15 +452,26 @@ set for this session.
 - The worlds and seed data of `tables.spec.ts`.
 - The words of the lint message.
 
-## Open questions for the user
+## Decisions of the user (2026-12-31)
 
-1. Section 10: is the required `pager` prop in `AG` part of this pull request? This design says yes.
-   The other way is a small pull request of its own.
-2. Section 3: which way for the open grants panel? This design uses the two focus repairs and accepts
-   that the panel loads again in cases 2 to 4. The other ways are (a) no group column on the Models
-   table and (b) the panel below the table.
-3. Section 2: the column "Key" of the vendor keys gets no sort. The issue rule asks for sort on each
-   column that has a value. This design leaves it out, because the value is the end of a secret.
+The user approved this design with the words "Models should be groupable by provider, otherwise
+approved". So:
+
+1. Section 10: the required `pager` prop in `AG` is part of this pull request.
+2. Section 3: the Models table keeps its group columns, Provider included. The two focus repairs are
+   the way for the open grants panel, and the accepted loss of section 3 stays.
+3. Section 2: the column "Key" of the vendor keys gets no sort.
+
+## Corrections from the plan (2026-12-31)
+
+The plan writer read the code and found four points where this design was not exact. The plan is
+right in each one:
+
+- `LIST_ROW_CAP` of the people loader is in a `server-only` module. The client section cannot import
+  it, so the people table uses the number of its rows as `pageSize`, as the model tables do.
+- The cut flag of the people view is `view.flags.grantsTruncated`.
+- The runbook sentence of section 7 is about the client import test, not about the hydration test.
+- The name of the people table is its card title, "Model access for people".
 
 ## Review record
 
