@@ -493,9 +493,7 @@ run_suite() {
   # Two anchors on opposite sides of the glob are what make the strict-equality set a real
   # proof of the glob's WIDTH rather than of one path inside it.
   # The expected set is DERIVED, with the same no-flag `moon query tasks --affected` traversal
-  # `_assert_task_case_impl` uses, not copied from the case above. The two sets differ by one
-  # target: both files sit inside the same declared input glob, but only table.tsx is also a test
-  # input of paigasus-next-config-ts.
+  # `_assert_task_case_impl` uses, not copied from the case above.
   # SMA-1138: this set also has paigasus-next-config-ts:test, because that test reads table.tsx.
   # SMA-510: paigasus-app-shell-ts:{build,test,test-e2e} join this set — app-shell's inputs name
   # this package's sources.
