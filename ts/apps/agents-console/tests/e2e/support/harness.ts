@@ -234,7 +234,7 @@ async function startStack(): Promise<{ harness: Harness; close: () => Promise<vo
             agents.calls.length = 0;
             gateway.reset();
             current = createOps(options.ops);
-            iam.setHandlers(iamHandlers());
+            iam.setHandlers(iamHandlers(options));
             agents.setHandlers(agentsHandlers(options, current));
             // A test that changed the descriptor gets the default one again.
             agentsHttp.setServiceInfo(AGENTS_DESCRIPTOR);

@@ -29,6 +29,9 @@ export const externalAgentPath = (orgId: string, agentId: string): string => `${
 export const editExternalAgentPath = (orgId: string, agentId: string): string => `${externalAgentPath(orgId, agentId)}/edit`;
 export const callExternalAgentPath = (orgId: string, agentId: string): string => `${externalAgentPath(orgId, agentId)}/call`;
 
+/** The Members page of an organization in the IAM console. `ZoneLink` shows nothing when that console is not deployed. */
+export const iamMembersPath = (orgId: string): string => `/iam/orgs/${orgId}/members`;
+
 const startEntry = (label: string, agents: ServiceState): NavEntry => ({ zone: 'agents', href: `${AGENTS_BASE_PATH}/overview`, label, state: navStateOf(agents) });
 
 /**

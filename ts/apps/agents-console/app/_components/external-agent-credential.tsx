@@ -15,12 +15,13 @@
 import { useEffect, useState, type ReactElement } from 'react';
 import { Button, ConfirmDialog, SectionCard } from '@paigasus/ui';
 import type { clearExternalAgentCredentialAction, setExternalAgentCredentialAction } from '../(console)/orgs/[org]/agents/external/actions';
+import type { ChangeExternalResult } from '../(console)/orgs/[org]/agents/external/external-state';
 import { ExternalChangeOutcome } from './external-agent-change-view';
 import { canEnterAgain, EXTERNAL_FIELD_IDS, isPlainHttp, takeCredential } from './external-agent-submit';
-import { EXTERNAL_CREDENTIAL_CHANGE_COPY, EXTERNAL_CREDENTIAL_COPY, externalInvalidText, type ExternalCredentialChange } from './external-copy';
+import { EXTERNAL_CREDENTIAL_CHANGE_COPY, EXTERNAL_CREDENTIAL_COPY, externalInvalidText, staleText, type ExternalCredentialChange } from './external-copy';
 import { credentialField, ExternalCredentialField } from './external-credential-field';
 import { Untrusted } from './untrusted';
-import { useExternalChange } from './use-external-change';
+import { focusHeading, useExternalChange } from './use-external-change';
 
 export type ExternalAgentCredentialProps = {
   readonly setAction: typeof setExternalAgentCredentialAction;
@@ -48,9 +49,7 @@ function focusAfter(): void {
     button.focus();
     return;
   }
-  const heading = document.querySelector<HTMLElement>('[data-testid="external-credential"] h2');
-  heading?.setAttribute('tabindex', '-1');
-  heading?.focus();
+  focusHeading('external-credential');
 }
 
 export function ExternalAgentCredential(props: ExternalAgentCredentialProps): ReactElement {
@@ -61,7 +60,7 @@ export function ExternalAgentCredential(props: ExternalAgentCredentialProps): Re
   const [typed, setTyped] = useState(false);
   /** The last submit took a value that is not empty. It never holds the value. */
   const [took, setTook] = useState(false);
-  const { hydrated, pending, open, change, outcome, message, messageRef, begin, close, confirm, closed } = useExternalChange<ExternalCredentialChange>({
+  const { hydrated, pending, open, change, outcome, message, messageRef, begin, close, confirm, closed } = useExternalChange<ExternalCredentialChange, ChangeExternalResult>({
     initial: 'set',
     call: async (name) => {
       if (name === 'remove') return props.clearAction({ agentPrn, version: target.version });
@@ -71,6 +70,7 @@ export function ExternalAgentCredential(props: ExternalAgentCredentialProps): Re
       return credential === '' ? { kind: 'invalid', field: 'credential', empty: true } : props.setAction({ agentPrn, version: target.version, credential });
     },
     doneText: (name) => EXTERNAL_CREDENTIAL_CHANGE_COPY[name].done,
+    staleText,
     focusAfter,
   });
   const sets = change !== 'remove';

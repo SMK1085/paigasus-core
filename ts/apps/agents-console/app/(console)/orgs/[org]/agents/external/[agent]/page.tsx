@@ -4,20 +4,26 @@
 // id, and the id of a hosted agent, with PermissionDenied: that is the 403 page. The page has no Bind
 // inbox. The controls show only when the host says that the caller can manage external agents. The link
 // Call shows for each caller of an enabled AG-UI agent: the gateway decides if the person may call it.
+// The access card (SMA-1073) shows who may call it. IAM decides who sees that list and who changes it.
 import type { Metadata } from 'next';
 import type { ReactElement } from 'react';
 import { notFound } from 'next/navigation';
 import { ConsolePage } from '@paigasus/app-shell';
-import { isUuid } from '@paigasus/console-core';
+import { isUuid, requestCorrelationId } from '@paigasus/console-core';
 import { Link, PageHeader, PRIMARY_BUTTON_CLASS, SECONDARY_BUTTON_CLASS } from '@paigasus/ui';
+import { AgentAccessSection } from '../../../../../../_components/agent-access-section';
 import { AgentsUnavailable } from '../../../../../../_components/agents-unavailable';
 import { ExternalAgentActions } from '../../../../../../_components/external-agent-actions';
 import { ExternalAgentCredential } from '../../../../../../_components/external-agent-credential';
 import { ExternalAgentDetails } from '../../../../../../_components/external-agent-details';
 import { PageError } from '../../../../../../_components/page-error';
-import { myScopes } from '../../../../../../../lib/console';
-import { agentLabel, agentsCrumbs, orgNameOf } from '../../../../../../../lib/crumbs';
-import { callExternalAgentPath, editExternalAgentPath, externalAgentPath } from '../../../../../../../lib/nav';
+import { currentSession, discovery, iamClientsForToken, mayI, myScopes } from '../../../../../../../lib/console';
+import { agentLabel, agentsCrumbs, orgArchived, orgNameOf } from '../../../../../../../lib/crumbs';
+import { callExternalAgentPath, editExternalAgentPath, externalAgentPath, iamMembersPath } from '../../../../../../../lib/nav';
+import { principalLabels } from '../../../../../../../lib/principals';
+import { listBindableServiceAccountsAction } from '../../actions';
+import { grantAgentAccessAction, revokeAgentAccessAction, searchPeopleAction } from '../access/actions';
+import { readAccess } from '../access/read-access';
 import { archiveExternalAgentAction, clearExternalAgentCredentialAction, setExternalAgentCredentialAction, setExternalAgentEnabledAction } from '../actions';
 import { loadExternalAgent } from '../load';
 
@@ -95,6 +101,23 @@ export default async function ExternalAgentPage({ params }: Props): Promise<Reac
         returnTo={externalAgentPath(orgId, agentId)}
       />
     ) : undefined;
+  const session = await currentSession();
+  const [iamState, ask] = await Promise.all([discovery().getServiceState('iam', session.accessToken), mayI()]);
+  const iam = iamClientsForToken(session.accessToken, await requestCorrelationId());
+  const access = await AgentAccessSection({
+    view: await readAccess(
+      { iam: iamState, authz: iam.authz, serviceAccounts: iam.serviceAccounts, mayI: ask, personLabels: (prns) => principalLabels(prns, orgId) },
+      { orgId, agentId, orgArchived: orgArchived(scopes, orgId) },
+    ),
+    actions: { grant: grantAgentAccessAction, revoke: revokeAgentAccessAction, searchPeople: searchPeopleAction, listServiceAccounts: listBindableServiceAccountsAction },
+    orgId,
+    agentPrn: agent.prn,
+    label: agent.label,
+    enabled: agent.enabled,
+    archived: agent.archived,
+    membersHref: iamMembersPath(orgId),
+    returnTo: externalAgentPath(orgId, agentId),
+  });
   return (
     <ConsolePage
       crumbs={[...crumbs, { label: agentLabel(agent.label) }]}
@@ -102,7 +125,7 @@ export default async function ExternalAgentPage({ params }: Props): Promise<Reac
       data-testid="external-agent"
       header={<PageHeader title={agentLabel(agent.label)} className="wrap-anywhere" actions={links} />}
     >
-      <ExternalAgentDetails agent={agent} actions={actions} credential={credential} />
+      <ExternalAgentDetails agent={agent} actions={actions} credential={credential} access={access} />
     </ConsolePage>
   );
 }

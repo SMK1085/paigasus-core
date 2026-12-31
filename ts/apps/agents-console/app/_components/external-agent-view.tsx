@@ -6,7 +6,7 @@
 // and a field error that the live region says too.
 import type { ReactElement } from 'react';
 import { Button, Field, Input, Link, SECONDARY_BUTTON_CLASS, SubmitButton } from '@paigasus/ui';
-import type { ExternalAgentFields, ExternalField } from '../(console)/orgs/[org]/agents/external/external-state';
+import type { ExternalAgentFields, ExternalFailure, ExternalField } from '../(console)/orgs/[org]/agents/external/external-state';
 import { PRESENTATION_COPY } from './error-copy';
 import { CorrelationReference, SignInAgain } from './error-reference';
 import { EXTERNAL_FIELD_IDS, EXTERNAL_MESSAGE_ID, isPlainHttp, type CredentialChoice, type ExternalFormResult } from './external-agent-submit';
@@ -34,6 +34,8 @@ export type ExternalAgentFormViewProps = {
   readonly returnTo: string;
   readonly values: ExternalFormValues;
   readonly outcome: ExternalFormResult | null;
+  /** A call had no answer. It shows when `outcome` is null or an owed credential. */
+  readonly lost: ExternalFailure | null;
   readonly busy: boolean;
   readonly hydrated: boolean;
   /** The edit form, and the typed URL is not the URL of the agent. */
@@ -59,8 +61,7 @@ const CHOICE_REMOVE_ID = `${EXTERNAL_FIELD_IDS.credentialChoice}-remove-hint`;
 const CHOICE_ERROR_ID = `${EXTERNAL_FIELD_IDS.credentialChoice}-error`;
 
 function Message({ mode, outcome, backHref, returnTo }: Pick<ExternalAgentFormViewProps, 'mode' | 'outcome' | 'backHref' | 'returnTo'>): ReactElement | null {
-  if (outcome === null || outcome.kind === 'saved') return null;
-  if (outcome.kind === 'credential-owed') return <p className="sr-only">{EXTERNAL_CREDENTIAL_COPY.owed}</p>;
+  if (outcome === null || outcome.kind === 'saved' || outcome.kind === 'credential-owed') return null;
   if (outcome.kind === 'invalid') {
     // The text of a field shows at the field, so here it is only for a screen reader.
     return <p {...(outcome.field === null ? {} : { className: 'sr-only' })}>{externalInvalidText(outcome)}</p>;
@@ -288,7 +289,9 @@ export function ExternalAgentFormView(props: ExternalAgentFormViewProps): ReactE
       </Field>
       {/* Always mounted, so a screen reader announces the text that comes into it. */}
       <div id={EXTERNAL_MESSAGE_ID} tabIndex={-1} role="alert">
-        <Message mode={mode} outcome={outcome} backHref={props.backHref} returnTo={props.returnTo} />
+        {owed ? <p className="sr-only">{EXTERNAL_CREDENTIAL_COPY.owed}</p> : null}
+        {/* Not while a call runs, so a screen reader announces an equal answer again. */}
+        <Message mode={mode} outcome={outcome === null || owed ? (props.busy ? null : props.lost) : outcome} backHref={props.backHref} returnTo={props.returnTo} />
       </div>
       <div className="flex items-center gap-2">
         <Link prefetch={false} href={props.backHref} className={`${SECONDARY_BUTTON_CLASS} inline-block`}>

@@ -7,18 +7,27 @@
 // runs one time. A refusal that says that this page is old (staleText) stays in the dialog. When the user
 // closes it, the message shows on the page, gets the focus, and the page refreshes. After a lost answer the
 // change can be complete, so the page refreshes too when the user closes the dialog. It shows no message.
+//
+// The access card (SMA-1073) uses it with results of its own, so the type of the result is a parameter.
 import { useRef, useState, useTransition, type RefObject } from 'react';
 import { useRouter } from 'next/navigation';
 import { useHydrated, useToast } from '@paigasus/ui';
-import type { ChangeExternalResult } from '../(console)/orgs/[org]/agents/external/external-state';
 import { closeFocus } from './bind-inbox-submit';
-import { submitOnce } from './external-agent-submit';
-import { staleText } from './external-copy';
+import { submitOnce, type LostAnswer } from './external-agent-submit';
 
-export type ExternalChangeDeps<K extends string> = {
+/** The part of a result that the hook reads. */
+type ChangeResult = { readonly kind: 'done' } | { readonly kind: 'invalid' } | { readonly kind: 'relogin' } | { readonly kind: 'failure'; readonly failure: string };
+type Done<R> = Extract<R, { readonly kind: 'done' }>;
+
+export type ExternalChangeDeps<K extends string, R extends ChangeResult> = {
   readonly initial: K;
-  readonly call: (change: K) => Promise<ChangeExternalResult>;
-  readonly doneText: (change: K) => string;
+  readonly call: (change: K) => Promise<R>;
+  /** The text of the toast. */
+  readonly doneText: (change: K, result: Done<R>) => string;
+  /** A text that must stay on the page after a success, or null. */
+  readonly doneMessage?: (change: K, result: Done<R>) => string | null;
+  /** The message of the page after an answer that says that the page is old, else null. */
+  readonly staleText: (result: R | LostAnswer) => string | null;
   /**
    * The focus when the dialog is gone, after a success or a lost answer. The refresh can remove the button of
    * the change, so the target must be an element that stays.
@@ -26,15 +35,15 @@ export type ExternalChangeDeps<K extends string> = {
   readonly focusAfter: (change: K, trigger: HTMLElement | null) => void;
 };
 
-export type ExternalChangeState<K extends string> = {
+export type ExternalChangeState<K extends string, R extends ChangeResult> = {
   readonly hydrated: boolean;
   readonly pending: boolean;
   readonly open: boolean;
   /** It stays after a close, so the text does not change while the dialog goes away. */
   readonly change: K;
   /** The refusal that the open dialog shows. */
-  readonly outcome: ChangeExternalResult | null;
-  /** The message on the page after the user closed the dialog of an old page. */
+  readonly outcome: R | LostAnswer | null;
+  /** The message on the page: after the user closed the dialog of an old page, or from `doneMessage`. */
   readonly message: string | null;
   readonly messageRef: RefObject<HTMLDivElement | null>;
   /** Opens the dialog for `change`. `trigger` gets the focus back. */
@@ -46,14 +55,21 @@ export type ExternalChangeState<K extends string> = {
   readonly closed: (event: Event) => void;
 };
 
-export function useExternalChange<K extends string>(deps: ExternalChangeDeps<K>): ExternalChangeState<K> {
+/** Moves the focus to the heading of a section, for when no button is left. */
+export function focusHeading(testId: string): void {
+  const heading = document.querySelector<HTMLElement>(`[data-testid="${testId}"] h2`);
+  heading?.setAttribute('tabindex', '-1');
+  heading?.focus();
+}
+
+export function useExternalChange<K extends string, R extends ChangeResult>(deps: ExternalChangeDeps<K, R>): ExternalChangeState<K, R> {
   const router = useRouter();
   const hydrated = useHydrated();
   const toast = useToast();
   const [pending, startTransition] = useTransition();
   const [open, setOpen] = useState(false);
   const [change, setChange] = useState<K>(deps.initial);
-  const [outcome, setOutcome] = useState<ChangeExternalResult | null>(null);
+  const [outcome, setOutcome] = useState<R | LostAnswer | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   /** The message of an answer that says that this page is old. A later answer of another kind keeps it. */
   const [stale, setStale] = useState<string | null>(null);
@@ -88,11 +104,11 @@ export function useExternalChange<K extends string>(deps: ExternalChangeDeps<K>)
     // the page for the close animation, so a closed dialog can get a submit too.
     if (!open || pending) return;
     setOutcome(null);
-    submitOnce<ChangeExternalResult>(lockRef, () => deps.call(change), {
+    submitOnce<R>(lockRef, () => deps.call(change), {
       run: startTransition,
       settle: (result) => {
         if (result.kind !== 'done') {
-          const text = staleText(result);
+          const text = deps.staleText(result);
           const lost = result.kind === 'failure' && result.failure === 'unknown';
           if (text !== null || lost) refreshRef.current = true;
           // A state update after an `await` is not part of the transition. The second `startTransition` makes
@@ -106,7 +122,9 @@ export function useExternalChange<K extends string>(deps: ExternalChangeDeps<K>)
         refreshRef.current = true;
         doneRef.current = true;
         // Called where the answer arrives, not in an effect.
-        toast(deps.doneText(change));
+        const done = result as Done<R>;
+        toast(deps.doneText(change, done));
+        setMessage(deps.doneMessage?.(change, done) ?? null);
         setOpen(false);
         return true;
       },
