@@ -57,16 +57,15 @@ short line below the value. With an `href`, the whole card is one link. The link
 uses `Link`, so an injected `LinkProvider` applies to it. The label is not a
 heading.
 
-## Buttons, dialogs, dates, toasts and table tools (SMA-1110)
+## Buttons, dialogs, dates and toasts (SMA-1110)
 
-| Export                                             | Use                                              | Component type |
-| -------------------------------------------------- | ------------------------------------------------ | -------------- |
-| `Button`                                           | each button that looks like a button             | shared         |
-| `SubmitButton`                                     | the submit button of a form                      | client         |
-| `ConfirmDialog`                                    | the question before a destructive action         | client         |
-| `formatDateTime`, `formatDate`, `DateTime`         | each visible date and time                       | shared         |
-| `ToastProvider`, `useToast`, `useToastAction`      | a success message when the form goes away        | client         |
-| `SortableTableHead`, `TableFilter`, `useTableView` | sort and filter of a table that loads completely | client         |
+| Export                                        | Use                                       | Component type |
+| --------------------------------------------- | ----------------------------------------- | -------------- |
+| `Button`                                      | each button that looks like a button      | shared         |
+| `SubmitButton`                                | the submit button of a form               | client         |
+| `ConfirmDialog`                               | the question before a destructive action  | client         |
+| `formatDateTime`, `formatDate`, `DateTime`    | each visible date and time                | shared         |
+| `ToastProvider`, `useToast`, `useToastAction` | a success message when the form goes away | client         |
 
 `PRIMARY_BUTTON_CLASS` and `SECONDARY_BUTTON_CLASS` are old. A later cleanup removes them. Do not use
 them in new code. Use `Button`.
@@ -122,22 +121,6 @@ holds a link, a token or a list of partial failures. Do not put a secret in a to
   runs.
 - Do not show a toast before a hard navigation (another zone, sign-in, sign-out). The navigation loses
   it.
-
-### Sort and filter
-
-New tables use `DataTable` (see "Tables (SMA-1133)").
-
-Use these only for a list that loads completely. Do not add them to a list that the server pages or
-cuts. A sort of one part of the data gives a wrong picture.
-
-- The first render keeps the order of the server. The first click on a column sorts ascending. The
-  next click sorts descending. `null` is last in both directions.
-- A date column sorts by its ISO text or its number, never by the visible text.
-- `TableFilter` renders nothing while the table has `FILTER_MIN_ROWS` rows or fewer and the value is
-  empty. After it showed the input, it keeps the input, so the focus does not move.
-- When no row matches, show `EmptyState` with "Nothing matches this filter." and keep the filter
-  visible.
-- The filter does not change the URL. A reload removes it.
 
 ## Charts (SMA-1123)
 
@@ -260,8 +243,7 @@ A definition also has these keys:
 Obey these rules for a header and for the sort:
 
 - A hidden header (`headerHidden`) has no sort button, also with `sort: true`.
-- An empty text sorts last in both directions, like `null` and `undefined`. In `useTableView`, an empty
-  text is first in the ascending direction.
+- An empty text sorts last in both directions, like `null` and `undefined`.
 
 The second type parameter of `defineDataTable` is the type of `context`. When you set it, `DataTable`
 needs the `context` prop. A server page passes only serializable values and Server Actions in
@@ -291,7 +273,7 @@ needs the `context` prop. A server page passes only serializable values and Serv
   - `filterLabel` is the label of the filter input. The default is `'Filter'`.
   - `groupLabel` is the label of the group control. The default is `'Group by'`. It is not the column
     option of the same name.
-- The filter input shows when the table has more than `FILTER_MIN_ROWS` (10) rows and a visible column
+- The filter input shows when the table has more than 10 rows and a visible column
   has `filter: true`. After it showed, it stays when the rows become fewer.
 - The filter reads only visible columns. When the last visible filter column hides, the input goes away
   and the table removes the filter.

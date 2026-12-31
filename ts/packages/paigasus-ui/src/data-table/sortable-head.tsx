@@ -2,7 +2,7 @@
 'use client';
 
 import type { ComponentPropsWithoutRef, ReactElement } from 'react';
-import { TableHead } from './table';
+import { TableHead } from '../components/table';
 
 export type SortDirection = 'ascending' | 'descending';
 

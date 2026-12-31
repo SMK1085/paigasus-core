@@ -12,8 +12,7 @@ export const textOf = (value: { toString(): string }): string => String(value);
 /**
  * The compare function of the sort. Two numbers compare by their value. All other pairs compare as
  * text. `null`, `undefined` and an empty text are last in both directions, so the direction does not
- * apply to them. This is a deliberate difference from `useTableView`: there, an empty text is a text,
- * and it is first in the ascending direction.
+ * apply to them.
  */
 export function compareValues(a: unknown, b: unknown, direction: 'ascending' | 'descending'): number {
   const aAbsent = a === null || a === undefined || a === '';
