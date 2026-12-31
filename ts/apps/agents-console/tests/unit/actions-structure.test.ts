@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// The rules for a Server Action. The actions of the inbox (SMA-799), of the agent setup (SMA-1001) and of an external agent (SMA-1041) are in EXPECTED. The negative
+// The rules for a Server Action. The actions of the inbox (SMA-799), of the agent setup (SMA-1001) and of an external agent (SMA-1041, SMA-1073) are in EXPECTED. The negative
 // cases at the bottom prove that the checker can fail.
 //
 //   - Every exported action gets its client through agentClientsForAction() (or iamClientsForAction()), so
@@ -22,7 +22,15 @@ const APP_DIR = fileURLToPath(new URL('../../app', import.meta.url));
 
 const EXPECTED: Readonly<Record<string, readonly string[]>> = {
   '(console)/orgs/[org]/agents/actions.ts': ['bindInboxAction', 'createAgentAction', 'listBindableServiceAccountsAction'],
-  '(console)/orgs/[org]/agents/external/actions.ts': ['archiveExternalAgentAction', 'registerExternalAgentAction', 'setExternalAgentEnabledAction', 'updateExternalAgentAction'],
+  '(console)/orgs/[org]/agents/external/access/actions.ts': ['grantAgentAccessAction', 'revokeAgentAccessAction', 'searchPeopleAction'],
+  '(console)/orgs/[org]/agents/external/actions.ts': [
+    'archiveExternalAgentAction',
+    'clearExternalAgentCredentialAction',
+    'registerExternalAgentAction',
+    'setExternalAgentCredentialAction',
+    'setExternalAgentEnabledAction',
+    'updateExternalAgentAction',
+  ],
   '(console)/orgs/[org]/inboxes/[inbox]/actions.ts': [
     'changeTimerAction',
     'decidePendingApprovalAction',

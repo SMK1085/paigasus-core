@@ -184,10 +184,11 @@ own bounded `route` template) so scrape/health traffic doesn't dominate the RED 
 | `gateway_mcp_streams_open` | gauge | — | SMA-756. The MCP streams that are open now, over every org and principal. Primed at 0. |
 | `gateway_agent_route_loads_total` | counter | `result` | SMA-1063. Loads of the external agent routes of one org from the agent host. `result` ∈ `ok` / `unavailable` (no connection, a refusal, a failure, or no credential file) / `unresolved` (the name in `agents.host.grpc_addr` does not resolve) / `unsupported` (the agent host is older than the gateway) / `decode` / `timeout`. No label holds an org or an agent. Primed at 0 for all six values with `[agents] enabled = true`. |
 | `gateway_agent_routes_oldest_entry_age_seconds` | gauge | — | SMA-1063. The age in seconds of the oldest agent route entry in the cache, set after each refresh pass (30 s). A value above 60 means that refreshes fail. From 300 the gateway does not serve the entry, and an agent call for that org gives a 503. The age goes on in a longer outage. An entry that no lookup reads for 3600 s goes away. It is 0 with no entry, also when the agent host is down since the start of the gateway. So look also at the failed loads in `gateway_agent_route_loads_total`. The log line `the agent routes could not be loaded` holds the cause, for example `PermissionDenied` when the role `agent_gateway` is missing. |
-| `gateway_agent_runs_total` | counter | `outcome` | SMA-1040. Calls that the gateway sent to an external agent and that ended. `outcome` is `completed`, `agent_error` (the agent ended the run with `RUN_ERROR`), `client_closed`, `address`, `connect`, `timeout`, `redirect`, `credential`, `status`, `not_sse`, `broken`, `stream_limit`, `event_refused`, `idle_limit` (no event of the agent for `sse_idle_timeout_ms`), `route_changed` (the agent was disabled or changed) or `registry_unavailable` (the last three: SMA-1043). All are at 0 from the start. `client_closed` means that the client went away before the end of the run. A refusal before the call is not in it. The log line `agent run ended` has the label, the caller and the run id. |
-| `gateway_agent_run_duration_seconds` | histogram | `outcome` | SMA-1040. Seconds from the start of a call to an external agent to its end, with the event stream. The buckets go to 3600 s. |
+| `gateway_agent_runs_total` | counter | `outcome` | SMA-1040. Calls to external agents that ended. The metric also counts the calls that the gateway did not send, with `credential_unavailable` (SMA-1045: the credential of the agent did not open) or `address` (the scheme or the address is not permitted, or the URL has user info). `outcome` has 17 values: `completed`, `agent_error` (the agent ended the run with `RUN_ERROR`), `client_closed`, `address`, `connect`, `timeout`, `redirect`, `credential`, `status`, `not_sse`, `broken`, `stream_limit`, `event_refused`, `idle_limit` (no event of the agent for `sse_idle_timeout_ms`), `route_changed` (the agent was disabled or changed), `registry_unavailable` (the last three: SMA-1043) or `credential_unavailable`. All are at 0 from the start. `client_closed` means that the client went away before the end of the run. A refusal by the authorization, by the route, by the body check or by the stream cap is not in it. The log line `agent run ended` has the label, the caller and the run id. |
+| `gateway_agent_run_duration_seconds` | histogram | `outcome` | SMA-1040. Seconds from the start of a call to an external agent to its end, with the event stream. A call with `credential_unavailable` adds a sample of almost 0 s, because the gateway does not send it. The buckets go to 3600 s. |
 | `gateway_agent_streams_open` | gauge | — | SMA-1043. Runs of external agents that hold a place in the stream caps now, over every org and principal. A client that does not read holds its place after the end of the run. Primed at 0. |
 | `gateway_agent_events_total` | counter | `result` | SMA-1043. Events that the gateway read from external agents. `result` ∈ `passed` / `dropped` (a `RAW` event, a reserved `CUSTOM` event, or an event after the end of the run). A comment is not an event. Primed at 0 for both. |
+| `gateway_agent_credential_open_failures_total` | counter | `reason` | SMA-1045. Stored credentials of external agents that the gateway could not open. `reason` ∈ `unknown_key_id` / `aad_mismatch` / `format` / `internal`. One count for each call. No label holds an org or an agent. Primed at 0 for all four values with `[agents] enabled = true`. `GatewayAgentCredentialOpenFailure` reads it. |
 | `gateway_mcp_tool_exports_total` | counter | `outcome` | SMA-756. Tool exports of `GET /mcp/{label}/tools`. `outcome` ∈ `ok` / `unauthorized` / `limit` / `too_many` / `unavailable`. Primed at 0 for all five values. |
 | `gateway_decision_log_generation_check_errors_total` | counter | `kind` | SMA-821. Failed Redis reset checks of the relay against the NATS KV bucket `GATEWAY_DECISIONS_GEN`. `kind` ∈ `timeout` / `permission` / `no_bucket` / `redis` / `foreign_writer` / `other`. Primed at 0 for all six values. See `GatewayDecisionLogGenerationCheckFailing`. |
 | `gateway_decision_log_last_reset_timestamp_seconds` | gauge | — | SMA-821. Unix time in seconds of the last Redis reset that a relay of this pod detected. It is not primed: it does not exist until the pod detects a reset. It is per instance. Use `max()` over the instances. |
@@ -316,6 +317,7 @@ below are **starting points** — tune `for:` durations and numeric thresholds p
 | `GatewayJudgeFailing` | `sum(rate(gateway_tool_policy_judge_calls_total{outcome=~"timeout\|deadline\|transport\|overloaded\|status\|shape\|refused\|no_text\|not_configured\|too_large\|panicked"}[5m])) / sum(rate(gateway_tool_policy_judge_calls_total[5m])) > 0.2` for 10m | warning |
 | `GatewayMcpAddressRefusals` | `sum(increase(gateway_mcp_upstream_refusals_total{reason="address"}[10m])) > 5` for 5m | warning |
 | `GatewayMcpUpstreamUnavailableHigh` | `sum(rate(gateway_mcp_messages_total{direction="to_client",class="tools_call",outcome="upstream_unavailable"}[5m])) / sum(rate(gateway_mcp_messages_total{direction="to_server",class="tools_call"}[5m])) > 0.05` for 10m | warning |
+| `GatewayAgentCredentialOpenFailure` | `sum by (job, reason) (increase(gateway_agent_credential_open_failures_total[10m])) > 0` | warning |
 | `TargetDown` | `up == 0` for 2m | critical |
 
 ### `IamDenialAuditDrops` — denial-audit rows being dropped
@@ -2530,6 +2532,30 @@ plan for the token cost (`RUNBOOK-tool-policies.md` section 12). You can also re
 from `judge.always_tools`. This stops only the calls that `always_tools` alone selects. A call
 whose highest earlier finding is in the band (by default `low` to `medium`) still goes to the
 judge and can still give `too_large`. For such calls, increase `judge.max_argument_bytes`.
+
+### `GatewayAgentCredentialOpenFailure` — the gateway cannot open the credential of an external agent (warning)
+
+**Meaning.** In the last 10 minutes the gateway could not open the stored credential of an external
+agent (SMA-1045). The gateway opens the credential for each call. When this fails, it does not call
+the agent, and the caller gets `502 agent-credential-unavailable`. The run has the outcome
+`credential_unavailable`. The alert stops after 10 minutes with no failed call. This does not show
+that the credential is good again.
+
+**Confirm.** Read the `warn` line `the agent credential could not be opened` of the gateway. It has
+`org`, `agent` and `reason`. For `unknown_key_id` it also has `key_id`, the key id of the stored
+credential. The label `reason` of the alert is the same word.
+
+**Remediation:**
+
+| Reason | Cause | What to do |
+|---|---|---|
+| `unknown_key_id` | This gateway does not have the private key. | Do not make a new key while a copy of the missing key exists. Do ["Add a missing private key to a gateway"](./RUNBOOK-model-credentials.md#add-a-missing-private-key-to-a-gateway). It also says when a reseal is necessary, and what to do when no copy of the key exists. |
+| `aad_mismatch` | The blob is not for this organization, agent, URL or generation. A normal write cannot cause it: look for a manual change in the database or a wrong restore. | An admin sets the credential again. |
+| `format` | The blob or its value is not valid. | An admin sets the credential again. |
+| `internal` | The cryptographic library failed. | Call again. If it occurs again, report it. |
+
+To set a credential again, do "To set an agent credential again" in
+[`RUNBOOK-model-credentials.md`, step 5](./RUNBOOK-model-credentials.md#step-5-handle-each-credential-that-failed).
 
 ### `TargetDown` — a scrape target is unreachable (critical)
 

@@ -36,6 +36,8 @@ const CONSOLE_CORE_DIR = join(ROOT, 'ts/packages/paigasus-console-core');
 
 /** The file holding checks 1-3, relative to the kernel package — exactly as its `include` spells it. */
 const COMMITTED_WASM_TEST = 'tests/committed-wasm.test.ts';
+/** The static check of the hand-written workerd glue (SMA-432), in the same `include` list. */
+const WORKERD_ENTRY_TEST = 'tests/workerd-entry-exports.test.ts';
 /** Check 4's entry point. */
 const CHECK_4 = 'assertInstalledWasmMatchesCommitted';
 /** The setup path each config must list, exactly as `setupFiles` spells it. */
@@ -95,6 +97,18 @@ describe('checks 1-3 stay selected by the kernel vitest config', () => {
 
   it('the included file exists', () => {
     expect(existsSync(join(KERNEL_DIR, COMMITTED_WASM_TEST))).toBe(true);
+  });
+});
+
+// SMA-432. The kernel package's own config could drop this file in the same way, so the pin is here.
+describe('the workerd glue check stays selected by the kernel vitest config', () => {
+  it('the node project includes tests/workerd-entry-exports.test.ts', () => {
+    const config = join(KERNEL_DIR, 'vitest.config.ts');
+    expect(includeEntries(read(config))).toContain(WORKERD_ENTRY_TEST);
+  });
+
+  it('the included file exists', () => {
+    expect(existsSync(join(KERNEL_DIR, WORKERD_ENTRY_TEST))).toBe(true);
   });
 });
 

@@ -15,10 +15,10 @@ import { NO_VALUE_COLOR } from './colors';
 import { columnFocus } from './column-focus';
 import { BAND_PADDING, focusBand } from './focus-band';
 import { formatAxisValue } from './format';
-import { ChartFrame, chartHeight } from './frame';
+import { chartHeight } from './frame';
 import { MARGIN } from './margin';
 import { fittingAxisLabels, prepareTimeSeries, type PreparedTimeSeries } from './time-series';
-import { TooltipCard } from './tooltip-card';
+import { TimeChartFrame, timeTooltip } from './time-chart';
 import type { ChartFormat, TimeSeriesProps } from './types';
 import { stackDomain } from './value-domain';
 
@@ -98,29 +98,8 @@ export function StackedBarChart(props: TimeSeriesProps): ReactElement {
   const data = useMemo(() => prepareTimeSeries({ series, points, bucket }, { allowNegative: false }), [series, points, bucket]);
   const definition = useMemo(() => definitionOf({ data, bucket, format, valueLabel }), [data, bucket, format, valueLabel]);
   return (
-    <ChartFrame
-      {...frame}
-      // One series needs no legend entry. Its name is in the title of the chart.
-      legend={data.series.length > 1 ? data.series : []}
-      hasMissing={data.hasMissing}
-      isEmpty={data.isEmpty}
-      height={height}
-      rowLabel={data.timeLabel}
-      valueHeads={data.series.map((entry) => entry.label)}
-      rows={data.rows}
-    >
-      <Chart
-        definition={definition}
-        ariaLabel={title}
-        height={height}
-        initialWidth={640}
-        renderTooltipBody={({ points: focused }) => {
-          const index = focused[0]?.datum.index;
-          const row = index === undefined ? undefined : data.rows[index];
-          if (row === undefined) return null;
-          return <TooltipCard heading={row.name} format={format} lines={data.series.map((entry, position) => ({ ...entry, value: row.values[position] ?? null }))} />;
-        }}
-      />
-    </ChartFrame>
+    <TimeChartFrame {...frame} data={data} height={height}>
+      <Chart definition={definition} ariaLabel={title} height={height} initialWidth={640} renderTooltipBody={({ points: focused }) => timeTooltip(data, format, focused[0]?.datum.index)} />
+    </TimeChartFrame>
   );
 }

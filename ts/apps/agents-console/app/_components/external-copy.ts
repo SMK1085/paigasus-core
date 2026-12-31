@@ -2,7 +2,7 @@
 //
 // The fixed texts of an external agent (SMA-1041). CLIENT-SAFE. No text repeats a message of the agent
 // host. An error that has no text here uses the copy of the zone (error-copy.ts).
-import type { ChangeExternalResult, ExternalFailure, ExternalField } from '../(console)/orgs/[org]/agents/external/external-state';
+import type { ChangeExternalResult, ExternalFailure, ExternalField, ExternalInvalid } from '../(console)/orgs/[org]/agents/external/external-state';
 import { PRESENTATION_COPY } from './error-copy';
 
 /** The text at a field that the console or the host refuses. */
@@ -12,6 +12,8 @@ export const EXTERNAL_FIELD_COPY: Readonly<Record<ExternalField, string>> = {
   url: 'Enter an http or https address of at most 2,048 bytes, with no user name, password, query or fragment.',
   entryPaths: 'The host does not accept this entry path.',
   healthPath: 'Enter a path that starts with one / and has at most 256 bytes. A query, a fragment, a backslash and a dot segment are not permitted.',
+  credential: 'Enter 1 to 4,096 letters, digits or signs, with no space. Do not add the word Bearer.',
+  credentialChoice: 'Select what happens to the stored credential.',
 };
 
 export const EXTERNAL_FAILURE_COPY = {
@@ -20,7 +22,17 @@ export const EXTERNAL_FAILURE_COPY = {
   'version-mismatch': 'The agent changed after this page loaded. Reload the page, then make your change again.',
   archived: 'This agent is archived. It cannot change.',
   forbidden: 'You need the permission to manage external agents in this organization. Ask an administrator.',
+  'credential-decision-required': 'This agent has a stored credential, and the URL changes. Reload the page, then select what happens to the credential.',
+  'credential-not-configured': 'The operator did not set up credentials for external agents. No change is saved.',
+  'credential-sealing-failed': 'The agent host could not encrypt the credential. No change is saved. Try again. If it fails again, ask an operator.',
+  'credential-changed': 'The stored credential changed during the request. No change is saved. Try again.',
 } as const;
+
+/** The text of a refused value. */
+export function externalInvalidText(outcome: ExternalInvalid): string {
+  if (outcome.field === null) return PRESENTATION_COPY['invalid-input'].title;
+  return outcome.empty === true ? EXTERNAL_CREDENTIAL_COPY.empty : EXTERNAL_FIELD_COPY[outcome.field];
+}
 
 /** The text of a failure. The caller gives the text for a lost answer, because it names what may have happened. */
 export function externalFailureText(outcome: ExternalFailure, unknownText: string): string {
@@ -40,9 +52,13 @@ export function staleText(outcome: ChangeExternalResult | null): string | null {
   return null;
 }
 
+/** The end of each sentence that says when a change at an external agent takes effect. */
+export const TAKES_EFFECT = 'takes effect after at most 30 seconds. If the gateway cannot load its routes, it can take 300 seconds.';
+
 export const EXTERNAL_FORM_COPY = {
   labelHint: 'The label is a part of the path at the gateway. It cannot change later.',
   urlHint: 'The full address of the AG-UI endpoint. Do not put a secret in it.',
+  urlChange: `A new URL ends the open runs of this agent. The change ${TAKES_EFFECT}`,
   healthHint: 'A path on the same host, for example /ping.',
   entryLegend: 'Entry paths',
   interactive: 'Interactive: a live call through the gateway',
@@ -73,3 +89,51 @@ export const EXTERNAL_CHANGE_COPY: Readonly<Record<ExternalChange, { readonly bu
   },
 };
 export const EXTERNAL_CHANGE_UNKNOWN = 'The change may be complete. Reload the page to see the state of the agent.';
+
+/** The texts of the credential of an external agent (SMA-1045). The console never shows a stored credential. */
+export const EXTERNAL_CREDENTIAL_COPY = {
+  label: 'Credential',
+  hint: 'The gateway sends it to the URL of the agent as a bearer token. The console never shows it again.',
+  plainHttp: 'This URL starts with http. The credential goes over the network with no encryption.',
+  notConfigured: 'The operator did not set up credentials for external agents.',
+  empty: 'Enter the credential.',
+  enterAgain: 'The credential field is empty. Enter the credential again.',
+  isSet: 'A credential is set. The gateway sends it with each call to this agent.',
+  isNotSet: 'No credential is set. A call of the gateway to this agent has no credential.',
+  archived: 'An archived agent has no credential.',
+  /** The end of the message after a success. The card can have no button, so the text has the condition. */
+  missing: 'the agent host did not store the credential. Set it on the page of the agent when the host supports credentials.',
+  optionalLabel: 'Credential (optional)',
+  newLabel: 'New credential',
+  choiceLegend: 'The stored credential',
+  choiceHint: 'The stored credential does not move to a new URL. Select what happens to it.',
+  choiceNew: 'Enter a new credential',
+  choiceRemove: 'Remove the credential',
+  choiceRemoveHint: 'The gateway then calls this agent with no credential. To revoke the credential, revoke it at the agent.',
+  owed: 'The credential field is empty. Enter the credential again, or select Register with no credential.',
+  registerWithout: 'Register with no credential',
+} as const;
+
+export type ExternalCredentialChange = 'set' | 'replace' | 'remove';
+
+/** The dialogs of the three changes of a credential. */
+export const EXTERNAL_CREDENTIAL_CHANGE_COPY: Readonly<Record<ExternalCredentialChange, { readonly button: string; readonly title: string; readonly body: string; readonly done: string }>> = {
+  set: {
+    button: 'Set credential',
+    title: 'Set the credential?',
+    body: `The agent must accept the credential before you set it. The change ${TAKES_EFFECT} Until then, calls can have no credential. The change ends the open runs of this agent.`,
+    done: 'The credential is set.',
+  },
+  replace: {
+    button: 'Replace credential',
+    title: 'Replace the credential?',
+    body: `Before you continue, set up the agent to accept the old and the new credential. Keep both for at least 300 seconds. The change ${TAKES_EFFECT} The change ends the open runs of this agent.`,
+    done: 'The credential is replaced.',
+  },
+  remove: {
+    button: 'Remove credential',
+    title: 'Remove the credential?',
+    body: `The gateway then calls this agent with no credential. The change ${TAKES_EFFECT} The change ends the open runs of this agent. To revoke the credential, revoke it at the agent.`,
+    done: 'The credential is removed.',
+  },
+};

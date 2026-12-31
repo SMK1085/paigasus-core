@@ -86,7 +86,7 @@ describe('the inbox list page', () => {
     expect(html).toContain('>All inboxes</');
     expect(html.match(/<h1[ >]/g)).toHaveLength(1);
     expect(html).toMatch(/<h1[^>]*>Inboxes<\/h1>/);
-    expect(html).toContain('>Inboxes</caption>');
+    expect(html).toMatch(/<table [^>]*aria-label="Inboxes"/);
     expect(sent().map((request) => request.needsAttention)).toEqual([false]);
     expect(env.agents.operatorCalls).toHaveLength(1);
     expect(env.agents.registryCalls).toEqual([]);
@@ -105,7 +105,7 @@ describe('the inbox list page', () => {
     const html = await renderPage(ORG, { inboxes: 'attention' });
     expect(sent().map((request) => request.needsAttention)).toEqual([true]);
     expect(html).toContain('>Needs attention</');
-    expect(html).toContain('>Inboxes that need attention</caption>');
+    expect(html).toMatch(/<table [^>]*aria-label="Inboxes that need attention"/);
     expect(html).not.toContain(`inboxes/${INBOX}"`);
     expect(html).toMatch(/aria-current="page"[^>]*data-testid="inboxes-attention"|data-testid="inboxes-attention"[^>]*aria-current="page"/);
     expect(html).not.toMatch(/aria-current="page"[^>]*data-testid="inboxes-all"|data-testid="inboxes-all"[^>]*aria-current="page"/);
@@ -116,6 +116,14 @@ describe('the inbox list page', () => {
     await renderPage(ORG, { inboxes: 'everything' });
     await renderPage(ORG, { inboxes: ['all', 'attention'] });
     expect(sent().map((request) => request.needsAttention)).toEqual([false, false]);
+  });
+
+  it('shows the empty text and the Next link when the host has a next page and the console dropped all rows', async () => {
+    env.agents.setHandlers({ listOperatedInboxes: () => ({ inboxes: [operatedInbox({ inboxPrn: inboxPrnOf(INBOX, OTHER_ORG) })], nextPageToken: 'inboxes-2' }) });
+    const html = await renderPage();
+    expect(html).toMatch(/<h3[^>]*>You operate no inbox in this organization\.<\/h3>/);
+    expect(html).toContain(`href="/agents/orgs/${ORG}/inboxes?inboxes=all&amp;inboxPageToken=inboxes-2"`);
+    expect(html).not.toContain('No more rows.');
   });
 
   it('writes the filter into every pager link', async () => {

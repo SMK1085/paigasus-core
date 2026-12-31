@@ -155,3 +155,131 @@ describe('createFakeExternalAgents', () => {
     expect(refusal(() => world().getExternalAgent({ agentPrn: `${PRN}0` } as never))).toBe('forbidden');
   });
 });
+
+describe('createFakeExternalAgents: the credential', () => {
+  const sealed = (over: Partial<FakeExternalAgentsOptions> = {}, seed: { credentialSet?: boolean; version?: bigint; archived?: boolean } = { credentialSet: true }) =>
+    world({ seeds: [{ id: ID, label: 'planner', url: 'https://agent.example.com/run', ...seed }], ...over });
+  const bare = (over: Partial<FakeExternalAgentsOptions> = {}) => sealed(over, {});
+  const secret = (bearer: string) => ({ case: 'newCredential', value: { bearer } });
+  const REMOVE = { case: 'removeCredential', value: true };
+  const set = (fake: ReturnType<typeof world>, bearer: string, version = 1n) => fake.setExternalAgentCredential({ agentPrn: PRN, version, credential: { bearer } } as never);
+  const clear = (fake: ReturnType<typeof world>, version = 1n) => fake.clearExternalAgentCredential({ agentPrn: PRN, version } as never);
+  const update = (fake: ReturnType<typeof world>, over: Record<string, unknown>) => fake.updateExternalAgent({ agentPrn: PRN, version: 1n, ...over } as never);
+  const registerWith = (fake: ReturnType<typeof world>, bearer: string) => fake.registerExternalAgent({ ...REGISTER, credential: { bearer } } as never);
+  const stored = (fake: ReturnType<typeof world>) => fake.getExternalAgent({ agentPrn: PRN } as never).agent;
+  const NO_KEY = { credentialsConfigured: false };
+  const NEW_URL = 'https://b.example.com/';
+
+  it.each<[string, () => unknown, string]>([
+    ['an empty value', () => set(bare(), ''), 'invalid-agent-field:credential'],
+    ['a value of 4096 bytes', () => set(bare(), 'x'.repeat(4096)), 'ok'],
+    ['a value of 4097 bytes', () => set(bare(), 'x'.repeat(4097)), 'invalid-agent-field:credential'],
+    ['the first and the last visible byte', () => set(bare(), '!~'), 'ok'],
+    ['a value with a space', () => set(bare(), 'Bearer x'), 'invalid-agent-field:credential'],
+    ['a value with a line end', () => set(bare(), 'a\n'), 'invalid-agent-field:credential'],
+    ['a value with the byte 0x7F', () => set(bare(), 'a\u007f'), 'invalid-agent-field:credential'],
+    ['a value that is not ASCII', () => set(bare(), '\u00e9'), 'invalid-agent-field:credential'],
+    ['a set with no credential message', () => bare().setExternalAgentCredential({ agentPrn: PRN, version: 1n } as never), 'invalid-agent-field:credential'],
+    ['a registration with a bad value', () => registerWith(bare(), 'a b'), 'invalid-agent-field:credential'],
+    ['a registration with an empty credential message', () => registerWith(bare(), ''), 'invalid-agent-field:credential'],
+    ['an update with a bad value', () => update(bare(), { url: NEW_URL, credentialChange: secret('a b') }), 'invalid-agent-field:credential'],
+    ['an update with a value and no URL', () => update(bare(), { credentialChange: secret('k') }), 'invalid-agent-field:credential'],
+    ['an update with a removal and no URL', () => update(sealed(), { credentialChange: REMOVE }), 'invalid-agent-field:credential'],
+    ['a removal with the value false and no URL', () => update(sealed(), { credentialChange: { case: 'removeCredential', value: false } }), 'ok'],
+    ['a removal with the value false and a new URL', () => update(sealed(), { url: NEW_URL, credentialChange: { case: 'removeCredential', value: false } }), 'agent-credential-decision-required'],
+    ['a set on a host with no key', () => set(bare(NO_KEY), 'k'), 'agent-credential-not-configured'],
+    ['an update with a value on a host with no key', () => update(bare(NO_KEY), { url: NEW_URL, credentialChange: secret('k') }), 'agent-credential-not-configured'],
+    ['a registration with a value on a host with no key', () => registerWith(bare(NO_KEY), 'k'), 'agent-credential-not-configured'],
+    ['a registration with no value on a host with no key', () => bare(NO_KEY).registerExternalAgent(REGISTER as never), 'ok'],
+    // The host seals before it writes, so the seal comes before the limit and the label.
+    ['a registration with a value, with no key, at the limit', () => registerWith(bare({ ...NO_KEY, limit: 1 }), 'k'), 'agent-credential-not-configured'],
+    ['a set on an archived agent with no key', () => set(sealed(NO_KEY, { archived: true }), 'k'), 'agent-archived'],
+    ['a set with an old version and no key', () => set(bare(NO_KEY), 'k', 2n), 'agent-version-mismatch'],
+    ['an update with a value, an old version and no key', () => update(bare(NO_KEY), { version: 2n, url: NEW_URL, credentialChange: secret('k') }), 'agent-version-mismatch'],
+    ['a set with a negative version', () => set(bare(), 'k', -1n), 'invalid-agent-field:version'],
+    ['a clear with a negative version', () => clear(sealed(), -1n), 'invalid-agent-field:version'],
+    ['a clear with an old version', () => clear(sealed(), 2n), 'agent-version-mismatch'],
+    ['a clear on an archived agent', () => clear(sealed({}, { archived: true })), 'agent-archived'],
+    ['a set by a caller with only ReadAgents', () => set(sealed({ mayManage: false }), 'k'), 'forbidden'],
+    ['a clear by a caller with only ReadAgents', () => clear(sealed({ mayManage: false })), 'forbidden'],
+    ['a new URL with a stored credential and no decision', () => update(sealed(), { url: NEW_URL }), 'agent-credential-decision-required'],
+    ['the same URL in another form, with a stored credential', () => update(sealed(), { url: 'HTTPS://AGENT.example.com/run' }), 'ok'],
+    ['a new URL with no stored credential', () => update(bare(), { url: NEW_URL }), 'ok'],
+  ])('answers %s', (_label, run, expected) => {
+    expect(refusal(run)).toBe(expected);
+  });
+
+  it('has no credential by default, and takes a version from the seed', () => {
+    expect(stored(bare())).toMatchObject({ credentialSet: false, version: 1n });
+    expect(stored(sealed({}, { version: 7n }))).toMatchObject({ credentialSet: false, version: 7n });
+  });
+
+  it('has no credential for a seed that is archived', () => {
+    expect(stored(sealed({}, { archived: true, credentialSet: true }))).toMatchObject({ credentialSet: false });
+  });
+
+  it('gives credential_set to a caller with only ReadAgents', () => {
+    expect(stored(sealed({ mayManage: false }))).toMatchObject({ credentialSet: true, addressRedacted: true });
+  });
+
+  it('stores the credential of a registration', () => {
+    expect(registerWith(bare(), 'k').agent).toMatchObject({ credentialSet: true, version: 1n, routeGeneration: 1n });
+  });
+
+  it('sets a first credential', () => {
+    expect(set(bare(), 'k').agent).toMatchObject({ credentialSet: true, version: 2n, routeGeneration: 2n });
+  });
+
+  it('replaces a stored credential in one step', () => {
+    const fake = sealed();
+    set(fake, 'k');
+    expect(stored(fake)).toMatchObject({ credentialSet: true, version: 2n, routeGeneration: 2n });
+  });
+
+  it('clears a stored credential, also on a host with no key', () => {
+    expect(clear(sealed(NO_KEY)).agent).toMatchObject({ credentialSet: false, version: 2n, routeGeneration: 2n });
+  });
+
+  it('keeps the version for a clear with no stored credential', () => {
+    expect(clear(bare()).agent).toMatchObject({ credentialSet: false, version: 1n, routeGeneration: 1n });
+    expect(update(bare(), { url: 'https://agent.example.com/run', credentialChange: REMOVE }).agent).toMatchObject({ version: 1n, routeGeneration: 1n });
+  });
+
+  it('makes one step of the version for fields and an intent', () => {
+    expect(update(sealed(), { url: NEW_URL, description: 'x', credentialChange: secret('k') }).agent).toMatchObject({ url: NEW_URL, credentialSet: true, version: 2n, routeGeneration: 2n });
+    expect(update(sealed(), { url: NEW_URL, credentialChange: REMOVE }).agent).toMatchObject({ url: NEW_URL, credentialSet: false, version: 2n, routeGeneration: 2n });
+    // A credential alone, with the stored URL, is a change of the route.
+    expect(update(sealed(), { url: 'https://agent.example.com/run', credentialChange: secret('k') }).agent).toMatchObject({ credentialSet: true, version: 2n, routeGeneration: 2n });
+  });
+
+  it('removes the credential with an archive', () => {
+    expect(sealed().archiveExternalAgent({ agentPrn: PRN } as never).agent).toMatchObject({ credentialSet: false, version: 1n, routeGeneration: 1n });
+  });
+
+  it('never gives the value back', () => {
+    const value = 'canary-value';
+    const fake = bare();
+    const text = (answer: unknown): string => JSON.stringify(answer, (_key, item: unknown) => (typeof item === 'bigint' ? String(item) : item));
+    const failure = (run: () => unknown): string => {
+      try {
+        run();
+        return 'ok';
+      } catch (error) {
+        const cause = ConnectError.from(error);
+        return text({ message: cause.message, info: errorInfoOf(cause) });
+      }
+    };
+    const answers = [
+      text(registerWith(fake, value)),
+      text(set(fake, value)),
+      text(update(fake, { version: 2n, url: NEW_URL, credentialChange: secret(value) })),
+      text(fake.getExternalAgent({ agentPrn: PRN } as never)),
+      text(fake.listExternalAgents({ ...LIST } as never)),
+      failure(() => set(fake, 'canary value')),
+      failure(() => set(fake, value, 9n)),
+      failure(() => set(bare(NO_KEY), value)),
+    ];
+    expect(answers.slice(5)).not.toContain('ok');
+    expect(answers.join('\n')).not.toContain('canary');
+  });
+});

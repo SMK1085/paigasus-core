@@ -94,11 +94,11 @@ pub enum Scripted<T> {
 }
 
 /// The answers of one reseal call, in order. The last answer repeats.
-type Script<T> = Mutex<VecDeque<Scripted<T>>>;
+pub(super) type Script<T> = Mutex<VecDeque<Scripted<T>>>;
 
 /// The next answer of `script`. A call with no script fails, as each other call that a test does
 /// not use.
-async fn play<T: Clone>(script: &Script<T>) -> Result<Response<T>, Status> {
+pub(super) async fn play<T: Clone>(script: &Script<T>) -> Result<Response<T>, Status> {
     let step = {
         let mut script = script.lock().unwrap();
         if script.len() > 1 { script.pop_front() } else { script.front().cloned() }
@@ -483,6 +483,7 @@ impl StaticRoutes {
             models,
             grants: Vec::new(),
             project_teams: HashMap::new(),
+            scope_names: Default::default(),
         }
     }
 }
@@ -755,6 +756,7 @@ impl RoutesBuilder {
                 models: Vec::new(),
                 grants: Vec::new(),
                 project_teams: HashMap::new(),
+                scope_names: Default::default(),
             },
             blobs: HashMap::new(),
             next: 1,
@@ -866,6 +868,7 @@ impl RoutesBuilder {
         pb::GetScopeModelRoutesResponse {
             models: resolved.values().map(|r| self.model_pb(r.model)).collect(),
             credentials: used.values().map(|c| self.credential_pb(c)).collect(),
+            ..Default::default()
         }
     }
 

@@ -20,9 +20,9 @@
 import type { Metadata } from 'next';
 import type { ReactElement, ReactNode } from 'react';
 import { notFound } from 'next/navigation';
-import { ConsolePage, ZoneLink } from '@paigasus/app-shell';
+import { ConsolePage } from '@paigasus/app-shell';
 import { MAX_BULK_REPLAY_ROWS, ROOT_PRN } from '@paigasus/console-core';
-import { Button, EmptyState, ErrorState, Field, Input, PageHeader, SectionCard } from '@paigasus/ui';
+import { Button, ErrorState, Field, Input, PageHeader, SectionCard } from '@paigasus/ui';
 import { PRESENTATION_COPY } from '../../_components/error-copy';
 import { PageError } from '../../_components/page-error';
 import { SectionError } from '../../_components/section-error';
@@ -38,7 +38,7 @@ export const metadata: Metadata = { title: 'Dead letters' };
 
 type Props = { searchParams: Promise<Record<string, string | string[] | undefined>> };
 
-/** The full path, as the ingress sees it (ZoneLink needs it). */
+/** The full path, as the ingress sees it (the pager links need it). */
 const PATH = '/iam/dead-letters';
 
 /** SMA-661 spec § 4.3. Both bounds are inclusive in IAM's query (`>=` and `<=`), and the input cannot show that. */
@@ -149,30 +149,23 @@ export default async function DeadLettersPage({ searchParams }: Props): Promise<
   const { rows, nextCursor } = data.value;
   // The paging links carry the CANONICAL filter (SMA-661 spec § 4.5). listHref leaves out an empty value.
   const kept = { eventType: eventType.value, parkedFrom: parkedFrom.iso, parkedTo: parkedTo.iso };
-  // No link, no footer: the card then has no empty part.
-  const pages =
-    cursor.cursor === '' && nextCursor === null ? undefined : (
-      <nav aria-label="Dead-letter pages" className="flex gap-4 text-sm">
-        {cursor.cursor === '' ? null : (
-          <ZoneLink href={listHref(PATH, kept)} className="hover:underline">
-            First page
-          </ZoneLink>
-        )}
-        {nextCursor === null ? null : (
-          <ZoneLink href={listHref(PATH, { ...kept, cursor: nextCursor })} className="hover:underline">
-            Next
-          </ZoneLink>
-        )}
-      </nav>
-    );
   return shell(
     frameKey,
     <>
       {filterForm(filter)}
       {/* SMA-661 § 6.2: under the filter that defines it, and also over an empty list. */}
       {canReplay ? <BulkReplayForm scope={kept} ceiling={MAX_BULK_REPLAY_ROWS} /> : null}
-      <SectionCard title="Parked events" footer={pages}>
-        {rows.length === 0 ? <EmptyState headingLevel={3} title="No dead letters" /> : <DeadLetterTable canReplay={canReplay} rows={rows} />}
+      <SectionCard title="Parked events">
+        <DeadLetterTable
+          canReplay={canReplay}
+          rows={rows}
+          pager={{
+            label: 'Dead-letter pages',
+            previousHref: cursor.cursor === '' ? null : listHref(PATH, kept),
+            previousLabel: 'First page',
+            nextHref: nextCursor === null ? null : listHref(PATH, { ...kept, cursor: nextCursor }),
+          }}
+        />
       </SectionCard>
     </>,
   );

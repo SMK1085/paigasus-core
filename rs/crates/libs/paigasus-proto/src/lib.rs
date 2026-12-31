@@ -69,6 +69,58 @@ impl ::core::fmt::Debug for paigasus::agents::v1::CredentialSecret {
     }
 }
 
+/// The messages below hold the display name of a person, a service account, a team or a project.
+/// They have no derived `Debug` (`skip_debug` in `buf.gen.yaml`), so that no log line prints a name
+/// (SMA-1121). `names` prints only whether there is a name. An enum field prints as its number. The
+/// pattern names each field, so a new field of a message does not compile until it is in a list.
+macro_rules! debug_without_names {
+    ($message:ident in $package:ident { $($plain:ident),* ; names: $($name:ident),+ }) => {
+        const _: () = {
+            use crate::paigasus::$package::v1::$message;
+
+            impl ::core::fmt::Debug for $message {
+                fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+                    let $message { $($plain,)* $($name,)+ } = self;
+                    f.debug_struct(stringify!($message))
+                        $(.field(stringify!($plain), $plain))*
+                        $(.field(stringify!($name), &if $name.is_empty() { "" } else { "<redacted>" }))+
+                        .finish()
+                }
+            }
+        };
+    };
+}
+
+debug_without_names!(IntrospectApiKeyResponse in iam {
+    principal_prn, status, key_id, expires_at, memberships, role_grants, scope_prn, key_prefix;
+    names: principal_name
+});
+
+debug_without_names!(GetScopeModelRoutesResponse in iam {
+    models, credentials, team_id;
+    names: team_name, project_name
+});
+
+debug_without_names!(UsageBreakdownRow in gateway {
+    id, key_prefix, totals;
+    names: name
+});
+
+debug_without_names!(UsageFacet in gateway {
+    id, key_prefix;
+    names: name
+});
+
+debug_without_names!(UsageRecord in gateway {
+    id, occurred_at, kind, parent_id, org_id, team_id, project_id, principal_prn, api_key_id,
+    endpoint, stream, model_name, model_id, model_credential_id, credential_generation, provider,
+    vendor_model, outcome, http_status, error_code, usage_source, usage_asked, input_tokens,
+    output_tokens, cache_read_tokens, cache_write_tokens, price_input, price_output,
+    price_cache_read, price_cache_write, cost_usd, cost_status, duration_ms, first_byte_ms,
+    request_id, correlation_id, key_prefix;
+    names: team_name, project_name, principal_name
+});
+
 /// SMA-1045: the same rule for the credential of an external agent.
 impl ::core::fmt::Debug for paigasus::agents::v1::AgentCredentialSecret {
     fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {

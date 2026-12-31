@@ -13,9 +13,13 @@ type Group = typeof focusGroupX;
  * strategy does not get the plot area. The spatial index factory gets the scene after each paint.
  *
  * Call it one time for each definition: the result keeps the plot area of its chart.
+ *
+ * `slack` makes the pointer area wider than the plot at the left and at the right, in CSS pixels. A chart
+ * with points on those edges needs it. Then the pointer up to `slack` pixels left of the value axis also
+ * opens the first bucket, and up to `slack` pixels right of the plot the last one.
  */
-export function columnFocus() {
-  return plotFocus(focusGroupX);
+export function columnFocus(slack = 0) {
+  return plotFocus(focusGroupX, slack);
 }
 
 /**
@@ -26,14 +30,14 @@ export function rowFocus() {
   return plotFocus(focusGroupY);
 }
 
-/** `group`, only for a pointer in the plot area and at any distance from a point. */
-function plotFocus(group: Group) {
+/** `group`, only for a pointer in the plot area, or `slack` pixels beside it, at any distance from a point. */
+function plotFocus(group: Group, slack = 0) {
   let plot: ChartBounds | undefined;
   const focus = {
     ...group,
     resolve<TDatum, TXValue extends ChartValue, TYValue extends ChartValue>(points: readonly ChartPoint<TDatum, TXValue, TYValue>[], context: ChartFocusResolveContext) {
       const { x, y } = context;
-      const inside = plot !== undefined && x >= plot.x && x <= plot.x + plot.width && y >= plot.y && y <= plot.y + plot.height;
+      const inside = plot !== undefined && x >= plot.x - slack && x <= plot.x + plot.width + slack && y >= plot.y && y <= plot.y + plot.height;
       return inside ? group.resolve(points, context) : [];
     },
   };

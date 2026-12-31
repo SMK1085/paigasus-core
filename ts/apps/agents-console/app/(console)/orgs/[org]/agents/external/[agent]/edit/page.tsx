@@ -35,7 +35,7 @@ export default async function EditExternalAgentPage({ params }: Props): Promise<
 
   const agent = data.kind === 'ok' ? data.agent : null;
   let content: ReactElement;
-  if (agent === null || agent.address === null) content = <AgentsUnavailable />;
+  if (data.kind !== 'ok' || agent === null || agent.address === null) content = <AgentsUnavailable />;
   else if (agent.archived) content = <EmptyState title={EXTERNAL_FAILURE_COPY.archived} />;
   else {
     const { description, entryPaths, allowSystemMessages, address } = agent;
@@ -48,6 +48,8 @@ export default async function EditExternalAgentPage({ params }: Props): Promise<
           agentPrn={agent.prn}
           version={agent.version}
           initial={{ description, entryPaths, allowSystemMessages, url: address.url, healthPath: address.healthPath }}
+          canSetCredential={data.canSetCredential}
+          credentialSet={agent.credentialSet}
           backHref={externalAgentPath(orgId, agentId)}
           returnTo={editExternalAgentPath(orgId, agentId)}
         />

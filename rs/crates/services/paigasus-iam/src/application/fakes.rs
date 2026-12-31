@@ -13,7 +13,7 @@ use chrono::{DateTime, Utc};
 use paigasus_iam_core::agent_policy::{AgentPolicyRepository, AgentPolicyVersion};
 use paigasus_iam_core::model_registry::{
     CallerScope, CredentialRow, GrantFilter, GrantRow, GrantedModelRow, Grantee, ModelRegistryRepository, ModelRow, ModelView, OwnerScope, RecordState, RouteCredential, RouteGrant, RouteModel,
-    RouteSet, SealedBlobs,
+    RouteSet, ScopeNames, SealedBlobs,
 };
 use paigasus_iam_core::tool_policy::{
     CompileOutcome, CompileRequest, CompiledOutput, CompilerFailure, HeldStatus, HeldVersion, McpServer, McpServerRepository, PolicyCompiler, RecompileLock, RecompileLockGuard, StoredOptIn,
@@ -3261,9 +3261,19 @@ struct ModelRegistryState {
     models: Vec<ModelRow>,
     grants: Vec<GrantRow>,
     project_teams: HashMap<Uuid, Uuid>,
+    team_names: HashMap<Uuid, String>,
+    project_names: HashMap<Uuid, String>,
 }
 
 impl InMemoryModelRegistry {
+    pub fn set_team_name(&self, team: Uuid, name: &str) {
+        self.state.lock().unwrap().team_names.insert(team, name.to_owned());
+    }
+
+    pub fn set_project_name(&self, project: Uuid, name: &str) {
+        self.state.lock().unwrap().project_names.insert(project, name.to_owned());
+    }
+
     pub fn set_project_team(&self, project: Uuid, team: Uuid) {
         self.state.lock().unwrap().project_teams.insert(project, team);
     }
@@ -3485,6 +3495,7 @@ impl ModelRegistryRepository for InMemoryModelRegistry {
                 models: st.models.iter().filter(|m| m.org == org).map(route_model).collect(),
                 grants: st.grants.iter().filter(|g| g.org == org).map(route_grant).collect(),
                 project_teams: st.project_teams.clone(),
+                scope_names: ScopeNames::default(),
             },
             route_blobs(rows()),
         ))
@@ -3514,6 +3525,22 @@ impl ModelRegistryRepository for InMemoryModelRegistry {
         };
         let mut credentials: Vec<RouteCredential> = used().map(route_credential).collect();
         credentials.sort_by_key(|c| c.id);
+        let scope_names = match caller {
+            CallerScope::Org => ScopeNames::default(),
+            CallerScope::Team(t) => ScopeNames {
+                team_id: Some(t),
+                team_name: st.team_names.get(&t).cloned(),
+                project_name: None,
+            },
+            CallerScope::Project(p) => {
+                let team_id = parent.map(|(_, t)| t);
+                ScopeNames {
+                    team_id,
+                    team_name: team_id.and_then(|t| st.team_names.get(&t).cloned()),
+                    project_name: st.project_names.get(&p).cloned(),
+                }
+            }
+        };
         Ok((
             RouteSet {
                 org,
@@ -3521,6 +3548,7 @@ impl ModelRegistryRepository for InMemoryModelRegistry {
                 models,
                 grants,
                 project_teams: parent.into_iter().collect(),
+                scope_names,
             },
             sealed,
         ))

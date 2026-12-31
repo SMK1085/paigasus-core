@@ -28,7 +28,9 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use paigasus_iam_core::model_registry::{ApiSupport, CallerScope, ModelProvider, OwnerScope, RecordState, RouteCredential, RouteModel, RouteSet, SealedBlobs, effective_api_support, resolve};
+use paigasus_iam_core::model_registry::{
+    ApiSupport, CallerScope, ModelProvider, OwnerScope, RecordState, RouteCredential, RouteModel, RouteSet, ScopeNames, SealedBlobs, effective_api_support, resolve,
+};
 use paigasus_iam_core::{Action, Clock, Credential, IdGenerator, OrganizationId, TenancyNodeRef};
 use paigasus_kernel::Prn;
 use uuid::Uuid;
@@ -62,6 +64,8 @@ pub struct ScopeModelRoutes {
     pub credentials: Vec<RouteCredential>,
     /// The sealed blob of each active credential in `credentials`.
     pub blobs: HashMap<Uuid, Vec<u8>>,
+    /// The team and the names of the scope.
+    pub scope_names: ScopeNames,
 }
 
 /// `Debug` shows the credential ids of the blobs, and no blob.
@@ -72,6 +76,7 @@ impl std::fmt::Debug for ScopeModelRoutes {
             .field("models", &self.models)
             .field("credentials", &self.credentials)
             .field("blobs", &self.blobs.keys().collect::<Vec<_>>())
+            .field("scope_names", &self.scope_names)
             .finish()
     }
 }
@@ -175,6 +180,7 @@ impl<I: IdGenerator, C: Clock> ModelRegistryService<I, C> {
             models,
             credentials: used.into_values().collect(),
             blobs,
+            scope_names: set.scope_names.clone(),
         })
     }
 
@@ -236,6 +242,8 @@ mod tests {
                 key_id: ApiKeyId::from_uuid(Uuid::from_u128(7)),
                 expires_at: None,
                 scope_prn: scope.canonical(),
+                key_prefix: String::new(),
+                principal_name: String::new(),
             }
         }
     }

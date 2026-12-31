@@ -37,9 +37,9 @@ use bytes::Bytes;
 use futures::StreamExt;
 use reqwest::StatusCode;
 use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderValue};
-use zeroize::Zeroizing;
 
 use crate::adapters::upstream::{Provider, Read, ResponseHead, StreamReadError, UpstreamError, UpstreamResponse, classify, read_capped};
+use crate::application::bearer::bearer_header;
 use crate::application::model_routes::UpstreamKey;
 
 /// The upstream routes the client can call (SMA-769 D7). A closed set: a caller never passes a
@@ -193,24 +193,19 @@ impl OpenAiClient {
     }
 }
 
-/// The `Authorization` value for `key`, marked sensitive. The text `Bearer <key>` is put together
-/// in a buffer that is zeroed on drop; the header value holds the only other copy (ruling F10).
+/// The `Authorization` value for `key`, marked sensitive. It is the only copy of the key that a call
+/// keeps (ruling F10).
 fn bearer(key: &UpstreamKey) -> Result<HeaderValue, UpstreamError> {
-    const PREFIX: &[u8] = b"Bearer ";
-    let secret = key.expose().as_bytes();
-    let mut buf = Zeroizing::new(Vec::with_capacity(PREFIX.len() + secret.len()));
-    buf.extend_from_slice(PREFIX);
-    buf.extend_from_slice(secret);
-    let mut value = HeaderValue::from_bytes(&buf).map_err(|_| UpstreamError::InvalidHeaderValue {
+    bearer_header(key.expose()).map_err(|_| UpstreamError::InvalidHeaderValue {
         provider: Provider::OpenAi,
         setting: "api_key",
-    })?;
-    value.set_sensitive(true);
-    Ok(value)
+    })
 }
 
 #[cfg(test)]
 mod tests {
+    use zeroize::Zeroizing;
+
     use super::*;
 
     use crate::adapters::upstream::build_client;

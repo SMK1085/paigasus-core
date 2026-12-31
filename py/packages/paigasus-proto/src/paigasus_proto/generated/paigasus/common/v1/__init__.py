@@ -175,11 +175,17 @@ class Capability(betterproto2.Enum):
     gRPC listener is served, also with the worker off.
     """
 
+    GATEWAY_USAGE = 20
+    """
+    "gateway.usage" — the gateway keeps usage records and serves UsageService (SMA-1121). No
+    service advertises it yet.
+    """
+
     AGENTS_EXTERNAL_CREDENTIAL = 22
     """
     "agents.external.credential" — the agent host can seal a credential of an external agent
     (SMA-1045). Present when the public key setting is present. A client must not send a credential
-    without it: an older host ignores the field. 20 and 21 are reserved for other capabilities.
+    without it: an older host ignores the field. 21 is reserved for another capability.
     """
 
     @classmethod
@@ -205,6 +211,7 @@ class Capability(betterproto2.Enum):
             17: "CAPABILITY_AGENTS_AUTHORING",
             18: "CAPABILITY_GATEWAY_CREDENTIAL_TEST",
             19: "CAPABILITY_AGENTS_EXTERNAL",
+            20: "CAPABILITY_GATEWAY_USAGE",
             22: "CAPABILITY_AGENTS_EXTERNAL_CREDENTIAL",
         }
 
@@ -231,6 +238,7 @@ class Capability(betterproto2.Enum):
             "CAPABILITY_AGENTS_AUTHORING": 17,
             "CAPABILITY_GATEWAY_CREDENTIAL_TEST": 18,
             "CAPABILITY_AGENTS_EXTERNAL": 19,
+            "CAPABILITY_GATEWAY_USAGE": 20,
             "CAPABILITY_AGENTS_EXTERNAL_CREDENTIAL": 22,
         }
 
@@ -1511,6 +1519,13 @@ class ErrorReason(betterproto2.Enum):
     409 (ABORTED): a different write changed the stored credential first.
     """
 
+    AGENT_CREDENTIAL_UNAVAILABLE = 953
+    """
+    "agent-credential-unavailable" — the gateway could not open the sealed credential of the agent,
+    so it did not call the agent. HTTP 502. An operator checks the gateway key, or an administrator
+    sets the credential again.
+    """
+
     @classmethod
     def betterproto_value_to_renamed_proto_names(cls) -> dict[int, str]:
         return {
@@ -1706,6 +1721,7 @@ class ErrorReason(betterproto2.Enum):
             950: "ERROR_REASON_AGENT_CREDENTIAL_NOT_CONFIGURED",
             951: "ERROR_REASON_AGENT_CREDENTIAL_SEALING_FAILED",
             952: "ERROR_REASON_AGENT_CREDENTIAL_CHANGED",
+            953: "ERROR_REASON_AGENT_CREDENTIAL_UNAVAILABLE",
         }
 
     @classmethod
@@ -1903,6 +1919,7 @@ class ErrorReason(betterproto2.Enum):
             "ERROR_REASON_AGENT_CREDENTIAL_NOT_CONFIGURED": 950,
             "ERROR_REASON_AGENT_CREDENTIAL_SEALING_FAILED": 951,
             "ERROR_REASON_AGENT_CREDENTIAL_CHANGED": 952,
+            "ERROR_REASON_AGENT_CREDENTIAL_UNAVAILABLE": 953,
         }
 
 

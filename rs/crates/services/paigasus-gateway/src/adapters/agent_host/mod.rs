@@ -8,5 +8,5 @@ mod source;
 mod thread_key;
 
 pub use address::{AgentHostAddress, LookupRules};
-pub use source::{GrpcAgentRouteSource, LinkCredential};
+pub use source::{AGENT_ROUTES_DECODE_LIMIT, GrpcAgentRouteSource, LinkCredential};
 pub use thread_key::ThreadKey;

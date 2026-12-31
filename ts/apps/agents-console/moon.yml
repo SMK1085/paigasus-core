@@ -166,6 +166,8 @@ tasks:
       # edge: the artifacts are tracked files, so no console task compiles Rust. Inputs are the only
       # thing that confers affectedness on Moon 2.5.3, so they are what makes a kernel edit re-run
       # this package. The five artifact paths are named one by one, not as a `paigasus_wasm*` glob.
+      # The two hand-written workerd files (SMA-432) are not inputs of this task, on purpose:
+      # the Next build does not select them (spec section 5.5).
       - '/ts/packages/paigasus-kernel/src/**/*'
       - '/ts/packages/paigasus-kernel/package.json'
       - '/rs/crates/bindings/paigasus-wasm/paigasus_wasm_bg.wasm'
@@ -245,6 +247,8 @@ tasks:
       - '/rs/crates/bindings/paigasus-wasm/paigasus_wasm.js'
       - '/rs/crates/bindings/paigasus-wasm/paigasus_wasm.d.ts'
       - '/rs/crates/bindings/paigasus-wasm/paigasus_wasm_bg.wasm.d.ts'
+      # SMA-432: the typings of the hand-written workerd entry. A12 demands them (the wasm `files` list).
+      - '/rs/crates/bindings/paigasus-wasm/workerd-entry.d.ts'
       - '/rs/crates/bindings/paigasus-wasm/package.json'
       # SMA-536. The preflight, and the napi binding's typings and manifest: an accepted
       # OVER-APPROXIMATION, because this app reaches the napi binding only through the kernel's
@@ -348,6 +352,10 @@ tasks:
       - '/rs/crates/bindings/paigasus-wasm/paigasus_wasm.js'
       - '/rs/crates/bindings/paigasus-wasm/paigasus_wasm.d.ts'
       - '/rs/crates/bindings/paigasus-wasm/paigasus_wasm_bg.wasm.d.ts'
+      # SMA-432: the two hand-written workerd files. Check 4 of the drift gate (testing/installed-wasm.ts
+      # in console-core) compares their installed copies with these files.
+      - '/rs/crates/bindings/paigasus-wasm/workerd-entry.js'
+      - '/rs/crates/bindings/paigasus-wasm/workerd-entry.d.ts'
       - '/rs/crates/bindings/paigasus-wasm/package.json'
       # SMA-736 (A13). The kernel's package.json closure holds the napi binding, so every vitest
       # task that reaches the kernel keys on the binding's runtime files (spec D6, R2).
@@ -408,6 +416,8 @@ tasks:
       # edge: the artifacts are tracked files, so no console task compiles Rust. Inputs are the only
       # thing that confers affectedness on Moon 2.5.3, so they are what makes a kernel edit re-run
       # this package. The five artifact paths are named one by one, not as a `paigasus_wasm*` glob.
+      # The two hand-written workerd files (SMA-432) are not inputs of this task, on purpose:
+      # the Next build does not select them (spec section 5.5).
       - '/ts/packages/paigasus-kernel/src/**/*'
       - '/ts/packages/paigasus-kernel/package.json'
       - '/rs/crates/bindings/paigasus-wasm/paigasus_wasm_bg.wasm'

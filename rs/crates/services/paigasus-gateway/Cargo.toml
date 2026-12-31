@@ -160,6 +160,9 @@ tokio = { workspace = true, features = ["test-util"] }
 # SMA-677: the blackhole listener and the lazy / open-breaker handles for the fail-open tests.
 # Test builds only, like paigasus-logging/test-support above.
 paigasus-redis = { workspace = true, features = ["test-support"] }
+# SMA-1045: `tests/agent_ag_ui.rs` brings the `log` lines of reqwest into the log capture. Already in Cargo.lock
+# through tracing-subscriber.
+tracing-log = "0.2"
 # SMA-677 D22: the one Docker-skip policy (SMA-538), shared with paigasus-iam. Dev-only.
 paigasus-test-docker = { workspace = true }
 # SMA-677: the Redis image type, `ContainerAsync` and `ExecCommand` for the raw `redis-cli` reads

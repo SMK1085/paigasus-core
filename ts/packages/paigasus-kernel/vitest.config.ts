@@ -13,8 +13,9 @@ const nodeBindingDir = fileURLToPath(new URL('../../../rs/crates/bindings/paigas
 const wasmBindingDir = fileURLToPath(new URL('../../../rs/crates/bindings/paigasus-wasm/.wasmpack-test-out/paigasus_wasm.js', import.meta.url));
 
 // The browser project resolves @paigasus/kernel through the package's own exports map, which since
-// SMA-634 points `.` at src/wasm.ts under every condition — so no alias is needed for the kernel
-// itself. @paigasus/wasm under it is still aliased to this task's fresh scratch glue, because pnpm
+// SMA-634 points `.` at the wasm binding under every condition (since SMA-432, `workerd` selects
+// src/workerd.ts and every other condition selects src/wasm.ts) — so no alias is needed for the
+// kernel itself. @paigasus/wasm under it is still aliased to this task's fresh scratch glue, because pnpm
 // does not refresh its `file:` copy after a rebuild (SMA-420, SMA-427 M4).
 //
 // The additive condition list stays: dropping module/import/default breaks source-exports `.ts`
@@ -40,6 +41,7 @@ export default defineConfig({
             'tests/committed-napi-glue.test.ts',
             'tests/optimize-wasm.test.ts',
             'tests/removed-accessors.test.ts',
+            'tests/workerd-entry-exports.test.ts',
           ],
           server: { deps: { external: [/\.node$/] } },
         },

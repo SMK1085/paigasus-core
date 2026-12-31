@@ -5,7 +5,10 @@
 // apart.
 //
 // WHAT IT KNOWS. The field rules, the label that is unique among the active agents, the limit of active
-// agents, the version check, the archive, the pages of a list, and the two rights of a caller.
+// agents, the version check, the archive, the pages of a list, the two rights of a caller, and the
+// rules of the credential (SMA-1045 spec 5.3).
+// OF A CREDENTIAL it keeps only if one is set. It does not store the value, and it does not know the
+// seal.
 // WHAT IT DOES NOT KNOW. The change record. An error names the field and never holds the value, as the
 // host does.
 //
@@ -23,6 +26,8 @@ const HEALTH_PATH_MAX_BYTES = 256;
 const DEFAULT_LIMIT = 50;
 const PAGE_SIZE_DEFAULT = 50;
 const PAGE_SIZE_MAX = 100;
+// 1 to 4096 bytes, each one from 0x21 to 0x7E. So a space, a line end and `Bearer ` are refused.
+const CREDENTIAL = /^[\x21-\x7e]{1,4096}$/;
 
 const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 
@@ -39,6 +44,7 @@ type Stored = {
   allowSystemMessages: boolean;
   healthPath: string;
   reachability: AgentReachability;
+  credentialSet: boolean;
   version: bigint;
   routeGeneration: bigint;
   readonly createTime: Timestamp;
@@ -59,6 +65,10 @@ export type FakeExternalAgentSeed = {
   /** The result of the last probe. The default is "not checked". */
   readonly reachability?: AgentReachability;
   readonly archived?: boolean;
+  /** A credential is stored. The default is false. */
+  readonly credentialSet?: boolean;
+  /** The default is 1. */
+  readonly version?: bigint;
 };
 
 export type FakeExternalAgentsOptions = {
@@ -68,6 +78,8 @@ export type FakeExternalAgentsOptions = {
   readonly mayManage?: boolean;
   /** The caller has ReadAgents: each read, with a redacted address if `mayManage` is false. The default is true. */
   readonly mayRead?: boolean;
+  /** The host has the public key setting, so it can seal a credential. The default is true. */
+  readonly credentialsConfigured?: boolean;
   /** The names of the active hosted agents: a label cannot be one of them, in the same case. */
   readonly hostedNames?: () => readonly string[];
   readonly limit?: number;
@@ -75,7 +87,15 @@ export type FakeExternalAgentsOptions = {
   readonly now?: () => bigint;
 };
 
-type ExternalMethod = 'registerExternalAgent' | 'getExternalAgent' | 'listExternalAgents' | 'updateExternalAgent' | 'setExternalAgentEnabled' | 'archiveExternalAgent';
+type ExternalMethod =
+  | 'registerExternalAgent'
+  | 'getExternalAgent'
+  | 'listExternalAgents'
+  | 'updateExternalAgent'
+  | 'setExternalAgentEnabled'
+  | 'archiveExternalAgent'
+  | 'setExternalAgentCredential'
+  | 'clearExternalAgentCredential';
 
 /** The handlers answer at once, so the dev world can use them. */
 export type FakeExternalAgentsHandlers = {
@@ -111,6 +131,10 @@ function checkedEntryPaths(paths: readonly AgentEntryPath[]): AgentEntryPath[] {
   return [...new Set(paths)];
 }
 
+function checkCredential(value: string): void {
+  if (!CREDENTIAL.test(value)) throw invalid('credential');
+}
+
 /** An empty text means "no health path". */
 function checkedHealthPath(path: string): string {
   if (path === '') return path;
@@ -124,6 +148,7 @@ export function createFakeExternalAgents(options: FakeExternalAgentsOptions): Fa
   const prnOf = (id: string): string => `prn:pgs:agents::${options.orgId}:agent/${id}`;
   const mayManage = options.mayManage ?? true;
   const mayRead = mayManage || (options.mayRead ?? true);
+  const credentialsConfigured = options.credentialsConfigured ?? true;
   const now = (): Timestamp => ({ seconds: options.now?.() ?? BigInt(Math.floor(Date.now() / 1000)), nanos: 0 });
   const start = now();
   const stored: Stored[] = (options.seeds ?? []).map((seed) => ({
@@ -136,7 +161,9 @@ export function createFakeExternalAgents(options: FakeExternalAgentsOptions): Fa
     allowSystemMessages: seed.allowSystemMessages ?? false,
     healthPath: seed.healthPath ?? '',
     reachability: seed.reachability ?? AgentReachability.NOT_CHECKED,
-    version: 1n,
+    // An archive removes the credential.
+    credentialSet: seed.archived !== true && (seed.credentialSet ?? false),
+    version: seed.version ?? 1n,
     routeGeneration: 1n,
     createTime: start,
     updateTime: start,
@@ -156,6 +183,7 @@ export function createFakeExternalAgents(options: FakeExternalAgentsOptions): Fa
     entryPaths: [...agent.entryPaths],
     allowSystemMessages: agent.allowSystemMessages,
     healthPath: mayManage ? agent.healthPath : '',
+    credentialSet: agent.credentialSet,
     version: agent.version,
     routeGeneration: agent.routeGeneration,
     createTime: agent.createTime,
@@ -182,14 +210,21 @@ export function createFakeExternalAgents(options: FakeExternalAgentsOptions): Fa
     if (agent.archiveTime !== undefined) throw agentsError(Code.FailedPrecondition, 'agent-archived');
     if (version !== undefined && version !== agent.version) throw agentsError(Code.Aborted, 'agent-version-mismatch');
   };
+  // As the host: the host seals a value only when it has the public key setting.
+  const canSeal = (): void => {
+    if (!credentialsConfigured) throw agentsError(Code.FailedPrecondition, 'agent-credential-not-configured');
+  };
   // As the host: a request that changes no value does not raise the version, and only a value of the route
-  // raises the route generation.
-  const apply = (agent: Stored, change: Partial<Pick<Stored, 'description' | 'url' | 'enabled' | 'entryPaths' | 'allowSystemMessages' | 'healthPath'>>): void => {
+  // raises the route generation. `credential` is the new state, or `undefined` for no write of the
+  // credential. A write of a credential is always a change of the route.
+  const apply = (agent: Stored, change: Partial<Pick<Stored, 'description' | 'url' | 'enabled' | 'entryPaths' | 'allowSystemMessages' | 'healthPath'>>, credential?: boolean): void => {
     const changed = Object.entries(change).filter(([name, value]) => String(agent[name as keyof typeof change]) !== String(value));
-    if (changed.length === 0) return;
+    if (changed.length === 0 && credential === undefined) return;
     Object.assign(agent, change);
+    agent.credentialSet = credential ?? agent.credentialSet;
     agent.version += 1n;
-    if (changed.some(([name]) => name !== 'description' && name !== 'healthPath')) agent.routeGeneration += 1n;
+    // One step for the whole write, also when a route field and the credential change.
+    if (credential !== undefined || changed.some(([name]) => name !== 'description' && name !== 'healthPath')) agent.routeGeneration += 1n;
     // A new URL or a new health path is a new place, so the old probe says nothing about it.
     if (changed.some(([name]) => name === 'url' || name === 'healthPath')) agent.reachability = AgentReachability.NOT_CHECKED;
     agent.updateTime = now();
@@ -203,6 +238,11 @@ export function createFakeExternalAgents(options: FakeExternalAgentsOptions): Fa
       if (req.protocol !== ExternalAgentProtocol.AG_UI) throw invalid('protocol');
       if (req.protocolVersion !== '') throw invalid('protocol_version');
       const fields = { description: checkedDescription(req.description), url: checkedUrl(req.url), entryPaths: checkedEntryPaths(req.entryPaths), healthPath: checkedHealthPath(req.healthPath) };
+      // As the host: the value and the seal come before the limit and the label.
+      if (req.credential !== undefined) {
+        checkCredential(req.credential.bearer);
+        canSeal();
+      }
       const active = stored.filter((agent) => agent.archiveTime === undefined);
       const limit = options.limit ?? DEFAULT_LIMIT;
       if (active.length >= limit) throw agentsError(Code.FailedPrecondition, 'external-agent-limit-reached', 'the organization has the maximum number of external agents', { limit: String(limit) });
@@ -217,6 +257,7 @@ export function createFakeExternalAgents(options: FakeExternalAgentsOptions): Fa
         enabled: req.enabled ?? true,
         allowSystemMessages: req.allowSystemMessages,
         reachability: AgentReachability.NOT_CHECKED,
+        credentialSet: req.credential !== undefined,
         version: 1n,
         routeGeneration: 1n,
         createTime: time,
@@ -254,8 +295,20 @@ export function createFakeExternalAgents(options: FakeExternalAgentsOptions): Fa
         ...(req.allowSystemMessages === undefined ? {} : { allowSystemMessages: req.allowSystemMessages }),
         ...(req.healthPath === undefined ? {} : { healthPath: checkedHealthPath(req.healthPath) }),
       };
+      // `removeCredential: false` says nothing, as an absent field.
+      const newValue = req.credentialChange?.case === 'newCredential' ? req.credentialChange.value.bearer : undefined;
+      const removes = req.credentialChange?.case === 'removeCredential' && req.credentialChange.value;
+      const decided = newValue !== undefined || removes;
+      if (change.url === undefined && decided) throw invalid('credential');
+      if (newValue !== undefined) checkCredential(newValue);
       checkVersion(agent, req.version);
-      apply(agent, change);
+      if (newValue !== undefined) canSeal();
+      // The old credential belongs to the old URL, so an admin must decide.
+      if (!decided && agent.credentialSet && change.url !== undefined && change.url !== agent.url) {
+        throw agentsError(Code.InvalidArgument, 'agent-credential-decision-required');
+      }
+      // A removal with no stored credential writes nothing.
+      apply(agent, change, newValue !== undefined ? true : removes && agent.credentialSet ? false : undefined);
       return { agent: view(agent) };
     },
     setExternalAgentEnabled: (req) => {
@@ -269,8 +322,28 @@ export function createFakeExternalAgents(options: FakeExternalAgentsOptions): Fa
     archiveExternalAgent: (req) => {
       manage();
       const agent = find(req.agentPrn);
-      // An archive does not raise the version.
+      // An archive does not raise the version. It removes the credential.
       agent.archiveTime ??= now();
+      agent.credentialSet = false;
+      return { agent: view(agent) };
+    },
+    setExternalAgentCredential: (req) => {
+      validVersion(req.version);
+      manage();
+      const agent = find(req.agentPrn);
+      checkCredential(req.credential?.bearer ?? '');
+      checkVersion(agent, req.version);
+      canSeal();
+      apply(agent, {}, true);
+      return { agent: view(agent) };
+    },
+    // It needs no public key setting.
+    clearExternalAgentCredential: (req) => {
+      validVersion(req.version);
+      manage();
+      const agent = find(req.agentPrn);
+      checkVersion(agent, req.version);
+      if (agent.credentialSet) apply(agent, {}, false);
       return { agent: view(agent) };
     },
   };

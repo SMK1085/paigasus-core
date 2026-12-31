@@ -321,6 +321,11 @@ The root CLAUDE.md holds the repo-wide rules and the two gate-checked blocks. --
   compares. If the pinned `wasm-pack` does not support the new 0.2.z, bump it in `.prototools`
   in the same PR (the invariant above `wasm-bindgen` in `rs/Cargo.toml`). Record its error text
   here when a bump first shows it. It is not measured.
+
+  `workerd-entry.js` is hand-written. After a wasm-bindgen move, run
+  `paigasus-kernel-workerd-smoke-ts:test` and `paigasus-kernel-ts:test`. The lockstep updater's PR
+  runs both in CI.
+
   **The `reqwest` case (INFERRED).** A new `reqwest` can need newer wasm crates. Then a cargo PR
   (usually `cargo-minor-patch`) moves `wasm-bindgen` and fails `committed-wasm.test.ts`. Follow
   these steps in order:
@@ -424,6 +429,7 @@ The root CLAUDE.md holds the repo-wide rules and the two gate-checked blocks. --
   it too, because a bad edit there already reds the ordinary `moon ci` build — this is why the
   five committed wasm artifacts, `paigasus-wasm/package.json`,
   `paigasus-node-bindings/package.json` and the napi crate's `index.js`/`index.d.ts` are absent.
+  The two hand-written files `workerd-entry.js` and `workerd-entry.d.ts` are absent too (SMA-432).
   The two napi glue files are `paigasus-kernel-ts:test` inputs since SMA-667, and
   `tests/committed-napi-glue.test.ts` holds them to the generator.
   `@paigasus/next-config` is off the filter too (SMA-671): it is a Moon input, the unit tests and

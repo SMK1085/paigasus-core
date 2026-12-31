@@ -16,8 +16,13 @@ import { MembersView } from '../../app/(console)/orgs/_members/members-view';
 import type { MemberRowView, MembersPageView } from '../../app/(console)/orgs/_members/load';
 import { MEMBERS_COPY } from '../../app/(console)/orgs/_members/roles';
 import { readAtFirstShow } from '../support/first-show';
+import { tableProps } from '../support/data-table-spy';
+
+const mocks = vi.hoisted(() => ({ dataTable: vi.fn() }));
 
 vi.mock('server-only', () => ({}));
+// The real table renders. The spy records the props that the view gives to it.
+vi.mock('@paigasus/ui/data-table', async (importOriginal) => (await import('../support/data-table-spy')).spyOnDataTable(importOriginal, mocks.dataTable));
 vi.mock('next/link', () => ({
   default: ({ href, prefetch, children }: { href: string; prefetch?: boolean; children?: ReactNode }) => (
     <a href={href} data-prefetch={String(prefetch)}>
@@ -211,10 +216,13 @@ describe('MembersView', () => {
     expect(within(header).queryByRole('search')).toBeNull();
     expect(within(card).getByRole('search')).toBeTruthy();
     expect(card.querySelector('[data-slot="card-footer"]')).toBeNull();
+    expect(screen.queryByRole('navigation', { name: 'Member pages' })).toBeNull();
     cleanup();
     mount(page({ nextOffset: 50 }));
-    const footer = screen.getByRole('region', { name: 'Members' }).querySelector<HTMLElement>('[data-slot="card-footer"]') as HTMLElement;
-    expect(within(footer).getByRole('link', { name: 'Next' })).toBeTruthy();
+    const pager = screen.getByRole('navigation', { name: 'Member pages' });
+    expect(within(pager).getByRole('link', { name: 'Next' })).toBeTruthy();
+    expect(screen.getByRole('region', { name: 'Members' }).querySelector('[data-slot="card-footer"]')).toBeNull();
+    expect(screen.getByRole('table', { name: 'Members' }).compareDocumentPosition(pager) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
   // SMA-974 D10: with the capability the page shows the invite dialog in place of the add dialog.
@@ -242,6 +250,27 @@ describe('MembersView', () => {
   it('shows_the_row_menu_only_when_the_row_has_an_action', () => {
     mount(page({ rows: [row({ principalPrn: 'prn:x/1', actions: { remove: true } }), row({ principalPrn: 'prn:x/2', actions: {} })], total: 2 }));
     expect(screen.getAllByRole('button', { name: /^Actions for/ })).toHaveLength(1);
+  });
+
+  it('says_that_there_are_no_more_rows_after_the_end_of_a_search', () => {
+    mount(page({ rows: [], total: 4, offset: 50, query: { q: 'zzz', role: { kind: 'all' }, offset: 50 } }));
+    expect(screen.getByText('No more rows.')).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Previous' }).getAttribute('href')).toBe(`${NODE.path}?q=zzz`);
+    expect(screen.queryByRole('heading', { name: 'No member matches' })).toBeNull();
+  });
+
+  it('passes_the_grants_and_the_membership_id_only_for_a_row_with_a_menu', () => {
+    mocks.dataTable.mockClear();
+    const withMenu = row({ actions: { remove: true } });
+    const plain = row({ principalPrn: 'prn:pgs:iam:::principal/b2', membershipId: 'membership-secret', grants: [{ id: 'grant-secret', roleKey: 'team_member' }] });
+    mount(page({ rows: [withMenu, plain], total: 2 }));
+    const { rows } = tableProps(mocks.dataTable, 'Members');
+    expect(rows).toEqual([
+      { principalPrn: ANN.principalPrn, name: 'Ann Lee', href: null, statusLabel: null, email: 'ann@example.com', roleKeys: ['team_admin', 'agent_host'], menu: withMenu },
+      { principalPrn: plain.principalPrn, name: 'Ann Lee', href: null, statusLabel: null, email: 'ann@example.com', roleKeys: ['team_member'], menu: null },
+    ]);
+    expect(rows[0]?.['menu']).toBe(withMenu);
+    expect(JSON.stringify(rows[1])).not.toMatch(/grant-secret|membership-secret/);
   });
 });
 
@@ -324,6 +353,34 @@ describe('MembersView, a failed role save', () => {
     expect(alerts()[0]).toContain('Only admin of this team.');
     expect(alerts()[0]).toContain('corr-p');
   }
+
+  const freshRows = (): MembersPageView => page({ rows: [{ ...ann }, { ...bob }], total: 2 });
+
+  it('keeps_the_open_dialog_and_the_selection_when_a_refresh_brings_new_row_objects', async () => {
+    const user = userEvent.setup();
+    const { rerender } = render(element(WITH_ANN));
+    await user.click(screen.getByRole('button', { name: 'Actions for Ann Lee' }));
+    await user.click(screen.getByRole('menuitem', { name: 'Edit roles' }));
+    await user.click(screen.getByRole('checkbox', { name: 'Team member' }));
+    rerender(element(freshRows()));
+    expect(screen.getByRole('dialog').textContent).toContain('Edit the roles of Ann Lee on Core.');
+    expect(screen.getByRole<HTMLInputElement>('checkbox', { name: 'Team member' }).checked).toBe(true);
+  });
+
+  it('keeps_Save_locked_for_the_same_rows_and_unlocks_it_for_new_row_objects', async () => {
+    vi.mocked(editRolesAction).mockClear().mockImplementation(failed);
+    const user = userEvent.setup();
+    const { rerender } = render(element(WITH_ANN));
+    await saveRolesOf(user, 'Ann Lee');
+    await screen.findByTestId('form-error');
+    const locked = (): boolean => screen.getByRole<HTMLButtonElement>('button', { name: 'Save roles' }).disabled;
+    expect(locked()).toBe(true);
+    // The rows of this render are new, but `menu` is the same object. No refreshed page arrived.
+    rerender(element(WITH_ANN));
+    expect(locked()).toBe(true);
+    rerender(element(freshRows()));
+    await waitFor(() => expect(locked()).toBe(false));
+  });
 
   it.each([
     ['the row is gone', WITHOUT_ANN],

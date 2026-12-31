@@ -14,8 +14,8 @@ type Node = { readonly prn: string; readonly name: string; readonly level: NodeL
 
 /**
  * The row menu (SMA-931 spec § 7.5-7.6, SMA-1001 spec Part 2). The edit dialog is a sibling of the menu, not inside its content,
- * so closing the menu does not unmount it. The remove dialog is above the table (remove-member.tsx). The table keys this
- * component by `principalPrn`.
+ * so closing the menu does not unmount it. The remove dialog is above the table (remove-member.tsx). The `rowId` of the
+ * definition in members-table.tsx gives the row its key, so this component keeps its state across a refresh.
  */
 export function MemberRowActions({ row, node, editRoles }: { readonly row: MemberRowView; readonly node: Node; readonly editRoles: FormAction }): ReactElement {
   const [open, setOpen] = useState<'edit-roles' | null>(null);

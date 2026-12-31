@@ -503,6 +503,8 @@ mod tests {
                     expires_at: None,
                     key_hash: b"hash".to_vec(),
                     scope_prn: key.scope.canonical(),
+                    key_prefix: String::new(),
+                    principal_name: String::new(),
                 },
             )
             .await;
@@ -584,6 +586,8 @@ mod tests {
                     expires_at: None,
                     key_hash: b"hash".to_vec(),
                     scope_prn: key.scope.canonical(),
+                    key_prefix: String::new(),
+                    principal_name: String::new(),
                 },
             )
             .await;

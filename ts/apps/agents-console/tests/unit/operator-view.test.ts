@@ -74,6 +74,11 @@ describe('toRunView', () => {
   it('gives null for an admin, though the host sent the fields', () => {
     expect(toRunView(run(InboxAccess.ADMIN))).toMatchObject({ privateState: 'owner-only', finalOutput: null, error: null });
   });
+  it('has exactly the fields of RunView: the run table sends each one to the browser', () => {
+    expect(Object.keys(toRunView(run(InboxAccess.OWNER))).sort()).toEqual(
+      ['errorClass', 'errorCut', 'error', 'finalOutput', 'finishedAt', 'inputTokens', 'outputCut', 'outputTokens', 'privateState', 'report', 'runId', 'startedAt', 'status'].sort(),
+    );
+  });
   it('shows no token count that the host did not send', () => {
     expect(toRunView(run(InboxAccess.OWNER, { inputTokens: 5n }))).toMatchObject({ inputTokens: '5', outputTokens: null });
   });
