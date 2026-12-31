@@ -255,6 +255,10 @@ import { RankingChart } from '@paigasus/ui/charts';
   out of the viewport (a scrolled or a zoomed page), the card starts at the left side of the viewport.
   The card is at most as wide as the drawing less 24 px, and it stays in the viewport. It covers labels
   and bars of other rows.
+- The card is hidden from a screen reader. The table holds the same numbers.
+- A browser with no popover support (for example Safari 16) gets the card at the end of `<body>`. The
+  place and the width limit are the same there. A theme that is set on a part of the page, and not on
+  `<html>` or `<body>`, does not apply to that card.
 - A row can be partly visible, with its centre out of the viewport. Then the card opens at the side of
   the row that is visible. A scroll does not move the anchor point. The next pointer move does.
 - A card above its row can be at a wrong height for one frame, when its heading gets more or fewer

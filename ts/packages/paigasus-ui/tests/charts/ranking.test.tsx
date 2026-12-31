@@ -446,6 +446,9 @@ describe('RankingChart', () => {
   });
 });
 
+/** Our card inside the card element of the library. */
+const content = (tooltip: HTMLElement): HTMLElement => tooltip.querySelector<HTMLElement>('.rounded-pgs')!;
+
 /*
  * The place of the tooltip card (SMA-1130). The card is in the top layer of the page, so the viewport
  * is its limit, not the drawing. jsdom has no layout, so the test gives the card a size. The drawing is at
@@ -517,12 +520,28 @@ describe('RankingChart, the place of the tooltip', () => {
   });
 
   it('moves the card to the top layer, and limits it to the width of the drawing', async () => {
+    restoreWidth = stubWidth(320);
     const { container } = render(chart({ items: list(4) }));
     const { tooltip } = await place(container, 0, 4, { width: 0, height: 0 });
     expect(tooltip.style.position).toBe('fixed');
-    // A container query unit: the width of the drawing, also in the top layer.
-    expect(tooltip).toHaveClass('w-max!', 'max-w-[min(30rem,calc(100cqw-1.5rem),var(--ranking-card-room,30rem))]!');
-    expect(container.querySelector('svg.ts-chart')!.closest('.\\@container')).not.toBeNull();
+    expect(tooltip).toHaveClass('w-max!');
+    // The limit is on the content of the card, so it applies wherever the card is in the document. It is
+    // the width of the drawing less 24 pixels.
+    expect(content(tooltip)).toHaveStyle({ maxWidth: '296px' });
+  });
+
+  it('limits the card to 30rem in a wide drawing', async () => {
+    restoreWidth = stubWidth(900);
+    const { container } = render(chart({ items: list(4) }));
+    const { tooltip } = await place(container, 0, 4, { width: 0, height: 0 });
+    expect(content(tooltip)).toHaveStyle({ maxWidth: '480px' });
+  });
+
+  // A size container has no width from its content. Then the drawing gets no width in a parent that
+  // takes its width from its content, such as `inline-block`.
+  it('puts no size container around the drawing', () => {
+    const { container } = render(chart());
+    expect(container.querySelector('[class*="@container"]')).toBeNull();
   });
 });
 
@@ -558,7 +577,7 @@ describe('RankingChart, a drawing that is partly out of the viewport', () => {
     await movePointer(view.container, 600, center + dy, origin);
     const tooltip = openTooltip(view.container);
     const card = tooltip === null ? null : { left: Number.parseFloat(tooltip.style.left), top: Number.parseFloat(tooltip.style.top) };
-    const room = drawing(view.container).closest<HTMLElement>('.\\@container')!.style.getPropertyValue('--ranking-card-room');
+    const room = tooltip === null ? undefined : content(tooltip).style.maxWidth;
     return { ...view, tooltip, card, room, center: origin.top + center };
   }
 
@@ -584,17 +603,16 @@ describe('RankingChart, a drawing that is partly out of the viewport', () => {
     const { card, room } = await open({ left: 32, top: 0 });
     expect(card!.left).toBeCloseTo(400.5 + ROW_HALF);
     // From the left side of the card to 8 px before the right side of the viewport.
-    expect(room).toBe(`${String(900 - 8 - 400.5 - ROW_HALF)}px`);
+    expect(room).toBe('477.5px');
   });
 
   // Without this limit, the library moves a wide card to the left, by an amount that depends on its width.
   it('limits the card to the space at the right of its left side', async () => {
     window.innerWidth = 500;
     sizeCard(200, 58);
-    const { card, room, tooltip } = await open({ left: 32, top: 0 });
+    const { card, room } = await open({ left: 32, top: 0 });
     expect(card!.left).toBe(32 + ROW_HALF);
-    expect(room).toBe(`${String(500 - 8 - 32 - ROW_HALF)}px`);
-    expect(tooltip).toHaveClass('max-w-[min(30rem,calc(100cqw-1.5rem),var(--ranking-card-room,30rem))]!');
+    expect(room).toBe('446px');
   });
 
   it('keeps a card of 160 pixels in the viewport when only a narrow part of the drawing is visible', async () => {
@@ -625,6 +643,28 @@ describe('RankingChart, a drawing that is partly out of the viewport', () => {
     const { card, center } = await open({ left: 0, top }, 2, -10);
     expect(card).not.toBeNull();
     expect(card!.top + 58).toBeLessThanOrEqual(center - ROW_HALF + 0.5);
+  });
+});
+
+/*
+ * The card is not for a screen reader: the table holds the same numbers. A browser with no popover
+ * support gets the card at the end of the body, out of the hidden element of the frame (SMA-1130).
+ */
+describe('RankingChart, the tooltip and a screen reader', () => {
+  afterEach(() => {
+    delete (HTMLElement.prototype as { showPopover?: unknown }).showPopover;
+  });
+
+  it.each([
+    ['no popover support', false],
+    ['popover support', true],
+  ])('hides the card from a screen reader with %s', async (_name, popover) => {
+    if (popover) Object.defineProperty(HTMLElement.prototype, 'showPopover', { configurable: true, value: () => undefined });
+    const { container } = render(chart());
+    const tooltip = await hover(container, plotArea(container).left + 5, num(itemTexts(container)[0]!, 'y'));
+    expect(tooltip.parentElement === document.body).toBe(!popover);
+    expect(tooltip).toHaveAttribute('aria-hidden', 'true');
+    expect(screen.queryByRole('status')).toBeNull();
   });
 });
 

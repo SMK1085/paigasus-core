@@ -24,7 +24,7 @@ import { MARGIN } from './margin';
 import { fitLabel, prepareRanking, rankingHeight, ROW, textWidth, type RankingRow } from './ranking-items';
 import { TOOLTIP_TOP_LAYER_CARD_CLASS, TooltipCard } from './tooltip-card';
 import type { ChartFormat, ItemChartProps } from './types';
-import { cardAnchor } from './tooltip-anchor';
+import { cardAnchor, cardWidth } from './tooltip-anchor';
 import { stackDomain } from './value-domain';
 
 /** The smallest number of items with a tooltip. */
@@ -54,22 +54,31 @@ const GAP = 4;
  *
  * Its left side is a half row from the left side of the drawing, or of the visible part of the drawing
  * (`cardAnchor`). The library places a card before React draws the new content, so it uses the old
- * width. A left side does not depend on the width. The card class limits the width to the drawing and to
- * the space in the viewport, so the library never has to move the card to the left.
+ * width. A left side does not depend on the width. The width limit of the card (`cardWidth`) keeps it in
+ * the drawing and in the viewport, so the library never has to move the card to the left.
+ *
+ * A browser with no popover support gets the card at the end of the body. There the `aria-hidden` of the
+ * frame does not apply, so the card gets its own. The table holds the same numbers.
  */
+/** The drawing in the element with this id. */
+function drawingRect(containerId: string): DOMRect | undefined {
+  return document.getElementById(containerId)?.querySelector('svg.ts-chart')?.getBoundingClientRect();
+}
+
+/** The class that finds the card element of one chart, in each place in the document. */
+const cardMarker = (containerId: string): string => `pgs-card-${containerId}`;
+
 function tooltipPlace(containerId: string) {
   return {
     portal,
+    className: `${TOOLTIP_TOP_LAYER_CARD_CLASS} ${cardMarker(containerId)}`,
     anchor: (points: readonly { readonly y: number }[], { surface }: { readonly surface: { readonly width: number; readonly height: number } }) => {
       const { y } = points[0]!;
+      // The library made the card before it asks for the anchor point.
+      document.getElementsByClassName(cardMarker(containerId))[0]?.setAttribute('aria-hidden', 'true');
       // Not a React ref: the definition is made during a render, and this code runs on a pointer event.
-      const box = document.getElementById(containerId);
-      const drawing = box?.querySelector('svg.ts-chart');
-      if (!box || !drawing) return { x: 0, y };
-      const anchor = cardAnchor({ drawing: drawing.getBoundingClientRect(), surface, y, offset: ROW / 2 });
-      // The card is a child of this element in the document, so the card class can read the value.
-      box.style.setProperty('--ranking-card-room', `${String(anchor.room)}px`);
-      return anchor;
+      const drawing = drawingRect(containerId);
+      return drawing ? cardAnchor({ drawing, surface, y, offset: ROW / 2 }) : { x: 0, y };
     },
     placement: ['bottom-right', 'top-right'],
     offset: ROW / 2,
@@ -143,7 +152,7 @@ function definitionOf({ rows, format, valueLabel, containerId }: DefinitionInput
       ...rowFocus(),
       focusRing: false,
       keyboard: false,
-      tooltip: rows.length < TOOLTIP_MIN_ITEMS ? false : { use: tooltip, sticky: false, className: TOOLTIP_TOP_LAYER_CARD_CLASS, ...tooltipPlace(containerId) },
+      tooltip: rows.length < TOOLTIP_MIN_ITEMS ? false : { use: tooltip, sticky: false, ...tooltipPlace(containerId) },
     },
   );
 }
@@ -168,8 +177,8 @@ export function RankingChart(props: ItemChartProps): ReactElement {
       valueHeads={[valueLabel]}
       rows={rows.map((row) => ({ name: row.label, values: [row.value] }))}
     >
-      {/* A container: the card class reads the width of the drawing from it. */}
-      <div id={containerId} className="@container">
+      {/* The id finds the drawing, for the place and the width of the tooltip card. */}
+      <div id={containerId}>
         <Chart
           definition={definition}
           ariaLabel={title}
@@ -179,7 +188,8 @@ export function RankingChart(props: ItemChartProps): ReactElement {
             const index = focused[0]?.datum.index;
             const row = index === undefined ? undefined : rows[index];
             if (row === undefined) return null;
-            return <TooltipCard heading={row.label} format={format} lines={[{ label: valueLabel, color: row.color, value: row.value }]} />;
+            const drawing = drawingRect(containerId);
+            return <TooltipCard maxWidth={drawing && cardWidth(drawing, ROW / 2)} heading={row.label} format={format} lines={[{ label: valueLabel, color: row.color, value: row.value }]} />;
           }}
         />
       </div>

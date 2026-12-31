@@ -19,6 +19,8 @@ export interface TooltipCardProps {
   readonly heading: string;
   readonly lines: readonly TooltipLine[];
   readonly format: ChartFormat;
+  /** The largest width of the card in CSS pixels. */
+  readonly maxWidth?: number | undefined;
 }
 
 /*
@@ -31,20 +33,18 @@ export interface TooltipCardProps {
 export const TOOLTIP_CARD_CLASS = 'w-max! max-w-[min(30rem,calc(100%-1rem))]!';
 
 /*
- * The same rule for a card in the top layer of the page. There "100%" is the viewport, so the limit is a
- * unit of the nearest container: the chart puts one around its drawing. The limit is the drawing less
- * 24 px, so that a card which starts 14 px from the left side of the drawing ends inside it. The chart
- * writes `--ranking-card-room`: the space in the viewport at the right of the left side of the card.
+ * The class of a card element in the top layer of the page. It has no limit here: such a card can be at
+ * the end of the body, so the chart writes the limit on the content of the card (`maxWidth`).
  */
-export const TOOLTIP_TOP_LAYER_CARD_CLASS = 'w-max! max-w-[min(30rem,calc(100cqw-1.5rem),var(--ranking-card-room,30rem))]!';
+export const TOOLTIP_TOP_LAYER_CARD_CLASS = 'w-max!';
 
 /*
  * The card carries its own colours: with a custom body, the chart library makes its own card
  * transparent, with no border and no padding.
  */
-export function TooltipCard({ heading, lines, format }: TooltipCardProps): ReactElement {
+export function TooltipCard({ heading, lines, format, maxWidth }: TooltipCardProps): ReactElement {
   return (
-    <div className="bg-popover text-popover-foreground border-border rounded-pgs border p-2 text-sm shadow-md">
+    <div className="bg-popover text-popover-foreground border-border rounded-pgs border p-2 text-sm shadow-md" style={{ maxWidth }}>
       {/* A name can be very long. The table of the chart has the complete text. */}
       <p className="line-clamp-3 font-medium">{heading}</p>
       <ul>
