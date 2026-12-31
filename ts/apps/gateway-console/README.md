@@ -120,7 +120,7 @@ The layout makes its own calls (the organization switcher and the principal). Tw
 ### Rules
 
 - The gateway selects the view. A member sees their own calls only. The pages ask no `mayI()`, and the tab asks none either: a member of a team sees the tab and gets the 403 view there. When no answer tells the view, the page shows the filter bar of the own view, without the line of a member.
-- A missing price is never $0. A value is a sum of priced requests only. A bucket of the chart with requests and no price has no value, and when no request of the period has a price the chart says "No price".
+- A missing price is never $0. A value is a sum of priced requests only. When no request of the period has a price, no bucket of the chart has a value, as the card "Spend" has none: the chart then says "No price", or "No data" when no request used tokens. Else a bucket with no sum has no value when a request in it has no price, and is $0 when nothing in it has a cost. A spend cell gets "est." only when the part of it from estimated requests is above 0.
 - The tab has no table by user, and a project has no table by project: a call of a signed-in person has no team and no project.
 - The Spend page has no ranking chart of the models: the table "By model" shows the same numbers.
 - The filter bar is a GET form, so each view has a URL. All times are UTC.
