@@ -11,7 +11,15 @@
 use crate::application::error::TenancyError;
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use chrono::{DateTime, Utc};
 use paigasus_iam_core::{Sort, SortField};
+use uuid::Uuid;
+
+/// The oldest time a `timestamptz` column holds (4714 BC).
+const MICROS_MIN: i64 = -210_866_803_200_000_000;
+
+/// The last microsecond of the year 9999.
+const MICROS_MAX: i64 = 253_402_300_799_999_999;
 
 /// The position after which the next page starts.
 pub(crate) struct SortedPosition {
@@ -40,6 +48,23 @@ pub(crate) fn decode_sorted<F: SortField>(sort: Sort<F>, raw: &str) -> Result<So
         key: text("k")?,
         tiebreak: text("i")?,
     })
+}
+
+/// The bare uuid cursor of today. Empty: `None`.
+pub(crate) fn decode_uuid(raw: &str) -> Result<Option<Uuid>, TenancyError> {
+    if raw.is_empty() {
+        return Ok(None);
+    }
+    Uuid::parse_str(raw).map(Some).map_err(|_| TenancyError::InvalidCursor("cursor"))
+}
+
+/// The decimal text of the epoch microseconds, in the range of Postgres and up to the year 9999.
+pub(crate) fn decode_micros(raw: &str) -> Result<DateTime<Utc>, TenancyError> {
+    raw.parse::<i64>()
+        .ok()
+        .filter(|micros| (MICROS_MIN..=MICROS_MAX).contains(micros))
+        .and_then(DateTime::from_timestamp_micros)
+        .ok_or(TenancyError::InvalidCursor("cursor"))
 }
 
 #[cfg(test)]
@@ -85,5 +110,25 @@ mod tests {
             assert!(matches!(decode_sorted(EMAIL_DESC, &raw(json)), Err(TenancyError::InvalidCursor("cursor"))), "{json}");
         }
         assert!(matches!(decode_sorted(EMAIL_DESC, "!!"), Err(TenancyError::InvalidCursor("cursor"))));
+    }
+
+    #[test]
+    fn a_time_out_of_range_is_refused() {
+        // The limits are those of the agent host: the range of Postgres, up to the year 9999.
+        for micros in [-210_866_803_200_000_000_i64, 253_402_300_799_999_999, 0, -5] {
+            assert_eq!(decode_micros(&micros.to_string()).map(|t| t.timestamp_micros()), Ok(micros), "{micros}");
+        }
+        for raw in [
+            "-210866803200000001",
+            "253402300800000000",
+            "-9223372036854775808",
+            "9223372036854775807",
+            "9223372036854775808",
+            "1.5",
+            "x",
+            "",
+        ] {
+            assert!(matches!(decode_micros(raw), Err(TenancyError::InvalidCursor("cursor"))), "{raw}");
+        }
     }
 }

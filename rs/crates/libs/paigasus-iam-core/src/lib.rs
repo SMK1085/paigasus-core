@@ -35,7 +35,7 @@ pub use authz::{
     PlatformAccess, PlatformAccessGuard, PolicyChange, PolicyDocument, PolicyStore, PutOutcome, RequestContext, Role, RoleGrant, RoleGrantFilter, RoleGrantQuery, RoleGrantRef, RoleGrantStore,
     SystemPolicyReconciler, SystemRoleReconciler, check_self_lockout,
 };
-pub use dead_letter::{BulkReplayRequest, DeadLetterEntry, DeadLetterFilter, DeadLetters};
+pub use dead_letter::{BulkReplayRequest, DeadLetterEntry, DeadLetterFilter, DeadLetterPosition, DeadLetters};
 pub use domain_event::{DomainEvent, EventType};
 pub use invitation::{INVITATION_LINK_HASH_PREFIX, INVITATION_RETENTION_DAYS, INVITATION_TTL_DAYS, Invitation, InvitationLink, InvitationState, LinkHash, LinkToken};
 pub use list_sort::{ApiKeySortField, DeadLetterSortField, ListQuery, NodeSortField, ServiceAccountSortField, Sort, SortDirection, SortField, UserSortField};

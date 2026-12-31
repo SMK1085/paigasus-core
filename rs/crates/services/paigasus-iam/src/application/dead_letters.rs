@@ -17,13 +17,17 @@ use std::sync::Arc;
 use chrono::Utc;
 use metrics::counter;
 use paigasus_iam_core::authz::model::root_prn;
-use paigasus_iam_core::{Action, AuditEntry, AuditLog, AuditOutcome, BulkReplayRequest, Clock, DeadLetterEntry, DeadLetterFilter, DeadLetters, IdGenerator, UnitOfWork};
+use paigasus_iam_core::{
+    Action, AuditEntry, AuditLog, AuditOutcome, BulkReplayRequest, Clock, DeadLetterEntry, DeadLetterFilter, DeadLetterPosition, DeadLetterSortField, DeadLetters, IdGenerator, Sort, UnitOfWork,
+};
 use paigasus_kernel::Prn;
 use paigasus_observability::names;
 use uuid::Uuid;
 
 use crate::application::authorize::Authorize;
 use crate::application::error::TenancyError;
+use crate::application::list_args::SortRequest;
+use crate::application::list_cursor::{decode_micros, decode_sorted, decode_uuid, encode_sorted};
 
 /// The `[outbox.publisher].duplicate_window_secs` default, mirrored here for the SMA-471 D4
 /// `beyond_dedup_window` replay label (see [`DeadLetterService::replay`]'s doc and its call
@@ -54,6 +58,43 @@ use crate::application::error::TenancyError;
 /// on this label: it is observability only, and an approximate signal about a real risk beats no
 /// signal about it. See SMA-471 §8.
 const ASSUMED_DEDUP_WINDOW_SECS: u32 = 3_600;
+
+/// One page of the dead-letter list.
+pub struct DeadLetterPage {
+    pub entries: Vec<DeadLetterEntry>,
+    pub next_cursor: Option<String>,
+}
+
+/// The default sort reads the bare uuid. Each other sort reads the sorted format.
+fn decode_after(sort: Sort<DeadLetterSortField>, raw: &str) -> Result<Option<DeadLetterPosition>, TenancyError> {
+    if sort.is_default() {
+        return Ok(decode_uuid(raw)?.map(|id| DeadLetterPosition { id, parked_at: None }));
+    }
+    if raw.is_empty() {
+        return Ok(None);
+    }
+    let position = decode_sorted(sort, raw)?;
+    let id = Uuid::parse_str(&position.tiebreak).map_err(|_| TenancyError::InvalidCursor("cursor"))?;
+    let parked_at = match sort.field {
+        DeadLetterSortField::ParkedAt => Some(decode_micros(&position.key)?),
+        // The id is the sort value, so both parts hold it.
+        DeadLetterSortField::Recorded if position.key == position.tiebreak => None,
+        DeadLetterSortField::Recorded => return Err(TenancyError::InvalidCursor("cursor")),
+    };
+    Ok(Some(DeadLetterPosition { id, parked_at }))
+}
+
+/// The cursor after `last`, in the format of `decode_after`.
+fn encode_after(sort: Sort<DeadLetterSortField>, last: &DeadLetterEntry) -> String {
+    let id = last.id.to_string();
+    if sort.is_default() {
+        return id;
+    }
+    match sort.field {
+        DeadLetterSortField::ParkedAt => encode_sorted(sort, &last.parked_at.map_or(0, |t| t.timestamp_micros()).to_string(), &id),
+        DeadLetterSortField::Recorded => encode_sorted(sort, &id, &id),
+    }
+}
 
 /// Constructor bag, mirroring `RoleServiceDeps` — keeps `new` from growing a six-argument
 /// positional signature.
@@ -107,6 +148,23 @@ impl DeadLetterService {
     pub async fn list(&self, actor: &Prn, filter: DeadLetterFilter) -> Result<Vec<DeadLetterEntry>, TenancyError> {
         self.authorize.check(actor, Action::ListOutboxDeadLetters, &root_prn()).await?;
         Ok(self.dead.list(&filter).await?)
+    }
+
+    /// Authorizes, then checks the sort and the cursor. It sets `sort` and `cursor` of `filter`.
+    pub async fn list_page(&self, actor: &Prn, filter: DeadLetterFilter, order: SortRequest, cursor: &str) -> Result<DeadLetterPage, TenancyError> {
+        self.authorize.check(actor, Action::ListOutboxDeadLetters, &root_prn()).await?;
+        let sort = order.resolve()?;
+        let filter = DeadLetterFilter {
+            sort,
+            cursor: decode_after(sort, cursor)?,
+            ..filter
+        };
+        let entries = self.dead.list(&filter).await?;
+        let next_cursor = match entries.last() {
+            Some(last) if entries.len() as u64 == filter.capped_limit() => Some(encode_after(sort, last)),
+            _ => None,
+        };
+        Ok(DeadLetterPage { entries, next_cursor })
     }
 
     /// Un-parks one row BY ITS EXISTING ID — `REPLAY_ONE_SQL` never mints a fresh one — so this
@@ -239,8 +297,9 @@ impl DeadLetterService {
 mod tests {
     use super::*;
     use crate::application::fakes::{FailingDeadLetters, FakeAuditLog, FakeAuthorizer, FakeDeadLetters, FakeUnitOfWork, FixedClock, SeqIds};
+    use crate::application::list_cursor::encode_sorted;
     use chrono::{DateTime, Utc};
-    use paigasus_iam_core::AuditOutcome;
+    use paigasus_iam_core::{AuditOutcome, SortDirection};
     use std::future::Future;
 
     fn actor() -> Prn {
@@ -278,6 +337,7 @@ mod tests {
             parked_from: None,
             parked_to: None,
             cursor: None,
+            sort: Sort::default(),
             limit: 50,
         }
     }
@@ -584,5 +644,74 @@ mod tests {
 
         assert_eq!(audit.0.lock().unwrap().len(), 0, "a mid-txn store failure must never leave an audit entry behind");
         assert_eq!(uow.commits(), 0, "a mid-txn store failure must never commit");
+    }
+
+    fn order(field: i32, direction: i32) -> SortRequest {
+        SortRequest { field, direction }
+    }
+
+    async fn page(f: &Fixture, limit: u64, sort: SortRequest, cursor: &str) -> Result<DeadLetterPage, TenancyError> {
+        f.svc.list_page(&actor(), DeadLetterFilter { limit, ..filter() }, sort, cursor).await
+    }
+
+    #[tokio::test]
+    async fn list_page_authorizes_before_it_checks_the_sort_and_the_cursor() {
+        let denied = fixture(&[]);
+        assert!(matches!(page(&denied, 50, order(99, 1), "").await, Err(TenancyError::Forbidden)));
+        assert!(matches!(page(&denied, 50, order(0, 0), "nope").await, Err(TenancyError::Forbidden)));
+
+        let allowed = fixture(&[Action::ListOutboxDeadLetters]);
+        assert!(matches!(page(&allowed, 50, order(99, 1), "").await, Err(TenancyError::InvalidSort("order_by"))));
+        assert!(matches!(page(&allowed, 50, order(0, 0), "nope").await, Err(TenancyError::InvalidCursor("cursor"))));
+    }
+
+    #[tokio::test]
+    async fn each_dead_letter_cursor_belongs_to_its_effective_sort() {
+        const DEFAULT: (i32, i32) = (0, 0);
+        const EXPLICIT_DEFAULT: (i32, i32) = (1, 2);
+        const RECORDED_ASC: (i32, i32) = (1, 1);
+        const PARKED_AT_ASC: (i32, i32) = (2, 1);
+        const PARKED_AT_DESC: (i32, i32) = (2, 2);
+        let f = fixture(&[Action::ListOutboxDeadLetters]);
+        for id in 1..=3 {
+            f.dead.seed(entry(id));
+        }
+        let of = |s: (i32, i32)| order(s.0, s.1);
+        let refused = |r: Result<DeadLetterPage, TenancyError>| matches!(r, Err(TenancyError::InvalidCursor("cursor")));
+
+        // The default sort, named or not, keeps the bare uuid of the last row.
+        let mut bare = String::new();
+        for sort in [DEFAULT, EXPLICIT_DEFAULT] {
+            bare = page(&f, 2, of(sort), "").await.unwrap().next_cursor.unwrap();
+            assert_eq!(bare, Uuid::from_u128(2).to_string(), "{sort:?}");
+            assert_eq!(page(&f, 2, of(sort), &bare).await.unwrap().entries.len(), 1, "{sort:?}");
+        }
+        for sort in [RECORDED_ASC, PARKED_AT_ASC, PARKED_AT_DESC] {
+            assert!(refused(page(&f, 2, of(sort), &bare).await), "{sort:?}");
+            let sorted = page(&f, 2, of(sort), "").await.unwrap().next_cursor.unwrap();
+            assert_eq!(page(&f, 2, of(sort), &sorted).await.unwrap().entries.len(), 1, "{sort:?}");
+            assert!(refused(page(&f, 2, of(DEFAULT), &sorted).await), "{sort:?}");
+        }
+
+        let parked = Sort {
+            field: DeadLetterSortField::ParkedAt,
+            direction: SortDirection::Asc,
+        };
+        assert!(refused(page(&f, 2, of(PARKED_AT_ASC), &encode_sorted(parked, "0", "nope")).await));
+        let recorded = Sort {
+            field: DeadLetterSortField::Recorded,
+            direction: SortDirection::Asc,
+        };
+        let differs = encode_sorted(recorded, &Uuid::from_u128(1).to_string(), &Uuid::from_u128(2).to_string());
+        assert!(refused(page(&f, 2, of(RECORDED_ASC), &differs).await));
+    }
+
+    #[tokio::test]
+    async fn a_short_page_has_no_next_cursor() {
+        let f = fixture(&[Action::ListOutboxDeadLetters]);
+        f.dead.seed(entry(1));
+        let got = page(&f, 2, order(0, 0), "").await.unwrap();
+        assert_eq!(got.entries.len(), 1);
+        assert_eq!(got.next_cursor, None);
     }
 }

@@ -28,7 +28,7 @@ use axum::extract::State;
 use axum::routing::{get, post};
 use axum::{Extension, Json, Router};
 use chrono::{DateTime, Utc};
-use paigasus_iam_core::{BulkReplayRequest, DeadLetterFilter};
+use paigasus_iam_core::{BulkReplayRequest, DeadLetterFilter, DeadLetterPosition, Sort};
 use paigasus_kernel::Prn;
 use uuid::Uuid;
 
@@ -88,7 +88,9 @@ pub(crate) fn to_filter(q: DeadLetterQuery) -> Result<DeadLetterFilter, TenancyE
         event_type: opt_non_empty(q.event_type),
         parked_from: parse_ts(q.parked_from, "parked_from")?,
         parked_to: parse_ts(q.parked_to, "parked_to")?,
-        cursor: parse_cursor(q.cursor)?,
+        // `list` uses the default sort, which reads the id only.
+        cursor: parse_cursor(q.cursor)?.map(|id| DeadLetterPosition { id, parked_at: None }),
+        sort: Sort::default(),
         limit: match q.limit {
             None | Some(0) => DEFAULT_LIMIT,
             Some(l) => l,
@@ -210,7 +212,7 @@ mod tests {
         assert_eq!(f.event_type, Some("iam.principal.created".to_string()));
         assert_eq!(f.parked_from, Some(from));
         assert_eq!(f.parked_to, Some(to));
-        assert_eq!(f.cursor, Some(Uuid::from_u128(7)));
+        assert_eq!(f.cursor.map(|c| c.id), Some(Uuid::from_u128(7)));
     }
 
     #[test]

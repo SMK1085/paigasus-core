@@ -23,10 +23,11 @@ use paigasus_iam_core::tool_policy::{
 };
 use paigasus_iam_core::{
     AccessRequest, Action, AgentGrantRemover, ApiKey, ApiKeyId, ApiKeyRepository, ApiKeyStatus, AuditEntry, AuditFilter, AuditLog, Authorizer, AuthzError, BulkReplayRequest, Clock, ConflictKind,
-    DeadLetterEntry, DeadLetterFilter, DeadLetters, Decision, DomainEvent, Effect, EntityGenBumper, IdGenerator, KeyEntropy, Membership, MembershipAxis, MembershipListQuery, MembershipRecord,
-    MembershipRepository, Mutated, NodeStatus, NodeView, Organization, OrganizationId, OrganizationRepository, Outbox, PolicyDocument, PolicyGenBumper, PolicyStore, PreconditionKind, Principal,
-    PrincipalId, PrincipalKind, PrincipalRepository, PrincipalStatus, Project, ProjectId, ProjectRepository, PutOutcome, RepositoryError, RoleGrant, RoleGrantFilter, RoleGrantQuery, RoleGrantStore,
-    Savepoint, SecretHasher, ServiceAccount, ServiceAccountRecord, ServiceAccountRepository, Slug, Stamp, Team, TeamId, TeamRepository, TenancyNodeRef, Transaction, UnitOfWork, User,
+    DeadLetterEntry, DeadLetterFilter, DeadLetterSortField, DeadLetters, Decision, DomainEvent, Effect, EntityGenBumper, IdGenerator, KeyEntropy, Membership, MembershipAxis, MembershipListQuery,
+    MembershipRecord, MembershipRepository, Mutated, NodeStatus, NodeView, Organization, OrganizationId, OrganizationRepository, Outbox, PolicyDocument, PolicyGenBumper, PolicyStore,
+    PreconditionKind, Principal, PrincipalId, PrincipalKind, PrincipalRepository, PrincipalStatus, Project, ProjectId, ProjectRepository, PutOutcome, RepositoryError, RoleGrant, RoleGrantFilter,
+    RoleGrantQuery, RoleGrantStore, Savepoint, SecretHasher, ServiceAccount, ServiceAccountRecord, ServiceAccountRepository, Slug, Stamp, Team, TeamId, TeamRepository, TenancyNodeRef, Transaction,
+    UnitOfWork, User,
 };
 use paigasus_iam_core::{ApiKeySortField, ListQuery, NodeSortField, ServiceAccountSortField, Sort, SortDirection};
 use paigasus_iam_core::{
@@ -1742,8 +1743,26 @@ impl FakeDeadLetters {
 
 #[async_trait]
 impl DeadLetters for FakeDeadLetters {
-    async fn list(&self, _f: &DeadLetterFilter) -> Result<Vec<DeadLetterEntry>, RepositoryError> {
-        Ok(self.entries.lock().unwrap().clone())
+    /// The sort, the keyset and the limit of the adapter. It does not apply the filters.
+    async fn list(&self, f: &DeadLetterFilter) -> Result<Vec<DeadLetterEntry>, RepositoryError> {
+        let key = |id: Uuid, parked_at: Option<DateTime<Utc>>| match f.sort.field {
+            DeadLetterSortField::Recorded => (DateTime::UNIX_EPOCH, id),
+            DeadLetterSortField::ParkedAt => (parked_at.unwrap_or(DateTime::UNIX_EPOCH), id),
+        };
+        let mut entries = self.entries.lock().unwrap().clone();
+        entries.sort_by_key(|e| key(e.id, e.parked_at));
+        if f.sort.direction == SortDirection::Desc {
+            entries.reverse();
+        }
+        if let Some(c) = f.cursor {
+            let after = key(c.id, c.parked_at);
+            entries.retain(|e| match f.sort.direction {
+                SortDirection::Asc => key(e.id, e.parked_at) > after,
+                SortDirection::Desc => key(e.id, e.parked_at) < after,
+            });
+        }
+        entries.truncate(f.capped_limit() as usize);
+        Ok(entries)
     }
 
     async fn replay_in(&self, _tx: &dyn Transaction, id: Uuid) -> Result<Option<DeadLetterEntry>, RepositoryError> {
