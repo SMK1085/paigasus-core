@@ -13,6 +13,8 @@
 //!   in-memory fake sorts by bytes too.
 //! - A sort field selects one of two fixed sort expressions. The email expression is the one of
 //!   `ix_user_email_lower` (m0022), so it folds only ASCII letters (SMA-1134).
+//! - The keyset is `(sort expression, p.prn)`, over two tables, so it cannot be an index
+//!   condition. A later page has one more term on the sort expression alone, which can.
 //! - Only the `"user"` table is read, so a service account never matches.
 //! - A stored email that does not parse is returned as it is (`UserSummary::email` is a `String`).
 //!
@@ -56,7 +58,12 @@ fn backend(message: &'static str) -> RepositoryError {
 
 /// Builds the statement text. `$5` is the node uuid when the scope predicate uses it. The sort
 /// selects fixed text only. No text from a request goes into the statement.
-fn search_sql(sort: Sort<UserSortField>, scope_predicate: &str) -> String {
+///
+/// `has_cursor` adds one more keyset term, on the sort expression alone. The row comparison
+/// implies it, so it does not change the rows. Postgres can use it as an index condition
+/// (SMA-1134). It is in the text only when a cursor is present, so no plan must remove an
+/// `IS NULL` branch first.
+fn search_sql(sort: Sort<UserSortField>, has_cursor: bool, scope_predicate: &str) -> String {
     let key = match sort.field {
         UserSortField::Name => r#"lower(u.display_name) COLLATE "C""#,
         // No outer COLLATE: this is the expression of `ix_user_email_lower`.
@@ -66,11 +73,12 @@ fn search_sql(sort: Sort<UserSortField>, scope_predicate: &str) -> String {
         SortDirection::Asc => (">", ""),
         SortDirection::Desc => ("<", " DESC"),
     };
+    let bound = if has_cursor { format!("\n   AND {key} {after}= $2::text") } else { String::new() };
     format!(
         r#"SELECT p.prn AS prn, u.email AS email, u.display_name AS display_name, p.status AS status, {key} AS sort_key
   FROM "user" u JOIN "principal" p ON p.id = u.principal_id
  WHERE (lower(u.email) LIKE lower($1) ESCAPE '\' OR lower(u.display_name) LIKE lower($1) ESCAPE '\')
-   AND ($2::text IS NULL OR ({key}, p.prn COLLATE "C") {after} ($2::text, $3::text))
+   AND ($2::text IS NULL OR ({key}, p.prn COLLATE "C") {after} ($2::text, $3::text)){bound}
    {scope_predicate}
  ORDER BY {key}{direction}, p.prn COLLATE "C"{direction}
  LIMIT $4"#
@@ -97,7 +105,7 @@ pub fn search_statement(query: &UserSearchQuery) -> Statement {
             scope_predicate(node, 5)
         }
     };
-    Statement::from_sql_and_values(DbBackend::Postgres, search_sql(query.sort, &predicate), values)
+    Statement::from_sql_and_values(DbBackend::Postgres, search_sql(query.sort, query.after.is_some(), &predicate), values)
 }
 
 /// The scope filter for `u.principal_id`, with `$<param>` as the node uuid. It is
