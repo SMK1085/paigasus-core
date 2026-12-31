@@ -3,7 +3,7 @@
 // The pure parts of the policies pages (SMA-1119).
 import { describe, expect, it } from 'vitest';
 import type { PolicyDoc } from '../../app/(console)/_access/load';
-import { kindLabel, markHidden, policyHref, splitPolicies, visibleId, visibleText } from '../../app/(console)/policies/model';
+import { kindLabel, markHidden, policyHref, splitPolicies, visibleId } from '../../app/(console)/policies/model';
 
 /** Code points that the pages mark: controls, line separators, and code points that do not show. */
 const HIDDEN = [
@@ -38,8 +38,6 @@ describe('markHidden', () => {
       { text: tag, mark: 'U+E0041' },
       { text: 'b', mark: null },
     ]);
-    expect(visibleText(`a${tag}`)).toBe('aU+E0041');
-    expect(visibleText('a\u00ADb')).toBe('aU+00ADb');
   });
 
   it('keeps the characters next to the tag block and other characters outside the BMP', () => {
@@ -73,26 +71,46 @@ describe('markHidden of an id', () => {
     expect(marks('   ')).toBe('U+0020U+0020U+0020');
   });
 
+  it.each([
+    [0x2800, 'U+2800'],
+    [0x1d159, 'U+1D159'],
+    [0x16fe4, 'U+16FE4'],
+  ])('marks the blank code point %d in an id, and not in a text', (point, code) => {
+    const blank = String.fromCodePoint(point);
+    expect(marks(`org_admin${blank}`)).toBe(`org_admin${code}`);
+    expect(markHidden(`a${blank}`)).toEqual([{ text: `a${blank}`, mark: null }]);
+  });
+
   it('marks each white space that is not the plain space', () => {
     expect(marks('a\u00a0b\u2003c\u3000d\u202fe')).toBe('aU+00A0bU+2003cU+3000dU+202Fe');
   });
 });
 
-describe('visibleText', () => {
-  it('puts the code in the place of each hidden character', () => {
-    expect(visibleText('a\u202Eb')).toBe('aU+202Eb');
-    expect(visibleText('disable-writes')).toBe('disable-writes');
-    expect(visibleText(' a\n')).toBe(' a\n');
-  });
-});
-
 describe('visibleId', () => {
-  it('gives a text for each id', () => {
+  it('gives a text for each id, with each mark in brackets', () => {
     expect(visibleId('org_admin')).toBe('org_admin');
-    expect(visibleId('org_admin\uFE00')).toBe('org_adminU+FE00');
-    expect(visibleId('mallory\u034F')).toBe('malloryU+034F');
-    expect(visibleId(' ')).toBe('U+0020');
-    expect(visibleId('')).toBe('(empty id)');
+    expect(visibleId('org_admin\uFE00')).toBe('org_admin[U+FE00]');
+    expect(visibleId('mallory\u034F')).toBe('mallory[U+034F]');
+    expect(visibleId(`a${String.fromCodePoint(0xe0041)}`)).toBe('a[U+E0041]');
+    expect(visibleId(' ')).toBe('[U+0020]');
+    expect(visibleId('')).toBe('[empty id]');
+  });
+
+  it.each([
+    ['a\u202Eb', 'aU+202Eb'],
+    ['a\u202Eb', 'a[U+202E]b'],
+    ['', '(empty id)'],
+    ['', '[empty id]'],
+    [' ', 'U+0020'],
+    [' ', '[U+0020]'],
+    ['[', '\\['],
+  ])('gives the ids %j and %j different texts', (marked, typed) => {
+    expect(visibleId(marked)).not.toBe(visibleId(typed));
+  });
+
+  it('puts a backslash before each typed bracket and backslash', () => {
+    expect(visibleId('a[U+202E]b')).toBe('a\\[U+202E]b');
+    expect(visibleId('a\\b')).toBe('a\\\\b');
   });
 });
 

@@ -51,6 +51,14 @@ const HIDDEN = /[\p{Cc}\p{Default_Ignorable_Code_Point}\u2028\u2029\uFFF9-\uFFFB
 
 const WHITE_SPACE = /\p{White_Space}/u;
 
+/**
+ * Code points that show as blank space, and that no property above has: the blank braille pattern, the
+ * musical null notehead and the Khitan small script filler. Only an id marks them: a text can use
+ * braille. This list does not cover letters that look alike.
+ */
+// An alternation, because one of the code points is a combining mark.
+const BLANK_IN_ID = /\u2800|\u{1D159}|\u{16FE4}/u;
+
 /** The index after the leading spaces, and the index of the first trailing space. */
 function innerRange(text: string): readonly [number, number] {
   let start = 0;
@@ -74,7 +82,7 @@ export function markHidden(text: string, { asId = false }: MarkOptions = {}): re
   const isMarked = (character: string, index: number): boolean => {
     if (asId) {
       if (character === ' ') return index < innerStart || index >= innerEnd;
-      return WHITE_SPACE.test(character) || HIDDEN.test(character);
+      return WHITE_SPACE.test(character) || HIDDEN.test(character) || BLANK_IN_ID.test(character);
     }
     if (character === '\t' || character === '\n') return false;
     // A CR before an LF is a line end. A CR alone can hide the start of a line.
@@ -99,17 +107,17 @@ export function markHidden(text: string, { asId = false }: MarkOptions = {}): re
   return parts;
 }
 
-/** `markHidden` as one string. */
-export function visibleText(text: string, options?: MarkOptions): string {
-  return markHidden(text, options)
-    .map((part) => part.mark ?? part.text)
-    .join('');
-}
-
-/** IAM accepts an empty policy id. The console shows this text in its place. */
+/** IAM accepts an empty policy id. A table link shows this text, as a mark, in its place. */
 export const EMPTY_ID = '(empty id)';
 
-/** A policy id for a place that takes text only: a page title or a breadcrumb. */
+/**
+ * A policy id for a place that takes a string only: the page title and the breadcrumb. A string has no
+ * style, so a mark is in brackets, and a `[` or a `\` that is in the id has a `\` before it. Thus each
+ * `[` with no `\` starts a mark, and two different ids never give the same string.
+ */
 export function visibleId(id: string): string {
-  return id === '' ? EMPTY_ID : visibleText(id, { asId: true });
+  if (id === '') return '[empty id]';
+  return markHidden(id, { asId: true })
+    .map((part) => (part.mark === null ? part.text.replace(/[\\[]/g, '\\$&') : `[${part.mark}]`))
+    .join('');
 }

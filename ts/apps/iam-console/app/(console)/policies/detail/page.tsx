@@ -89,7 +89,9 @@ export default async function PolicyPage({ searchParams }: Props): Promise<React
   const name = visibleId(id);
   // The breadcrumb component collapses two spaces to one. A no-break space keeps them.
   const crumbs = [LIST_CRUMB, { label: name.replaceAll('  ', ' \u00a0') }];
-  const header = <PageHeader title={name} badge={<PolicyBadges policy={policy} />} className="[&_h1]:whitespace-pre-wrap" />;
+  // PageHeader takes a string and sets dir="auto" on the h1. An id reads left to right, as in the table.
+  const titleClass = '[&_h1]:whitespace-pre-wrap [&_h1]:[direction:ltr] [&_h1]:[unicode-bidi:isolate]';
+  const header = <PageHeader title={name} badge={<PolicyBadges policy={policy} />} className={titleClass} />;
 
   return (
     <ConsolePage crumbs={crumbs} className="gap-6" header={header}>

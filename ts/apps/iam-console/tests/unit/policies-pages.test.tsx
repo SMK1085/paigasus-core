@@ -304,13 +304,15 @@ describe('/policies/detail', () => {
     mocks.listPolicies.mockResolvedValue({ policies: [policy('a', false), policy(id, false)] });
     await mountStreamed(detail(id));
     expect(headings()).toEqual([id]);
+    expect(document.body.querySelector('[data-slot="page-header"]')?.className).toContain('[&_h1]:[direction:ltr]');
+    expect(document.body.querySelector('[data-slot="page-header"]')?.className).toContain('[&_h1]:[unicode-bidi:isolate]');
   });
 
   it('marks a character that hides text in the title and in the breadcrumb', async () => {
     mocks.listPolicies.mockResolvedValue({ policies: [policy('a\u202Eb', false, { description: 'plain' })] });
     await mountStreamed(detail('a\u202Eb'));
-    expect(headings()).toEqual(['aU+202Eb']);
-    expect(document.body.querySelector('nav[aria-label="Breadcrumb"]')?.textContent).toContain('aU+202Eb');
+    expect(headings()).toEqual(['a[U+202E]b']);
+    expect(document.body.querySelector('nav[aria-label="Breadcrumb"]')?.textContent).toContain('a[U+202E]b');
   });
 
   it('has no axe violation', async () => {
@@ -319,8 +321,8 @@ describe('/policies/detail', () => {
   });
 
   it.each([
-    ['', '(empty id)'],
-    [' ', 'U+0020'],
+    ['', '[empty id]'],
+    [' ', '[U+0020]'],
   ])('shows the policy with the id %j', async (id, title) => {
     mocks.listPolicies.mockResolvedValue({ policies: [policy('a', false), policy(id, false, { source: '  permit(principal, action, resource);  ' })] });
     const view = await mountStreamed(detail(id));
