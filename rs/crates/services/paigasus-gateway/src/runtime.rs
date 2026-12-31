@@ -2012,6 +2012,10 @@ mod tests {
             self.0.fetch_add(batch.len(), Ordering::SeqCst);
             Ok(())
         }
+
+        async fn write_losses(&self, _losses: &[crate::domain::usage::UsageLoss]) -> Result<(), crate::domain::usage::UsageBackendError> {
+            Ok(())
+        }
     }
 
     #[tokio::test]

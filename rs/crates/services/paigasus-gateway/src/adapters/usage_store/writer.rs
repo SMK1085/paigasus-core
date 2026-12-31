@@ -29,7 +29,7 @@ use uuid::Uuid;
 use super::health::StoreHealth;
 use super::sql_error::{classify, sqlstate};
 use crate::application::warn_limit::WarnLimiter;
-use crate::domain::usage::{UsageBackend, UsageBackendError, UsageRecord};
+use crate::domain::usage::{UsageBackend, UsageBackendError, UsageLoss, UsageRecord};
 
 /// The longest time of one write, with the connect.
 pub const WRITE_LIMIT: Duration = Duration::from_secs(30);
@@ -132,6 +132,15 @@ WHERE usage_label.seen_at < EXCLUDED.seen_at
   AND (usage_label.name <> EXCLUDED.name OR usage_label.seen_at < EXCLUDED.seen_at - interval '1 hour')
 ";
 
+/// The losses of this backend have the sink `store`.
+const INSERT_LOSSES: &str = r"
+INSERT INTO usage_loss (org_id, hour, sink, reason, records)
+SELECT org_id, hour, 'store', reason, records
+FROM jsonb_to_recordset($1::jsonb) AS r(org_id uuid, hour timestamptz, reason text, records bigint)
+ORDER BY org_id, hour, reason
+ON CONFLICT (org_id, hour, sink, reason) DO UPDATE SET records = usage_loss.records + EXCLUDED.records
+";
+
 /// One record with the column names of `usage_record` as field names. Cost and prices are text, so
 /// that no float occurs.
 #[derive(Serialize)]
@@ -224,6 +233,14 @@ impl<'a> RecordRow<'a> {
             correlation_id: record.correlation_id,
         }
     }
+}
+
+#[derive(Serialize)]
+struct LossRow {
+    org_id: Uuid,
+    hour: String,
+    reason: &'static str,
+    records: i64,
 }
 
 #[derive(Serialize)]
@@ -373,6 +390,22 @@ impl UsageBackend for PgUsageWriter {
             statements.push((UPSERT_LABELS, json(&rows)?));
         }
         self.transaction(&statements).await
+    }
+
+    async fn write_losses(&self, losses: &[UsageLoss]) -> Result<(), UsageBackendError> {
+        if losses.is_empty() {
+            return Ok(());
+        }
+        let rows: Vec<LossRow> = losses
+            .iter()
+            .map(|loss| LossRow {
+                org_id: loss.org_id,
+                hour: timestamp(loss.hour),
+                reason: loss.reason,
+                records: bigint(loss.count),
+            })
+            .collect();
+        self.transaction(&[(INSERT_LOSSES, json(&rows)?)]).await
     }
 }
 

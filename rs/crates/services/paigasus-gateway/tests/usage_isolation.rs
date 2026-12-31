@@ -17,7 +17,7 @@ use paigasus_gateway::adapters::http::{AppState, router};
 use paigasus_gateway::application::request_meter::UsageCapture;
 use paigasus_gateway::application::usage_fanout::{UsageFanout, UsageQueueSettings};
 use paigasus_gateway::domain::decision_log::OsEntropy;
-use paigasus_gateway::domain::usage::{UsageBackend, UsageBackendError, UsageRecord};
+use paigasus_gateway::domain::usage::{UsageBackend, UsageBackendError, UsageLoss, UsageRecord};
 use paigasus_gateway::service_info::Capabilities;
 use paigasus_observability::names;
 use support::MockOpenAi;
@@ -38,6 +38,10 @@ impl UsageBackend for BadBackend {
         if self.hang {
             std::future::pending::<()>().await;
         }
+        Err(UsageBackendError::Retry)
+    }
+
+    async fn write_losses(&self, _losses: &[UsageLoss]) -> Result<(), UsageBackendError> {
         Err(UsageBackendError::Retry)
     }
 }

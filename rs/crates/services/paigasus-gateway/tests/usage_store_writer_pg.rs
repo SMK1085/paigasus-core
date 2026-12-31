@@ -12,7 +12,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use metrics_util::debugging::{DebugValue, DebuggingRecorder};
 use paigasus_gateway::adapters::usage_store::{PgUsageWriter, StoreHealth};
 use paigasus_gateway::application::usage_fanout::{UsageFanout, UsageQueueSettings};
-use paigasus_gateway::domain::usage::{TokenCounts, UsageBackend, UsageBackendError, UsageKind, UsageOutcome, UsageRecord, UsageSink, UsageSource};
+use paigasus_gateway::domain::usage::{TokenCounts, UsageBackend, UsageBackendError, UsageKind, UsageLoss, UsageOutcome, UsageRecord, UsageSink, UsageSource};
 use paigasus_gateway::domain::usage_cost::{CostStatus, cost_of};
 use paigasus_iam_core::model_registry::{Prices, parse_price};
 use sea_orm::DatabaseConnection;
@@ -473,6 +473,27 @@ async fn the_hour_is_utc() {
         text(&db, "SELECT to_char(hour AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI') AS v FROM usage_hourly").await,
         "2026-12-05 10:00"
     );
+}
+
+#[tokio::test]
+async fn losses_add_up() {
+    let Some((_pg, url, db)) = usage_pg::migrated_postgres().await else { return };
+    let (writer, _health) = writer(&url);
+    let loss = |reason, count| UsageLoss {
+        org_id: org(1),
+        hour: at(TEN_O_CLOCK),
+        reason,
+        count,
+    };
+    writer.write_losses(&[loss("queue_full", 3)]).await.unwrap();
+    writer.write_losses(&[loss("queue_full", 3)]).await.unwrap();
+    writer.write_losses(&[loss("rejected", 1)]).await.unwrap();
+    let rows = text(
+        &db,
+        "SELECT string_agg(concat_ws('/', sink, reason, records), ',' ORDER BY reason) AS v FROM usage_loss WHERE hour = '2026-12-05 10:00:00+00'",
+    )
+    .await;
+    assert_eq!(rows, "store/queue_full/6,store/rejected/1");
 }
 
 /// A listener that counts the connections and never answers.

@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use paigasus_gateway::application::usage_fanout::{UsageFanout, UsageQueueSettings};
-use paigasus_gateway::domain::usage::{UsageBackend, UsageBackendError, UsageRecord};
+use paigasus_gateway::domain::usage::{UsageBackend, UsageBackendError, UsageLoss, UsageRecord};
 use support::limits::sample;
 
 struct Accepts;
@@ -17,6 +17,10 @@ struct Accepts;
 #[async_trait]
 impl UsageBackend for Accepts {
     async fn write(&self, _batch: &[Arc<UsageRecord>]) -> Result<(), UsageBackendError> {
+        Ok(())
+    }
+
+    async fn write_losses(&self, _losses: &[UsageLoss]) -> Result<(), UsageBackendError> {
         Ok(())
     }
 }
