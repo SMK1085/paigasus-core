@@ -36,7 +36,7 @@ const modelTable = defineDataTable<Row>({ rowId, columns: (col) => [name(col, 'M
 const keyTable = defineDataTable<Row>({
   rowId,
   columns: (col) => [
-    name(col, 'Name'),
+    name(col, 'Service account'),
     col.accessor('keyPrefix', { header: 'Key prefix', cell: ({ row }) => <bdi className="whitespace-nowrap">{visibleName(row.original.keyPrefix)}</bdi> }),
     ...numbers(col),
   ],
