@@ -7,17 +7,20 @@
 //!
 //! A log line holds the SQLSTATE and the class of an error only.
 
-// The reads that use the error map come in the next commit.
-#![allow(dead_code)]
-
 mod pool;
+mod report;
+mod scope;
+mod shared;
 
 use std::sync::Arc;
 use std::time::Duration;
 
-use sea_orm::sqlx::Error;
+use async_trait::async_trait;
+use sea_orm::sqlx::pool::PoolConnection;
 use sea_orm::sqlx::postgres::{PgConnectOptions, PgPool};
+use sea_orm::sqlx::{Connection as _, Error, Postgres};
 use tokio::time::Instant;
+use uuid::Uuid;
 
 pub use pool::{READ_ACQUIRE_TIMEOUT, READ_CONNECTIONS, READ_STATEMENT_TIMEOUT};
 
@@ -25,10 +28,13 @@ use super::health::StoreHealth;
 use super::sql_error::{classify, sqlstate};
 use super::writer::IDLE_LIMIT;
 use crate::application::warn_limit::WarnLimiter;
-use crate::domain::usage_read::UsageReadError;
+use crate::domain::usage_read::{Facets, FacetsQuery, RecordPage, RecordsQuery, ReportQuery, StoredRecord, UsageReadError, UsageReader, UsageReport, UsageView};
 
 /// The SQLSTATE `query_canceled`, which the statement timeout gives.
 const QUERY_CANCELED: &str = "57014";
+
+/// The statements of one read see one state of the database, and they cannot write (ruling R9).
+const SNAPSHOT: &str = "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY";
 
 /// At most one warn of a failed read in each window.
 const WARN_WINDOW: Duration = Duration::from_secs(60);
@@ -50,7 +56,7 @@ pub struct PgUsageReader {
 }
 
 impl PgUsageReader {
-    /// Opens no connection. It needs a Tokio runtime.
+    /// Opens no connection.
     #[must_use]
     pub fn new(options: PgConnectOptions, health: Arc<StoreHealth>) -> Self {
         Self::with_limits(options, health, READ_STATEMENT_TIMEOUT, IDLE_LIMIT)
@@ -74,6 +80,15 @@ impl PgUsageReader {
         &self.pool
     }
 
+    /// A connection for one read. While the migration is not done, or after a loss of the tables,
+    /// none opens.
+    async fn connection(&self) -> Result<PoolConnection<Postgres>, UsageReadError> {
+        if !self.health.migrated() {
+            return Err(UsageReadError::Unavailable);
+        }
+        self.pool.acquire().await.map_err(|e| self.failed(&e))
+    }
+
     /// The class of the error, and one warn with no part of its text. A missing table stays a
     /// matter of the writer: a read does not call [`StoreHealth::lose_tables`].
     fn failed(&self, error: &Error) -> UsageReadError {
@@ -81,6 +96,29 @@ impl PgUsageReader {
             tracing::warn!(sqlstate = sqlstate(error), class = ?classify(error), suppressed, "a read of the usage store failed");
         }
         read_error(error)
+    }
+}
+
+#[async_trait]
+impl UsageReader for PgUsageReader {
+    async fn report(&self, view: &UsageView, query: &ReportQuery) -> Result<UsageReport, UsageReadError> {
+        let mut connection = self.connection().await?;
+        let mut snapshot = connection.begin_with(SNAPSHOT).await.map_err(|e| self.failed(&e))?;
+        let report = report::read(&mut snapshot, view, query).await.map_err(|e| self.failed(&e))?;
+        snapshot.commit().await.map_err(|e| self.failed(&e))?;
+        Ok(report)
+    }
+
+    async fn facets(&self, _view: &UsageView, _query: &FacetsQuery) -> Result<Facets, UsageReadError> {
+        Err(UsageReadError::Unavailable)
+    }
+
+    async fn records(&self, _view: &UsageView, _query: &RecordsQuery) -> Result<RecordPage, UsageReadError> {
+        Err(UsageReadError::Unavailable)
+    }
+
+    async fn record(&self, _view: &UsageView, _id: Uuid) -> Result<Option<StoredRecord>, UsageReadError> {
+        Err(UsageReadError::Unavailable)
     }
 }
 

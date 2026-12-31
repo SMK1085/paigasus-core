@@ -1,0 +1,128 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! The names and the losses, which a report and the record list both read (SMA-1156).
+
+use std::collections::{BTreeSet, HashMap};
+
+use sea_orm::sqlx::postgres::PgConnection;
+use sea_orm::sqlx::{self, Error, Row as _};
+use uuid::Uuid;
+
+use crate::domain::usage_read::{Losses, ReadRange, UsageScope, UsageView};
+
+/// The newest names of the ids of one answer. An id is unique only inside its organization.
+const NAMES: &str = "SELECT kind, id, name FROM usage_label WHERE org_id = $1 AND ( \
+    (kind = 'team' AND id = ANY($2)) OR (kind = 'project' AND id = ANY($3)) \
+    OR (kind = 'service_account' AND id = ANY($4)) OR (kind = 'api_key' AND id = ANY($5)))";
+
+/// The records that the store lost. The table has no team, no project and no person.
+const LOSSES: &str = "SELECT least(coalesce(sum(records), 0), 9223372036854775807)::bigint AS records FROM usage_loss \
+    WHERE org_id = $1 AND sink = 'store' AND hour >= $2 AND hour < $3";
+
+/// Whether the organization ever had a call of this team or project.
+const HAS_LABEL: &str = "SELECT EXISTS(SELECT 1 FROM usage_label WHERE org_id = $1 AND kind = $2 AND id = $3) AS found";
+
+/// The ids that need a name.
+#[derive(Default)]
+pub(super) struct NameIds {
+    pub(super) teams: BTreeSet<String>,
+    pub(super) projects: BTreeSet<String>,
+    pub(super) accounts: BTreeSet<String>,
+    pub(super) keys: BTreeSet<String>,
+}
+
+/// The names of each kind, by id. A missing name is an empty text.
+#[derive(Default)]
+pub(super) struct Names {
+    teams: HashMap<String, String>,
+    projects: HashMap<String, String>,
+    accounts: HashMap<String, String>,
+    keys: HashMap<String, String>,
+}
+
+fn name(map: &HashMap<String, String>, id: &str) -> String {
+    map.get(id).cloned().unwrap_or_default()
+}
+
+impl Names {
+    pub(super) fn team(&self, id: &str) -> String {
+        name(&self.teams, id)
+    }
+
+    pub(super) fn project(&self, id: &str) -> String {
+        name(&self.projects, id)
+    }
+
+    /// The name of a service account. A person has none.
+    pub(super) fn account(&self, principal_prn: &str) -> String {
+        name(&self.accounts, principal_prn)
+    }
+
+    /// The prefix of a key.
+    pub(super) fn key(&self, id: &str) -> String {
+        name(&self.keys, id)
+    }
+}
+
+/// One query for all names, always inside the organization of the view.
+pub(super) async fn names(connection: &mut PgConnection, view: &UsageView, ids: NameIds) -> Result<Names, Error> {
+    let mut names = Names::default();
+    if ids.teams.is_empty() && ids.projects.is_empty() && ids.accounts.is_empty() && ids.keys.is_empty() {
+        return Ok(names);
+    }
+    let list = |set: BTreeSet<String>| set.into_iter().collect::<Vec<_>>();
+    let rows = sqlx::query(NAMES)
+        .persistent(false)
+        .bind(view.scope().org())
+        .bind(list(ids.teams))
+        .bind(list(ids.projects))
+        .bind(list(ids.accounts))
+        .bind(list(ids.keys))
+        .fetch_all(connection)
+        .await?;
+    for row in rows {
+        let map = match row.try_get::<String, _>("kind")?.as_str() {
+            "team" => &mut names.teams,
+            "project" => &mut names.projects,
+            "service_account" => &mut names.accounts,
+            _ => &mut names.keys,
+        };
+        map.insert(row.try_get("id")?, row.try_get("name")?);
+    }
+    Ok(names)
+}
+
+/// The losses of the view (rulings R6 and R7). A number is only for a whole organization. A team or
+/// a project view says "some" only when the organization has a name for that id: without the check,
+/// a PRN with a foreign organization would show one bit of that organization.
+pub(super) async fn losses(connection: &mut PgConnection, view: &UsageView, range: ReadRange) -> Result<Losses, Error> {
+    let records: i64 = sqlx::query(LOSSES)
+        .persistent(false)
+        .bind(view.scope().org())
+        .bind(range.since)
+        .bind(range.until)
+        .fetch_one(&mut *connection)
+        .await?
+        .try_get("records")?;
+    let node: Option<(&str, Uuid)> = match *view.scope() {
+        UsageScope::Organization { .. } => None,
+        UsageScope::Team { team, .. } => Some(("team", team)),
+        UsageScope::Project { project, .. } => Some(("project", project)),
+    };
+    let some_missing = match node {
+        _ if records == 0 => false,
+        None => true,
+        Some((kind, id)) => sqlx::query(HAS_LABEL)
+            .persistent(false)
+            .bind(view.scope().org())
+            .bind(kind)
+            .bind(id.to_string())
+            .fetch_one(connection)
+            .await?
+            .try_get("found")?,
+    };
+    Ok(Losses {
+        some_missing,
+        records: (node.is_none() && view.own_principal().is_none()).then_some(records),
+    })
+}

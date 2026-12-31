@@ -25,11 +25,15 @@ pub const READ_ACQUIRE_TIMEOUT: Duration = Duration::from_secs(2);
 /// milliseconds. It is below [`READ_ACQUIRE_TIMEOUT`], so a new connection still has time.
 const PROBE_LIMIT: Duration = Duration::from_secs(1);
 
+/// An older connection is not used again, so that a change of the address of the server reaches the
+/// reader.
+const LIFETIME_LIMIT: Duration = Duration::from_secs(30 * 60);
+
 /// A connection that goes back to the pool can still wait for the statement of a read that the
 /// caller dropped. The server ends that statement after its timeout. This is the time on top.
 const RELEASE_MARGIN: Duration = Duration::from_secs(2);
 
-/// Makes the pool. It opens no connection. It needs a Tokio runtime.
+/// Makes the pool. It opens no connection.
 pub(super) fn read_pool(options: PgConnectOptions, statement_timeout: Duration, idle_limit: Duration) -> PgPool {
     let session = format!(
         "SET TIME ZONE 'UTC'; SET default_transaction_read_only = on; SET application_name = 'paigasus-gateway-usage-read'; \
@@ -41,7 +45,10 @@ pub(super) fn read_pool(options: PgConnectOptions, statement_timeout: Duration, 
         .max_connections(READ_CONNECTIONS)
         .min_connections(0)
         .acquire_timeout(READ_ACQUIRE_TIMEOUT)
-        .idle_timeout(idle_limit)
+        // No background task of sqlx: it puts an idle connection back as new, so the idle time of
+        // a connection is then never long. `before_acquire` ends old connections.
+        .idle_timeout(None)
+        .max_lifetime(None)
         // The ping of sqlx has no time limit of its own. `before_acquire` does the check.
         .test_before_acquire(false)
         .after_connect(move |connection, _| {
@@ -58,7 +65,7 @@ pub(super) fn read_pool(options: PgConnectOptions, statement_timeout: Duration, 
         })
         .before_acquire(move |connection, meta| {
             Box::pin(async move {
-                if meta.idle_for >= idle_limit {
+                if meta.idle_for >= idle_limit || meta.age >= LIFETIME_LIMIT {
                     return Ok(false);
                 }
                 let alive = matches!(tokio::time::timeout(PROBE_LIMIT, connection.ping()).await, Ok(Ok(())));

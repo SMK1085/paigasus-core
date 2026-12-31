@@ -5,10 +5,22 @@
 mod support;
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use paigasus_gateway::adapters::usage_store::{PgUsageReader, StoreHealth};
+use paigasus_gateway::domain::usage::{UsageKind, UsageOutcome, UsageRecord, UsageSource};
+use paigasus_gateway::domain::usage_read::{
+    BreakdownOrder, BreakdownRow, Bucket, CallsFilter, Dimension, FacetsQuery, Losses, ReadFilter, ReadRange, ReportQuery, Totals, UsageReadError, UsageReader, UsageReport, UsageScope, UsageView,
+};
+use paigasus_logging::test_support::capture_logs;
 use sea_orm::sqlx::postgres::PgConnectOptions;
-use support::usage_pg;
+use sea_orm::{ConnectionTrait as _, TransactionTrait as _};
+use support::tcp_gate::{GateMode, TcpGate};
+use support::usage_pg::{self, execute, scalar_i64};
+use support::usage_seed::{A, B, TEN, at, december, expected, lost, model, of_judge, of_key, org, person, project, range, record, seed_two_tenants, service_account, team, tokens, with_model, write};
+use uuid::Uuid;
+
+const ALL_DIMENSIONS: [Dimension; 5] = [Dimension::Model, Dimension::ApiKey, Dimension::Team, Dimension::Project, Dimension::Principal];
 
 fn options(url: &str) -> PgConnectOptions {
     url.parse().expect("a URL")
@@ -51,4 +63,695 @@ async fn a_read_session_is_utc_and_has_the_timeout() {
     assert_eq!(pool_text(&reader, "SHOW TimeZone").await, "UTC");
     assert_eq!(pool_text(&reader, "SHOW statement_timeout").await, "5s");
     assert_eq!(pool_text(&reader, "SHOW application_name").await, "paigasus-gateway-usage-read");
+}
+
+/// The view of the whole organization.
+fn org_view(o: u128) -> UsageView {
+    UsageView::after_read_usage(UsageScope::Organization { org: org(o) })
+}
+
+fn team_view(o: u128, team_id: Uuid) -> UsageView {
+    UsageView::after_read_usage(UsageScope::Team { org: org(o), team: team_id })
+}
+
+fn project_view(o: u128, project_id: Uuid) -> UsageView {
+    UsageView::after_read_usage(UsageScope::Project { org: org(o), project: project_id })
+}
+
+fn own_view(o: u128, n: u128) -> UsageView {
+    UsageView::after_read_own_usage(org(o), person(o, n))
+}
+
+fn calls(calls: CallsFilter) -> ReadFilter {
+    ReadFilter { calls, ..ReadFilter::default() }
+}
+
+fn query(range: ReadRange, filter: ReadFilter, breakdowns: &[Dimension]) -> ReportQuery {
+    ReportQuery {
+        range,
+        filter,
+        breakdowns: breakdowns.to_vec(),
+        breakdown_limit: 10,
+        breakdown_order: BreakdownOrder::Requests,
+    }
+}
+
+async fn report(reader: &PgUsageReader, view: &UsageView, query: &ReportQuery) -> UsageReport {
+    reader.report(view, query).await.expect("a report")
+}
+
+fn rows(report: &UsageReport, dimension: Dimension) -> &[BreakdownRow] {
+    &report.breakdowns.iter().find(|b| b.dimension == dimension).expect("the dimension").rows
+}
+
+fn other(report: &UsageReport, dimension: Dimension) -> Option<&Totals> {
+    report.breakdowns.iter().find(|b| b.dimension == dimension).expect("the dimension").other.as_ref()
+}
+
+fn row_ids(report: &UsageReport, dimension: Dimension) -> Vec<String> {
+    rows(report, dimension).iter().map(|r| r.id.clone()).collect()
+}
+
+fn model_ids(numbers: &[u128]) -> Vec<String> {
+    numbers.iter().map(|n| model(*n).to_string()).collect()
+}
+
+/// A migrated database, its URL, a pool and a reader.
+async fn database() -> Option<(support::usage_pg::TestDb, PgUsageReader)> {
+    let (pg, url, db) = usage_pg::migrated_postgres().await?;
+    let reader = reader(&url);
+    Some(((pg, url, db), reader))
+}
+
+// ---- the pool ----
+
+#[tokio::test]
+async fn a_new_reader_opens_no_connection() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    listener.set_nonblocking(true).expect("nonblocking");
+    let address = listener.local_addr().expect("an address");
+    let _reader = reader(&format!("postgres://u:p@{address}/usage?sslmode=disable"));
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(listener.accept().expect_err("no connection").kind(), std::io::ErrorKind::WouldBlock);
+}
+
+#[tokio::test]
+async fn a_store_that_is_not_migrated_is_unavailable() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    listener.set_nonblocking(true).expect("nonblocking");
+    let address = listener.local_addr().expect("an address");
+    let health = StoreHealth::new();
+    health.set_ping(true);
+    let reader = PgUsageReader::new(options(&format!("postgres://u:p@{address}/usage?sslmode=disable")), health);
+    let view = org_view(A);
+    let unavailable = Some(UsageReadError::Unavailable);
+    assert_eq!(reader.report(&view, &query(december(), ReadFilter::default(), &[])).await.err(), unavailable);
+    let facets = FacetsQuery {
+        range: december(),
+        calls: CallsFilter::User,
+    };
+    assert_eq!(reader.facets(&view, &facets).await.err(), unavailable);
+    assert_eq!(listener.accept().expect_err("no connection").kind(), std::io::ErrorKind::WouldBlock);
+}
+
+/// The sessions of the reader on the database of this test.
+const READ_SESSIONS: &str = "SELECT count(*)::bigint AS n FROM pg_stat_activity WHERE datname = current_database() AND application_name = 'paigasus-gateway-usage-read'";
+
+/// Waits until a session of the reader waits for a lock.
+async fn wait_for_a_blocked_read(db: &sea_orm::DatabaseConnection) {
+    for _ in 0..200 {
+        if scalar_i64(db, &format!("{READ_SESSIONS} AND wait_event_type = 'Lock'")).await > 0 {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("no read waits for the lock");
+}
+
+#[tokio::test]
+async fn a_slow_statement_is_too_slow() {
+    let Some((_pg, url, db)) = usage_pg::migrated_postgres().await else { return };
+    let reader = PgUsageReader::with_limits(options(&url), migrated(), Duration::from_millis(100), Duration::from_secs(60));
+    let lock = db.begin().await.expect("begin");
+    lock.execute_unprepared("LOCK TABLE usage_hourly IN ACCESS EXCLUSIVE MODE").await.expect("lock");
+    let got = reader.report(&org_view(A), &query(december(), ReadFilter::default(), &[])).await;
+    assert_eq!(got.err(), Some(UsageReadError::TooSlow));
+    lock.rollback().await.expect("rollback");
+    assert!(reader.report(&org_view(A), &query(december(), ReadFilter::default(), &[])).await.is_ok());
+}
+
+/// A gate in front of the database, and a reader through it.
+async fn gated(url: &str) -> (TcpGate, PgUsageReader) {
+    let address = url.rsplit_once('@').and_then(|(_, tail)| tail.split('/').next()).expect("an address").to_owned();
+    let target = tokio::net::lookup_host(address).await.expect("resolve").next().expect("an address");
+    let gate = TcpGate::new(target, GateMode::Forward).await;
+    let reader = reader(&gate.url_of(url));
+    (gate, reader)
+}
+
+#[tokio::test]
+async fn a_database_that_is_gone_is_unavailable_and_then_works_again() {
+    let Some((_pg, url, _db)) = usage_pg::migrated_postgres().await else { return };
+    let (gate, reader) = gated(&url).await;
+    let empty = query(december(), ReadFilter::default(), &[]);
+    report(&reader, &org_view(A), &empty).await;
+    gate.set(GateMode::Closed);
+    assert_eq!(reader.report(&org_view(A), &empty).await.err(), Some(UsageReadError::Unavailable));
+    gate.set(GateMode::Forward);
+    report(&reader, &org_view(A), &empty).await;
+}
+
+#[tokio::test]
+async fn a_connection_that_the_network_forgot_is_no_fault() {
+    let Some((_pg, url, _db)) = usage_pg::migrated_postgres().await else { return };
+    let (gate, reader) = gated(&url).await;
+    let empty = query(december(), ReadFilter::default(), &[]);
+    report(&reader, &org_view(A), &empty).await;
+    // The connection goes back to the pool in a task.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    gate.drop_open_silently();
+    report(&reader, &org_view(A), &empty).await;
+}
+
+#[tokio::test]
+async fn a_connection_that_the_server_ended_is_no_fault() {
+    let Some((_pg, url, db)) = usage_pg::migrated_postgres().await else { return };
+    let reader = reader(&url);
+    let empty = query(december(), ReadFilter::default(), &[]);
+    report(&reader, &org_view(A), &empty).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let ended = scalar_i64(
+        &db,
+        "SELECT count(pg_terminate_backend(pid))::bigint AS n FROM pg_stat_activity \
+         WHERE datname = current_database() AND application_name = 'paigasus-gateway-usage-read'",
+    )
+    .await;
+    assert_eq!(ended, 1);
+    report(&reader, &org_view(A), &empty).await;
+}
+
+#[tokio::test]
+async fn an_idle_connection_is_not_used_again() {
+    let Some((_pg, url, _db)) = usage_pg::migrated_postgres().await else { return };
+    let reader = PgUsageReader::with_limits(options(&url), migrated(), Duration::from_secs(5), Duration::from_secs(1));
+    let first = pool_text(&reader, "SELECT pg_backend_pid()::text").await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(pool_text(&reader, "SELECT pg_backend_pid()::text").await, first);
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    assert_ne!(pool_text(&reader, "SELECT pg_backend_pid()::text").await, first);
+}
+
+#[tokio::test]
+async fn a_dropped_read_gives_its_connection_back() {
+    let Some((_pg, url, db)) = usage_pg::migrated_postgres().await else { return };
+    let reader = Arc::new(reader(&url));
+    let lock = db.begin().await.expect("begin");
+    lock.execute_unprepared("LOCK TABLE usage_hourly IN ACCESS EXCLUSIVE MODE").await.expect("lock");
+    let reads: Vec<_> = (0..8)
+        .map(|_| {
+            let reader = Arc::clone(&reader);
+            tokio::spawn(async move { reader.report(&org_view(A), &query(december(), ReadFilter::default(), &[])).await })
+        })
+        .collect();
+    wait_for_a_blocked_read(&db).await;
+    for read in &reads {
+        read.abort();
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    // The server still runs the statements of the dropped reads, and no new session replaces them.
+    let sessions = scalar_i64(&db, READ_SESSIONS).await;
+    assert!(sessions <= 4, "{sessions} read sessions");
+    lock.rollback().await.expect("rollback");
+    let empty = query(december(), ReadFilter::default(), &[]);
+    let view = org_view(A);
+    let (a, b, c, d) = tokio::join!(reader.report(&view, &empty), reader.report(&view, &empty), reader.report(&view, &empty), reader.report(&view, &empty));
+    assert!(a.is_ok() && b.is_ok() && c.is_ok() && d.is_ok());
+}
+
+#[tokio::test]
+async fn a_read_does_not_change_the_health() {
+    let Some((_pg, url, db)) = usage_pg::migrated_postgres().await else { return };
+    let health = migrated();
+    let reader = PgUsageReader::new(options(&url), Arc::clone(&health));
+    assert!(health.up());
+    execute(&db, "DROP TABLE usage_hourly").await;
+    let got = reader.report(&org_view(A), &query(december(), ReadFilter::default(), &[])).await;
+    assert_eq!(got.err(), Some(UsageReadError::Unavailable));
+    assert!(health.up() && health.migrated(), "a read changed the health");
+}
+
+#[tokio::test]
+async fn a_failed_read_logs_no_url_and_no_message() {
+    let Some((_pg, url, db)) = usage_pg::migrated_postgres().await else { return };
+    execute(&db, "DROP TABLE usage_hourly").await;
+    let (logs, _guard) = capture_logs();
+    let reader = reader(&url);
+    let filter = ReadFilter {
+        model_name: Some("canary-model".to_owned()),
+        ..ReadFilter::default()
+    };
+    assert!(reader.report(&org_view(A), &query(december(), filter, &[])).await.is_err());
+    let text = logs.text();
+    assert!(text.contains("a read of the usage store failed") && text.contains("42P01"), "{text}");
+    for secret in ["canary-model", "postgres://", "usage_hourly", "does not exist", &org(A).to_string()] {
+        assert!(!text.contains(secret), "{secret}: {text}");
+    }
+}
+
+// ---- the report ----
+
+#[tokio::test]
+async fn isolation_report() {
+    let Some(((_pg, url, _db), reader)) = database().await else { return };
+    let records = seed_two_tenants(&url).await;
+    let all = query(december(), calls(CallsFilter::All), &ALL_DIMENSIONS);
+    for (o, prefix, foreign) in [(A, "a-", "b-"), (B, "b-", "a-")] {
+        type Select = Box<dyn Fn(&UsageRecord) -> bool>;
+        let cases: [(UsageView, Select); 3] = [
+            (org_view(o), Box::new(move |r| r.org_id == org(o))),
+            (team_view(o, team(o, 1)), Box::new(move |r| r.org_id == org(o) && r.team_id == Some(team(o, 1)))),
+            (project_view(o, project(o, 2)), Box::new(move |r| r.org_id == org(o) && r.project_id == Some(project(o, 2)))),
+        ];
+        for (view, select) in cases {
+            let got = report(&reader, &view, &all).await;
+            assert_eq!(got.totals, expected(&records, &select), "{view:?} {:?}", view.scope());
+            assert_eq!(got.included_kinds, [UsageKind::Model, UsageKind::Judge]);
+            let series: i64 = got.series.iter().map(|p| p.totals.requests).sum();
+            assert_eq!(series, got.totals.requests);
+            for breakdown in &got.breakdowns {
+                let sum: i64 = breakdown.rows.iter().map(|r| r.totals.requests).sum();
+                assert_eq!(sum, got.totals.requests, "{:?}", breakdown.dimension);
+                for row in &breakdown.rows {
+                    assert!(!row.name.starts_with(foreign) && !row.key_prefix.starts_with(foreign), "{row:?}");
+                    assert!(!row.name.ends_with(if o == A { "-b" } else { "-a" }), "{row:?}");
+                }
+            }
+            let ids = row_ids(&got, Dimension::Team);
+            for other_org in [A, B].into_iter().filter(|x| *x != o) {
+                for n in [1, 2] {
+                    assert!(!ids.contains(&team(other_org, n).to_string()));
+                }
+            }
+            let names: Vec<&str> = rows(&got, Dimension::ApiKey).iter().filter(|r| !r.id.is_empty()).map(|r| r.name.as_str()).collect();
+            assert!(!names.is_empty() && names.iter().all(|n| n.starts_with(prefix)), "{names:?}");
+        }
+    }
+    // The rows of a team hold only that team.
+    let got = report(&reader, &team_view(A, team(A, 1)), &all).await;
+    assert_eq!(row_ids(&got, Dimension::Team), [team(A, 1).to_string()]);
+    assert_eq!(rows(&got, Dimension::Team)[0].name, "a-team-1");
+    assert_eq!(row_ids(&got, Dimension::Project), [project(A, 1).to_string()]);
+    assert_eq!(rows(&got, Dimension::Project)[0].name, "a-project-1");
+}
+
+#[tokio::test]
+async fn a_team_with_a_foreign_organization_slot_is_empty() {
+    let Some(((_pg, url, _db), reader)) = database().await else { return };
+    seed_two_tenants(&url).await;
+    let all = query(december(), calls(CallsFilter::All), &ALL_DIMENSIONS);
+    for view in [team_view(B, team(A, 1)), project_view(B, project(A, 1))] {
+        let got = report(&reader, &view, &all).await;
+        assert_eq!(got.totals, Totals::default(), "{:?}", view.scope());
+        assert!(got.breakdowns.iter().all(|b| b.rows.is_empty() && b.other.is_none()));
+        // Organization B has losses. The team is not its team.
+        assert_eq!(got.losses, Losses { some_missing: false, records: None });
+    }
+}
+
+#[tokio::test]
+async fn the_own_view_has_only_own_model_calls() {
+    let Some(((_pg, url, _db), reader)) = database().await else { return };
+    let records = seed_two_tenants(&url).await;
+    let own = |r: &UsageRecord| r.principal_prn == Some(person(A, 1));
+    for filter in [CallsFilter::User, CallsFilter::All] {
+        let got = report(&reader, &own_view(A, 1), &query(december(), calls(filter), &ALL_DIMENSIONS)).await;
+        assert_eq!(got.totals, expected(&records, own));
+        assert_eq!(got.totals.requests, 1);
+        assert_eq!(got.included_kinds, [UsageKind::Model]);
+        assert_eq!(got.excluded_system_requests, None);
+        assert_eq!(row_ids(&got, Dimension::Principal), [person(A, 1)]);
+        assert_eq!(rows(&got, Dimension::Principal)[0].name, "", "the gateway has no name of a person");
+        assert_eq!(row_ids(&got, Dimension::ApiKey), [""]);
+        assert_eq!(rows(&got, Dimension::ApiKey)[0].name, "");
+    }
+    let system = report(&reader, &own_view(A, 1), &query(december(), calls(CallsFilter::System), &ALL_DIMENSIONS)).await;
+    assert_eq!(system.totals, Totals::default());
+    assert!(system.included_kinds.is_empty());
+}
+
+#[tokio::test]
+async fn a_filter_for_another_principal_is_empty_in_the_own_view() {
+    let Some(((_pg, url, _db), reader)) = database().await else { return };
+    seed_two_tenants(&url).await;
+    for filter in [
+        ReadFilter {
+            principal_prn: Some(person(A, 2)),
+            ..ReadFilter::default()
+        },
+        ReadFilter {
+            principal_prn: Some(service_account(A, 1)),
+            ..ReadFilter::default()
+        },
+        ReadFilter {
+            team_id: Some(team(A, 1)),
+            ..ReadFilter::default()
+        },
+        ReadFilter {
+            api_key_id: Some(support::usage_seed::api_key(A, 1)),
+            ..ReadFilter::default()
+        },
+    ] {
+        let got = report(&reader, &own_view(A, 1), &query(december(), filter, &ALL_DIMENSIONS)).await;
+        assert_eq!(got.totals, Totals::default());
+        assert!(got.breakdowns.iter().all(|b| b.rows.is_empty()));
+    }
+}
+
+#[tokio::test]
+async fn each_filter_of_a_report_selects() {
+    let Some(((_pg, url, _db), reader)) = database().await else { return };
+    let records = seed_two_tenants(&url).await;
+    type Select = Box<dyn Fn(&UsageRecord) -> bool>;
+    let cases: Vec<(ReadFilter, Select)> = vec![
+        (
+            ReadFilter {
+                team_id: Some(team(A, 1)),
+                ..ReadFilter::default()
+            },
+            Box::new(|r| r.team_id == Some(team(A, 1))),
+        ),
+        (
+            ReadFilter {
+                project_id: Some(project(A, 2)),
+                ..ReadFilter::default()
+            },
+            Box::new(|r| r.project_id == Some(project(A, 2))),
+        ),
+        (
+            ReadFilter {
+                api_key_id: Some(support::usage_seed::api_key(A, 2)),
+                ..ReadFilter::default()
+            },
+            Box::new(|r| r.api_key_id == Some(support::usage_seed::api_key(A, 2))),
+        ),
+        (
+            ReadFilter {
+                principal_prn: Some(person(A, 2)),
+                ..ReadFilter::default()
+            },
+            Box::new(|r| r.principal_prn == Some(person(A, 2))),
+        ),
+        (
+            ReadFilter {
+                model_name: Some("slow".to_owned()),
+                ..ReadFilter::default()
+            },
+            Box::new(|r| r.model_name == "slow"),
+        ),
+    ];
+    for (filter, select) in cases {
+        let got = report(&reader, &org_view(A), &query(december(), filter.clone(), &[])).await;
+        let want = expected(&records, |r| r.org_id == org(A) && r.kind == UsageKind::Model && select(r));
+        assert!(want.requests > 0);
+        assert_eq!(got.totals, want, "{:?}", filter.team_id);
+    }
+    // A filter for another team of a team view is empty.
+    let filter = ReadFilter {
+        team_id: Some(team(A, 2)),
+        ..ReadFilter::default()
+    };
+    let got = report(&reader, &team_view(A, team(A, 1)), &query(december(), filter, &[])).await;
+    assert_eq!(got.totals, Totals::default());
+}
+
+/// Model `n` of `count` has `count - n + 1` calls, each with a different cost.
+fn many_models(count: u128) -> Vec<UsageRecord> {
+    (1..=count)
+        .flat_map(|n| (0..=count - n).map(move |call| with_model(tokens(record(A, n * 100 + call, TEN), 1000 + call as u64, Some("0.000007")), n, &format!("m{n}"))))
+        .collect()
+}
+
+#[tokio::test]
+async fn the_breakdown_and_other_sum_to_the_totals() {
+    let Some(((_pg, url, _db), reader)) = database().await else { return };
+    let mut records = many_models(12);
+    records[0].outcome = UsageOutcome::Cancelled;
+    records[0].usage_source = UsageSource::Estimated;
+    let last = records.len() - 1;
+    records[last] = with_model(record(A, 9999, TEN), 12, "m12");
+    write(&url, &records).await;
+    let got = report(&reader, &org_view(A), &query(december(), ReadFilter::default(), &[Dimension::Model])).await;
+    assert_eq!(got.totals, expected(&records, |_| true));
+    let numbers: Vec<u128> = (1..=10).collect();
+    assert_eq!(row_ids(&got, Dimension::Model), model_ids(&numbers));
+    for (n, row) in numbers.iter().zip(rows(&got, Dimension::Model)) {
+        assert_eq!(row.totals, expected(&records, |r| r.model_id == Some(model(*n))), "model {n}");
+        assert_eq!(row.name, format!("m{n}"));
+    }
+    let rest = expected(&records, |r| r.model_id == Some(model(11)) || r.model_id == Some(model(12)));
+    assert_eq!(other(&got, Dimension::Model), Some(&rest));
+}
+
+#[tokio::test]
+async fn other_is_absent_when_the_rows_are_complete() {
+    let Some(((_pg, url, _db), reader)) = database().await else { return };
+    write(&url, &many_models(10)).await;
+    let got = report(&reader, &org_view(A), &query(december(), ReadFilter::default(), &[Dimension::Model])).await;
+    assert_eq!(rows(&got, Dimension::Model).len(), 10);
+    assert_eq!(other(&got, Dimension::Model), None);
+}
+
+/// One call of model `n`, at `price` when there is one, the `call`-th of the model.
+fn call(n: u128, call: u128, price: Option<&str>) -> UsageRecord {
+    with_model(tokens(record(A, n * 100 + call, TEN), 1_000_000, price), n, &format!("m{n}"))
+}
+
+async fn model_order(records: &[UsageRecord], order: BreakdownOrder) -> Option<UsageReport> {
+    let ((_pg, url, _db), reader) = database().await?;
+    write(&url, records).await;
+    let mut query = query(december(), ReadFilter::default(), &[Dimension::Model]);
+    query.breakdown_order = order;
+    Some(report(&reader, &org_view(A), &query).await)
+}
+
+#[tokio::test]
+async fn equal_requests_have_a_stable_order() {
+    let records = [call(3, 0, None), call(1, 0, None), call(2, 0, None)];
+    let Some(got) = model_order(&records, BreakdownOrder::Requests).await else { return };
+    assert_eq!(row_ids(&got, Dimension::Model), model_ids(&[1, 2, 3]));
+}
+
+#[tokio::test]
+async fn the_order_by_cost_puts_the_expensive_model_first() {
+    let mut records: Vec<UsageRecord> = (1..=11).flat_map(|n| [call(n, 0, Some("1")), call(n, 1, Some("1"))]).collect();
+    records.push(call(12, 0, Some("1000")));
+    let Some(got) = model_order(&records, BreakdownOrder::Cost).await else { return };
+    assert_eq!(rows(&got, Dimension::Model)[0].id, model(12).to_string());
+    let Some(got) = model_order(&records, BreakdownOrder::Requests).await else { return };
+    assert!(!row_ids(&got, Dimension::Model).contains(&model(12).to_string()));
+    assert_eq!(other(&got, Dimension::Model).and_then(|t| t.cost_usd.clone()).as_deref(), Some("1002"));
+}
+
+#[tokio::test]
+async fn a_row_with_no_price_is_after_a_row_with_the_cost_zero() {
+    let mut records: Vec<UsageRecord> = (0..5).map(|n| call(1, n, None)).collect();
+    records.push(call(2, 0, Some("0")));
+    let Some(got) = model_order(&records, BreakdownOrder::Cost).await else { return };
+    assert_eq!(row_ids(&got, Dimension::Model), model_ids(&[2, 1]));
+    assert_eq!(rows(&got, Dimension::Model)[0].totals.cost_usd.as_deref(), Some("0"));
+    assert_eq!(rows(&got, Dimension::Model)[1].totals.cost_usd, None);
+}
+
+#[tokio::test]
+async fn a_row_with_some_priced_requests_sorts_by_its_known_cost() {
+    let records = [call(1, 0, Some("1")), call(2, 0, Some("5")), call(2, 1, None), call(2, 2, None), call(3, 0, Some("10"))];
+    let Some(got) = model_order(&records, BreakdownOrder::Cost).await else { return };
+    assert_eq!(row_ids(&got, Dimension::Model), model_ids(&[3, 2, 1]));
+}
+
+#[tokio::test]
+async fn equal_costs_sort_by_requests_and_then_by_id() {
+    let records = [call(2, 0, Some("2")), call(1, 0, Some("2")), call(3, 0, Some("1")), call(3, 1, Some("1"))];
+    let Some(got) = model_order(&records, BreakdownOrder::Cost).await else { return };
+    assert_eq!(row_ids(&got, Dimension::Model), model_ids(&[3, 1, 2]));
+}
+
+#[tokio::test]
+async fn both_orders_have_the_same_totals() {
+    let records = many_models(12);
+    let Some(by_requests) = model_order(&records, BreakdownOrder::Requests).await else { return };
+    let Some(by_cost) = model_order(&records, BreakdownOrder::Cost).await else { return };
+    assert_eq!(by_requests.totals, expected(&records, |_| true));
+    assert_eq!(by_cost.totals, by_requests.totals);
+    for got in [by_requests, by_cost] {
+        let listed: i64 = rows(&got, Dimension::Model).iter().map(|r| r.totals.requests).sum();
+        assert_eq!(listed + other(&got, Dimension::Model).expect("other").requests, got.totals.requests);
+    }
+}
+
+#[tokio::test]
+async fn each_bucket_is_present_also_in_the_future() {
+    let Some(((_pg, url, _db), reader)) = database().await else { return };
+    write(&url, &[record(A, 1, TEN)]).await;
+    let got = report(&reader, &org_view(A), &query(range("2031-01-01T00:00:00Z", "2031-01-02T00:00:00Z"), ReadFilter::default(), &[])).await;
+    assert_eq!((got.bucket, got.series.len()), (Bucket::Hour, 24));
+    assert!(got.series.iter().all(|p| p.totals == Totals::default()));
+    // The range rounds to whole hours.
+    let got = report(&reader, &org_view(A), &query(range("2026-12-05T10:30:00Z", "2026-12-05T11:30:00Z"), ReadFilter::default(), &[])).await;
+    let starts: Vec<_> = got.series.iter().map(|p| (p.start, p.totals.requests)).collect();
+    assert_eq!(starts, [(at("2026-12-05T10:00:00Z"), 1), (at("2026-12-05T11:00:00Z"), 0)]);
+}
+
+#[tokio::test]
+async fn a_day_bucket_is_a_utc_day() {
+    let Some(((_pg, url, _db), reader)) = database().await else { return };
+    let midnight = TEN + 14 * 3600;
+    write(&url, &[record(A, 1, midnight - 1), record(A, 2, midnight), record(A, 3, midnight + 1)]).await;
+    let got = report(&reader, &org_view(A), &query(range("2026-12-05T00:00:00Z", "2026-12-09T00:00:00Z"), ReadFilter::default(), &[])).await;
+    assert_eq!(got.bucket, Bucket::Day);
+    let days: Vec<_> = got.series.iter().map(|p| (p.start, p.totals.requests)).collect();
+    assert_eq!(
+        days,
+        [
+            (at("2026-12-05T00:00:00Z"), 1),
+            (at("2026-12-06T00:00:00Z"), 2),
+            (at("2026-12-07T00:00:00Z"), 0),
+            (at("2026-12-08T00:00:00Z"), 0),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn no_price_gives_no_cost() {
+    let Some(((_pg, url, _db), reader)) = database().await else { return };
+    write(&url, &[tokens(record(A, 1, TEN), 5, None), tokens(record(B, 1, TEN), 5, Some("0"))]).await;
+    let all = query(december(), ReadFilter::default(), &[]);
+    let got = report(&reader, &org_view(A), &all).await;
+    assert_eq!((got.totals.cost_usd, got.totals.estimated_cost_usd, got.totals.no_price_requests), (None, None, 1));
+    let got = report(&reader, &org_view(B), &all).await;
+    assert_eq!(got.totals.cost_usd.as_deref(), Some("0"));
+    assert_eq!(got.totals.estimated_cost_usd.as_deref(), Some("0"));
+}
+
+#[tokio::test]
+async fn a_sum_over_i64_is_clamped() {
+    let Some(((_pg, url, _db), reader)) = database().await else { return };
+    write(&url, &[tokens(record(A, 1, TEN), u64::MAX, None), tokens(record(A, 2, TEN), u64::MAX, None)]).await;
+    let got = report(&reader, &org_view(A), &query(december(), ReadFilter::default(), &[Dimension::Model])).await;
+    assert_eq!(got.totals.input_tokens, i64::MAX);
+    assert_eq!(rows(&got, Dimension::Model)[0].totals.input_tokens, i64::MAX);
+}
+
+#[tokio::test]
+async fn an_unknown_model_has_an_empty_id_and_a_judge_model_keeps_its_name() {
+    let Some(((_pg, url, _db), reader)) = database().await else { return };
+    let unknown = UsageRecord {
+        model_id: None,
+        model_name: "invented".to_owned(),
+        ..record(A, 1, TEN)
+    };
+    write(&url, &[unknown, of_judge(A, 1, record(A, 2, TEN))]).await;
+    let got = report(&reader, &org_view(A), &query(december(), calls(CallsFilter::All), &[Dimension::Model])).await;
+    let models: Vec<_> = rows(&got, Dimension::Model).iter().map(|r| (r.id.as_str(), r.name.as_str())).collect();
+    assert_eq!(models, [("", ""), ("", "judge-a")]);
+}
+
+#[tokio::test]
+async fn system_calls_are_counted_when_they_are_left_out() {
+    let Some(((_pg, url, _db), reader)) = database().await else { return };
+    seed_two_tenants(&url).await;
+    for (view, calls_filter, want) in [
+        (org_view(A), CallsFilter::User, Some(2)),
+        (team_view(A, team(A, 1)), CallsFilter::User, Some(1)),
+        (org_view(A), CallsFilter::System, None),
+        (org_view(A), CallsFilter::All, None),
+        (own_view(A, 1), CallsFilter::User, None),
+    ] {
+        let got = report(&reader, &view, &query(december(), calls(calls_filter), &[])).await;
+        assert_eq!(got.excluded_system_requests, want, "{:?} {calls_filter:?}", view.scope());
+    }
+}
+
+#[tokio::test]
+async fn losses_have_a_number_only_at_the_organization() {
+    let Some(((_pg, url, _db), reader)) = database().await else { return };
+    seed_two_tenants(&url).await;
+    let losses = async |view: UsageView, range: ReadRange| report(&reader, &view, &query(range, ReadFilter::default(), &[])).await.losses;
+    let number = i64::try_from(lost(A)).expect("small");
+    assert_eq!(
+        losses(org_view(A), december()).await,
+        Losses {
+            some_missing: true,
+            records: Some(number)
+        }
+    );
+    let unnumbered = Losses { some_missing: true, records: None };
+    assert_eq!(losses(team_view(A, team(A, 1)), december()).await, unnumbered);
+    assert_eq!(losses(project_view(A, project(A, 2)), december()).await, unnumbered);
+    assert_eq!(losses(own_view(A, 1), december()).await, unnumbered);
+    let later = range("2026-12-06T00:00:00Z", "2026-12-07T00:00:00Z");
+    assert_eq!(
+        losses(org_view(A), later).await,
+        Losses {
+            some_missing: false,
+            records: Some(0)
+        }
+    );
+    assert_eq!(losses(team_view(A, team(A, 1)), later).await, Losses { some_missing: false, records: None });
+}
+
+#[tokio::test]
+async fn a_range_without_a_partition_is_empty() {
+    let Some(((_pg, url, _db), reader)) = database().await else { return };
+    write(&url, &[record(A, 1, TEN)]).await;
+    let old = range("2020-01-01T00:00:00Z", "2020-02-01T00:00:00Z");
+    let got = report(&reader, &org_view(A), &query(old, ReadFilter::default(), &ALL_DIMENSIONS)).await;
+    assert_eq!((got.totals, got.series.len()), (Totals::default(), 31));
+    // A row of a month with no partition is in the default partition, and the report reads it.
+    let got = report(&reader, &org_view(A), &query(december(), ReadFilter::default(), &[])).await;
+    assert_eq!(got.totals.requests, 1);
+}
+
+#[tokio::test]
+async fn one_snapshot() {
+    let Some(((_pg, url, db), reader)) = database().await else { return };
+    seed_two_tenants(&url).await;
+    let lock = db.begin().await.expect("begin");
+    lock.execute_unprepared("LOCK TABLE usage_label IN ACCESS EXCLUSIVE MODE").await.expect("lock");
+    let reader = Arc::new(reader);
+    let task = {
+        let reader = Arc::clone(&reader);
+        tokio::spawn(async move { report(&reader, &org_view(A), &query(december(), ReadFilter::default(), &[Dimension::Team, Dimension::Model])).await })
+    };
+    wait_for_a_blocked_read(&db).await;
+    lock.execute_unprepared(&format!("UPDATE usage_loss SET records = records + 100 WHERE org_id = '{}'", org(A)))
+        .await
+        .expect("a later loss");
+    lock.execute_unprepared(&format!("UPDATE usage_hourly SET requests = requests + 100 WHERE org_id = '{}'", org(A)))
+        .await
+        .expect("a later write");
+    lock.commit().await.expect("commit");
+    let got = task.await.expect("the report");
+    assert_eq!(got.losses.records, Some(i64::try_from(lost(A)).expect("small")), "the losses are of a later snapshot");
+    assert_eq!(got.totals.requests, 5);
+    let teams: i64 = rows(&got, Dimension::Team).iter().map(|r| r.totals.requests).sum();
+    assert_eq!(teams, got.totals.requests);
+}
+
+#[tokio::test]
+async fn hostile_filter_values_are_data() {
+    let Some(((_pg, url, db), reader)) = database().await else { return };
+    let long = "x".repeat(128);
+    let names = ["' OR 1=1 --", "%", "_", long.as_str()];
+    let records: Vec<UsageRecord> = (1..).zip(names).map(|(n, name)| with_model(record(A, n, TEN), n, name)).collect();
+    write(&url, &records).await;
+    for name in names {
+        let filter = ReadFilter {
+            model_name: Some(name.to_owned()),
+            ..ReadFilter::default()
+        };
+        let got = report(&reader, &org_view(A), &query(december(), filter, &[])).await;
+        assert_eq!(got.totals.requests, 1, "{name}");
+    }
+    let filter = ReadFilter {
+        principal_prn: Some("x'; DROP TABLE usage_hourly; --".to_owned()),
+        ..ReadFilter::default()
+    };
+    assert_eq!(report(&reader, &org_view(A), &query(december(), filter, &[])).await.totals.requests, 0);
+    assert_eq!(scalar_i64(&db, "SELECT count(*)::bigint AS n FROM usage_hourly").await, 4);
+}
+
+#[tokio::test]
+async fn a_name_with_hidden_characters_is_returned_unchanged() {
+    let Some(((_pg, url, _db), reader)) = database().await else { return };
+    let name = "a\u{202E}b\u{200B}c\nd";
+    let mut hidden = of_key(A, 1, record(A, 1, TEN));
+    hidden.team_name = Some(name.to_owned());
+    hidden.principal_name = Some(name.to_owned());
+    write(&url, &[hidden]).await;
+    let got = report(&reader, &org_view(A), &query(december(), ReadFilter::default(), &ALL_DIMENSIONS)).await;
+    assert_eq!(rows(&got, Dimension::Team)[0].name, name);
+    assert_eq!(rows(&got, Dimension::ApiKey)[0].name, name);
+    assert_eq!(rows(&got, Dimension::ApiKey)[0].key_prefix, "a-key-1");
+    assert_eq!(rows(&got, Dimension::Principal)[0].name, name);
 }
