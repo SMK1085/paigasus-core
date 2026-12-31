@@ -114,6 +114,14 @@ describe('StackedBarChart', () => {
     if (width !== undefined) expect(drawing(container).getAttribute('viewBox')).toBe('0 0 320 240');
   });
 
+  // The library measures the card at its old place. So the width must not depend on that place: else
+  // the card grows over some frames. jsdom has no layout, so this test pins the classes only.
+  it('gives the tooltip card a width that does not depend on its place', async () => {
+    const { container } = render(chart());
+    const tooltip = await hover(container, center(bar(container, FIRST, 1)), 100);
+    expect(tooltip).toHaveClass('w-max!', 'max-w-[min(30rem,calc(100%-1rem))]!');
+  });
+
   it('shows the whole bucket in the tooltip', async () => {
     const { container } = render(chart());
     const tooltip = await hover(container, center(bar(container, FIRST, 1)), 100);
