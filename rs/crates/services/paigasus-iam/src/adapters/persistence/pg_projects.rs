@@ -9,13 +9,16 @@
 //! for why a bump failure is logged and swallowed rather than surfaced (SMA-444 Task 15).
 
 use super::entities::{organization, project, team};
+use super::list_order::{folded, sql_order, text_filter};
 use super::map_err;
 use super::uow::{SeaOrmTransaction, recover_txn};
 use crate::adapters::authz::Generations;
 use async_trait::async_trait;
-use paigasus_iam_core::{Mutated, NodeStatus, NodeView, PreconditionKind, PrincipalId, Project, ProjectId, ProjectRepository, RepositoryError, Slug, Stamp, TeamId, Transaction};
+use paigasus_iam_core::{
+    ListQuery, Mutated, NodeSortField, NodeStatus, NodeView, PreconditionKind, PrincipalId, Project, ProjectId, ProjectRepository, RepositoryError, Slug, Stamp, TeamId, Transaction,
+};
 use paigasus_kernel::Prn;
-use sea_orm::{ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, IntoActiveModel, QueryFilter, QueryOrder, QuerySelect, Set, TransactionTrait};
+use sea_orm::{ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, IntoActiveModel, QueryFilter, QueryOrder, QuerySelect, Select, Set, TransactionTrait};
 use uuid::Uuid;
 
 // `Clone` lets the composition root (`http::AppState::new`) hold a repo handle inside a
@@ -109,6 +112,20 @@ fn missing_ancestor(kind: &str, ancestor_id: Uuid, child_kind: &str, child_id: U
     RepositoryError::Backend(Box::new(std::io::Error::other(format!("{kind} {ancestor_id} missing for {child_kind} {child_id}"))))
 }
 
+fn list_query(team: Uuid, q: &ListQuery<NodeSortField>) -> Select<project::Entity> {
+    let order = sql_order(q.sort.direction);
+    let mut select = project::Entity::find().filter(project::Column::TeamId.eq(team));
+    if let Some(text) = &q.text {
+        select = select.filter(text_filter(&[r#""project"."name""#, r#""project"."slug""#], text));
+    }
+    let select = match q.sort.field {
+        NodeSortField::CreatedAt => select.order_by(project::Column::CreatedAt, order.clone()),
+        NodeSortField::Name => select.order_by(folded(r#""project"."name""#), order.clone()),
+        NodeSortField::Slug => select.order_by(folded(r#""project"."slug""#), order.clone()),
+    };
+    select.order_by(project::Column::Id, order).limit(q.limit).offset(q.offset)
+}
+
 #[async_trait]
 impl ProjectRepository for PgProjectRepository {
     async fn create(&self, project: &Project, stamp: &Stamp) -> Result<(), RepositoryError> {
@@ -170,16 +187,8 @@ impl ProjectRepository for PgProjectRepository {
         Ok(Some(project_view(project, parse_status(&team.status)?, parse_status(&org.status)?)))
     }
 
-    async fn list_by_team(&self, team: Uuid, limit: u64, offset: u64) -> Result<Vec<NodeView<Project>>, RepositoryError> {
-        let models = project::Entity::find()
-            .filter(project::Column::TeamId.eq(team))
-            .order_by_asc(project::Column::CreatedAt)
-            .order_by_asc(project::Column::Id)
-            .limit(limit)
-            .offset(offset)
-            .all(&self.db)
-            .await
-            .map_err(map_err)?;
+    async fn list_by_team(&self, team: Uuid, q: &ListQuery<NodeSortField>) -> Result<Vec<NodeView<Project>>, RepositoryError> {
+        let models = list_query(team, q).all(&self.db).await.map_err(map_err)?;
 
         if models.is_empty() {
             return Ok(Vec::new());

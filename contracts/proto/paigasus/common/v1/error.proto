@@ -697,4 +697,7 @@ enum ErrorReason {
   // so it did not call the agent. HTTP 502. An operator checks the gateway key, or an administrator
   // sets the credential again.
   ERROR_REASON_AGENT_CREDENTIAL_UNAVAILABLE = 953;
+  // "invalid-sort" — a list request names an unknown sort field or an unknown direction, or it sets
+  // only one of the two sort fields. gRPC INVALID_ARGUMENT, HTTP 400.
+  ERROR_REASON_INVALID_SORT = 954;
 }

@@ -297,6 +297,7 @@ async fn a_disabled_capabilitys_rpc_returns_unimplemented() {
                     service_account_prn: String::new(),
                     limit: 0,
                     offset: 0,
+                    ..Default::default()
                 },
                 &token,
             ))
@@ -310,6 +311,7 @@ async fn a_disabled_capabilitys_rpc_returns_unimplemented() {
                     owner_prn: String::new(),
                     limit: 0,
                     offset: 0,
+                    ..Default::default()
                 },
                 &token,
             ))

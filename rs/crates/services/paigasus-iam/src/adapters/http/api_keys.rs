@@ -34,6 +34,7 @@ use super::path::{ApiKeyId as ApiKeyIdField, ServiceAccountId, UuidPath, UuidPat
 use super::query::EnvelopeQuery;
 use crate::adapters::auth::AuthContext;
 use crate::application::error::TenancyError;
+use crate::application::list_args::SortRequest;
 use crate::application::pagination::Page;
 
 /// The bearer-gated management routes — merged into `mod.rs`'s `protected` sub-router.
@@ -100,7 +101,7 @@ async fn list(
     let actor = actor_prn(&ctx);
     let sa_id = PrincipalId::from_uuid(path.id);
     let page = Page::new(q.limit, q.offset)?;
-    let keys = s.api_keys.list(&actor, &sa_id, page).await?;
+    let keys = s.api_keys.list(&actor, &sa_id, page, SortRequest::default()).await?;
     Ok(Json(keys.into_iter().map(ApiKeyDto::from).collect()))
 }
 

@@ -34,6 +34,7 @@ use super::json::EnvelopeJson;
 use super::path::{OrganizationId, UuidPath};
 use super::query::EnvelopeQuery;
 use crate::adapters::auth::AuthContext;
+use crate::application::list_args::ListArgs;
 use crate::application::pagination::Page;
 
 pub fn router() -> Router<AppState> {
@@ -66,7 +67,7 @@ async fn list_orgs(State(s): State<AppState>, Extension(ctx): Extension<AuthCont
         s.authorize.check(&actor_prn(&ctx), Action::ListOrganizations, &root_prn()).await?;
     }
     let page = Page::new(q.limit, q.offset)?;
-    let orgs = s.orgs.list(page).await?;
+    let orgs = s.orgs.list(page, &ListArgs::default()).await?;
     Ok(Json(orgs.into_iter().map(OrgDto::from).collect()))
 }
 
@@ -136,6 +137,6 @@ async fn list_teams(
         s.authorize.check(&actor_prn(&ctx), Action::ListTeams, org_view.node.id.prn()).await?;
     }
     let page = Page::new(q.limit, q.offset)?;
-    let teams = s.teams.list_by_org(org_id, page).await?;
+    let teams = s.teams.list_by_org(org_id, page, &ListArgs::default()).await?;
     Ok(Json(teams.into_iter().map(TeamDto::from).collect()))
 }

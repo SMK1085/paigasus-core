@@ -15,7 +15,7 @@ use paigasus_iam::adapters::grpc::convert;
 use paigasus_iam::adapters::id::KernelIdGenerator;
 use paigasus_iam::adapters::persistence::PgOrganizationRepository;
 use paigasus_iam::adapters::persistence::entities::team;
-use paigasus_iam_core::{Clock, ConflictKind, IdGenerator, NodeStatus, Organization, OrganizationRepository, PreconditionKind, PrincipalId, RepositoryError, Slug, Stamp, Team};
+use paigasus_iam_core::{Clock, ConflictKind, IdGenerator, ListQuery, NodeStatus, Organization, OrganizationRepository, PreconditionKind, PrincipalId, RepositoryError, Slug, Stamp, Team};
 use sea_orm::{ConnectionTrait, EntityTrait};
 use uuid::Uuid;
 
@@ -178,8 +178,8 @@ async fn list_orders_by_created_at_then_id() {
         "created_at values were not distinct"
     );
 
-    let page1 = repo.list(2, 0).await.unwrap();
-    let page2 = repo.list(2, 2).await.unwrap();
+    let page1 = repo.list(&ListQuery::page(2, 0)).await.unwrap();
+    let page2 = repo.list(&ListQuery::page(2, 2)).await.unwrap();
     assert_eq!(page1.len(), 2);
     assert_eq!(page2.len(), 1);
 

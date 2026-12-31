@@ -28,7 +28,7 @@ use axum::extract::State;
 use axum::routing::{get, post};
 use axum::{Extension, Json, Router};
 use chrono::{DateTime, Utc};
-use paigasus_iam_core::{BulkReplayRequest, DeadLetterFilter};
+use paigasus_iam_core::{BulkReplayRequest, DeadLetterFilter, DeadLetterPosition, Sort};
 use paigasus_kernel::Prn;
 use uuid::Uuid;
 
@@ -40,6 +40,7 @@ use super::path::{DeadLetterId, UuidPath};
 use super::query::EnvelopeQuery;
 use crate::adapters::auth::AuthContext;
 use crate::application::error::TenancyError;
+use crate::application::list_cursor::decode_uuid;
 use crate::application::pagination::DEFAULT_LIMIT;
 
 pub fn router() -> Router<AppState> {
@@ -74,10 +75,7 @@ pub(crate) fn parse_ts(raw: Option<String>, field: &'static str) -> Result<Optio
 }
 
 pub(crate) fn parse_cursor(raw: Option<String>) -> Result<Option<Uuid>, TenancyError> {
-    match opt_non_empty(raw) {
-        None => Ok(None),
-        Some(s) => Uuid::parse_str(&s).map(Some).map_err(|_| TenancyError::InvalidCursor("cursor")),
-    }
+    decode_uuid(raw.as_deref().unwrap_or_default())
 }
 
 /// `limit` absent or `0` maps to [`DEFAULT_LIMIT`] HERE — passing a bare `0` through would hit
@@ -88,7 +86,9 @@ pub(crate) fn to_filter(q: DeadLetterQuery) -> Result<DeadLetterFilter, TenancyE
         event_type: opt_non_empty(q.event_type),
         parked_from: parse_ts(q.parked_from, "parked_from")?,
         parked_to: parse_ts(q.parked_to, "parked_to")?,
-        cursor: parse_cursor(q.cursor)?,
+        // `list` uses the default sort, which reads the id only.
+        cursor: parse_cursor(q.cursor)?.map(|id| DeadLetterPosition { id, parked_at: None }),
+        sort: Sort::default(),
         limit: match q.limit {
             None | Some(0) => DEFAULT_LIMIT,
             Some(l) => l,
@@ -210,7 +210,7 @@ mod tests {
         assert_eq!(f.event_type, Some("iam.principal.created".to_string()));
         assert_eq!(f.parked_from, Some(from));
         assert_eq!(f.parked_to, Some(to));
-        assert_eq!(f.cursor, Some(Uuid::from_u128(7)));
+        assert_eq!(f.cursor.map(|c| c.id), Some(Uuid::from_u128(7)));
     }
 
     #[test]

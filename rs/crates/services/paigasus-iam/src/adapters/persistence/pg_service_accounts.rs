@@ -24,11 +24,13 @@
 //! second query — `list_by_owner` in particular would otherwise be N+1.
 
 use super::entities::{principal, project, service_account, team};
+use super::list_order::{folded, sql_order, text_filter};
 use super::map_err;
 use super::uow::{SeaOrmTransaction, recover_txn};
 use async_trait::async_trait;
 use paigasus_iam_core::{
-    OrganizationId, Principal, PrincipalId, PrincipalStatus, ProjectId, RepositoryError, ServiceAccount, ServiceAccountRecord, ServiceAccountRepository, TeamId, TenancyNodeRef, Transaction,
+    ListQuery, OrganizationId, Principal, PrincipalId, PrincipalStatus, ProjectId, RepositoryError, ServiceAccount, ServiceAccountRecord, ServiceAccountRepository, ServiceAccountSortField, TeamId,
+    TenancyNodeRef, Transaction,
 };
 use paigasus_kernel::Prn;
 use sea_orm::{ActiveModelTrait, ColumnTrait, ConnectionTrait, DatabaseConnection, EntityTrait, IntoActiveModel, QueryFilter, QueryOrder, QuerySelect, Set, TransactionTrait};
@@ -196,19 +198,27 @@ impl ServiceAccountRepository for PgServiceAccountRepository {
         Ok(Some(ServiceAccountRecord { account, status }))
     }
 
-    async fn list_by_owner(&self, owner: &TenancyNodeRef, limit: u64, offset: u64) -> Result<Vec<ServiceAccountRecord>, RepositoryError> {
+    async fn list_by_owner(&self, owner: &TenancyNodeRef, q: &ListQuery<ServiceAccountSortField>) -> Result<Vec<ServiceAccountRecord>, RepositoryError> {
         let query = service_account::Entity::find();
         let query = match owner {
             TenancyNodeRef::Organization(id) => query.filter(service_account::Column::OwnerOrgId.eq(id.uuid())),
             TenancyNodeRef::Team(id) => query.filter(service_account::Column::OwnerTeamId.eq(id.uuid())),
             TenancyNodeRef::Project(id) => query.filter(service_account::Column::OwnerProjectId.eq(id.uuid())),
         };
+        let query = match &q.text {
+            Some(text) => query.filter(text_filter(&[r#""service_account"."name""#], text)),
+            None => query,
+        };
+        let order = sql_order(q.sort.direction);
+        let query = query.find_also_related(principal::Entity);
+        let query = match q.sort.field {
+            ServiceAccountSortField::CreatedAt => query.order_by(service_account::Column::CreatedAt, order.clone()),
+            ServiceAccountSortField::Name => query.order_by(folded(r#""service_account"."name""#), order.clone()),
+        };
         let rows = query
-            .find_also_related(principal::Entity)
-            .order_by_asc(service_account::Column::CreatedAt)
-            .order_by_asc(service_account::Column::PrincipalId)
-            .limit(limit)
-            .offset(offset)
+            .order_by(service_account::Column::PrincipalId, order)
+            .limit(q.limit)
+            .offset(q.offset)
             .all(&self.db)
             .await
             .map_err(map_err)?;

@@ -306,7 +306,10 @@ mod tests {
     use async_trait::async_trait;
     use chrono::{Duration, TimeZone, Utc};
     use paigasus_iam_core::OrganizationId;
-    use paigasus_iam_core::{ApiKey, MembershipRecord, Principal, RepositoryError, ServiceAccount, ServiceAccountRecord, TenancyNodeRef, User, display_prefix, format_token};
+    use paigasus_iam_core::{
+        ApiKey, ApiKeySortField, ListQuery, MembershipRecord, Principal, RepositoryError, ServiceAccount, ServiceAccountRecord, ServiceAccountSortField, Sort, TenancyNodeRef, User, display_prefix,
+        format_token,
+    };
     use paigasus_kernel::Prn;
     use paigasus_logging::test_support::capture_logs;
     use std::collections::HashMap;
@@ -380,7 +383,7 @@ mod tests {
         async fn revoke_in(&self, _tx: &dyn paigasus_iam_core::Transaction, _id: ApiKeyId, _now: chrono::DateTime<Utc>) -> Result<bool, RepositoryError> {
             panic!("ApiKeyRepository must not be called")
         }
-        async fn list_by_service_account(&self, _sa: &PrincipalId, _limit: u64, _offset: u64) -> Result<Vec<ApiKey>, RepositoryError> {
+        async fn list_by_service_account(&self, _sa: &PrincipalId, _sort: Sort<ApiKeySortField>, _limit: u64, _offset: u64) -> Result<Vec<ApiKey>, RepositoryError> {
             panic!("ApiKeyRepository must not be called")
         }
         async fn list_ids_by_service_account(&self, _sa: &PrincipalId) -> Result<Vec<ApiKeyId>, RepositoryError> {
@@ -545,8 +548,8 @@ mod tests {
             }
             self.inner.find(id).await
         }
-        async fn list_by_owner(&self, owner: &TenancyNodeRef, limit: u64, offset: u64) -> Result<Vec<ServiceAccountRecord>, RepositoryError> {
-            self.inner.list_by_owner(owner, limit, offset).await
+        async fn list_by_owner(&self, owner: &TenancyNodeRef, q: &ListQuery<ServiceAccountSortField>) -> Result<Vec<ServiceAccountRecord>, RepositoryError> {
+            self.inner.list_by_owner(owner, q).await
         }
         async fn set_principal_status(&self, id: &PrincipalId, status: PrincipalStatus) -> Result<(), RepositoryError> {
             self.inner.set_principal_status(id, status).await
