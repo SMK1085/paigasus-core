@@ -182,6 +182,7 @@ impl<I: IdGenerator, C: Clock> ModelRegistryService<I, C> {
                     context_window_tokens: input.context_window_tokens,
                     prices,
                     api_support,
+                    ask_stream_usage: false,
                     created_at: now,
                     updated_at: now,
                     created_by: actor.canonical(),

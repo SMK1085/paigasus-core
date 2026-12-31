@@ -815,6 +815,7 @@ mod tests {
                 context_window_tokens: MAX_CONTEXT_WINDOW_TOKENS,
                 prices: prices.clone(),
                 api_support: Some(ApiSupport::Both),
+                ask_stream_usage: false,
                 created_at: at,
             })
             .collect::<Vec<_>>();
@@ -876,6 +877,7 @@ mod tests {
                     context_window_tokens: MAX_CONTEXT_WINDOW_TOKENS,
                     prices: prices.clone(),
                     api_support: Some(ApiSupport::Both),
+                    ask_stream_usage: false,
                     created_at: at,
                 });
             }
@@ -996,6 +998,7 @@ mod tests {
             max_output_tokens: 8192,
             context_window_tokens: 200_000,
             api_support: None,
+            ask_stream_usage: false,
             prices: Prices {
                 input: Some(parse_price("3").expect("a price")),
                 output: Some(parse_price("15.5").expect("a price")),

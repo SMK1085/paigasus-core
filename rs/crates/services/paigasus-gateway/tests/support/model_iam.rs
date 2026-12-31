@@ -462,6 +462,7 @@ impl StaticRoutes {
                     context_window_tokens: 200_000,
                     prices: Prices::default(),
                     api_support: None,
+                    ask_stream_usage: false,
                     created_at: chrono::DateTime::UNIX_EPOCH,
                 });
             };
@@ -835,9 +836,16 @@ impl RoutesBuilder {
             context_window_tokens: 200_000,
             prices: Prices::default(),
             api_support: None,
+            ask_stream_usage: false,
             created_at: chrono::DateTime::from_timestamp(1_700_000_000, 0).expect("a fixed time"),
         });
         id
+    }
+
+    /// Turn on the setting `ask_stream_usage` of the model `model`.
+    pub fn ask_stream_usage(&mut self, model: Uuid) {
+        let found = self.set.models.iter_mut().find(|m| m.id == model).expect("a known model");
+        found.ask_stream_usage = true;
     }
 
     /// Store `value` as the supported OpenAI API of the model `model`.
@@ -898,7 +906,7 @@ impl RoutesBuilder {
             context_window_tokens: m.context_window_tokens,
             state: pb_state(m.state),
             api_support: api_support_to_wire(m.api_support),
-            ..Default::default()
+            ask_stream_usage: m.ask_stream_usage,
         }
     }
 

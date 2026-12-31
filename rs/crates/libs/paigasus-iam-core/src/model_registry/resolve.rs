@@ -140,6 +140,7 @@ mod tests {
                 context_window_tokens: 100,
                 prices: Prices::default(),
                 api_support: None,
+                ask_stream_usage: false,
                 created_at: Utc::now(),
             });
             id
@@ -375,6 +376,7 @@ mod tests {
                 context_window_tokens: 100,
                 prices: Prices::default(),
                 api_support: None,
+                ask_stream_usage: false,
                 created_at: Utc::now(),
             });
             f.grant(id, Grantee::Project(p));

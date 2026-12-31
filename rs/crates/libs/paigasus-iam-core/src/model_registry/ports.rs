@@ -72,6 +72,9 @@ pub struct ModelRow {
     pub prices: Prices,
     /// The stored value. [`ModelView::api_support`] gives the value that applies.
     pub api_support: Option<ApiSupport>,
+    /// The stored value. [`effective_ask_stream_usage`](super::effective_ask_stream_usage) gives the
+    /// value that applies.
+    pub ask_stream_usage: bool,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
     pub created_by: String,

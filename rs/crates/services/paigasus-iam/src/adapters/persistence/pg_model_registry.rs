@@ -168,7 +168,7 @@ fn to_granted_model(r: &QueryResult, id: Uuid) -> Result<GrantedModelRow, Reposi
 
 /// The columns of a model read. The prices come as text with no trailing zero.
 const MODEL_COLS: &str = "m.id, m.org_id, m.team_id, m.project_id, m.name, m.credential_id, m.vendor_model, m.state, \
-     m.max_output_tokens, m.context_window_tokens, m.api_support, \
+     m.max_output_tokens, m.context_window_tokens, m.api_support, m.ask_stream_usage, \
      trim_scale(m.price_input)::text AS price_input, trim_scale(m.price_output)::text AS price_output, \
      trim_scale(m.price_cache_read)::text AS price_cache_read, trim_scale(m.price_cache_write)::text AS price_cache_write, \
      m.created_at, m.updated_at, m.created_by, m.updated_by";
@@ -200,6 +200,7 @@ fn to_model(r: &QueryResult) -> Result<ModelRow, RepositoryError> {
             cache_write: price(r, "price_cache_write")?,
         },
         api_support: api_support.map(|s| ApiSupport::parse(&s).ok_or_else(|| corrupt("api_support"))).transpose()?,
+        ask_stream_usage: r.try_get("", "ask_stream_usage").map_err(map_err)?,
         created_at: r.try_get("", "created_at").map_err(map_err)?,
         updated_at: r.try_get("", "updated_at").map_err(map_err)?,
         created_by: r.try_get("", "created_by").map_err(map_err)?,
@@ -256,6 +257,7 @@ fn route_model(r: &QueryResult) -> Result<RouteModel, RepositoryError> {
         context_window_tokens: m.context_window_tokens,
         prices: m.prices,
         api_support: m.api_support,
+        ask_stream_usage: m.ask_stream_usage,
         created_at: m.created_at,
     })
 }
@@ -524,13 +526,13 @@ impl ModelRegistryRepository for PgModelRegistryRepository {
         let ctx = i32::try_from(row.context_window_tokens).map_err(|_| corrupt("context_window_tokens"))?;
         // The org, the owner and the creation stamp are not in the update list.
         let sql = "INSERT INTO model (id, org_id, team_id, project_id, name, credential_id, vendor_model, state, max_output_tokens, \
-             context_window_tokens, price_input, price_output, price_cache_read, price_cache_write, created_at, updated_at, created_by, updated_by, api_support) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::numeric, $12::numeric, $13::numeric, $14::numeric, $15, $16, $17, $18, $19) \
+             context_window_tokens, price_input, price_output, price_cache_read, price_cache_write, created_at, updated_at, created_by, updated_by, api_support, ask_stream_usage) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::numeric, $12::numeric, $13::numeric, $14::numeric, $15, $16, $17, $18, $19, $20) \
              ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, credential_id = EXCLUDED.credential_id, vendor_model = EXCLUDED.vendor_model, \
              state = EXCLUDED.state, max_output_tokens = EXCLUDED.max_output_tokens, context_window_tokens = EXCLUDED.context_window_tokens, \
              price_input = EXCLUDED.price_input, price_output = EXCLUDED.price_output, price_cache_read = EXCLUDED.price_cache_read, \
              price_cache_write = EXCLUDED.price_cache_write, updated_at = EXCLUDED.updated_at, updated_by = EXCLUDED.updated_by, \
-             api_support = EXCLUDED.api_support";
+             api_support = EXCLUDED.api_support, ask_stream_usage = EXCLUDED.ask_stream_usage";
         let values: Vec<Value> = vec![
             row.id.into(),
             row.org.into(),
@@ -551,6 +553,7 @@ impl ModelRegistryRepository for PgModelRegistryRepository {
             row.created_by.clone().into(),
             row.updated_by.clone().into(),
             row.api_support.map(|a| a.as_str().to_string()).into(),
+            row.ask_stream_usage.into(),
         ];
         txn.execute_raw(stmt(sql.to_string(), values)).await.map_err(map_err)?;
         Ok(())

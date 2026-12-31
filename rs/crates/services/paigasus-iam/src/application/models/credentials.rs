@@ -837,6 +837,7 @@ mod tests {
                 context_window_tokens: 10_000,
                 prices: Prices::default(),
                 api_support: None,
+                ask_stream_usage: false,
                 created_at: DateTime::UNIX_EPOCH,
                 updated_at: DateTime::UNIX_EPOCH,
                 created_by: "x".to_owned(),

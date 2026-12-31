@@ -161,6 +161,8 @@ pub struct RouteModel {
     pub prices: Prices,
     /// The stored value. [`effective_api_support`] gives the value that applies.
     pub api_support: Option<ApiSupport>,
+    /// The stored value. [`effective_ask_stream_usage`] gives the value that applies.
+    pub ask_stream_usage: bool,
     pub created_at: DateTime<Utc>,
 }
 
