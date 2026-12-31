@@ -48,6 +48,35 @@ export const SEEDED_SA_NAME = 'seeded-bot';
 export const SEEDED_KEY_ID = '0190a1e5-0000-7000-8000-0000000000b1';
 export const SEEDED_KEY_PREFIX = 'pgs_seeded_k';
 
+/** The second person of `seedTableRows`. It has a grant and no membership. */
+const SECOND_USER_PRN = 'prn:pgs:iam:::principal/0190a1e5-0000-7000-8000-0000000000e4';
+
+/** The role grants of `seedTableRows`: two people hold model access at the organization. */
+const TABLE_ROW_GRANTS: readonly Grant[] = [
+  { id: '0190a1d4-0000-7000-8000-0000000000f8', principalPrn: PRINCIPAL_PRN, roleKey: 'gateway_user', scopePrn: ORG_PRN },
+  { id: '0190a1d4-0000-7000-8000-0000000000f9', principalPrn: SECOND_USER_PRN, roleKey: 'gateway_user', scopePrn: ORG_PRN },
+];
+
+const SECOND_CREDENTIAL_ID = '0190a1f1-0000-7000-8000-0000000000c2';
+const SECOND_MODEL_ID = '0190a1f2-0000-7000-8000-0000000000d2';
+const SECOND_MODEL = 'claude-e2e';
+
+/** The model registry of `seedTableRows`: two vendor keys, one model for each, and both models granted to TEAM. */
+const TABLE_ROW_MODELS = {
+  credentials: [
+    { id: E2E_CREDENTIAL_ID, scopePrn: ORG_PRN, name: E2E_CREDENTIAL_NAME, provider: ModelProvider.OPENAI, secret: GATEWAY_OPENAI_KEY },
+    { id: SECOND_CREDENTIAL_ID, scopePrn: ORG_PRN, name: 'e2e-anthropic', provider: ModelProvider.ANTHROPIC, secret: 'sk-e2e-anthropic-key' },
+  ],
+  models: [
+    { id: E2E_MODEL_ID, scopePrn: ORG_PRN, name: E2E_MODEL, credentialId: E2E_CREDENTIAL_ID, vendorModel: E2E_MODEL, maxOutputTokens: 4096, contextWindowTokens: 128_000 },
+    { id: SECOND_MODEL_ID, scopePrn: ORG_PRN, name: SECOND_MODEL, credentialId: SECOND_CREDENTIAL_ID, vendorModel: SECOND_MODEL, maxOutputTokens: 4096, contextWindowTokens: 200_000 },
+  ],
+  grants: [
+    { modelId: E2E_MODEL_ID, granteePrn: TEAM_PRN },
+    { modelId: SECOND_MODEL_ID, granteePrn: TEAM_PRN },
+  ],
+};
+
 /** Every token this world issues is this prefix and then 32 hex digits. */
 export const TOKEN_PREFIX = 'pgs_e2e_';
 
@@ -90,6 +119,11 @@ export type WorldOptions = {
    * one model E2E_MODEL that uses it. The playground project always sets it.
    */
   readonly seedModels?: boolean;
+  /**
+   * true: each complete table of the console has two rows (R46). The people, vendor key, model and
+   * team grant rows.
+   */
+  readonly seedTableRows?: boolean;
   /** The public key of the gateway: with it, the world answers the model route reads. */
   readonly gatewayPublicKey?: Buffer;
 };
@@ -194,7 +228,7 @@ export function worldHandlers(options: WorldOptions = {}): FakeIamHandlers {
     options.seedServiceAccount === true && options.seedApiKey === true
       ? [{ id: SEEDED_KEY_ID, serviceAccountPrn: SEEDED_SA_PRN, scopePrn: ORG_PRN, prefix: SEEDED_KEY_PREFIX, status: ApiKeyStatus.ACTIVE, expiresAt: undefined }]
       : [];
-  const grants: Grant[] = [];
+  const grants: Grant[] = options.seedTableRows === true ? [...TABLE_ROW_GRANTS] : [];
   let grantFailuresLeft = options.failFirstGrant === true ? 1 : 0;
 
   const accountView = (account: Account) => ({ prn: account.prn, ownerPrn: account.ownerPrn, name: account.name, status: account.status, audit: CREATED });
@@ -241,6 +275,7 @@ export function worldHandlers(options: WorldOptions = {}): FakeIamHandlers {
       credentials: [{ id: E2E_CREDENTIAL_ID, scopePrn: ORG_PRN, name: E2E_CREDENTIAL_NAME, provider: ModelProvider.OPENAI, secret: GATEWAY_OPENAI_KEY }],
       models: [{ id: E2E_MODEL_ID, scopePrn: ORG_PRN, name: E2E_MODEL, credentialId: E2E_CREDENTIAL_ID, vendorModel: E2E_MODEL, maxOutputTokens: 4096, contextWindowTokens: 128_000 }],
     }),
+    ...(options.seedTableRows === true && TABLE_ROW_MODELS),
   });
   // `secrets` is not an RPC, so it does not go into the handler map.
   const modelHandlers: FakeIamHandlers = Object.fromEntries(Object.entries(modelWorld).filter(([method]) => method !== 'secrets'));
