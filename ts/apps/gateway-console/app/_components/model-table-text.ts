@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// The text of the cells of the Models tab tables. The definition files and ./model-sections.tsx read it.
+// The text of the cells of the Models tab tables. The definition files read it.
 import { MODELS_COPY } from '../(console)/models/copy';
 import { PROVIDER_LABEL, priceText, type ModelRowView, type ProviderName } from '../(console)/models/view';
 

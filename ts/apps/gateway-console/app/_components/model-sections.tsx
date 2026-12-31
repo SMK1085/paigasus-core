@@ -5,86 +5,24 @@
 // (./key-panel.tsx), and the model rows from ModelPanel (./model-panel.tsx). The others are read
 // only. They get plain data only. A section heading, a denial and an error are the block's work (../(console)/models/block.tsx).
 //
-// Each section is a table that loads completely, so a column header sorts it and a filter shows for a
-// long list (SMA-1107 spec § 8, § 9). One record is one <TableBody>: the facts, and below them the
-// price and limit line, the base URL and the controls of the record. The body has the key of the
-// record, so a sort keeps the state of the controls. CLIENT module, because of useTableView.
-// The vendor keys and the models use DataTable, with the definitions in ./model-key-table.tsx and
-// ./model-table.tsx (SMA-1138). The text above is about the other two sections.
+// Each section is a DataTable that has all its rows, so a column header sorts it and a filter shows for
+// a long list (SMA-1107 spec § 8, § 9). A key and a model have their own <tbody> with a detail area: the
+// price and limit line, the base URL and the controls of the record. A sort keeps the state of the
+// controls. The definitions are in the *-table.tsx files next to this file (SMA-1138). CLIENT module.
 'use client';
 
 import type { ReactElement, ReactNode } from 'react';
-import { EmptyState, SortableTableHead, Table, TableBody, TableCell, TableFilter, TableHeader, TableRow, useTableView, type TableView } from '@paigasus/ui';
 import { DataTable } from '@paigasus/ui/data-table';
 import { MODELS_COPY, type NodeKindWord } from '../(console)/models/copy';
 import type { AvailableRow, GrantedRow, KeyRow, ModelRowView } from '../(console)/models/view';
+import { availableModelTable } from './available-model-table';
+import { grantedModelTable } from './granted-model-table';
 import { modelKeyTable } from './model-key-table';
 import { modelTable } from './model-table';
-import { providerText } from './model-table-text';
 
 /** The text of an empty section. One sentence with no heading, so not the EmptyState of @paigasus/ui. */
 function Empty({ text }: { readonly text: string }): ReactElement {
   return <p className="border-border text-foreground rounded-pgs border border-dashed p-8 text-center text-sm font-medium wrap-anywhere">{text}</p>;
-}
-
-/** The filter and the table of a section. With no match, the filter stays and a message replaces the table. */
-function SectionTable<T, K extends string>({
-  view,
-  total,
-  filterLabel,
-  head,
-  children,
-}: {
-  readonly view: TableView<T, K>;
-  readonly total: number;
-  readonly filterLabel: string;
-  readonly head: ReactNode;
-  readonly children: ReactNode;
-}): ReactElement {
-  return (
-    <div className="flex flex-col gap-3">
-      <TableFilter label={filterLabel} value={view.filter} onValueChange={view.setFilter} shown={view.rows.length} total={total} />
-      {view.rows.length === 0 ? (
-        <EmptyState title={MODELS_COPY.noMatch} headingLevel={3} />
-      ) : (
-        <Table>
-          <TableHeader>
-            <TableRow>{head}</TableRow>
-          </TableHeader>
-          {children}
-        </Table>
-      )}
-    </div>
-  );
-}
-
-/** One record: one body, so its second row stays with its facts in each sort order. */
-function Record({ testId, columns, extra, children }: { readonly testId: string; readonly columns: number; readonly extra?: ReactNode; readonly children: ReactNode }): ReactElement {
-  return (
-    <TableBody data-testid={testId} className="border-border border-b last:border-b-0">
-      <TableRow className="border-b-0">{children}</TableRow>
-      {extra === undefined ? null : (
-        <TableRow className="border-b-0">
-          <TableCell colSpan={columns} className="pt-0">
-            {extra}
-          </TableCell>
-        </TableRow>
-      )}
-    </TableBody>
-  );
-}
-
-/** The name cell of a record. A long name with no space wraps. */
-function NameCell({ name }: { readonly name: string }): ReactElement {
-  return (
-    <th scope="row" className="p-2 text-left align-middle font-medium wrap-anywhere">
-      {name}
-    </th>
-  );
-}
-
-function Cell({ children }: { readonly children: ReactNode }): ReactElement {
-  return <TableCell className="wrap-anywhere">{children}</TableCell>;
 }
 
 export function KeysSection({
@@ -129,71 +67,26 @@ export function ModelsSection({
   );
 }
 
-const grantedStatus = (row: GrantedRow): string => (row.statusKnown ? (row.notUsable ?? MODELS_COPY.usable) : '');
-
 export function GrantedSection({ rows, kind }: { readonly rows: readonly GrantedRow[]; readonly kind: NodeKindWord }): ReactElement {
-  const view = useTableView(rows, {
-    columns: {
-      name: (row) => row.name,
-      provider: (row) => providerText(row.provider),
-      owner: (row) => row.ownerLabel,
-      status: (row) => (row.statusKnown ? grantedStatus(row) : null),
-    },
-    filterText: (row) => `${row.name} ${providerText(row.provider)} ${row.ownerLabel}`,
-  });
   if (rows.length === 0) return <Empty text={MODELS_COPY.noGranted(kind)} />;
   return (
-    <SectionTable
-      view={view}
-      total={rows.length}
-      filterLabel={MODELS_COPY.filterGranted}
-      head={
-        <>
-          <SortableTableHead label={MODELS_COPY.columnName} {...view.sortProps('name')} />
-          <SortableTableHead label={MODELS_COPY.columnProvider} {...view.sortProps('provider')} />
-          <SortableTableHead label={MODELS_COPY.columnOwner} {...view.sortProps('owner')} />
-          <SortableTableHead label={MODELS_COPY.columnStatus} {...view.sortProps('status')} />
-        </>
-      }
-    >
-      {view.rows.map((row) => (
-        <Record key={row.modelId} testId="granted-row" columns={4}>
-          <NameCell name={row.name} />
-          <Cell>{providerText(row.provider)}</Cell>
-          <Cell>{row.ownerLabel}</Cell>
-          <Cell>{grantedStatus(row)}</Cell>
-        </Record>
-      ))}
-    </SectionTable>
+    <DataTable
+      table={grantedModelTable}
+      rows={rows}
+      label="Granted models"
+      mode={{ kind: 'complete', truncated: false, pageSize: rows.length, filterLabel: MODELS_COPY.filterGranted, groupLabel: 'Group granted models by' }}
+    />
   );
 }
 
 export function AvailableSection({ rows, kind }: { readonly rows: readonly AvailableRow[]; readonly kind: NodeKindWord }): ReactElement {
-  const view = useTableView(rows, {
-    columns: { name: (row) => row.name, provider: (row) => providerText(row.provider), owner: (row) => row.ownerLabel },
-    filterText: (row) => `${row.name} ${providerText(row.provider)} ${row.ownerLabel}`,
-  });
   if (rows.length === 0) return <Empty text={MODELS_COPY.noAvailable(kind)} />;
   return (
-    <SectionTable
-      view={view}
-      total={rows.length}
-      filterLabel={MODELS_COPY.filterAvailable}
-      head={
-        <>
-          <SortableTableHead label={MODELS_COPY.columnName} {...view.sortProps('name')} />
-          <SortableTableHead label={MODELS_COPY.columnProvider} {...view.sortProps('provider')} />
-          <SortableTableHead label={MODELS_COPY.columnOwner} {...view.sortProps('owner')} />
-        </>
-      }
-    >
-      {view.rows.map((row) => (
-        <Record key={row.name} testId="available-row" columns={3}>
-          <NameCell name={row.name} />
-          <Cell>{providerText(row.provider)}</Cell>
-          <Cell>{row.ownerLabel}</Cell>
-        </Record>
-      ))}
-    </SectionTable>
+    <DataTable
+      table={availableModelTable}
+      rows={rows}
+      label="Available models"
+      mode={{ kind: 'complete', truncated: false, pageSize: rows.length, filterLabel: MODELS_COPY.filterAvailable, groupLabel: 'Group available models by' }}
+    />
   );
 }

@@ -137,7 +137,6 @@ export const MODELS_COPY = {
   filterModels: 'Filter models',
   filterGranted: 'Filter granted models',
   filterAvailable: 'Filter available models',
-  noMatch: 'Nothing matches this filter.',
 
   active: 'Active',
   disabled: 'Disabled',
