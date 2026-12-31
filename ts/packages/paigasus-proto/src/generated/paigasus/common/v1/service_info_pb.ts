@@ -282,8 +282,8 @@ export enum Capability {
   AGENTS_EXTERNAL = 19,
 
   /**
-   * "gateway.usage" — the gateway keeps usage records and serves UsageService (SMA-1121). No
-   * service advertises it yet.
+   * "gateway.usage" — the gateway keeps usage records and serves UsageService (SMA-1121). The
+   * gateway advertises it when usage is on and its gRPC listener is configured.
    *
    * @generated from enum value: CAPABILITY_GATEWAY_USAGE = 20;
    */

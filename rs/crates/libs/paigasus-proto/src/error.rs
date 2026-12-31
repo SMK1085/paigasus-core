@@ -308,6 +308,9 @@ mod tests {
         "mcp-protocol-unsupported",
         // Gateway MCP 2026-07-28 (SMA-934)
         "mcp-capability-removed",
+        "usage-request-invalid",
+        "usage-record-not-found",
+        "usage-dpop-unsupported",
         // Gateway models (BYOK)
         "model-scope-invalid",
         "model-not-configured",
@@ -385,7 +388,7 @@ mod tests {
         let unexpected: Vec<_> = actual.difference(&expected).collect();
         assert!(missing.is_empty(), "declared in the test but not in the registry: {missing:?}");
         assert!(unexpected.is_empty(), "in the registry but not declared in the test: {unexpected:?}");
-        assert_eq!(actual.len(), 193, "the registry should hold 193 reasons");
+        assert_eq!(actual.len(), 196, "the registry should hold 196 reasons");
     }
 
     #[test]

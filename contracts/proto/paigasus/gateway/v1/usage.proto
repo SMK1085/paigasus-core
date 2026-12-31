@@ -7,6 +7,22 @@ import "google/protobuf/timestamp.proto";
 
 // The usage of the model calls of one scope. The caller sends a Bearer token or an API key.
 // The gateway selects the view: ReadUsage gives the scope, ReadOwnUsage gives the calls of the caller.
+//
+// A report and the facets read hourly sums: they round `since` down and `until` up to the full hour.
+// The record list uses the exact times.
+//
+// A name (of a model, a service account, a team or a project) is data that a person or a vendor set.
+// The gateway returns it unchanged. It can hold control and bidirectional characters, so a client
+// must escape it before it shows it.
+//
+// The reasons (ErrorInfo, domain "gateway.paigasus.io") that each call can answer with:
+//   missing-authorization, invalid-api-key, usage-dpop-unsupported  UNAUTHENTICATED
+//   insufficient-permissions                                        PERMISSION_DENIED
+//   usage-request-invalid                                           INVALID_ARGUMENT
+//   rate-limited                                                    RESOURCE_EXHAUSTED
+//   iam-unavailable, store-unavailable                              UNAVAILABLE
+//   internal                                                        INTERNAL
+// GetUsageRecord also answers usage-record-not-found (NOT_FOUND).
 service UsageService {
   rpc GetUsageReport(GetUsageReportRequest) returns (GetUsageReportResponse);
   rpc ListUsageFacets(ListUsageFacetsRequest) returns (ListUsageFacetsResponse);
@@ -64,6 +80,17 @@ enum UsageBucket {
   USAGE_BUCKET_HOUR = 1;
   USAGE_BUCKET_DAY = 2;
 }
+// The order of the rows of a breakdown. It also selects the rows that the limit keeps.
+// Under each order, rows that are still equal follow their id, then their name, in byte order.
+enum UsageBreakdownOrder {
+  // Same as REQUESTS, so a caller that does not know this field keeps its behaviour.
+  USAGE_BREAKDOWN_ORDER_UNSPECIFIED = 0;
+  // Most requests first.
+  USAGE_BREAKDOWN_ORDER_REQUESTS = 1;
+  // The cost of the priced requests, largest first. A row with no priced request comes after all rows
+  // that have one. Equal costs: most requests first.
+  USAGE_BREAKDOWN_ORDER_COST = 2;
+}
 
 // Filters that a report and the record list share. An empty string means "no filter".
 // A filter does not select the view. The gateway applies it with AND on top of the view of the
@@ -108,21 +135,24 @@ message UsagePoint {
 message UsageBreakdownRow {
   // The model id, key id, team id, project id or principal PRN. Empty when the value is not known.
   string id = 1;
-  string name = 2; // for a key: the service account name
+  // For a key: the service account name. For a principal: set only for a service account.
+  string name = 2;
   string key_prefix = 3; // API_KEY only
   UsageTotals totals = 4;
 }
 
 message UsageBreakdown {
   UsageDimension dimension = 1;
-  repeated UsageBreakdownRow rows = 2;
+  repeated UsageBreakdownRow rows = 2; // in the order that `breakdown_order` of the request selects
   // The sum of all rows that are not in `rows`. Absent when `rows` is complete.
   UsageTotals other = 3;
 }
 
 message UsageLosses {
+  // At team and project scope: false for a team or a project that has no stored name.
   bool some_missing = 1;
-  // Absent in the OWN view, because the number counts the calls of all people.
+  // Absent in the OWN view, because the number counts the calls of all people. Absent also at team and
+  // project scope, because a lost record has no team and no project.
   optional int64 records = 2;
 }
 
@@ -134,12 +164,13 @@ message GetUsageReportRequest {
   UsageFilter filter = 4;
   repeated UsageDimension breakdowns = 5;
   int32 breakdown_limit = 6; // 0 means 10, at most 50
+  UsageBreakdownOrder breakdown_order = 7; // for all breakdowns of this request
 }
 
 message GetUsageReportResponse {
   UsageVisibility visibility = 1;
   repeated UsageKind included_kinds = 2;
-  UsageBucket bucket = 3; // HOUR up to 48 hours, else DAY (UTC)
+  UsageBucket bucket = 3; // HOUR when the rounded range is at most 48 hours, else DAY (UTC)
   UsageTotals totals = 4;
   repeated UsagePoint series = 5; // each bucket of the range, also an empty one
   repeated UsageBreakdown breakdowns = 6;
@@ -164,7 +195,7 @@ message ListUsageFacetsRequest {
 message ListUsageFacetsResponse {
   UsageVisibility visibility = 1;
   repeated UsageKind included_kinds = 2;
-  repeated UsageFacet models = 3; // at most 200 of each
+  repeated UsageFacet models = 3; // at most 200 of each, most requests first
   repeated UsageFacet api_keys = 4;
   repeated UsageFacet teams = 5;
   repeated UsageFacet projects = 6;
@@ -187,7 +218,7 @@ message ListUsageRecordsRequest {
 message ListUsageRecordsResponse {
   UsageVisibility visibility = 1;
   repeated UsageKind included_kinds = 2;
-  repeated UsageRecord records = 3; // newest first
+  repeated UsageRecord records = 3; // newest first: by occurred_at, then by id, both descending
   string next_page_token = 4; // empty on the last page
   UsageLosses losses = 5;
 }

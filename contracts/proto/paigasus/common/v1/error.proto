@@ -473,6 +473,14 @@ enum ErrorReason {
   ERROR_REASON_MODEL_CREDENTIAL_TEST_CALLER_UNSUPPORTED = 336;
   // "mcp-capability-removed" — in `error.data.reason` of a JSON-RPC `-32021` that the MCP gateway passes on; the gateway removes every client capability (SMA-934). No HTTP status of its own.
   ERROR_REASON_MCP_CAPABILITY_REMOVED = 337;
+  // "usage-request-invalid" — a field of a usage read is missing or not valid (SMA-1157).
+  // `metadata["field"]` names the field. gRPC INVALID_ARGUMENT.
+  ERROR_REASON_USAGE_REQUEST_INVALID = 338;
+  // "usage-record-not-found" — the usage record does not exist in the view of the caller
+  // (SMA-1157). gRPC NOT_FOUND.
+  ERROR_REASON_USAGE_RECORD_NOT_FOUND = 339;
+  // "usage-dpop-unsupported" — a usage read accepts no DPoP token (SMA-1157). gRPC UNAUTHENTICATED.
+  ERROR_REASON_USAGE_DPOP_UNSUPPORTED = 340;
 
   // ---- Shared (900-999) ----------------------------------------------------
   // Any domain may emit these; `domain` is what distinguishes them.
@@ -531,7 +539,8 @@ enum ErrorReason {
   // "invalid-dpop-proof" — the DPoP proof is missing, malformed, or does not match the
   // request or the token.
   ERROR_REASON_INVALID_DPOP_PROOF = 909;
-  // In the shared range (900-999). Emitted by the agent host (SMA-787).
+  // In the shared range (900-999). Emitted by the agent host (SMA-787) and by the usage reads of
+  // the gateway (SMA-1157).
   // "store-unavailable" — the service cannot reach its database. Retryable (503).
   ERROR_REASON_STORE_UNAVAILABLE = 910;
   // In the shared range (900-999). Emitted by the agent host (SMA-852).
