@@ -8,6 +8,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 A maintainer writes this file by hand. The version source is the `version` field of this app's
 `package.json`. release-plz does not process this app (SMA-688, spec D1).
 
+## [0.15.0] - 2026-12-31
+
+### Added
+
+- The page `/users/[user]` (SMA-1118, #805). It shows the profile, the external identities, the roles and the
+  memberships of one person. It is read-only, and only a caller who can search all users can open it, for example a
+  `platform_admin`. The Users table links to it. A member list links to it for such a caller.
+- "Group by" in the tables of the invited people (#806), the roles and the memberships of a person (#823).
+- The tables of the role holders, the external identities and the memberships can sort. A filter shows above 10 rows
+  (#823).
+
+### Changed
+
+- All tables use one shared table (SMA-1133, #806; SMA-1137, #823). The pager is directly below the table. A page
+  after the end of a list shows "No more rows." The invited people have pages of 50 rows. A list of roles that is not
+  complete has no sort and no filter.
+- A person with no display name shows with the email address in the whole console (#805).
+- The page of the role `agent_user` says where a role at one agent shows (SMA-1073, #820).
+- Dependency updates, with radix-ui 1.10.1 (#809).
+
+### Fixed
+
+- The bulk replay dialog closes when the replay ends, and the focus goes back to its button (SMA-1112, #803).
+- A confirm dialog that is taller than the screen scrolls (#818).
+
 ## [0.14.0] - 2026-12-30
 
 ### Added
