@@ -218,7 +218,10 @@ async fn a_connection_that_the_network_forgot_is_no_fault() {
     // The connection goes back to the pool in a task.
     tokio::time::sleep(Duration::from_millis(300)).await;
     gate.drop_open_silently();
-    report(&reader, &org_view(A), &empty).await;
+    // With no check of the connection, the read gets no answer at all.
+    tokio::time::timeout(Duration::from_secs(10), report(&reader, &org_view(A), &empty))
+        .await
+        .expect("the read hangs on the forgotten connection");
 }
 
 #[tokio::test]
