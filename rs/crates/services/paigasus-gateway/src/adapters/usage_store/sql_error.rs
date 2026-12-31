@@ -3,6 +3,7 @@
 //! What a database error means for a batch (SMA-1148, ruling R11).
 
 use sea_orm::sqlx::Error;
+use sea_orm::{DbErr, RuntimeErr};
 
 use crate::domain::usage::UsageBackendError;
 
@@ -10,6 +11,14 @@ use crate::domain::usage::UsageBackendError;
 pub(crate) fn sqlstate(err: &Error) -> Option<String> {
     match err {
         Error::Database(database) => database.code().map(std::borrow::Cow::into_owned),
+        _ => None,
+    }
+}
+
+/// As [`sqlstate`], for an error of sea-orm.
+pub(crate) fn db_sqlstate(err: &DbErr) -> Option<String> {
+    match err {
+        DbErr::Exec(RuntimeErr::SqlxError(e)) | DbErr::Query(RuntimeErr::SqlxError(e)) | DbErr::Conn(RuntimeErr::SqlxError(e)) => sqlstate(e),
         _ => None,
     }
 }
