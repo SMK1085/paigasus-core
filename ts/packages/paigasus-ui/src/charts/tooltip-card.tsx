@@ -22,6 +22,15 @@ export interface TooltipCardProps {
 }
 
 /*
+ * The classes of the card element of the library, for the tooltip option `className` of each chart. The
+ * library measures the card while it is still at its old place. Without a width of its own, the space to
+ * the right of that place limits it, and a long card grows over some frames. `w-max` is the width of the
+ * content. The limit is the drawing less 8 px at each side, and 30rem, so that a very long label does not
+ * make a card as wide as the drawing. The library sets "max-width: none" inline, so both classes need "!".
+ */
+export const TOOLTIP_CARD_CLASS = 'w-max! max-w-[min(30rem,calc(100%-1rem))]!';
+
+/*
  * The card carries its own colours: with a custom body, the chart library makes its own card
  * transparent, with no border and no padding.
  */
