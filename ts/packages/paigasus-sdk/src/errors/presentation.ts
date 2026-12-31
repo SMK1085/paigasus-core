@@ -267,6 +267,11 @@ export const PRESENTATION: Record<Exclude<ErrorReason, ErrorReason.UNSPECIFIED>,
   [ErrorReason.AGENT_CREDENTIAL_SEALING_FAILED]: 'from-transport',
   [ErrorReason.AGENT_CREDENTIAL_CHANGED]: 'from-transport',
   [ErrorReason.AGENT_CREDENTIAL_UNAVAILABLE]: 'from-transport',
+  // SMA-1157. The reasons of the usage reads. Each gRPC status has a row in the transport status
+  // table, so the transport answer applies.
+  [ErrorReason.USAGE_REQUEST_INVALID]: 'from-transport',
+  [ErrorReason.USAGE_RECORD_NOT_FOUND]: 'from-transport',
+  [ErrorReason.USAGE_DPOP_UNSUPPORTED]: 'from-transport',
 };
 
 /**
