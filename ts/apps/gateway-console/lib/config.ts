@@ -10,7 +10,7 @@
 import 'server-only';
 import { z } from 'zod';
 import { authEnvShape } from '@paigasus/auth/server';
-import { agentsGrpcCaShape, iamGrpcCaShape } from '@paigasus/console-core/iam-ca';
+import { agentsGrpcCaShape, gatewayGrpcCaShape, iamGrpcCaShape } from '@paigasus/console-core/iam-ca';
 import { discoveryEnvShape } from '@paigasus/discovery/server';
 import { defineRuntimeConfig } from '@paigasus/next-config/runtime';
 
@@ -25,7 +25,8 @@ function grpcUrlProblem(value: string): string | null {
 }
 
 /**
- * A gRPC address: the value of PAIGASUS_IAM_GRPC_URL and of PAIGASUS_AGENTS_GRPC_URL. IAM's is a
+ * A gRPC address: the value of PAIGASUS_IAM_GRPC_URL, of PAIGASUS_AGENTS_GRPC_URL and of
+ * PAIGASUS_GATEWAY_GRPC_URL. IAM's is a
  * separate key from PAIGASUS_SERVICES.iam because IAM listens on two
  * addresses: HTTP on 8080, which discovery probes, and gRPC on 9090, which the SDK calls
  * (rs/crates/services/paigasus-iam/src/config.rs:811-812).
@@ -76,6 +77,11 @@ export const { getRuntimeConfig, getPublicConfig } = defineRuntimeConfig({
   PAIGASUS_AGENTS_GRPC_URL: grpcUrl.optional(),
   // The CA file of the agent host's gRPC connection (SMA-1064). Optional: unset trusts the default roots.
   ...agentsGrpcCaShape,
+  // The gateway's gRPC address of UsageService (SMA-1149). Optional: unset means that the console
+  // shows no usage entry, and the usage page says that usage is not available.
+  PAIGASUS_GATEWAY_GRPC_URL: grpcUrl.optional(),
+  // The CA file of the gateway's gRPC connection (SMA-1149). Optional: unset trusts the default roots.
+  ...gatewayGrpcCaShape,
 });
 
 export type ConsoleConfig = ReturnType<typeof getRuntimeConfig>;

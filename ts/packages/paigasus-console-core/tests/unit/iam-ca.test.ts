@@ -8,7 +8,7 @@ import path from 'node:path';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createIamClient } from '@paigasus/sdk/iam';
 import type { ConsoleCoreConfig } from '../../src/config-shape';
-import { iamGrpcCaShape } from '../../src/iam-ca';
+import { gatewayGrpcCaShape, iamGrpcCaShape } from '../../src/iam-ca';
 import { logger } from '../../src/logger';
 import { createConsoleRuntime } from '../../src/runtime';
 import { testTls } from '../../testing/tls';
@@ -136,6 +136,24 @@ describe('PAIGASUS_IAM_GRPC_CA_PATH', () => {
   ])('refuses %s', (label, content) => {
     const message = refused(file(`${label.replaceAll(' ', '-')}.pem`, content()));
     expect(message).toBe('must not hold a private key');
+  });
+});
+
+describe('PAIGASUS_GATEWAY_GRPC_CA_PATH (SMA-1149)', () => {
+  const gateway = gatewayGrpcCaShape.PAIGASUS_GATEWAY_GRPC_CA_PATH;
+
+  it('is undefined when the variable is not set', () => {
+    expect(gateway.parse(undefined)).toBeUndefined();
+  });
+
+  it('gives the path and the clean PEM of the file', () => {
+    const target = file('gateway.pem', `# the gateway CA\n${first}`);
+    expect(gateway.parse(target)).toStrictEqual({ path: target, pem: first });
+  });
+
+  it('refuses the empty value and a missing file', () => {
+    expect(gateway.safeParse('').success).toBe(false);
+    expect(gateway.safeParse(path.join(dir, 'no-such-gateway.pem')).success).toBe(false);
   });
 });
 
