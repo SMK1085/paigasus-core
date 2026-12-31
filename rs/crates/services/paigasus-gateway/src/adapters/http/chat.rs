@@ -76,6 +76,7 @@ pub static CHAT: Endpoint = Endpoint {
     strict_with_policy: false,
     non_stream_usage: usage::non_stream_usage,
     non_stream_cache: usage::non_stream_cache,
+    non_stream_tokens: usage::non_stream_tokens,
     stream_usage: || StreamUsage::Chat(UsageScanner::new()),
     terminal: TERMINAL_SSE_ERROR,
     limits: |ti, _state| ti.limits,
@@ -115,10 +116,11 @@ pub(crate) mod tests {
     use super::*;
     use crate::adapters::http::relay::terminal_sse_error_stream;
     use crate::adapters::upstream::UpstreamByteStream;
+    use crate::application::request_meter::RequestMeter;
 
     /// The plain relay as the pipeline builds it for chat (no interception).
     fn plain_relay(inner: UpstreamByteStream, guard: Option<ChargeGuard>) -> impl Stream<Item = Result<Bytes, Infallible>> + Send + 'static {
-        terminal_sse_error_stream(inner, guard, StreamUsage::Chat(UsageScanner::new()), TERMINAL_SSE_ERROR)
+        terminal_sse_error_stream(inner, RequestMeter { guard, usage: None }, StreamUsage::Chat(UsageScanner::new()), TERMINAL_SSE_ERROR)
     }
 
     /// Section 4.6: the relay never changes a forwarded byte, with or without a scanner (A5).

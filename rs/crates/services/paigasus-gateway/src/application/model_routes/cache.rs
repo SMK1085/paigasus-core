@@ -703,6 +703,7 @@ mod tests {
         ScopeRoutes {
             models: [(name, ResolvedRoute { model, credential })].into_iter().collect(),
             sealed: std::collections::HashMap::new(),
+            names: Default::default(),
         }
     }
 

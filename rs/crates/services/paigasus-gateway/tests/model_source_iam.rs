@@ -10,7 +10,8 @@ use paigasus_gateway::adapters::model_source::iam::{IamModelRouteSource, MODEL_R
 use paigasus_gateway::application::model_routes::{ModelRouteCache, ModelRouteSettings, NoopObserver};
 use paigasus_gateway::domain::limits::SystemClock;
 use paigasus_gateway::domain::model_routes::{CredentialSource, ModelRouteSource, ScopeKey, SourceError};
-use paigasus_iam_core::model_registry::{ApiSupport, CallerScope, ModelProvider, OwnerScope, Prices, RecordState, parse_price};
+use paigasus_iam_core::model_registry::{ApiSupport, CallerScope, ModelProvider, OwnerScope, Prices, RecordState, ScopeNames, parse_price};
+use paigasus_logging::test_support::capture_logs;
 use paigasus_proto::paigasus::iam::v1 as pb;
 use support::model_iam::{FakeModelIam, RoutesBuilder, org_prn, project_prn, team_prn};
 use tonic::Status;
@@ -106,6 +107,45 @@ async fn routes_maps_the_resolved_models_and_their_credentials() {
     assert_eq!(routes.sealed.len(), 1);
     assert_eq!(routes.sealed[&id(1)].as_bytes(), [1, 2, 3]);
     assert!(!format!("{routes:?}").contains("[1, 2, 3]"), "the Debug output shows no bytes");
+}
+
+/// SMA-1122: the team and the names of the scope. An older IAM sends none, and a `team_id` that is
+/// no uuid does not fail the routes.
+#[tokio::test]
+async fn the_team_and_the_names_of_the_scope_are_read() {
+    let (logs, _guard) = capture_logs();
+    let project = id(60);
+    let scope = key(CallerScope::Project(project));
+    let named = |team_id: &str, team_name: &str, project_name: &str| {
+        let mut answer = records().answer(CallerScope::Project(project));
+        answer.team_id = team_id.to_owned();
+        answer.team_name = team_name.to_owned();
+        answer.project_name = project_name.to_owned();
+        answer
+    };
+    let iam = FakeModelIam::start().await;
+    let (source, _dir) = source_over(&iam).await;
+
+    iam.set_answer(project_prn(org(), project), named(&id(50).to_string(), "Search", "Indexer"));
+    let routes = source.routes(scope).await.expect("routes");
+    assert_eq!(
+        routes.names,
+        ScopeNames {
+            team_id: Some(id(50)),
+            team_name: Some("Search".to_owned()),
+            project_name: Some("Indexer".to_owned()),
+        }
+    );
+
+    iam.set_answer(project_prn(org(), project), named("", "", ""));
+    assert_eq!(source.routes(scope).await.expect("an older IAM").names, ScopeNames::default());
+
+    iam.set_answer(project_prn(org(), project), named("not-a-uuid", "Search", ""));
+    let routes = source.routes(scope).await.expect("a bad team id does not fail the routes");
+    assert_eq!((routes.names.team_id, routes.names.team_name.as_deref()), (None, Some("Search")));
+    assert!(!routes.models.is_empty());
+    assert_eq!(logs.text().matches("team_id is not a UUID").count(), 1, "{}", logs.text());
+    assert!(!logs.text().contains("not-a-uuid") && !logs.text().contains("Search"));
 }
 
 #[tokio::test]

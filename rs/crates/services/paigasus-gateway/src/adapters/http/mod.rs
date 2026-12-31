@@ -120,6 +120,9 @@ pub struct AppState {
     /// SMA-986: opens the sealed vendor key of a route. It shares the gateway's key ring (ruling F13)
     /// with the opener of the agent credentials (SMA-1045). `main` always sets it.
     pub secrets: Option<Arc<dyn crate::application::model_routes::SecretResolver>>,
+    /// SMA-1122: the capture of the usage records, or `None` when usage is off. `None` keeps the
+    /// request path exactly as it was: no answer is parsed for usage, and no record is made.
+    pub usage: Option<Arc<crate::application::request_meter::UsageCapture>>,
 }
 
 /// SMA-769 D15: the limits of the Responses route, built from `[responses]` when it is on.
@@ -662,6 +665,7 @@ mod tests {
             tool_policy: None,
             responses: None,
             messages: None,
+            usage: None,
         }
     }
 

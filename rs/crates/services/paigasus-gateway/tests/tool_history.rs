@@ -218,6 +218,7 @@ impl Rig {
                 max_held_bytes: 32 * MIB,
             })),
             messages: None,
+            usage: None,
         })
     }
 
@@ -668,6 +669,7 @@ impl Rig {
                 max_held_bytes: 32 * MIB,
                 max_hold: Duration::from_secs(600),
             })),
+            usage: None,
         });
         let req = Request::builder()
             .method("POST")

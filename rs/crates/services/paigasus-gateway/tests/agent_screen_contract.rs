@@ -140,6 +140,7 @@ async fn the_screen_route_answers_the_contract_request() {
         tool_policy: None,
         responses: None,
         messages: None,
+        usage: None,
     });
     let route = ROUTE_FILE.trim_end();
     let health = Request::builder()

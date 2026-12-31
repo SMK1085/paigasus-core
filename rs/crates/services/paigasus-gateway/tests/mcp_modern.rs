@@ -282,6 +282,7 @@ async fn harness(opts: Opts, script: impl Fn(&McpRecorded) -> Reply + Send + Syn
         tool_policy: None,
         responses: None,
         messages: None,
+        usage: None,
     });
     Harness { app, mock, records, store, history }
 }

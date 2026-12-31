@@ -217,6 +217,7 @@ async fn a_full_noeviction_redis_fails_open_with_kind_server() {
         principal_prn: fresh_ids().0,
         scope_prn: ORG_A_PRN.to_owned(),
         credential: Credential::ApiKey { key_id: "k".to_owned() },
+        labels: Default::default(),
     };
     let guard = limits.admit(&caller).await.expect("fail-open admits");
     assert!(!guard.has_ticket());
@@ -237,6 +238,7 @@ async fn a_dropped_guard_charges_through_the_tracker() {
         principal_prn: fresh_ids().0,
         scope_prn: ORG_A_PRN.to_owned(),
         credential: Credential::ApiKey { key_id: "k".to_owned() },
+        labels: Default::default(),
     };
     let mut guard = limits.admit(&caller).await.expect("admitted");
     assert!(guard.has_ticket());
@@ -318,6 +320,7 @@ fn caller_for(principal: String) -> CallerContext {
         principal_prn: principal,
         scope_prn: ORG_A_PRN.to_owned(),
         credential: Credential::ApiKey { key_id: "k".to_owned() },
+        labels: Default::default(),
     }
 }
 

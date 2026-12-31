@@ -3,7 +3,9 @@
 
 import { useId, useState, type ReactElement, type ReactNode } from 'react';
 import { Input, Label } from '../components/form';
-import { FILTER_MIN_ROWS } from '../components/table-filter';
+
+/** A table with this number of rows, or fewer, has no filter. */
+const FILTER_MIN_ROWS = 10;
 
 export type TextFilterProps = {
   readonly label: string;
@@ -33,9 +35,8 @@ export type ToolbarProps = {
 };
 
 /**
- * True when the text filter shows. It has the rules of `TableFilter`, which has a different count text.
- * The input is absent while the table is short and the value is empty. After the input showed, it
- * stays, so it never goes away under the focus of the user.
+ * True when the text filter shows. The input is absent while the table is short and the value is
+ * empty. After the input showed, it stays, so it never goes away under the focus of the user.
  */
 function useFilterShows(filter: TextFilterProps | null): boolean {
   const [wasShown, setWasShown] = useState(false);

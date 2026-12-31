@@ -35,12 +35,12 @@ export function InboxTable({
   inboxes,
   linkOrgId,
   openable = { all: false, prns: [] },
-  pager = null,
+  pager,
 }: {
   readonly inboxes: readonly Inbox[];
   readonly linkOrgId?: string;
   readonly openable?: Openable;
-  readonly pager?: PagerProps | null;
+  readonly pager: PagerProps | null;
 }): ReactElement {
   return (
     <DataTable

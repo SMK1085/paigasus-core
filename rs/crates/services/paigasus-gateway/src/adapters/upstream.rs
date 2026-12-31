@@ -193,6 +193,21 @@ pub enum UpstreamError {
     },
 }
 
+impl UpstreamError {
+    /// The failure came before the request was sent, so the vendor did no work (SMA-1122). A
+    /// connect that passed its time limit is a [`Timeout`](Self::Timeout) here, because
+    /// [`classify`] looks at the time limit first. A time limit of the whole request that ends
+    /// during a slow connect does not say so, and is not in this set.
+    pub fn is_before_send(&self) -> bool {
+        match self {
+            UpstreamError::Build { .. } | UpstreamError::InvalidHeaderValue { .. } | UpstreamError::CaBundle { .. } | UpstreamError::Connect { .. } => true,
+            // A builder error: the URL or a header of the request is not valid.
+            UpstreamError::Timeout { source, .. } | UpstreamError::Transport { source, .. } => source.is_connect() || source.is_builder(),
+            UpstreamError::Redirect { .. } | UpstreamError::BodyTooLarge { .. } => false,
+        }
+    }
+}
+
 /// Classify a request-time `reqwest::Error` (from `send`/`bytes`) into timeout / connect /
 /// transport. NOT a `From` impl on purpose: a client-*build* error must not be silently classified
 /// as a transport error.

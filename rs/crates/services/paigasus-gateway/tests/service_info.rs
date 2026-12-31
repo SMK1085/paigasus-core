@@ -203,6 +203,7 @@ fn app_for(fake: FakeIam, stream_enabled: bool) -> Router {
         tool_policy: None,
         responses: None,
         messages: None,
+        usage: None,
     };
     router(state)
 }

@@ -3,9 +3,9 @@
 
 import type { Column, ColumnSort } from '@tanstack/react-table';
 import type { ReactElement } from 'react';
-import { SortableTableHead } from '../components/sortable-table-head';
 import { TableHead, TableHeader, TableRow } from '../components/table';
 import type { LayerFeatures, LayerRow } from './features';
+import { SortableTableHead } from './sortable-head';
 
 export type LayerColumn = Column<LayerFeatures, LayerRow>;
 

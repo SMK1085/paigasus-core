@@ -35,7 +35,9 @@
 //
 // A SECOND EXPORT, `sourceRules`, carries the custom rule `paigasus/no-js-relative-specifier`
 // (SMA-511 spec § 7.2). It is not a boundaryRules block, on purpose: see its own doc comment.
-// A THIRD EXPORT, `libraryRules`, keeps the chart library behind paigasus-ui/src/charts/ (SMA-1123).
+// A THIRD EXPORT, `libraryRules`, keeps the chart library behind paigasus-ui/src/charts/ (SMA-1123),
+// keeps the table library behind paigasus-ui/src/data-table/ (SMA-1133), and keeps the Table
+// primitives of @paigasus/ui out of the apps (SMA-1138).
 //
 // The app-shell blocks are LIVE since SMA-510. They use the ALLOWLIST form, like the sdk block, and
 // a second block carries the fixture's narrow exception. @paigasus/auth has its own scope (the
@@ -486,10 +488,82 @@ export const noTableLibraryImport = {
   },
 };
 
+/**
+ * The exported components of paigasus-ui/src/components/table.tsx.
+ * tests/no-table-primitive-import.test.ts compares this list with that file.
+ *
+ * @type {readonly string[]}
+ */
+export const TABLE_PRIMITIVES = ['Table', 'TableHeader', 'TableBody', 'TableRow', 'TableHead', 'TableCell'];
+
+/**
+ * `paigasus/no-table-primitive-import` (SMA-1138).
+ *
+ * An app uses `DataTable` of `@paigasus/ui/data-table`, so all tables have the same behaviour. This
+ * rule reports an import, a re-export and an `import('…')` type that name a `Table` primitive of the
+ * root of `@paigasus/ui`. It also reports an import or a re-export of the whole root, because the
+ * root holds the primitives.
+ *
+ * It has three known limits. It does not examine `require()`. It does not examine a dynamic
+ * `import()`. It does not report a raw `<table>` element.
+ *
+ * @type {import('eslint').Rule.RuleModule}
+ */
+export const noTablePrimitiveImport = {
+  meta: {
+    type: 'problem',
+    docs: {
+      description: 'Disallow an import of the Table primitives of @paigasus/ui in an app',
+    },
+    schema: [],
+    messages: {
+      tablePrimitive: "Do not import '{{name}}' of @paigasus/ui here. Use DataTable of @paigasus/ui/data-table for a table (SMA-1138).",
+      wholeRoot: 'Do not import or export the whole root of @paigasus/ui here. It holds the Table primitives. Name each import, and use DataTable of @paigasus/ui/data-table for a table (SMA-1138).',
+    },
+  },
+  create(context) {
+    const isRoot = (source) => source?.value === '@paigasus/ui';
+    // A name is an identifier, or a string literal as in `import { 'Table' as T }`.
+    const check = (node) => {
+      const name = node.type === 'Literal' ? node.value : node.name;
+      if (TABLE_PRIMITIVES.includes(name)) context.report({ node, messageId: 'tablePrimitive', data: { name } });
+    };
+    const reportWholeRoot = (node) => context.report({ node, messageId: 'wholeRoot' });
+    return {
+      ImportDeclaration(node) {
+        if (!isRoot(node.source)) return;
+        for (const specifier of node.specifiers) {
+          if (specifier.type === 'ImportNamespaceSpecifier') reportWholeRoot(specifier);
+          else if (specifier.type === 'ImportSpecifier') check(specifier.imported);
+        }
+      },
+      ExportNamedDeclaration(node) {
+        // `local` is the name in the source module.
+        if (isRoot(node.source)) for (const specifier of node.specifiers) check(specifier.local);
+      },
+      ExportAllDeclaration(node) {
+        if (isRoot(node.source)) reportWholeRoot(node);
+      },
+      // `type T = import('x').A.B`. The first name of the qualifier is the export of the module.
+      TSImportType(node) {
+        if (!isRoot(node.source)) return;
+        let first = node.qualifier;
+        while (first?.type === 'TSQualifiedName') first = first.left;
+        if (first) check(first);
+      },
+    };
+  },
+};
+
 /** @type {import('eslint').ESLint.Plugin} */
 const paigasusPlugin = {
   meta: { name: '@paigasus/next-config/eslint' },
-  rules: { 'no-js-relative-specifier': noJsRelativeSpecifier, 'no-chart-library-import': noChartLibraryImport, 'no-table-library-import': noTableLibraryImport },
+  rules: {
+    'no-js-relative-specifier': noJsRelativeSpecifier,
+    'no-chart-library-import': noChartLibraryImport,
+    'no-table-library-import': noTableLibraryImport,
+    'no-table-primitive-import': noTablePrimitiveImport,
+  },
 };
 
 /**
@@ -520,12 +594,14 @@ export const sourceRules = [
 ];
 
 /**
- * Blocks that keep a third-party library behind the one layer that wraps it, as an ESLint
- * flat-config array (SMA-1123, SMA-1133). `ts/eslint.config.js` spreads it, and
- * `tests/boundaries.test.ts` pins that spread. There is one block for each library.
+ * Blocks that keep code behind the one layer that wraps it, as an ESLint flat-config array
+ * (SMA-1123, SMA-1133, SMA-1138). `ts/eslint.config.js` spreads it, and `tests/boundaries.test.ts`
+ * pins that spread.
  *
- * It is not inside `boundaryRules` or `sourceRules`: its scope is the whole tree, tests included,
- * with one directory that each block ignores.
+ * It is not inside `boundaryRules` or `sourceRules`: its scope includes tests. There is one block for
+ * each third-party library. Its scope is the apps and the packages, and it ignores the one directory
+ * that wraps the library. One more block is for the `Table` primitives of @paigasus/ui. Its scope is
+ * the apps, and it ignores no directory.
  *
  * WHY A CUSTOM RULE. See `sourceRules`: a second `no-restricted-imports` block that matches the
  * same files REPLACES the options of the boundary blocks.
@@ -546,6 +622,12 @@ export const libraryRules = [
     ignores: ['packages/paigasus-ui/src/data-table/**'],
     plugins: { paigasus: paigasusPlugin },
     rules: { 'paigasus/no-table-library-import': 'error' },
+  },
+  {
+    name: 'paigasus/library/no-table-primitive-import',
+    files: ['apps/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}'],
+    plugins: { paigasus: paigasusPlugin },
+    rules: { 'paigasus/no-table-primitive-import': 'error' },
   },
 ];
 
