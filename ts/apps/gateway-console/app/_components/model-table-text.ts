@@ -13,6 +13,9 @@ export const plural = (value: number, word: string): string => `${String(value)}
 
 export const providerText = (provider: ProviderName | null): string => (provider === null ? '' : PROVIDER_LABEL[provider]);
 
+/** The group of an owner. The layer writes "None" for an empty group value, and "Owner: None" reads as a fact. */
+export const ownerGroupValue = (row: { readonly ownerLabel: string }): string => (row.ownerLabel === '' ? 'Not known' : row.ownerLabel);
+
 export const statusText = (active: boolean): string => (active ? MODELS_COPY.active : MODELS_COPY.disabled);
 
 export function priceLine(prices: ModelRowView['prices']): string {

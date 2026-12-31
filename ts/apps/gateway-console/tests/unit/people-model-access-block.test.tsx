@@ -178,6 +178,21 @@ describe('peopleModelAccessBlock', () => {
     expect(screen.getByRole('alertdialog').textContent).toContain(HOLDER);
   });
 
+  it('puts the focus back on the Revoke button after a cancel', async () => {
+    const user = userEvent.setup();
+    render(await block(ok()));
+    const opener = screen.getByRole('button', { name: `${PEOPLE_COPY.revoke} ${HOLDER}` });
+    await user.click(opener);
+    await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => {
+      expect(screen.queryByRole('alertdialog')).toBeNull();
+    });
+    await waitFor(() => {
+      expect(document.activeElement).toBe(opener);
+    });
+    expect(actions.revoke).not.toHaveBeenCalled();
+  });
+
   it('closes the dialog, shows a toast and moves the focus to the section after a revoke', async () => {
     const user = userEvent.setup();
     render(await block(ok()));
