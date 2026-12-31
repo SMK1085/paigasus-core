@@ -12,6 +12,7 @@ import { ZoneProvider } from '@paigasus/app-shell';
 import { ToastProvider } from '@paigasus/ui';
 import { ErrorReason, type PaigasusError, type Presentation } from '@paigasus/sdk/errors/types';
 import { FORM_REASON_COPY } from '../../app/_components/error-copy';
+import { MODELS_COPY } from '../../app/(console)/models/copy';
 import { ModelPanel, type ModelActions } from '../../app/_components/model-panel';
 import { modelsBlock } from '../../app/(console)/models/block';
 import type { KeyRow, ModelRowView, ModelSaveState, ModelsView } from '../../app/(console)/models/view';
@@ -775,6 +776,33 @@ describe('the focus', () => {
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
     expect(focusedElement()).toBe(button(`${label} ${ROW.name}`));
+  });
+
+  it('goes to the result region when "Disable" moves the row to a different status group', async () => {
+    const user = userEvent.setup();
+    let release: () => void = () => undefined;
+    const setState = () =>
+      new Promise<{ ok: true }>((resolve) => {
+        release = () => resolve({ ok: true });
+      });
+    const other = { ...ROW, id: 'm2', name: 'other' };
+    const view = panel({ setState }, [ROW, other]);
+    await user.selectOptions(screen.getByLabelText('Group models by'), MODELS_COPY.columnStatus);
+    const pressed = button(`Disable ${ROW.name}`);
+    await user.click(pressed);
+    loseFocus();
+    const rows = [{ ...ROW, active: false, notUsable: 'The model is disabled.' }, other];
+    await act(async () => {
+      view.rerender(zoned(<ModelPanel scopePrn={SCOPE} rows={rows} keys={[KEY, OFF_KEY]} canHaveGrants actions={actions({ setState })} />));
+      release();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    // The record is in a different group and mounted again, so the pressed button is gone.
+    expect(screen.getByRole('button', { name: 'Status: The model is disabled. (1)' })).toBeDefined();
+    expect(pressed.isConnected).toBe(false);
+    expect(focusedElement()).not.toBe(document.body);
+    expect(focusedElement()?.isConnected).toBe(true);
+    expect(focusedElement()).toBe(screen.getByTestId('model-result'));
   });
 
   it('goes to the result message after a delete', async () => {
