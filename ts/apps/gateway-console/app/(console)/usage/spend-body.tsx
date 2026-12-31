@@ -13,20 +13,22 @@ import { SpendKeyTable, SpendModelTable, SpendNameTable } from './spend-tables';
 import type { BreakdownRowView, PointView, ReportView } from './view';
 
 /**
- * The value of one bucket. A bucket with requests and no price has no value, not 0. When no request of
- * the period has a price, no bucket has a value: the chart then says "No price".
+ * The value of one bucket. When the period has no spend (no request has a price), no bucket has a
+ * value, as the card "Spend" has none. Else a bucket has its sum. A bucket with no sum has no value
+ * when a request in it has no price. It is 0 when nothing in it has a cost: no request, or only
+ * requests with no tokens, for example refused ones.
  */
-function barValue(point: PointView, nonePriced: boolean): number | null {
-  if (nonePriced) return null;
-  if (point.totals.requests === 0) return 0;
-  return point.totals.costUsd === null ? null : Number(point.totals.costUsd);
+function barValue(point: PointView, noSpend: boolean): number | null {
+  if (noSpend) return null;
+  if (point.totals.costUsd !== null) return Number(point.totals.costUsd);
+  return point.totals.noPrice > 0 ? null : 0;
 }
 
 /** `titlePrefix` changes "By model" to "Spend by model", for a page with both usage and spend (D15). */
 export function SpendBody({ report, range, titlePrefix }: { readonly report: ReportView; readonly range: UsageRange; readonly titlePrefix?: string }): ReactElement {
   const { totals, points, breakdowns } = report;
   const note = noPriceNote(totals);
-  const nonePriced = totals.priced === 0 && totals.noPrice > 0;
+  const noSpend = totals.costUsd === null;
   const open = range.open ? { description: range.bucket === 'day' ? USAGE_COPY.lastDay : USAGE_COPY.lastHour } : {};
   const title = (by: string): string => (titlePrefix === undefined ? `By ${by}` : `${titlePrefix} by ${by}`);
   const table = (by: string, rows: readonly BreakdownRowView[] | undefined, Table: typeof SpendModelTable): ReactElement | null =>
@@ -53,7 +55,7 @@ export function SpendBody({ report, range, titlePrefix }: { readonly report: Rep
           bucket={range.bucket}
           emptyTitle={totals.noPrice > 0 ? 'No price' : 'No data'}
           series={[{ label: 'Spend', color: 1 }]}
-          points={points.map((point) => ({ at: point.at, values: [barValue(point, nonePriced)] }))}
+          points={points.map((point) => ({ at: point.at, values: [barValue(point, noSpend)] }))}
         />
       </SectionCard>
       {table('model', breakdowns.model, SpendModelTable)}

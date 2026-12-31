@@ -122,6 +122,16 @@ describe('the tables', () => {
     expect(within(region('By model')).getByText('est.').getAttribute('title')).toBe('A part of this value is an estimate.');
   });
 
+  it.each([
+    ['the estimated requests have no price', undefined],
+    ['the estimated part is 0', '0'],
+  ])('has no "est." mark when %s', async (_name, estimatedCostUsd) => {
+    const totals = { requests: 2n, pricedRequests: 1n, noPriceRequests: 1n, costUsd: '3.00', estimatedRequests: 1n, ...(estimatedCostUsd === undefined ? {} : { estimatedCostUsd }) };
+    await show(load({ breakdowns: [{ dimension: UsageDimension.API_KEY, rows: [{ id: 'k', name: 'mixed-bot', totals }] }] }));
+    expect(within(region('By API key')).getByText('$3.00')).toBeTruthy();
+    expect(within(region('By API key')).queryByText('est.')).toBeNull();
+  });
+
   it('shows a stored price of 0 as $0.00', async () => {
     await show(load({ breakdowns: [{ dimension: UsageDimension.MODEL, rows: [{ id: 'f', name: 'free', totals: { requests: 1n, pricedRequests: 1n, costUsd: '0' } }] }] }));
     expect(rowsOf('By model')).toEqual([['free', '$0.00', '1', '0']]);
@@ -151,6 +161,23 @@ describe('the chart', () => {
   it('shows "No price" and no $0 bar when no request of the period has a price', async () => {
     const view = await show(load({ totals: { requests: 5n, noPriceRequests: 5n }, series: [], breakdowns: [] }));
     expect(within(region('Spend')).getByRole('heading', { name: 'No price' })).toBeTruthy();
+    expect(view.container.textContent).not.toContain('$0');
+  });
+
+  // A refused request has no tokens: it has no price and it is not a request with no price.
+  const REFUSED = { requests: 5n, refused: 5n };
+
+  it('has 0 for a bucket where no request used tokens, when the period has a price', async () => {
+    const since = Date.parse('2026-12-25T00:00:00Z');
+    const day = (index: number) => new Date(since + index * 86_400_000).toISOString();
+    await show(load({ series: [point(day(0), PRICED), point(day(1), REFUSED)] }));
+    expect(values()).toEqual(['$3.00', '$0.00', '$0.00', '$0.00', '$0.00', '$0.00', '$0.00']);
+  });
+
+  it('has no value, as the card has none, when no request of the period used tokens', async () => {
+    const view = await show(load({ totals: REFUSED, series: [], breakdowns: [] }));
+    expect(card('Spend')).toContain('No value');
+    expect(within(region('Spend')).getByRole('heading', { name: 'No data' })).toBeTruthy();
     expect(view.container.textContent).not.toContain('$0');
   });
 

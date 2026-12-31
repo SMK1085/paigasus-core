@@ -7,7 +7,7 @@
 import type { ReactElement } from 'react';
 import { DataTable, defineDataTable, type ColumnHelper, type DataTableDefinition } from '@paigasus/ui/data-table';
 import { Estimated, Name } from './cells';
-import { formatCount, spendText } from './format';
+import { formatCount, hasEstimatedSpend, spendText } from './format';
 import { visibleName } from './names';
 import type { BreakdownRowView } from './view';
 
@@ -21,7 +21,7 @@ const name = (col: ColumnHelper<Row, undefined>, header: string) => col.accessor
 const spend = (row: Row): ReactElement => (
   <>
     {spendText(row.totals)}
-    {row.totals.estimated > 0 && row.totals.costUsd !== null ? <Estimated /> : null}
+    {hasEstimatedSpend(row.totals) ? <Estimated /> : null}
   </>
 );
 
