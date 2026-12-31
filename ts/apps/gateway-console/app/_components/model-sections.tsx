@@ -9,18 +9,16 @@
 // long list (SMA-1107 spec § 8, § 9). One record is one <TableBody>: the facts, and below them the
 // price and limit line, the base URL and the controls of the record. The body has the key of the
 // record, so a sort keeps the state of the controls. CLIENT module, because of useTableView.
+// The vendor keys use DataTable, with the definition in ./model-key-table.tsx (SMA-1138).
 'use client';
 
 import type { ReactElement, ReactNode } from 'react';
 import { EmptyState, SortableTableHead, Table, TableBody, TableCell, TableFilter, TableHead, TableHeader, TableRow, useTableView, type TableView } from '@paigasus/ui';
+import { DataTable } from '@paigasus/ui/data-table';
 import { MODELS_COPY, type NodeKindWord } from '../(console)/models/copy';
-import { API_SUPPORT_LABEL, PROVIDER_LABEL, priceText, type AvailableRow, type GrantedRow, type KeyRow, type ModelRowView, type ProviderName } from '../(console)/models/view';
-
-const count = (value: number): string => value.toLocaleString('en-US');
-
-const plural = (value: number, word: string): string => `${String(value)} ${word}${value === 1 ? '' : 's'}`;
-
-const providerText = (provider: ProviderName | null): string => (provider === null ? '' : PROVIDER_LABEL[provider]);
+import { API_SUPPORT_LABEL, type AvailableRow, type GrantedRow, type KeyRow, type ModelRowView } from '../(console)/models/view';
+import { modelKeyTable } from './model-key-table';
+import { count, plural, priceLine, providerText, statusText } from './model-table-text';
 
 /** The text of an empty section. One sentence with no heading, so not the EmptyState of @paigasus/ui. */
 function Empty({ text }: { readonly text: string }): ReactElement {
@@ -87,8 +85,6 @@ function Cell({ children }: { readonly children: ReactNode }): ReactElement {
   return <TableCell className="wrap-anywhere">{children}</TableCell>;
 }
 
-const statusText = (active: boolean): string => (active ? MODELS_COPY.active : MODELS_COPY.disabled);
-
 export function KeysSection({
   rows,
   showUsedBy,
@@ -99,55 +95,16 @@ export function KeysSection({
   /** The controls of one row. Absent for a person who cannot change a key. */
   readonly controls?: (row: KeyRow) => ReactNode;
 }): ReactElement {
-  const view = useTableView(rows, {
-    columns: { name: (row) => row.name, provider: (row) => providerText(row.provider), status: (row) => statusText(row.active), usedBy: (row) => row.usedBy.length },
-    filterText: (row) => `${row.name} ${providerText(row.provider)}`,
-  });
   if (rows.length === 0) return <Empty text={MODELS_COPY.noKeys} />;
-  const columns = showUsedBy ? 5 : 4;
   return (
-    <SectionTable
-      view={view}
-      total={rows.length}
-      filterLabel={MODELS_COPY.filterKeys}
-      head={
-        <>
-          <SortableTableHead label={MODELS_COPY.columnName} {...view.sortProps('name')} />
-          <SortableTableHead label={MODELS_COPY.columnProvider} {...view.sortProps('provider')} />
-          <TableHead>{MODELS_COPY.columnKey}</TableHead>
-          <SortableTableHead label={MODELS_COPY.columnStatus} {...view.sortProps('status')} />
-          {showUsedBy ? <SortableTableHead label={MODELS_COPY.columnUsedBy} {...view.sortProps('usedBy')} /> : null}
-        </>
-      }
-    >
-      {view.rows.map((row) => {
-        const below = controls?.(row);
-        const extra =
-          row.baseUrl === null && below === undefined ? undefined : (
-            <div className="flex flex-col gap-1">
-              {row.baseUrl === null ? null : <p className="text-muted-foreground break-all">{row.baseUrl}</p>}
-              {below}
-            </div>
-          );
-        return (
-          <Record key={row.id} testId="model-key-row" columns={columns} extra={extra}>
-            <NameCell name={row.name} />
-            <Cell>{providerText(row.provider)}</Cell>
-            <Cell>{row.hint === '' ? '' : `ends in ${row.hint}`}</Cell>
-            <Cell>{statusText(row.active)}</Cell>
-            {showUsedBy ? <Cell>{plural(row.usedBy.length, 'model')}</Cell> : null}
-          </Record>
-        );
-      })}
-    </SectionTable>
+    <DataTable
+      table={modelKeyTable}
+      rows={rows}
+      label={MODELS_COPY.keysTitle}
+      context={{ showUsedBy, controls }}
+      mode={{ kind: 'complete', truncated: false, pageSize: rows.length, filterLabel: MODELS_COPY.filterKeys, groupLabel: 'Group keys by' }}
+    />
   );
-}
-
-function priceLine(prices: ModelRowView['prices']): string {
-  const main = `${priceText(prices.input)} in · ${priceText(prices.output)} out`;
-  const cacheRead = prices.cacheRead === null ? '' : ` · ${priceText(prices.cacheRead)} cache read`;
-  const cacheWrite = prices.cacheWrite === null ? '' : ` · ${priceText(prices.cacheWrite)} cache write`;
-  return `${main}${cacheRead}${cacheWrite} per 1M tokens`;
 }
 
 const modelStatus = (row: ModelRowView): string => row.notUsable ?? statusText(row.active);

@@ -3,7 +3,7 @@
 //
 // The tables of the Models tab (SMA-1019 spec § 5.2, SMA-1107 spec § 8). The sections are read only
 // here: the only buttons are the sort headers and no control.
-import { cleanup, render, screen } from '@testing-library/react';
+import { cleanup, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -193,5 +193,57 @@ describe('the tables', () => {
       </>,
     );
     for (const name of ['Filter keys', 'Filter granted models', 'Filter available models']) expect(screen.getByRole('searchbox', { name })).toBeDefined();
+  });
+});
+
+describe('the vendor keys table', () => {
+  const key = (id: string, over: Partial<KeyRow> = {}): KeyRow => ({ ...KEY, id, name: id, ...over });
+  const records = (): HTMLElement[] => screen.getAllByTestId('model-key-row');
+
+  it('has the name of its card', () => {
+    render(<KeysSection rows={[KEY]} showUsedBy />);
+    expect(screen.getByRole('table', { name: 'Vendor keys' })).toBeDefined();
+  });
+
+  it('gives a detail row only to a key with a base URL or with controls', () => {
+    render(<KeysSection rows={[key('a', { baseUrl: 'https://vendor.example.com' }), key('b')]} showUsedBy />);
+    expect(records().map((body) => body.tagName)).toEqual(['TBODY', 'TBODY']);
+    expect(records().map((body) => body.querySelectorAll('tr').length)).toEqual([2, 1]);
+    expect(screen.getByText('https://vendor.example.com').classList.contains('break-all')).toBe(true);
+  });
+
+  it('spans the detail area over the visible columns', () => {
+    const rows = [key('a', { baseUrl: 'https://vendor.example.com' })];
+    const span = (): number | undefined => screen.getByText('https://vendor.example.com').closest('td')?.colSpan;
+    const { rerender } = render(<KeysSection rows={rows} showUsedBy />);
+    expect(span()).toBe(5);
+    rerender(<KeysSection rows={rows} showUsedBy={false} />);
+    expect(span()).toBe(4);
+    expect(screen.queryByRole('columnheader', { name: 'Used by' })).toBeNull();
+  });
+
+  it('sorts by the number of models, not by the text', async () => {
+    const user = userEvent.setup();
+    const used = (length: number): string[] => Array.from({ length }, (_, index) => `m${String(index)}`);
+    render(<KeysSection rows={[key('ten', { usedBy: used(10) }), key('two', { usedBy: used(2) }), key('one', { usedBy: used(1) })]} showUsedBy />);
+    await user.click(screen.getByRole('button', { name: 'Used by' }));
+    expect(names()).toEqual(['one', 'two', 'ten']);
+    expect(within(screen.getByRole('columnheader', { name: 'Key' })).queryByRole('button')).toBeNull();
+  });
+
+  it('groups the keys by provider and by status', async () => {
+    const user = userEvent.setup();
+    render(<KeysSection rows={[key('a'), key('b'), key('c', { provider: 'openai' })]} showUsedBy />);
+    const select = screen.getByLabelText<HTMLSelectElement>('Group keys by');
+    expect([...select.options].map((option) => option.textContent)).toEqual(['No grouping', 'Provider', 'Status']);
+    await user.selectOptions(select, 'Provider');
+    expect(screen.getByRole('button', { name: 'Provider: Anthropic (2)' })).toBeDefined();
+    expect(screen.getByRole('button', { name: 'Provider: OpenAI (1)' })).toBeDefined();
+  });
+
+  it('shows more than 50 keys on one page', () => {
+    render(<KeysSection rows={Array.from({ length: 60 }, (_, index) => key(`k${String(index)}`))} showUsedBy />);
+    expect(records()).toHaveLength(60);
+    expect(screen.queryByRole('navigation')).toBeNull();
   });
 });
