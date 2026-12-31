@@ -13,6 +13,8 @@ export function MarkedText({ text }: { readonly text: string }): ReactElement {
         part.mark === null ? (
           part.text
         ) : (
+          // The parts of one string do not move, so the index is a stable key.
+          // eslint-disable-next-line @eslint-react/no-array-index-key
           <mark key={index} className="rounded border px-1 font-mono text-xs">
             {part.mark}
           </mark>

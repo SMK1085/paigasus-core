@@ -44,11 +44,7 @@ const policy = (policyId: string, system: boolean, more: Partial<{ kind: string;
   ...more,
 });
 
-const POLICIES = [
-  policy('org_admin', true, { kind: 'template' }),
-  policy('forbid-archived-writes', true),
-  policy('disable-identity-link-writes', false, { description: 'Stop the link writes.' }),
-];
+const POLICIES = [policy('org_admin', true, { kind: 'template' }), policy('forbid-archived-writes', true), policy('disable-identity-link-writes', false, { description: 'Stop the link writes.' })];
 
 /** SectionError and PageError are async components, which renderToStaticMarkup cannot wait for. */
 async function mountStreamed(element: Promise<ReactElement>) {
