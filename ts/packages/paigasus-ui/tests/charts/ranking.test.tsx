@@ -7,7 +7,7 @@ import { act } from 'react';
 import { hydrateRoot } from 'react-dom/client';
 import { renderToString } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { RankingChart } from '../../src/charts/ranking';
+import { RankingChart, TOOLTIP_MIN_ITEMS } from '../../src/charts/ranking';
 import { textWidth } from '../../src/charts/ranking-items';
 import type { ChartItem, ItemChartProps } from '../../src/charts/types';
 import { expectNoAxeViolations } from '../axe';
@@ -118,11 +118,11 @@ describe('RankingChart', () => {
   });
 
   it('cuts a long label at the axis only', async () => {
-    const { container } = render(chart({ items: [{ label: LONG, value: 2 }] }));
+    const { container } = render(chart({ items: [{ label: LONG, value: 2 }, ...items.slice(1)] }));
     const [label] = itemTexts(container);
     expect(label!.textContent).toMatch(/…$/);
     expect(LONG.startsWith(label!.textContent.slice(0, -1))).toBe(true);
-    expect(within(screen.getByRole('table')).getByRole('rowheader')).toHaveTextContent(LONG);
+    expect(within(screen.getByRole('table')).getByRole('rowheader', { name: LONG })).toBeInTheDocument();
     const tooltip = await hover(container, num(bars(container)[0]!, 'x') + 5, middle(bars(container)[0]!));
     expect(tooltip).toHaveTextContent(LONG);
   });
@@ -250,7 +250,7 @@ describe('RankingChart', () => {
 
   it('keeps HTML in a label as text', async () => {
     const label = '<img src=x onerror=alert(1)>';
-    const { container } = render(chart({ items: [{ label, value: 1 }] }));
+    const { container } = render(chart({ items: [{ label, value: 1 }, ...items.slice(1)] }));
     const tooltip = await hover(container, num(bars(container)[0]!, 'x') + 5, middle(bars(container)[0]!));
     expect(tooltip).toHaveTextContent(label);
     expect(container.querySelector('img')).toBeNull();
@@ -509,20 +509,56 @@ describe('RankingChart, the place of the tooltip', () => {
     // The library sets "max-width: none" on the element, so the limit needs "!".
     expect(tooltip).toHaveClass('w-max!', 'max-w-[min(30rem,calc(100%-1rem))]!');
   });
+});
 
-  // A chart of one to three items is too low for a card above or below the row.
-  it.each([
-    [1, 0],
-    [2, 1],
-    [3, 2],
-  ])('leaves the label and the start of the bar free in a chart of %s items', async (count, position) => {
-    restoreWidth = stubWidth(900);
-    const size = { width: 480, height: 58 };
-    sizeCard(size.width, size.height);
-    const { container } = render(chart({ items: many.slice(0, count) }));
-    const { card, plot, surface } = await place(container, position, count, size);
-    // The card is wide, and the label space is at its limit. So only a short start of the bar stays.
-    expect(card.left).toBeGreaterThan(plot.left + 8);
-    expect(card.right).toBeLessThanOrEqual(surface.width - EDGE);
+/*
+ * A chart of one to three items is too low for a card beside the hovered row (SMA-1130). So it has no
+ * tooltip. The soft band stays. The table holds the values and the full names.
+ */
+describe('RankingChart, a small chart', () => {
+  const small = (count: number): ChartItem[] => [{ label: LONG, value: 100 }, { label: 'claude', value: null }, { label: 'zero', value: 0 }, { label: 'Other', value: 3, color: 'other' as const }].slice(0, count);
+
+  it('needs four items for a tooltip', () => {
+    expect(TOOLTIP_MIN_ITEMS).toBe(4);
+  });
+
+  it.each([1, 2, 3])('has no tooltip with %s items, and keeps the soft band', async (count) => {
+    const { container } = render(chart({ items: small(count) }));
+    const plot = plotArea(container);
+    for (const label of itemTexts(container)) {
+      await movePointer(container, plot.left + 5, num(label, 'y'));
+      expect(container.querySelector('.ts-chart-tooltip')).toBeNull();
+      const rect = container.querySelector<SVGRectElement>('rect.ts-chart__crosshair-band')!;
+      expect(rect.closest('[visibility="hidden"]')).toBeNull();
+      expect(middle(rect)).toBeCloseTo(num(label, 'y'), 1);
+    }
+  });
+
+  it.each([1, 2, 3])('has each value and each full name in the table with %s items', (count) => {
+    render(chart({ items: small(count) }));
+    const table = screen.getByRole('table');
+    expect(within(table).getAllByRole('rowheader').map((head) => head.textContent)).toEqual(small(count).map((item) => item.label));
+    expect(within(table).getByRole('row', { name: new RegExp(LONG) })).toHaveTextContent('$100.00');
+  });
+
+  it('has a tooltip with four items', async () => {
+    const { container } = render(chart({ items: small(4) }));
+    const tooltip = await hover(container, plotArea(container).left + 5, num(itemTexts(container)[0]!, 'y'));
+    expect(tooltip).toHaveTextContent(LONG);
+  });
+
+  it('removes the tooltip when new data has three items', async () => {
+    const { container, rerender } = render(chart({ items: small(4) }));
+    await hover(container, plotArea(container).left + 5, num(itemTexts(container)[0]!, 'y'));
+    rerender(chart({ items: small(3) }));
+    await movePointer(container, plotArea(container).left + 5, num(itemTexts(container)[0]!, 'y'));
+    expect(openTooltip(container)).toBeNull();
+  });
+
+  it('shows the tooltip when new data has four items', async () => {
+    const { container, rerender } = render(chart({ items: small(3) }));
+    rerender(chart({ items: small(4) }));
+    const tooltip = await hover(container, plotArea(container).left + 5, num(itemTexts(container)[0]!, 'y'));
+    expect(tooltip).toHaveTextContent(LONG);
   });
 });

@@ -4,6 +4,9 @@
 /*
  * Horizontal bars for a breakdown, such as spend by model (SMA-1130). The order of the caller is the
  * order from top to bottom. The height comes from the number of items.
+ *
+ * A chart of fewer than `TOOLTIP_MIN_ITEMS` items has no tooltip: it is too low for a card beside the
+ * hovered row, so the card would cover that row. The soft band stays.
  */
 import { barX, defineChart, text } from '@tanstack/charts';
 import { Chart } from '@tanstack/charts/react/tooltip';
@@ -21,6 +24,9 @@ import { fitLabel, prepareRanking, rankingHeight, ROW, textWidth, type RankingRo
 import { TooltipCard } from './tooltip-card';
 import type { ChartFormat, ItemChartProps } from './types';
 import { stackDomain } from './value-domain';
+
+/** The smallest number of items with a tooltip. */
+export const TOOLTIP_MIN_ITEMS = 4;
 
 /** One bar, or the mark of an item with no value. */
 interface Datum {
@@ -41,7 +47,7 @@ const GAP = 4;
  * The place of the tooltip card. It must not cover the hovered row. So its corner is a half row below
  * the centre of the row, or above it if there is no room below. It hangs to the left from the right side
  * of the plot, so it stays away from the labels and from the start of the bars. The library keeps the
- * card in the drawing. In a chart of one to three items, the card can cover a part of the hovered row.
+ * card in the drawing.
  */
 const TOOLTIP_PLACE = { anchor: { x: 'plot-right', y: 'point' }, placement: ['bottom-left', 'top-left'], offset: ROW / 2 } as const;
 
@@ -115,7 +121,7 @@ function definitionOf({ rows, format, valueLabel }: DefinitionInput) {
       };
     },
     // No focus ring: it hides the mark of a missing value. A bar needs no point marker.
-    { ...rowFocus(), focusRing: false, keyboard: false, tooltip: { use: tooltip, sticky: false, className: TOOLTIP_WIDTH, ...TOOLTIP_PLACE } },
+    { ...rowFocus(), focusRing: false, keyboard: false, tooltip: rows.length < TOOLTIP_MIN_ITEMS ? false : { use: tooltip, sticky: false, className: TOOLTIP_WIDTH, ...TOOLTIP_PLACE } },
   );
 }
 
