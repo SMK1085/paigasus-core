@@ -9,6 +9,7 @@ import type { ReactElement } from 'react';
 import { DataTable, defineDataTable, type DataTableDefinition } from '@paigasus/ui/data-table';
 import { Estimated, Name } from './cells';
 import { formatCount } from './format';
+import { visibleName } from './names';
 import type { BreakdownRowView } from './view';
 
 type Row = BreakdownRowView;
@@ -45,7 +46,7 @@ const keyTable = defineDataTable<Row>({
   rowId,
   columns: (col) => [
     col.accessor('name', { header: 'Service account', ...NAME_OPTIONS }),
-    col.accessor('keyPrefix', { header: 'Key prefix', cell: ({ row }) => <Name text={row.original.keyPrefix} /> }),
+    col.accessor('keyPrefix', { header: 'Key prefix', cell: ({ row }) => <bdi className="whitespace-nowrap">{visibleName(row.original.keyPrefix)}</bdi> }),
     col.accessor((row) => row.totals.requests, { id: 'requests', header: 'Requests', align: 'end', cell: ({ row }) => formatCount(row.original.totals.requests) }),
     col.accessor((row) => row.totals.tokens, { id: 'tokens', header: 'Tokens', align: 'end', cell: ({ row }) => formatCount(row.original.totals.tokens) }),
     col.accessor((row) => row.totals.estimated, { id: 'estimated', header: 'Estimated', align: 'end', cell: ({ row }) => formatCount(row.original.totals.estimated) }),
