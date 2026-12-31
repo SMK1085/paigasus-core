@@ -293,6 +293,7 @@ async fn serve() -> anyhow::Result<()> {
             })
         }),
         messages,
+        usage: None,
     };
     if config.dpop.enabled {
         tracing::info!("DPoP is on: the protected routes accept Authorization: DPoP with one DPoP proof header; IAM must have authn.dpop on");
@@ -408,10 +409,10 @@ async fn serve() -> anyhow::Result<()> {
 
     // Supervise: stop on the first of a shutdown signal or any task ending, broadcast graceful
     // shutdown to the rest, and surface the first error (SMA-463).
-    runtime::supervise(servers, shutdown_signal(), tx, limits.charge_tasks, history.tasks, decision_log.tasks).await
+    runtime::supervise(servers, shutdown_signal(), tx, limits.charge_tasks, history.tasks, decision_log.tasks, None).await
 }
 
-/// Registers `# HELP`/`# TYPE` exposition text for the 42 metric families listed below (SMA-755 counted
+/// Registers `# HELP`/`# TYPE` exposition text for the 62 metric families listed below (SMA-755 counted
 /// them; the number is a plain count, not a gate). `paigasus-gateway` emits them (spec §4.1 and later), via the `names::` consts so this can't drift from `names::ALL`. Mirrors
 /// the meanings documented in `docs/ops/RUNBOOK-observability.md` §2.3.
 fn describe_gateway_metrics() {
@@ -608,6 +609,16 @@ fn describe_gateway_metrics() {
     );
     describe_histogram!(names::GATEWAY_DECISION_LOG_PUBLISH_SECONDS, "Seconds from the publish of a decision event to its JetStream PubAck.");
     describe_gauge!(names::GATEWAY_DECISION_LOG_BACKLOG, "Entries in the decision stream in Redis (XLEN), sampled every 15 s by the relay.");
+    describe_counter!(names::GATEWAY_USAGE_RECORDS_TOTAL, "Usage records that the capture made, labeled by kind (model, judge) (SMA-1122).");
+    describe_counter!(names::GATEWAY_USAGE_WRITTEN_TOTAL, "Usage records that a backend accepted, labeled by sink (store).");
+    describe_counter!(
+        names::GATEWAY_USAGE_DROPPED_TOTAL,
+        "Usage records that were lost, labeled by sink (store) and reason (queue_full, refusal_shed, system_shed, rejected, backend_panic, worker_dead, shutdown)."
+    );
+    describe_gauge!(
+        names::GATEWAY_USAGE_QUEUE_DEPTH,
+        "Usage records that wait in the queue and in the batch of the worker, labeled by sink (store)."
+    );
 }
 
 async fn shutdown_signal() {

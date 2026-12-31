@@ -115,6 +115,7 @@ fn app(base_url: &str, ti: Option<Arc<ToolInterception>>, tp: Option<Arc<Request
         tool_policy: tp,
         responses: None,
         messages: Some(Arc::new(settings())),
+        usage: None,
     })
 }
 

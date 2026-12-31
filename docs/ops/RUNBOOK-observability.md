@@ -190,8 +190,35 @@ own bounded `route` template) so scrape/health traffic doesn't dominate the RED 
 | `gateway_agent_events_total` | counter | `result` | SMA-1043. Events that the gateway read from external agents. `result` ∈ `passed` / `dropped` (a `RAW` event, a reserved `CUSTOM` event, or an event after the end of the run). A comment is not an event. Primed at 0 for both. |
 | `gateway_agent_credential_open_failures_total` | counter | `reason` | SMA-1045. Stored credentials of external agents that the gateway could not open. `reason` ∈ `unknown_key_id` / `aad_mismatch` / `format` / `internal`. One count for each call. No label holds an org or an agent. Primed at 0 for all four values with `[agents] enabled = true`. `GatewayAgentCredentialOpenFailure` reads it. |
 | `gateway_mcp_tool_exports_total` | counter | `outcome` | SMA-756. Tool exports of `GET /mcp/{label}/tools`. `outcome` ∈ `ok` / `unauthorized` / `limit` / `too_many` / `unavailable`. Primed at 0 for all five values. |
+| `gateway_usage_records_total` | counter | `kind` | SMA-1122. Usage records that the capture made. `kind` ∈ `model` / `judge`. Primed at 0. The four usage families exist only when usage is on. |
+| `gateway_usage_written_total` | counter | `sink` | SMA-1122. Usage records that a backend accepted. `sink` = `store`. Primed at 0. |
+| `gateway_usage_dropped_total` | counter | `sink`, `reason` | SMA-1122. Usage records that were lost. `sink` = `store`. `reason` ∈ `queue_full` / `refusal_shed` / `system_shed` / `rejected` / `backend_panic` / `worker_dead` / `shutdown`. Primed at 0 for all seven values. |
+| `gateway_usage_queue_depth` | gauge | `sink` | SMA-1122. Usage records that wait in the queue and in the batch of the worker. `sink` = `store`. |
 | `gateway_decision_log_generation_check_errors_total` | counter | `kind` | SMA-821. Failed Redis reset checks of the relay against the NATS KV bucket `GATEWAY_DECISIONS_GEN`. `kind` ∈ `timeout` / `permission` / `no_bucket` / `redis` / `foreign_writer` / `other`. Primed at 0 for all six values. See `GatewayDecisionLogGenerationCheckFailing`. |
 | `gateway_decision_log_last_reset_timestamp_seconds` | gauge | — | SMA-821. Unix time in seconds of the last Redis reset that a relay of this pod detected. It is not primed: it does not exist until the pod detects a reset. It is per instance. Use `max()` over the instances. |
+
+**The usage capture (SMA-1122).** The gateway can make one usage record for each model request.
+The capture is off. This version has no usage store, so `[usage] enabled = true` stops the boot. The
+four `gateway_usage_*` families do not exist while the capture is off.
+
+A record waits in a bounded queue. A request never waits for the queue, and a full queue never
+fails a request. `gateway_usage_dropped_total` counts each lost record with its `reason`:
+
+- `queue_full`: the queue was full.
+- `refusal_shed`: a record of a refused request arrived when the queue was at least half full.
+- `system_shed`: a record of a judge call arrived when the queue was at least half full. This
+  version makes no judge record.
+- `rejected`: the backend refused the data of this record.
+- `backend_panic`: the backend code panicked while it wrote the batch of this record. The capture
+  goes on with the next batch. The error `the usage backend panicked` appears at most one time in
+  each minute. This is a defect of the gateway: report it.
+- `worker_dead`: the task that writes the records ended while the gateway ran. No record is written
+  until a restart. This is a defect of the gateway: restart it and report it.
+- `shutdown`: the record arrived after the queue closed, or the worker did not write it in the
+  5 s drain budget.
+
+The warning `usage records were dropped` appears at most one time in each minute. The queue is in
+memory only. If the process stops hard, the records in the queue are lost and no counter shows them.
 
 **The `chat completion metered` log line** (`info` when tokens > 0, `debug` otherwise) is the
 per-org spend record: fields `org`, `tokens`, `source`, `outcome` (`charged` / `store_unavailable`

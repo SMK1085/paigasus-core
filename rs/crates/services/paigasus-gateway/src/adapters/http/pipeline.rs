@@ -43,7 +43,7 @@ use super::error::GatewayError;
 use super::interception::{self, ToolInterception};
 use super::model_rewrite::{has_duplicate_model, rewrite_model};
 use super::relay::terminal_sse_error_stream;
-use super::usage::{BodyUsage, StreamUsage, bytes_to_tokens};
+use super::usage::{BodyRecord, BodyUsage, StreamUsage, bytes_to_tokens};
 use crate::adapters::anthropic::{AnthropicClient, AnthropicRoute, Forward};
 use crate::adapters::key_scrub::{scrub_body, scrub_stream};
 use crate::adapters::openai::{OpenAiClient, UpstreamRoute};
@@ -51,8 +51,10 @@ use crate::adapters::upstream::{Read, ResponseHead, UpstreamError, UpstreamRespo
 use crate::adapters::upstream_pool::ProviderClient;
 use crate::application::charge_guard::{CacheTokens, ChargeGuard};
 use crate::application::model_routes::{EndpointFamily, Selected, UpstreamKey, select_route};
+use crate::application::request_meter::{RequestMeter, UsageDraft};
 use crate::application::tool_policy::OverheadSample;
 use crate::domain::model_routes::ScopeKey;
+use crate::domain::usage::UsageOutcome;
 use crate::domain::{CallerContext, Credential};
 
 /// What the pipeline needs from a parsed request.
@@ -91,6 +93,9 @@ pub struct Endpoint {
     pub non_stream_usage: fn(&[u8]) -> BodyUsage,
     /// The cached tokens a non-stream 2xx body reports. A second read of the body, with `[limits]`.
     pub non_stream_cache: fn(&[u8]) -> CacheTokens,
+    /// The token split of a non-stream 2xx body, and whether the body reports a failure
+    /// (SMA-1122). One parse. Read only with usage on.
+    pub non_stream_tokens: fn(&[u8]) -> BodyRecord,
     /// A new usage reader for one stream.
     pub stream_usage: fn() -> StreamUsage,
     /// The terminal SSE frame for a mid-stream upstream failure.
@@ -133,6 +138,13 @@ pub(crate) async fn proxy(endpoint: &'static Endpoint, state: AppState, caller: 
     if has_duplicate_model(&body) {
         return GatewayError::BadRequestBody.into_response();
     }
+    // SMA-1122: the usage record of this request starts here. A body that failed a check above
+    // gives no record. With usage off there is no draft, and nothing below reads for one. The ids
+    // are read here, where they exist.
+    let mut draft = state
+        .usage
+        .as_ref()
+        .and_then(|usage| usage.draft(&caller, endpoint.name, &model, stream, request_estimate, paigasus_observability::current_ids()));
     // SMA-986 § 5.5 steps 1-5: the route of the model name in the caller's resolved set. Every
     // refusal comes before the tool policy and the limits, so it uses no quota.
     let family = match endpoint.upstream {
@@ -142,15 +154,18 @@ pub(crate) async fn proxy(endpoint: &'static Endpoint, state: AppState, caller: 
     };
     let selected = match select(&state, &caller, &model, family).await {
         Ok(selected) => selected,
-        Err(e) => return e.into_response(),
+        Err(e) => return refused(&mut draft, e, &[]),
     };
+    if let Some(draft) = draft.as_mut() {
+        draft.set_route(&selected);
+    }
     // Steps 8-9: the client of the route's base URL, under the address rules of the org. The
     // client holds no key.
     let client = match route_client(&state, &selected).map(|c| endpoint_client(endpoint.upstream, &c)) {
         Ok(Some(client)) => client,
         // The family check of `select` makes another provider unreachable.
-        Ok(None) => return GatewayError::Internal.into_response(),
-        Err(e) => return e.into_response(),
+        Ok(None) => return refused(&mut draft, GatewayError::Internal, &[]),
+        Err(e) => return refused(&mut draft, e, &[]),
     };
     // SMA-759: a non-stream read stops at the cap of the endpoint. A missing cap is an internal
     // fault, refused before the limits so it uses no quota.
@@ -159,7 +174,7 @@ pub(crate) async fn proxy(endpoint: &'static Endpoint, state: AppState, caller: 
     } else {
         match (endpoint.max_body_bytes)(&state) {
             Some(max_bytes) => Read::Full { max_bytes },
-            None => return GatewayError::Internal.into_response(),
+            None => return refused(&mut draft, GatewayError::Internal, &[]),
         }
     };
 
@@ -204,9 +219,7 @@ pub(crate) async fn proxy(endpoint: &'static Endpoint, state: AppState, caller: 
                 Err(refused) => {
                     // The refusal metric is the operator's signal; this line stays at debug.
                     tracing::debug!(principal = %caller.principal_prn, scope = %caller.scope_prn, reason = ?refused.refusal, endpoint = endpoint.name, "request refused by the tool policy");
-                    let mut resp = GatewayError::from(refused.refusal).into_response();
-                    add_request_report(&mut resp, &refused.entries);
-                    return resp;
+                    return self::refused(&mut draft, GatewayError::from(refused.refusal), &refused.entries);
                 }
             }
         }
@@ -220,11 +233,7 @@ pub(crate) async fn proxy(endpoint: &'static Endpoint, state: AppState, caller: 
     // limits, so a call with no usable key uses no quota.
     let key = match route_key(&state, &selected).await {
         Ok(key) => key,
-        Err(e) => {
-            let mut resp = e.into_response();
-            add_request_report(&mut resp, &request_entries);
-            return resp;
-        }
+        Err(e) => return refused(&mut draft, e, &request_entries),
     };
     // Step 7 (C6): the vendor model id goes into the body that the tool policy left. Every other
     // byte stays the same.
@@ -233,9 +242,7 @@ pub(crate) async fn proxy(endpoint: &'static Endpoint, state: AppState, caller: 
             Ok(rewritten) => body = rewritten,
             Err(e) => {
                 tracing::warn!(endpoint = endpoint.name, reason = %e, "the model of the request body could not be rewritten");
-                let mut resp = GatewayError::from(e).into_response();
-                add_request_report(&mut resp, &request_entries);
-                return resp;
+                return refused(&mut draft, GatewayError::from(e), &request_entries);
             }
         }
     }
@@ -250,9 +257,7 @@ pub(crate) async fn proxy(endpoint: &'static Endpoint, state: AppState, caller: 
                 // The refusal metric is the operator's signal; this line stays at debug.
                 tracing::debug!(principal = %caller.principal_prn, scope = %caller.scope_prn, reason = refusal.label(), endpoint = endpoint.name, "chat completion refused by a limit");
                 // SMA-752 § 6.5.3: the header goes out whenever an entry exists, a limit refusal too.
-                let mut resp = GatewayError::from(refusal).into_response();
-                add_request_report(&mut resp, &request_entries);
-                return resp;
+                return refused(&mut draft, GatewayError::from(refusal), &request_entries);
             }
         },
     };
@@ -281,6 +286,12 @@ pub(crate) async fn proxy(endpoint: &'static Endpoint, state: AppState, caller: 
         guard.set_endpoint(endpoint.name);
         guard.mark_sent();
     }
+    if let Some(draft) = draft.as_mut() {
+        draft.mark_sent();
+    }
+    // SMA-1122: the guard and the draft travel together from here. With both absent the meter is
+    // inactive, and nothing is parsed.
+    let mut meter = RequestMeter { guard, usage: draft };
 
     let started = Instant::now();
     // EGRESS HYGIENE: only the raw body bytes cross the boundary — never the caller's headers.
@@ -295,15 +306,39 @@ pub(crate) async fn proxy(endpoint: &'static Endpoint, state: AppState, caller: 
             // full-request latency, not just TTFB (see the NOTE on the stream arm below).
             record_upstream_call(status, started, endpoint.name);
             // A4: a 2xx reads a COPY of the body for its usage; a non-2xx charges nothing.
-            if let Some(guard) = guard.as_mut() {
+            let body_usage = (meter.guard.is_some() && status.is_success()).then(|| (endpoint.non_stream_usage)(&upstream_body));
+            if let Some(guard) = meter.guard.as_mut() {
                 if status.is_success() {
-                    match (endpoint.non_stream_usage)(&upstream_body) {
-                        BodyUsage::Reported(total) => guard.set_reported(total),
-                        BodyUsage::Completion(tokens) => guard.set_completion_estimate(tokens),
+                    match body_usage {
+                        Some(BodyUsage::Reported(total)) => guard.set_reported(total),
+                        Some(BodyUsage::Completion(tokens)) => guard.set_completion_estimate(tokens),
+                        None => {}
                     }
                     guard.set_cache_tokens((endpoint.non_stream_cache)(&upstream_body));
                 } else {
                     guard.mark_no_charge();
+                }
+            }
+            // SMA-1122: the record takes the same answer, split into its four numbers.
+            if let Some(draft) = meter.usage.as_mut() {
+                if status.is_success() {
+                    let read = (endpoint.non_stream_tokens)(&upstream_body);
+                    match read.tokens {
+                        Some(tokens) => draft.set_tokens(tokens, true),
+                        None => {
+                            if let BodyUsage::Completion(tokens) = body_usage.unwrap_or_else(|| (endpoint.non_stream_usage)(&upstream_body)) {
+                                draft.set_completion_estimate(tokens);
+                            }
+                        }
+                    }
+                    // A failure in the body has the rule of a failure in a stream: the first
+                    // outcome wins, also over a later refusal of the interception. The tokens and
+                    // the cost do not change.
+                    if read.failed {
+                        draft.finish(UsageOutcome::UpstreamError, None);
+                    }
+                } else {
+                    draft.mark_no_tokens();
                 }
             }
             // SMA-749 § 5.2: the guard read the ORIGINAL body above (D24); interception runs after.
@@ -322,6 +357,7 @@ pub(crate) async fn proxy(endpoint: &'static Endpoint, state: AppState, caller: 
                     let mut resp = GatewayError::ToolInterceptionMalformedResponse.into_response();
                     add_request_report(&mut resp, &request_entries);
                     let status = resp.status();
+                    finish_usage(&mut meter, UsageOutcome::GatewayError, GatewayError::ToolInterceptionMalformedResponse.code(), status);
                     (resp, status)
                 }
                 interception::BodyOutcome::Forward { rewritten, report } => {
@@ -342,6 +378,8 @@ pub(crate) async fn proxy(endpoint: &'static Endpoint, state: AppState, caller: 
                     {
                         resp.headers_mut().insert("paigasus-tool-decisions", v);
                     }
+                    let outcome = if status.is_success() { UsageOutcome::Succeeded } else { UsageOutcome::UpstreamError };
+                    finish_usage(&mut meter, outcome, None, status);
                     (resp, status)
                 }
             }
@@ -363,6 +401,10 @@ pub(crate) async fn proxy(endpoint: &'static Endpoint, state: AppState, caller: 
                 // `terminal_sse_error_stream` below) AFTERWARDS, outside the scope. Anything
                 // added inside the stream adapter — a log line, a metric — will see no ids.
                 let usage = (endpoint.stream_usage)();
+                // SMA-1122: the relay ends the record. It gets the status now.
+                if let Some(draft) = meter.usage.as_mut() {
+                    draft.set_status(status.as_u16());
+                }
                 let out = match interception {
                     // SMA-749: the interceptor owns the terminal frame from here on (D17).
                     // SMA-752 § 6.5.3: the request entries go out before the first upstream frame,
@@ -372,7 +414,7 @@ pub(crate) async fn proxy(endpoint: &'static Endpoint, state: AppState, caller: 
                             endpoint.format,
                             limits,
                             upstream,
-                            guard.take(),
+                            meter,
                             usage,
                             ti,
                             ctx,
@@ -382,7 +424,7 @@ pub(crate) async fn proxy(endpoint: &'static Endpoint, state: AppState, caller: 
                         ),
                         overhead.take(),
                     )),
-                    None => Body::from_stream(terminal_sse_error_stream(upstream, guard.take(), usage, endpoint.terminal)),
+                    None => Body::from_stream(terminal_sse_error_stream(upstream, meter, usage, endpoint.terminal)),
                 };
                 let mut resp = (status, [(header::CONTENT_TYPE, "text/event-stream")], out).into_response();
                 head.apply(resp.headers_mut());
@@ -390,9 +432,13 @@ pub(crate) async fn proxy(endpoint: &'static Endpoint, state: AppState, caller: 
             } else {
                 // Non-2xx `stream:true` request: the upstream answers with a JSON error body (NOT
                 // SSE), so forward it as an error passthrough — no SSE terminal-error wrapping applies.
-                if let Some(guard) = guard.as_mut() {
+                if let Some(guard) = meter.guard.as_mut() {
                     guard.mark_no_charge();
                 }
+                if let Some(draft) = meter.usage.as_mut() {
+                    draft.mark_no_tokens();
+                }
+                finish_usage(&mut meter, UsageOutcome::UpstreamError, None, status);
                 // SMA-986 A1: the key is scrubbed from the error body, also across two chunks.
                 let upstream = scrub_stream(upstream, key.clone());
                 let mut resp = (status, [(header::CONTENT_TYPE, error_content_type(&head))], Body::from_stream(upstream)).into_response();
@@ -415,13 +461,26 @@ pub(crate) async fn proxy(endpoint: &'static Endpoint, state: AppState, caller: 
             // D4: a 2xx did the work, and its usage is in the part of the body that was not read,
             // so the charge is the byte estimate of what was read (the cap after the pre-check).
             // A non-2xx charges nothing.
-            if let Some(guard) = guard.as_mut() {
+            let read_estimate = bytes_to_tokens(if read == 0 { limit } else { read });
+            if let Some(guard) = meter.guard.as_mut() {
                 if status.is_success() {
-                    guard.set_completion_estimate(bytes_to_tokens(if read == 0 { limit } else { read }));
+                    guard.set_completion_estimate(read_estimate);
                 } else {
                     guard.mark_no_charge();
                 }
             }
+            // SMA-1122: the gateway refuses a 2xx that it cannot deliver; the vendor still bills it.
+            let usage_outcome = if status.is_success() {
+                if let Some(draft) = meter.usage.as_mut() {
+                    draft.set_completion_estimate(read_estimate);
+                }
+                UsageOutcome::GatewayError
+            } else {
+                if let Some(draft) = meter.usage.as_mut() {
+                    draft.mark_no_tokens();
+                }
+                UsageOutcome::UpstreamError
+            };
             // G2: with interception on, a 2xx counts as a malformed body. `block` refuses it as one;
             // `allow` has no body to forward, so it gets the too-large error.
             let err = match &interception {
@@ -443,6 +502,7 @@ pub(crate) async fn proxy(endpoint: &'static Endpoint, state: AppState, caller: 
             resp.headers_mut().insert(RETRYABLE_HEADER, HeaderValue::from_static(Retryable::No.as_wire()));
             add_request_report(&mut resp, &request_entries);
             let status = resp.status();
+            finish_usage(&mut meter, usage_outcome, err.code(), status);
             (resp, status)
         }
         Err(err) => {
@@ -454,14 +514,23 @@ pub(crate) async fn proxy(endpoint: &'static Endpoint, state: AppState, caller: 
             // (timeout, transport) keeps the request estimate.
             // A `3xx` is a non-2xx answer with no usable body (D16): no tokens either.
             if matches!(err, UpstreamError::Connect { .. } | UpstreamError::Redirect { .. })
-                && let Some(guard) = guard.as_mut()
+                && let Some(guard) = meter.guard.as_mut()
             {
                 guard.mark_no_charge();
             }
-            let mut resp = GatewayError::from(err).into_response();
+            // SMA-1122: the record has no tokens for each failure before the send, also a connect
+            // that passed its time limit. The charge above keeps its own, smaller set.
+            if (err.is_before_send() || matches!(err, UpstreamError::Redirect { .. }))
+                && let Some(draft) = meter.usage.as_mut()
+            {
+                draft.mark_no_tokens();
+            }
+            let error = GatewayError::from(err);
+            let mut resp = error.into_response();
             add_request_report(&mut resp, &request_entries);
             let status = resp.status();
             record_upstream_call(status, started, endpoint.name);
+            finish_usage(&mut meter, UsageOutcome::UpstreamError, error.code(), status);
             (resp, status)
         }
     };
@@ -509,6 +578,28 @@ pub(crate) async fn proxy(endpoint: &'static Endpoint, state: AppState, caller: 
     // Preflight F14: a full answer (or a stream with no interceptor) records its sample here.
     drop(overhead);
     response
+}
+
+/// The answer of a refusal, with the request entries of the tool policy (§ 6.5.3). It ends the
+/// usage record of the request as `refused`, with no tokens. Each refusal after the draft starts
+/// goes through here, so that no early return can miss the record (SMA-1122).
+fn refused(draft: &mut Option<UsageDraft>, error: GatewayError, requests: &[RequestEntry]) -> Response {
+    let mut resp = error.into_response();
+    add_request_report(&mut resp, requests);
+    if let Some(draft) = draft.as_mut() {
+        draft.set_status(resp.status().as_u16());
+        draft.finish(UsageOutcome::Refused, error.code());
+    }
+    resp
+}
+
+/// Ends the usage record of a request whose answer the handler builds. A stream is ended by its
+/// relay.
+fn finish_usage(meter: &mut RequestMeter, outcome: UsageOutcome, error_code: Option<&'static str>, status: StatusCode) {
+    if let Some(draft) = meter.usage.as_mut() {
+        draft.set_status(status.as_u16());
+        draft.finish(outcome, error_code);
+    }
 }
 
 /// The client of one request's upstream, resolved before the limits. A copy of the pooled client
@@ -596,4 +687,214 @@ pub(crate) fn record_upstream_call(status: StatusCode, started: Instant, endpoin
     let status_class = format!("{}xx", status.as_u16() / 100);
     counter!(names::GATEWAY_UPSTREAM_REQUESTS_TOTAL, "status_class" => status_class, "endpoint" => endpoint).increment(1);
     histogram!(names::GATEWAY_UPSTREAM_REQUEST_DURATION_SECONDS).record(started.elapsed().as_secs_f64());
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::{BTreeMap, HashMap};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    use bytes::Bytes;
+    use paigasus_iam_core::model_registry::{ModelProvider, OwnerScope, RecordState, RouteCredential, RouteModel};
+    use paigasus_proto::paigasus::iam::v1::{IntrospectApiKeyResponse, IntrospectResponse};
+    use uuid::Uuid;
+
+    use super::*;
+    use crate::adapters::http::chat::CHAT;
+    use crate::adapters::http::chat::tests::admit;
+    use crate::adapters::http::usage;
+    use crate::adapters::iam::{CallerCredential, DpopContext, Iam, IamError, IamHealth};
+    use crate::adapters::upstream_pool::{ModelClients, UpstreamTimeouts};
+    use crate::application::model_routes::{ModelRouteCache, ModelRouteSettings, NoopObserver, ResolveError, ResolvedRoute, SecretResolver};
+    use crate::application::request_meter::UsageCapture;
+    use crate::config::OpenAiConfig;
+    use crate::domain::decision_log::OsEntropy;
+    use crate::domain::limits::{LimitRules, SystemClock};
+    use crate::domain::model_routes::{ModelRouteSource, ScopeRoutes, SealedSecret, SourceError};
+    use crate::test_support::{MemorySink, ORG_A_PRN, ScriptedStore, caller};
+
+    static USAGE_READS: AtomicUsize = AtomicUsize::new(0);
+    static CACHE_READS: AtomicUsize = AtomicUsize::new(0);
+    static TOKEN_READS: AtomicUsize = AtomicUsize::new(0);
+
+    /// The chat endpoint, with a count of each read of a non-stream answer.
+    static COUNTED: Endpoint = Endpoint {
+        name: CHAT.name,
+        upstream: Upstream::OpenAi(UpstreamRoute::ChatCompletions),
+        format: Format::OpenAiChat,
+        parse: |body, _| {
+            let model = serde_json::from_slice::<serde_json::Value>(body).map_err(|_| GatewayError::BadRequestBody)?["model"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned();
+            Ok(RequestFacts {
+                model,
+                stream: false,
+                request_estimate: 1,
+            })
+        },
+        strict_with_policy: false,
+        non_stream_usage: |body| {
+            USAGE_READS.fetch_add(1, Ordering::SeqCst);
+            usage::non_stream_usage(body)
+        },
+        non_stream_cache: |body| {
+            CACHE_READS.fetch_add(1, Ordering::SeqCst);
+            usage::non_stream_cache(body)
+        },
+        non_stream_tokens: |body| {
+            TOKEN_READS.fetch_add(1, Ordering::SeqCst);
+            usage::non_stream_tokens(body)
+        },
+        stream_usage: || unreachable!("no stream in this test"),
+        terminal: "",
+        limits: |ti, _state| ti.limits,
+        max_body_bytes: |s| Some(s.max_response_bytes),
+        cap_key: "max_response_bytes",
+    };
+
+    /// `proxy` runs after auth, so it never calls IAM.
+    struct UnusedIam;
+
+    #[async_trait::async_trait]
+    impl Iam for UnusedIam {
+        async fn health(&self) -> Result<IamHealth, IamError> {
+            unreachable!()
+        }
+        async fn introspect_api_key(&self, _: &str) -> Result<IntrospectApiKeyResponse, IamError> {
+            unreachable!()
+        }
+        async fn introspect_token(&self, _: &str, _: Option<DpopContext>) -> Result<IntrospectResponse, IamError> {
+            unreachable!()
+        }
+        async fn list_model_credentials(&self, _: &CallerCredential, _: &str) -> Result<Vec<crate::adapters::iam::client::CredentialSummary>, IamError> {
+            unreachable!()
+        }
+        async fn authorize_audited(&self, _: &CallerCredential, _: &str, _: &str, _: &str, _: &BTreeMap<String, String>) -> Result<bool, IamError> {
+            unreachable!()
+        }
+        async fn is_authorized_self(&self, _: &CallerCredential, _: &str, _: &str, _: &str) -> Result<bool, IamError> {
+            unreachable!()
+        }
+    }
+
+    /// One model, `fast`.
+    struct OneModel;
+
+    #[async_trait::async_trait]
+    impl ModelRouteSource for OneModel {
+        async fn routes(&self, _: ScopeKey) -> Result<ScopeRoutes, SourceError> {
+            let credential = Arc::new(RouteCredential {
+                id: Uuid::from_u128(7),
+                owner: OwnerScope::Org,
+                provider: ModelProvider::OpenAi,
+                base_url: None,
+                state: RecordState::Active,
+                generation: 1,
+            });
+            let model = RouteModel {
+                id: Uuid::from_u128(8),
+                owner: OwnerScope::Org,
+                name: "fast".to_owned(),
+                vendor_model: "gpt-test".to_owned(),
+                credential_id: credential.id,
+                state: RecordState::Active,
+                max_output_tokens: 1,
+                context_window_tokens: 10,
+                prices: Default::default(),
+                api_support: None,
+                created_at: Default::default(),
+            };
+            Ok(ScopeRoutes {
+                models: BTreeMap::from([("fast".to_owned(), ResolvedRoute { model, credential })]),
+                sealed: HashMap::new(),
+                names: Default::default(),
+            })
+        }
+    }
+
+    struct OneKey;
+
+    #[async_trait::async_trait]
+    impl SecretResolver for OneKey {
+        async fn resolve(&self, _: ScopeKey, _: &ResolvedRoute, _: Option<&SealedSecret>) -> Result<UpstreamKey, ResolveError> {
+            Ok(UpstreamKey::new(zeroize::Zeroizing::new("sk-test".to_owned())))
+        }
+        fn retain(&self, _: ScopeKey, _: &ScopeRoutes) {}
+    }
+
+    /// A vendor that answers each request with one completion with usage.
+    async fn vendor() -> String {
+        const ANSWER: &str = r#"{"choices":[{"message":{"content":"a"}}],"usage":{"prompt_tokens":3,"completion_tokens":4,"total_tokens":7}}"#;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let base_url = format!("http://{}", listener.local_addr().expect("addr"));
+        let app = axum::Router::new().fallback(|| async { ([(header::CONTENT_TYPE, "application/json")], ANSWER) });
+        tokio::spawn(async move { axum::serve(listener, app).await });
+        base_url
+    }
+
+    /// The reads of one non-stream answer: with usage off they are those of before SMA-1122, so
+    /// none at all with `[limits]` off too. The token split is read only with usage on.
+    #[tokio::test]
+    async fn usage_off_reads_a_non_stream_answer_no_more_than_before() {
+        let base_url = vendor().await;
+        let clients = ModelClients::operator(
+            &OpenAiConfig { base_url, extra_ca_bundle_path: None },
+            None,
+            UpstreamTimeouts {
+                connect: Duration::from_secs(10),
+                first_byte: Duration::from_secs(30),
+                stream_idle: Duration::from_secs(30),
+            },
+        )
+        .expect("clients build");
+        let state = AppState {
+            decision_trace: None,
+            agent_export: None,
+            mcp: None,
+            agents: None,
+            model_routes: Some(ModelRouteCache::new(Arc::new(OneModel), ModelRouteSettings::default(), Arc::new(SystemClock), Arc::new(NoopObserver))),
+            secrets: Some(Arc::new(OneKey)),
+            credential_test: None,
+            agent_screen: None,
+            iam: Arc::new(UnusedIam),
+            clients: Arc::new(clients),
+            max_request_bytes: 1 << 20,
+            max_response_bytes: 1 << 20,
+            capabilities: crate::service_info::Capabilities {
+                chat_stream: true,
+                decision_trace_export: false,
+            },
+            limits: None,
+            dpop_enabled: false,
+            tool_interception: None,
+            tool_policy: None,
+            responses: None,
+            messages: None,
+            usage: None,
+        };
+        // (usage on, limits on) and the reads of (usage, cache, tokens).
+        for (usage_on, limits_on, want) in [(false, false, (0, 0, 0)), (false, true, (1, 1, 0)), (true, false, (0, 0, 1)), (true, true, (1, 1, 1))] {
+            for count in [&USAGE_READS, &CACHE_READS, &TOKEN_READS] {
+                count.store(0, Ordering::SeqCst);
+            }
+            let mut state = state.clone();
+            let sink = Arc::new(MemorySink::default());
+            state.usage = usage_on.then(|| {
+                Arc::new(UsageCapture {
+                    sink: sink.clone(),
+                    clock: Arc::new(SystemClock),
+                    entropy: Arc::new(OsEntropy),
+                })
+            });
+            state.limits = limits_on.then(|| Arc::new(crate::application::limits::Limits::new(LimitRules::default(), ScriptedStore::new(admit), Arc::new(SystemClock))));
+            let body = EnvelopeBytes(Bytes::from_static(br#"{"model":"fast","messages":[]}"#));
+            let resp = proxy(&COUNTED, state, caller(ORG_A_PRN), Forward::default(), body).await;
+            assert_eq!(resp.status(), StatusCode::OK);
+            let reads = (USAGE_READS.load(Ordering::SeqCst), CACHE_READS.load(Ordering::SeqCst), TOKEN_READS.load(Ordering::SeqCst));
+            assert_eq!(reads, want, "usage {usage_on}, limits {limits_on}");
+            assert_eq!(sink.records().len(), usize::from(usage_on));
+        }
+    }
 }

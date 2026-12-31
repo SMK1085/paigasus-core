@@ -101,6 +101,17 @@ pub struct GatewayConfig {
     /// SMA-1063: the external agents. Off by default. The `Defaults` layer has no entry on purpose.
     #[serde(default)]
     pub agents: AgentsConfig,
+    /// SMA-1122: the usage capture. Off by default. The `Defaults` layer has no entry on purpose.
+    #[serde(default)]
+    pub usage: UsageConfig,
+}
+
+/// `[usage]` (SMA-1122). A later version adds the store.
+#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct UsageConfig {
+    /// `GATEWAY_USAGE__ENABLED`. This version has no usage store, so `true` stops the boot.
+    pub enabled: bool,
 }
 
 /// `[model_credentials]` (SMA-986): where the gateway finds its HPKE private keys.
@@ -1028,6 +1039,10 @@ impl GatewayConfig {
         // SMA-756: the MCP table is validated even when it is off (a typo in a CIDR must not wait for the switch).
         self.mcp.validate(&self.tool_policy)?;
         self.agents.validate(self.iam.service_credential_file.as_deref())?;
+        // SMA-1122: a capture that writes nowhere must not start.
+        if self.usage.enabled {
+            return Err("usage.enabled = true needs a usage store, and this version has none".to_string());
+        }
         Ok(warnings)
     }
 
@@ -2972,6 +2987,36 @@ mod tests {
         assert!(removed_key_vars(&none).is_empty());
         let one: HashMap<String, String> = [("GATEWAY_UPSTREAM__ANTHROPIC__API_KEY".to_owned(), "k".to_owned())].into_iter().collect();
         assert_eq!(removed_key_vars(&one), vec!["GATEWAY_UPSTREAM__ANTHROPIC__API_KEY"]);
+    }
+
+    #[test]
+    fn usage_is_off_by_default_and_on_stops_the_boot() {
+        let cfg = tp_load(valid_toml()).expect("loads with no [usage] table");
+        assert!(!cfg.usage.enabled);
+        assert!(cfg.validate().is_ok(), "{:?}", cfg.validate());
+        let cfg = tp_load(&format!("{}\n[usage]\nenabled = true\n", valid_toml())).expect("loads");
+        assert!(cfg.validate().unwrap_err().contains("needs a usage store"));
+    }
+
+    #[test]
+    fn the_environment_sets_usage_and_an_unknown_key_fails() {
+        figment::Jail::expect_with(|jail| {
+            jail.create_file("gateway.toml", valid_toml())?;
+            jail.set_env("GATEWAY_USAGE__ENABLED", "true");
+            assert!(GatewayConfig::figment().extract::<GatewayConfig>()?.usage.enabled);
+            Ok(())
+        });
+        assert!(tp_load(&format!("{}\n[usage]\nenable = true\n", valid_toml())).is_err());
+    }
+
+    #[test]
+    fn the_example_usage_table_is_off() {
+        let example = include_str!("../gateway.toml.example");
+        let start = example.find("\n[usage]\n").expect("the example holds the usage table");
+        let block: String = example[start..].lines().take(3).collect::<Vec<_>>().join("\n");
+        let cfg = tp_load(&format!("{}\n{block}\n", valid_toml())).expect("the table parses");
+        assert!(!cfg.usage.enabled);
+        assert!(cfg.validate().is_ok());
     }
 
     #[test]
