@@ -17,7 +17,7 @@ export type ServiceAccountContext = {
 
 export const serviceAccountTable = defineDataTable<ServiceAccountRowView, ServiceAccountContext>({
   rowId: (row) => row.prn,
-  // An account with no id is never selected. The first test keeps `null === null` out.
+  // An account with no id is never selected. The first condition keeps `null === null` out.
   rowProps: (row, { selectedId }) => ({ 'data-testid': 'sa-row', 'data-selected': String(row.id !== null && row.id === selectedId) }),
   columns: (col) => [
     col.accessor('name', { header: 'Name', rowHeader: true }),

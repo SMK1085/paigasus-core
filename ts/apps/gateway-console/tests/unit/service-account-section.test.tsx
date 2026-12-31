@@ -19,7 +19,11 @@ import { ServiceAccountSection } from '../../app/_components/service-account-sec
 import type { ApiKeyRowView, IssueKeyState, SectionOk, SelectedView, ServiceAccountActions, ServiceAccountRowView } from '../../app/(console)/service-accounts/view';
 
 vi.mock('next/link', () => ({
-  default: ({ href, children }: { href: string; children?: ReactNode }) => <a href={href}>{children}</a>,
+  default: ({ href, children, 'aria-label': label }: { href: string; children?: ReactNode; 'aria-label'?: string }) => (
+    <a href={href} aria-label={label}>
+      {children}
+    </a>
+  ),
 }));
 vi.mock('next/navigation', async (importOriginal) => ({ ...(await importOriginal<typeof import('next/navigation')>()), usePathname: () => '/orgs/0190a100-0000-7000-8000-00000000000a' }));
 
@@ -835,6 +839,23 @@ describe('the two tables (SMA-1138)', () => {
     expect(within(panel()).getByText('No more rows.')).toBeDefined();
     expect(within(screen.getByRole('navigation', { name: 'API key pages' })).getByRole('link', { name: 'Previous' })).toBeDefined();
     expect(screen.queryByText('No API keys yet')).toBeNull();
+  });
+
+  it('marks the row of the selected service account', () => {
+    render(section(view(), actions()));
+
+    expect(screen.getByTestId('sa-row').getAttribute('data-selected')).toBe('true');
+  });
+
+  it('keeps the page of the service accounts, and drops the key page and the tools panel, in the row link', () => {
+    render(section(view({ page: { offset: 50, nextOffset: null }, saOffset: 50, keyOffset: 50 }), actions()));
+
+    const href = within(screen.getByTestId('sa-row')).getByRole('link', { name: 'Select ci-bot' }).getAttribute('href');
+    const query = new URL(href ?? '', 'http://unit.test').searchParams;
+    expect(query.get('saOffset')).toBe('50');
+    expect(query.get('sa')).toBe(SA_ID);
+    expect(query.has('keyOffset')).toBe(false);
+    expect(query.has('tools')).toBe(false);
   });
 
   it('does not select an account that has no id', () => {

@@ -61,14 +61,15 @@ const SECOND_CREDENTIAL_ID = '0190a1f1-0000-7000-8000-0000000000c2';
 const SECOND_MODEL_ID = '0190a1f2-0000-7000-8000-0000000000d2';
 const SECOND_MODEL = 'claude-e2e';
 
+/** The vendor key and the model of `seedModels`. `seedTableRows` has them as its first row. */
+const FIRST_CREDENTIAL = { id: E2E_CREDENTIAL_ID, scopePrn: ORG_PRN, name: E2E_CREDENTIAL_NAME, provider: ModelProvider.OPENAI, secret: GATEWAY_OPENAI_KEY };
+const FIRST_MODEL = { id: E2E_MODEL_ID, scopePrn: ORG_PRN, name: E2E_MODEL, credentialId: E2E_CREDENTIAL_ID, vendorModel: E2E_MODEL, maxOutputTokens: 4096, contextWindowTokens: 128_000 };
+
 /** The model registry of `seedTableRows`: two vendor keys, one model for each, and both models granted to TEAM. */
 const TABLE_ROW_MODELS = {
-  credentials: [
-    { id: E2E_CREDENTIAL_ID, scopePrn: ORG_PRN, name: E2E_CREDENTIAL_NAME, provider: ModelProvider.OPENAI, secret: GATEWAY_OPENAI_KEY },
-    { id: SECOND_CREDENTIAL_ID, scopePrn: ORG_PRN, name: 'e2e-anthropic', provider: ModelProvider.ANTHROPIC, secret: 'sk-e2e-anthropic-key' },
-  ],
+  credentials: [FIRST_CREDENTIAL, { id: SECOND_CREDENTIAL_ID, scopePrn: ORG_PRN, name: 'e2e-anthropic', provider: ModelProvider.ANTHROPIC, secret: 'sk-e2e-anthropic-key' }],
   models: [
-    { id: E2E_MODEL_ID, scopePrn: ORG_PRN, name: E2E_MODEL, credentialId: E2E_CREDENTIAL_ID, vendorModel: E2E_MODEL, maxOutputTokens: 4096, contextWindowTokens: 128_000 },
+    FIRST_MODEL,
     { id: SECOND_MODEL_ID, scopePrn: ORG_PRN, name: SECOND_MODEL, credentialId: SECOND_CREDENTIAL_ID, vendorModel: SECOND_MODEL, maxOutputTokens: 4096, contextWindowTokens: 200_000 },
   ],
   grants: [
@@ -272,8 +273,8 @@ export function worldHandlers(options: WorldOptions = {}): FakeIamHandlers {
   const modelWorld = modelWorldHandlers({
     nodes: { organizations: [{ prn: ORG_PRN }], teams: routeNodes.teams, projects: routeNodes.projects },
     ...(options.seedModels === true && {
-      credentials: [{ id: E2E_CREDENTIAL_ID, scopePrn: ORG_PRN, name: E2E_CREDENTIAL_NAME, provider: ModelProvider.OPENAI, secret: GATEWAY_OPENAI_KEY }],
-      models: [{ id: E2E_MODEL_ID, scopePrn: ORG_PRN, name: E2E_MODEL, credentialId: E2E_CREDENTIAL_ID, vendorModel: E2E_MODEL, maxOutputTokens: 4096, contextWindowTokens: 128_000 }],
+      credentials: [FIRST_CREDENTIAL],
+      models: [FIRST_MODEL],
     }),
     ...(options.seedTableRows === true && TABLE_ROW_MODELS),
   });
