@@ -6,6 +6,7 @@ use figment::providers::{Env, Format, Serialized, Toml};
 use figment::{Figment, error::Error as FigmentError};
 use paigasus_gateway_core::{OnUnavailable, TenantMode};
 use paigasus_kernel::detect::Severity;
+use sea_orm::sqlx::postgres::{PgConnectOptions, PgSslMode};
 use secrecy::{ExposeSecret, SecretString};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -106,12 +107,179 @@ pub struct GatewayConfig {
     pub usage: UsageConfig,
 }
 
-/// `[usage]` (SMA-1122). A later version adds the store.
-#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
+/// `[usage]` (SMA-1122): the usage capture and, with `[usage.store]` (SMA-1148), the database that
+/// takes the records.
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct UsageConfig {
-    /// `GATEWAY_USAGE__ENABLED`. This version has no usage store, so `true` stops the boot.
+    /// `GATEWAY_USAGE__ENABLED`. `true` needs `[usage.store]`.
     pub enabled: bool,
+    /// Checked also with `enabled = false`, so that a fault shows before the switch.
+    pub store: Option<UsageStoreConfig>,
+}
+
+/// The `kind` selects the backend. A new backend is a new variant.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum UsageStoreConfig {
+    Postgres(PostgresUsageStoreConfig),
+}
+
+/// `[usage.store]` with `kind = "postgres"` (SMA-1148).
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct PostgresUsageStoreConfig {
+    /// The URL holds credentials: skipped on `Serialize`, redacted on `Debug` (the `limits.redis_url`
+    /// pattern). Set it through `GATEWAY_USAGE__STORE__DATABASE_URL`. An `Option`, so that a missing
+    /// value gives a clear text.
+    #[serde(default, skip_serializing)]
+    pub database_url: Option<SecretString>,
+    /// How many full months of records stay, besides the current month. `0` keeps each record.
+    #[serde(default = "default_record_retention_months")]
+    pub record_retention_months: u32,
+    /// The same for the hourly sums and the losses.
+    #[serde(default = "default_rollup_retention_months")]
+    pub rollup_retention_months: u32,
+    /// The longest wait for the migration lock in one attempt.
+    #[serde(default = "default_usage_migration_lock_wait_secs")]
+    pub migration_lock_wait_secs: u64,
+}
+
+fn default_record_retention_months() -> u32 {
+    3
+}
+
+fn default_rollup_retention_months() -> u32 {
+    25
+}
+
+fn default_usage_migration_lock_wait_secs() -> u64 {
+    120
+}
+
+/// The longest retention that the configuration accepts: 100 years.
+const MAX_RETENTION_MONTHS: u32 = 1200;
+
+/// The URL parameters that sqlx 0.9.1 reads (`sqlx-postgres/src/options/parse.rs`), besides
+/// `options[..]`. sqlx writes the name and the value of each other parameter to the log, so the
+/// gateway refuses it before the parser sees it.
+const POSTGRES_URL_PARAMETERS: [&str; 18] = [
+    "sslmode",
+    "ssl-mode",
+    "sslrootcert",
+    "ssl-root-cert",
+    "ssl-ca",
+    "sslcert",
+    "ssl-cert",
+    "sslkey",
+    "ssl-key",
+    "statement-cache-capacity",
+    "host",
+    "hostaddr",
+    "port",
+    "dbname",
+    "user",
+    "password",
+    "application_name",
+    "options",
+];
+
+/// The fixed text of a URL that is not usable. It never holds a part of the URL.
+const NOT_A_POSTGRES_URL: &str = "usage.store.database_url is not a Postgres URL";
+
+impl PostgresUsageStoreConfig {
+    fn url(&self) -> Result<&str, String> {
+        self.database_url
+            .as_ref()
+            .map(|u| u.expose_secret().trim())
+            .filter(|u| !u.is_empty())
+            .ok_or_else(|| "usage.store.database_url is required (set GATEWAY_USAGE__STORE__DATABASE_URL)".to_string())
+    }
+
+    /// The parsed URL.
+    ///
+    /// # Errors
+    ///
+    /// A fixed text that never holds a part of the URL. An unknown parameter is named by its key.
+    pub fn connect_options(&self) -> Result<PgConnectOptions, String> {
+        let raw = self.url()?;
+        let url = reqwest::Url::parse(raw).map_err(|_| NOT_A_POSTGRES_URL.to_string())?;
+        if !matches!(url.scheme(), "postgres" | "postgresql") {
+            return Err(NOT_A_POSTGRES_URL.to_string());
+        }
+        for (key, _) in url.query_pairs() {
+            if !POSTGRES_URL_PARAMETERS.contains(&&*key) && !(key.starts_with("options[") && key.ends_with(']')) {
+                return Err(format!("usage.store.database_url has an unknown parameter: {key:?}"));
+            }
+        }
+        raw.parse().map_err(|_| NOT_A_POSTGRES_URL.to_string())
+    }
+
+    /// The host and the port that the client dials. `None` for a Unix socket, and for a URL that
+    /// does not parse (`validate` refuses it).
+    fn dialed(&self) -> Option<(String, u16)> {
+        let options = self.connect_options().ok()?;
+        if options.get_socket().is_some() || options.get_host().starts_with('/') {
+            return None;
+        }
+        // sqlx dials `hostaddr` in place of the host, and it has no getter for it.
+        let hostaddr = reqwest::Url::parse(self.url().ok()?)
+            .ok()?
+            .query_pairs()
+            .filter(|(key, _)| key == "hostaddr")
+            .map(|(_, value)| value.into_owned())
+            .last()
+            .or_else(|| std::env::var("PGHOSTADDR").ok().filter(|v| v.parse::<std::net::IpAddr>().is_ok()));
+        let host = hostaddr.unwrap_or_else(|| options.get_host().to_owned());
+        let host = host.trim_start_matches('[').trim_end_matches(']').to_ascii_lowercase();
+        Some((host, options.get_port()))
+    }
+
+    /// The boot checks of the table. `Ok` holds the warnings.
+    fn validate(&self) -> Result<Vec<String>, String> {
+        let options = self.connect_options()?;
+        if !(1..=3600).contains(&self.migration_lock_wait_secs) {
+            return Err(format!("usage.store.migration_lock_wait_secs must be between 1 and 3600 (got {})", self.migration_lock_wait_secs));
+        }
+        let (records, rollup) = (self.record_retention_months, self.rollup_retention_months);
+        for (key, months) in [("record_retention_months", records), ("rollup_retention_months", rollup)] {
+            if months > MAX_RETENTION_MONTHS {
+                return Err(format!("usage.store.{key} must be at most {MAX_RETENTION_MONTHS} (got {months})"));
+            }
+        }
+        if rollup != 0 && (records == 0 || rollup < records) {
+            return Err("usage.store.rollup_retention_months must not be shorter than record_retention_months (0 keeps the data)".to_string());
+        }
+        let loopback = self
+            .dialed()
+            .is_none_or(|(host, _)| host == "localhost" || host.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback()));
+        if !loopback && !matches!(options.get_ssl_mode(), PgSslMode::VerifyFull) {
+            return Ok(vec![
+                "usage.store.database_url names a server that is not on loopback, and sslmode is not verify-full: \
+                 the connection is not safe against an attacker on the network"
+                    .to_string(),
+            ]);
+        }
+        Ok(Vec::new())
+    }
+}
+
+impl UsageConfig {
+    /// The address of the store, for the refused addresses of the outbound clients. `None` with
+    /// usage off, and for a Unix socket.
+    #[must_use]
+    pub fn store_dependency(&self) -> Option<DependencyHost> {
+        if !self.enabled {
+            return None;
+        }
+        let UsageStoreConfig::Postgres(postgres) = self.store.as_ref()?;
+        let (host, port) = postgres.dialed()?;
+        Some(DependencyHost {
+            host,
+            port,
+            origin: "usage.store.database_url".to_string(),
+        })
+    }
 }
 
 /// `[model_credentials]` (SMA-986): where the gateway finds its HPKE private keys.
@@ -1040,8 +1208,10 @@ impl GatewayConfig {
         self.mcp.validate(&self.tool_policy)?;
         self.agents.validate(self.iam.service_credential_file.as_deref())?;
         // SMA-1122: a capture that writes nowhere must not start.
-        if self.usage.enabled {
-            return Err("usage.enabled = true needs a usage store, and this version has none".to_string());
+        match &self.usage.store {
+            Some(UsageStoreConfig::Postgres(postgres)) => warnings.extend(postgres.validate()?),
+            None if self.usage.enabled => return Err("usage.enabled = true requires [usage.store]".to_string()),
+            None => {}
         }
         Ok(warnings)
     }
@@ -2989,13 +3159,105 @@ mod tests {
         assert_eq!(removed_key_vars(&one), vec!["GATEWAY_UPSTREAM__ANTHROPIC__API_KEY"]);
     }
 
+    const STORE: &str = "[usage]\nenabled = true\n[usage.store]\nkind = \"postgres\"\n";
+
     #[test]
-    fn usage_is_off_by_default_and_on_stops_the_boot() {
-        let cfg = tp_load(valid_toml()).expect("loads with no [usage] table");
-        assert!(!cfg.usage.enabled);
-        assert!(cfg.validate().is_ok(), "{:?}", cfg.validate());
-        let cfg = tp_load(&format!("{}\n[usage]\nenabled = true\n", valid_toml())).expect("loads");
-        assert!(cfg.validate().unwrap_err().contains("needs a usage store"));
+    fn usage_on_needs_a_store() {
+        let cfg = tp_load(valid_toml()).expect("no [usage] table");
+        assert!(!cfg.usage.enabled && cfg.usage.store.is_none());
+        let cfg = tp_load(&format!("{}\n[usage]\nenabled = true\n", valid_toml())).unwrap();
+        assert_eq!(cfg.validate().unwrap_err(), "usage.enabled = true requires [usage.store]");
+    }
+
+    #[test]
+    fn the_store_has_the_defaults_of_the_design() {
+        let cfg = tp_load(&format!("{}\n{STORE}database_url = \"postgres://u:p@127.0.0.1/usage\"\n", valid_toml())).unwrap();
+        assert!(cfg.validate().unwrap().iter().all(|w| !w.contains("usage.store")));
+        let Some(UsageStoreConfig::Postgres(pg)) = &cfg.usage.store else { panic!("a store") };
+        assert_eq!((pg.record_retention_months, pg.rollup_retention_months, pg.migration_lock_wait_secs), (3, 25, 120));
+        let host = cfg.usage.store_dependency().unwrap();
+        assert_eq!((host.host.as_str(), host.port, host.origin.as_str()), ("127.0.0.1", 5432, "usage.store.database_url"));
+    }
+
+    #[test]
+    fn the_refused_address_of_the_store_is_the_one_that_the_client_dials() {
+        let host_of = |url: &str, enabled: bool| {
+            let cfg = tp_load(&format!(
+                "{}\n[usage]\nenabled = {enabled}\n[usage.store]\nkind = \"postgres\"\ndatabase_url = \"{url}\"\n",
+                valid_toml()
+            ))
+            .unwrap();
+            cfg.usage.store_dependency().map(|d| (d.host, d.port))
+        };
+        assert_eq!(host_of("postgres://u:p@DB.Example.test:6432/usage", true), Some(("db.example.test".to_owned(), 6432)));
+        assert_eq!(host_of("postgres://u:p@[::1]/usage", true), Some(("::1".to_owned(), 5432)));
+        assert_eq!(host_of("postgres://u:p@db.example.test/usage?hostaddr=10.0.0.9", true), Some(("10.0.0.9".to_owned(), 5432)));
+        assert_eq!(host_of("postgres:///usage?host=/var/run/postgresql", true), None);
+        assert_eq!(host_of("postgres://u:p@db.example.test/usage", false), None);
+    }
+
+    #[test]
+    fn a_wrong_store_stops_the_boot_and_no_text_holds_the_secret() {
+        let ok = "database_url = \"postgres://u:canary-pw@db.example.test/usage\"\n";
+        for (lines, want) in [
+            (String::new(), "GATEWAY_USAGE__STORE__DATABASE_URL"),
+            ("database_url = \" \"\n".to_owned(), "GATEWAY_USAGE__STORE__DATABASE_URL"),
+            ("database_url = \"mysql://u:canary-pw@db/usage\"\n".to_owned(), "usage.store.database_url is not a Postgres URL"),
+            ("database_url = \"postgres://u:p@db/usage?pasword=canary-pw\"\n".to_owned(), "pasword"),
+            (
+                "database_url = \"postgres://u:canary-pw@db:notaport/usage\"\n".to_owned(),
+                "usage.store.database_url is not a Postgres URL",
+            ),
+            (format!("{ok}migration_lock_wait_secs = 0\n"), "migration_lock_wait_secs"),
+            (format!("{ok}migration_lock_wait_secs = 3601\n"), "migration_lock_wait_secs"),
+            (format!("{ok}rollup_retention_months = 1201\n"), "rollup_retention_months"),
+            (format!("{ok}record_retention_months = 26\n"), "rollup_retention_months"),
+            (format!("{ok}record_retention_months = 0\n"), "rollup_retention_months"),
+        ] {
+            let err = tp_load(&format!("{}\n{STORE}{lines}", valid_toml())).unwrap().validate().unwrap_err();
+            assert!(err.contains(want) && !err.contains("canary-pw"), "{lines}: {err}");
+        }
+        for bad in ["[usage.store]\nkind = \"mysql\"\n", "[usage.store]\nkind = \"postgres\"\ndatabase = \"x\"\n"] {
+            assert!(tp_load(&format!("{}\n{bad}", valid_toml())).is_err(), "{bad}");
+        }
+        let cfg = tp_load(&format!("{}\n{STORE}{ok}", valid_toml())).unwrap();
+        for text in [format!("{cfg:?}"), serde_json::to_string(&cfg).unwrap()] {
+            assert!(!text.contains("canary-pw") && !text.contains("db.example.test"), "{text}");
+        }
+    }
+
+    /// The table is checked also with usage off, so that a fault shows before the switch.
+    #[test]
+    fn a_store_is_checked_with_usage_off() {
+        let cfg = tp_load(&format!("{}\n[usage.store]\nkind = \"postgres\"\n", valid_toml())).unwrap();
+        assert!(cfg.validate().unwrap_err().contains("GATEWAY_USAGE__STORE__DATABASE_URL"));
+    }
+
+    #[test]
+    fn a_remote_store_without_verify_full_gives_a_warning() {
+        for (url, warns) in [
+            ("postgres://u:p@db.example.test/usage", true),
+            ("postgres://u:p@db.example.test/usage?sslmode=require", true),
+            ("postgres://u:p@db.example.test/usage?sslmode=verify-full", false),
+            ("postgres://u:p@localhost/usage", false),
+            ("postgres://u:p@[::1]/usage", false),
+            ("postgres:///usage?host=/var/run/postgresql", false),
+        ] {
+            let warnings = tp_load(&format!("{}\n{STORE}database_url = \"{url}\"\n", valid_toml())).unwrap().validate().unwrap();
+            assert_eq!(warnings.iter().any(|w| w.contains("usage.store.database_url") && w.contains("verify-full")), warns, "{url}");
+            assert!(warnings.iter().all(|w| !w.contains("db.example.test")), "{url}");
+        }
+    }
+
+    #[test]
+    fn the_environment_sets_the_store_url() {
+        figment::Jail::expect_with(|jail| {
+            jail.create_file("gateway.toml", &format!("{}\n{STORE}", valid_toml()))?;
+            jail.set_env("GATEWAY_USAGE__STORE__DATABASE_URL", "postgres://u:p@127.0.0.1:6000/usage");
+            let cfg: GatewayConfig = GatewayConfig::figment().extract()?;
+            assert_eq!(cfg.usage.store_dependency().map(|d| d.port), Some(6000));
+            Ok(())
+        });
     }
 
     #[test]

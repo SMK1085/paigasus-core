@@ -146,6 +146,14 @@ time = { version = "0.3", features = ["parsing", "formatting"] }
 zeroize = { workspace = true }
 # SMA-1063: the constant-time comparison of the credential of the agent host with the IAM credential.
 aws-lc-rs = { workspace = true }
+# SMA-1148: the Postgres store of the usage records (`adapters::usage_store`) and its migration.
+sea-orm = { workspace = true }
+sea-orm-migration = { workspace = true }
+# Postgres TLS (SMA-912 G6). sea-orm has no aws-lc runtime feature, so this direct line turns on
+# sqlx's `tls-rustls-aws-lc-rs` (aws-lc-rs provider, webpki-roots trust store). Never the
+# `-native-roots` variant: it changes the Postgres trust store. Guard:
+# `adapters::usage_store::tests::sqlx_is_built_with_tls`.
+sqlx = { version = "0.9", default-features = false, features = ["tls-rustls-aws-lc-rs"] }
 
 # figment's `Jail` test helper is feature-gated (`#[cfg(any(test, feature = "test"))]`);
 # the workspace baseline only carries `toml`/`env`, so the "test" feature is added here as a
@@ -202,6 +210,12 @@ paigasus-helikon-runtime-axum = "=0.5.14"
 # binary. `version = "0.0.0"` is REQUIRED, not redundant: `rs/deny.toml` sets
 # `wildcards = "deny"`, and a path dependency with no version counts as a wildcard.
 paigasus-logging = { path = "../../libs/paigasus-logging", version = "0.0.0", features = ["test-support"] }
+
+[package.metadata.cargo-machete]
+# `sqlx` is never named in code. The line turns on sqlx's rustls TLS with the aws-lc-rs provider and
+# the webpki-roots trust store for Postgres. Without it, sqlx has no TLS and PgSslMode::Prefer
+# connects in plaintext. Guard: adapters::usage_store::tests::sqlx_is_built_with_tls.
+ignored = ["sqlx"]
 
 [lints]
 workspace = true

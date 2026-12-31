@@ -475,7 +475,19 @@
 # org   = "6f1c0000-0000-4000-8000-000000000001"
 # cidrs = ["10.20.0.0/16"]
 
-# The usage capture of each model request. It is off. The usage store arrives in a later version,
-# and until then enabled = true stops the boot. Env: GATEWAY_USAGE__ENABLED.
+# The usage capture of each model request. It is off. enabled = true needs [usage.store] below.
+# Env: GATEWAY_USAGE__ENABLED.
 [usage]
 enabled = false
+
+# The store of the usage records: a Postgres 15 or newer database that belongs to the gateway only.
+# A database that is down does not stop the boot, and no database fault changes an answer of the
+# gateway. See docs/ops/RUNBOOK-gateway-usage.md.
+# [usage.store]
+# kind = "postgres"
+# The URL holds credentials: set it in GATEWAY_USAGE__STORE__DATABASE_URL, not in this file. With a
+# server that is not on loopback, use sslmode=verify-full (and sslrootcert), else the boot warns.
+# database_url = "postgres://gateway_usage:<password>@db.example.com:5432/gateway_usage?sslmode=verify-full"
+# record_retention_months  = 3     # default shown; full months besides the current one; 0 keeps all
+# rollup_retention_months  = 25    # default shown; also for the losses; 0 keeps all
+# migration_lock_wait_secs = 120   # default shown; 1 to 3600
