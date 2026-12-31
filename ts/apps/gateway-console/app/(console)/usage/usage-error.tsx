@@ -9,7 +9,8 @@ import type { PaigasusError } from '@paigasus/sdk/errors';
 import { errorTail } from '../../_components/error-tail';
 import { USAGE_COPY } from './copy';
 
-export async function UsageSectionError({ error }: { readonly error: PaigasusError }): Promise<ReactElement> {
+/** `title` names the page that failed: the Spend page has its own (SMA-1150). */
+export async function UsageSectionError({ error, title }: { readonly error: PaigasusError; readonly title: string }): Promise<ReactElement> {
   const body = error.presentation === 'degraded' ? USAGE_COPY.notAnswering : USAGE_COPY.failed;
-  return <SectionErrorView presentation={error.presentation} headingLevel={2} title={USAGE_COPY.errorTitle} body={body} tail={await errorTail(error)} />;
+  return <SectionErrorView presentation={error.presentation} headingLevel={2} title={title} body={body} tail={await errorTail(error)} />;
 }

@@ -92,5 +92,5 @@ test('R52: a store that does not answer keeps the page head and the filter (SMA-
   await signIn(page, harness, `/gateway/orgs/${ORG_ID}/spend`);
   await expect(page.locator('h1')).toHaveText('Spend');
   await expect(page.getByRole('search', { name: 'Filter usage' })).toBeVisible();
-  await expect(page.getByRole('heading', { name: 'Usage is not available' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Spend is not available' })).toBeVisible();
 });

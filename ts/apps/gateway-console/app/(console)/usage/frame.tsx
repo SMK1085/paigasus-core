@@ -87,7 +87,7 @@ export async function UsageFrame({ load, path, page, children }: UsageFrameProps
         </p>
       )}
       {ok === null ? null : ok.report.totals.requests === 0 ? <EmptyState title={USAGE_COPY.empty} {...(clear === null ? {} : { action: clear })} /> : children(ok.report, ok.range)}
-      {load.kind === 'section-error' ? await UsageSectionError({ error: load.error }) : null}
+      {load.kind === 'section-error' ? await UsageSectionError({ error: load.error, title: page === 'spend' ? USAGE_COPY.spendErrorTitle : USAGE_COPY.errorTitle }) : null}
     </>
   );
 }

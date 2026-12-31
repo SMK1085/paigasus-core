@@ -6,6 +6,7 @@ import type { ReactNode } from 'react';
 import { cleanup, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ZoneProvider } from '@paigasus/app-shell';
+import type { PaigasusError } from '@paigasus/sdk/errors';
 import { UsageFrame } from '../../app/(console)/usage/frame';
 import type { FacetsView, UsageLoad } from '../../app/(console)/usage/load';
 import { parseUsageQuery, type RawQuery } from '../../app/(console)/usage/query';
@@ -105,6 +106,7 @@ describe('the tables', () => {
       expect(within(region(name)).getByRole('columnheader', { name: 'Spend' })).toBeTruthy();
     }
     expect(within(region('By API key')).getByText('pgs_9z')).toBeTruthy();
+    expect(within(region('By API key')).getByRole('columnheader', { name: 'Service account' })).toBeTruthy();
   });
 
   it('has a priced row beside a row with no price', async () => {
@@ -182,6 +184,16 @@ describe('the own view', () => {
   it('has no axe violation', async () => {
     const view = await show(own());
     await expectNoAxeViolations(view.container);
+  });
+});
+
+describe('a failed report', () => {
+  it('has the heading of the Spend page, and no word about usage requests', async () => {
+    const error = { presentation: 'generic', correlationId: 'c-1', transport: { kind: 'grpc', code: 13, codeName: 'Internal' } } as unknown as PaigasusError;
+    await show({ kind: 'section-error', query: parseUsageQuery({}, NOW).query, facets: FACETS, error });
+    expect(screen.getByRole('heading', { name: 'Spend is not available' })).toBeTruthy();
+    expect(screen.getByText('The request failed. Try again.')).toBeTruthy();
+    expect(screen.queryByRole('heading', { name: 'Usage is not available' })).toBeNull();
   });
 });
 

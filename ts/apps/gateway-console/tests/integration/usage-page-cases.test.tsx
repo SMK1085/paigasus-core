@@ -79,6 +79,8 @@ type Case = {
   readonly scopePrn: string;
   readonly title: string;
   readonly filterPath: string;
+  /** The heading of a failed report. */
+  readonly errorTitle: string;
 };
 
 const PAGES: readonly Case[] = [
@@ -89,6 +91,7 @@ const PAGES: readonly Case[] = [
     first: 'tenancy.getOrganization',
     scopePrn: ORG_A,
     title: 'Usage',
+    errorTitle: 'Usage is not available',
     filterPath: `/gateway/orgs/${IDS.orgA}/usage`,
   },
   {
@@ -98,6 +101,7 @@ const PAGES: readonly Case[] = [
     first: 'tenancy.getOrganization',
     scopePrn: ORG_A,
     title: 'Spend',
+    errorTitle: 'Spend is not available',
     filterPath: `/gateway/orgs/${IDS.orgA}/spend`,
   },
   {
@@ -107,6 +111,7 @@ const PAGES: readonly Case[] = [
     first: 'tenancy.getTeam',
     scopePrn: TEAM_A1,
     title: 'Platform Team',
+    errorTitle: 'Usage is not available',
     filterPath: `/gateway/orgs/${IDS.orgA}/teams/${IDS.teamA1}/usage`,
   },
   {
@@ -116,6 +121,7 @@ const PAGES: readonly Case[] = [
     first: 'tenancy.getProject',
     scopePrn: PROJECT_A1,
     title: 'Inference',
+    errorTitle: 'Usage is not available',
     filterPath: `/gateway/orgs/${IDS.orgA}/projects/${IDS.projectA1}/usage`,
   },
 ];
@@ -157,7 +163,7 @@ async function expect403(element: ReactElement): Promise<void> {
   await expect(PageError(element.props as { error: PaigasusError })).rejects.toThrow('called forbidden()');
 }
 
-describe.each(PAGES)('$name', ({ open, head, first, scopePrn, title, filterPath }) => {
+describe.each(PAGES)('$name', ({ open, head, first, scopePrn, title, filterPath, errorTitle }) => {
   it('makes exactly the calls of the list, with one h1 and its own filter path', async () => {
     const start = env.iam.calls.length;
     const html = render(await open());
@@ -214,6 +220,7 @@ describe.each(PAGES)('$name', ({ open, head, first, scopePrn, title, filterPath 
     const html = render(await open());
     expect(html.match(/<h1/g)).toHaveLength(1);
     expect(html).toContain('aria-label="Filter usage"');
+    expect(html).toContain(errorTitle);
     expect(html).toContain('The gateway or its usage store did not answer. Try again in a moment.');
     expect(html).not.toContain('SECRET-TEXT');
     expect(html).not.toContain('IAM');
