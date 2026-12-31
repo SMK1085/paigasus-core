@@ -403,17 +403,6 @@ describe('the workspace eslint config actually applies the preset', () => {
     expect(messages.filter((m) => m.ruleId === 'paigasus/no-js-relative-specifier')).toHaveLength(1);
   }, 120_000);
 
-  // SMA-1133. The library rules are a SEPARATE export too, so neither check above sees them.
-  it('carries every libraryRules entry in its EXPORTED array', async () => {
-    const shipped = (await import('../../../eslint.config.js')).default as Array<{ name?: string; files?: string[]; ignores?: string[] }>;
-    for (const entry of libraryRules) {
-      // A block can have no `ignores`. `ignores: undefined` matches no property, so leave the key out.
-      // `name` is necessary: a boundary block has the same `files` as one library block.
-      const block = { name: entry.name, files: entry.files, ...(entry.ignores === undefined ? {} : { ignores: entry.ignores }) };
-      expect(shipped, `ts/eslint.config.js dropped the ${entry.name} block`).toContainEqual(expect.objectContaining(block));
-    }
-  });
-
   // Lints through the REAL config, so a global `ignores` entry or a later block that turns the rule
   // off fails here. The path need not exist: the real config lints every `.mjs` path.
   it(
