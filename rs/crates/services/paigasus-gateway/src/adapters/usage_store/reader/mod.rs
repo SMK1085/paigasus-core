@@ -30,7 +30,7 @@ use super::health::StoreHealth;
 use super::sql_error::{classify, sqlstate};
 use super::writer::IDLE_LIMIT;
 use crate::application::warn_limit::WarnLimiter;
-use crate::domain::usage_read::{Facets, FacetsQuery, RecordPage, RecordsQuery, ReportQuery, StoredRecord, UsageReadError, UsageReader, UsageReport, UsageView};
+use crate::domain::usage_read::{Facets, FacetsQuery, ReadFilter, RecordPage, RecordsQuery, ReportQuery, StoredRecord, UsageReadError, UsageReader, UsageReport, UsageView};
 
 /// The SQLSTATE `query_canceled`, which the statement timeout gives.
 const QUERY_CANCELED: &str = "57014";
@@ -44,11 +44,25 @@ const EXPLAIN: &str = "EXPLAIN (FORMAT JSON) ";
 /// At most one warn of a failed read in each window.
 const WARN_WINDOW: Duration = Duration::from_secs(60);
 
+/// The SQLSTATE class of a value that the database does not accept.
+const DATA_EXCEPTION: &str = "22";
+
+/// Refuses each text of a read that Postgres cannot hold, before a query. A `text` value holds each
+/// Unicode character but NUL.
+fn storable(view: &UsageView, filter: Option<&ReadFilter>) -> Result<(), UsageReadError> {
+    let texts = [view.own_principal(), filter.and_then(|f| f.principal_prn.as_deref()), filter.and_then(|f| f.model_name.as_deref())];
+    if texts.into_iter().flatten().any(|text| text.contains('\0')) {
+        return Err(UsageReadError::InvalidInput);
+    }
+    Ok(())
+}
+
 /// The class of a database error for the caller of a read.
 fn read_error(error: &Error) -> UsageReadError {
     match error {
         Error::Decode(_) | Error::ColumnDecode { .. } | Error::ColumnNotFound(_) | Error::ColumnIndexOutOfBounds { .. } | Error::TypeNotFound { .. } => UsageReadError::InvalidData,
         _ if sqlstate(error).as_deref() == Some(QUERY_CANCELED) => UsageReadError::TooSlow,
+        _ if sqlstate(error).is_some_and(|code| code.starts_with(DATA_EXCEPTION)) => UsageReadError::InvalidInput,
         _ => UsageReadError::Unavailable,
     }
 }
@@ -121,24 +135,34 @@ impl PgUsageReader {
     /// The class of the error, and one warn with no part of its text. A missing table stays a
     /// matter of the writer: a read does not call [`StoreHealth::lose_tables`].
     fn failed(&self, error: &Error) -> UsageReadError {
-        if let Some(suppressed) = self.warns.admit((), Instant::now()) {
+        let class = read_error(error);
+        if class == UsageReadError::InvalidInput {
+            // A fault of the request, not of the store.
+            tracing::debug!(sqlstate = sqlstate(error), "the usage store refused a value of a read");
+        } else if let Some(suppressed) = self.warns.admit((), Instant::now()) {
             tracing::warn!(sqlstate = sqlstate(error), class = ?classify(error), suppressed, "a read of the usage store failed");
         }
-        read_error(error)
+        class
     }
 }
 
 #[async_trait]
 impl UsageReader for PgUsageReader {
     async fn report(&self, view: &UsageView, query: &ReportQuery) -> Result<UsageReport, UsageReadError> {
+        storable(view, Some(&query.filter))?;
         let mut connection = self.connection().await?;
         let mut snapshot = connection.begin_with(SNAPSHOT).await.map_err(|e| self.failed(&e))?;
         let report = report::read(&mut snapshot, view, query).await.map_err(|e| self.failed(&e))?;
+        // The hourly sums have no name of a call with no route. A 0 would be false.
+        if report.totals.requests == 0 && report::only_records_hold_the_model(&mut snapshot, view, query).await.map_err(|e| self.failed(&e))? {
+            return Err(UsageReadError::FilterNotPossible);
+        }
         snapshot.commit().await.map_err(|e| self.failed(&e))?;
         Ok(report)
     }
 
     async fn facets(&self, view: &UsageView, query: &FacetsQuery) -> Result<Facets, UsageReadError> {
+        storable(view, None)?;
         let mut connection = self.connection().await?;
         let mut snapshot = connection.begin_with(SNAPSHOT).await.map_err(|e| self.failed(&e))?;
         let facets = facets::read(&mut snapshot, view, query).await.map_err(|e| self.failed(&e))?;
@@ -147,6 +171,7 @@ impl UsageReader for PgUsageReader {
     }
 
     async fn records(&self, view: &UsageView, query: &RecordsQuery) -> Result<RecordPage, UsageReadError> {
+        storable(view, Some(&query.filter))?;
         let mut connection = self.connection().await?;
         let mut snapshot = connection.begin_with(SNAPSHOT).await.map_err(|e| self.failed(&e))?;
         let page = records::read_page(&mut snapshot, view, query).await.map_err(|e| self.failed(&e))?;
@@ -155,6 +180,7 @@ impl UsageReader for PgUsageReader {
     }
 
     async fn record(&self, view: &UsageView, id: Uuid) -> Result<Option<StoredRecord>, UsageReadError> {
+        storable(view, None)?;
         // An id that cannot name a record opens no connection.
         if !self.health.migrated() {
             return Err(UsageReadError::Unavailable);

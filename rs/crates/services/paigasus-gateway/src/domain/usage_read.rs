@@ -95,13 +95,28 @@ pub enum Visibility {
 pub struct UsageView {
     scope: UsageScope,
     own: Option<String>,
+    verified: bool,
 }
 
 impl UsageView {
     /// IAM allowed `ReadUsage` on `scope`.
     #[must_use]
     pub fn after_read_usage(scope: UsageScope) -> Self {
-        UsageView { scope, own: None }
+        UsageView { scope, own: None, verified: false }
+    }
+
+    /// As [`Self::after_read_usage`], when IAM also proved that the node of `scope` is in the
+    /// organization of its PRN. A view of a team or a project then says that records are missing
+    /// with no stored row of that node.
+    #[must_use]
+    pub fn after_verified_read_usage(scope: UsageScope) -> Self {
+        UsageView { scope, own: None, verified: true }
+    }
+
+    /// Whether IAM proved that the node is in the organization.
+    #[must_use]
+    pub fn verified_in_organization(&self) -> bool {
+        self.verified
     }
 
     /// IAM allowed `ReadOwnUsage` on the organization `org` for the person `principal_prn`.
@@ -110,6 +125,7 @@ impl UsageView {
         UsageView {
             scope: UsageScope::Organization { org },
             own: Some(principal_prn),
+            verified: false,
         }
     }
 
@@ -227,6 +243,20 @@ impl ReadRange {
 
 /// The filters of a report and of the record list. `None` is "no filter". A filter comes with AND on
 /// top of the view, so it can only make the result smaller.
+///
+/// No text of a filter can hold a NUL character: a read gives [`UsageReadError::InvalidInput`].
+///
+/// # The model name
+///
+/// - `Some("")` is the unknown model: the calls that found no route, not the calls of the judge. A
+///   report and the record list give the same calls. This is the value of the breakdown row with no
+///   id and no name. The facets do not list it.
+/// - Another value is an exact match of the name. The record list matches the name of each record.
+///   A report reads the hourly sums, which have no name of a call with no route. So a report counts
+///   only the routed calls and the calls of the judge with that name. A record list can have more:
+///   refused calls with the same name.
+/// - When no call of the report has the name, and a record with no route has it, a report gives
+///   [`UsageReadError::FilterNotPossible`] and not 0.
 #[derive(Clone, PartialEq, Eq, Default)]
 pub struct ReadFilter {
     pub calls: CallsFilter,
@@ -331,7 +361,7 @@ pub struct Point {
 }
 
 /// One row of a breakdown. The names are data: they are as stored, with each hidden character.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct BreakdownRow {
     /// The model id, key id, team id, project id or principal PRN. Empty when it is not known.
     pub id: String,
@@ -343,12 +373,25 @@ pub struct BreakdownRow {
     pub totals: Totals,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Manual, so that no `{:?}` shows an id, a name or a key prefix.
+impl std::fmt::Debug for BreakdownRow {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BreakdownRow").field("requests", &self.totals.requests).finish_non_exhaustive()
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
 pub struct Breakdown {
     pub dimension: Dimension,
     pub rows: Vec<BreakdownRow>,
     /// The sum of all rows that are not in `rows`. `None` when `rows` is complete.
     pub other: Option<Totals>,
+}
+
+impl std::fmt::Debug for Breakdown {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Breakdown").field("dimension", &self.dimension).field("rows", &self.rows.len()).finish_non_exhaustive()
+    }
 }
 
 /// The records that the store did not get.
@@ -360,7 +403,7 @@ pub struct Losses {
     pub records: Option<i64>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct UsageReport {
     pub included_kinds: &'static [UsageKind],
     pub bucket: Bucket,
@@ -375,8 +418,17 @@ pub struct UsageReport {
     pub excluded_system_requests: Option<i64>,
 }
 
+impl std::fmt::Debug for UsageReport {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("UsageReport")
+            .field("bucket", &self.bucket)
+            .field("requests", &self.totals.requests)
+            .finish_non_exhaustive()
+    }
+}
+
 /// One value of a filter list.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Facet {
     /// Empty for a model with no model id.
     pub id: String,
@@ -384,13 +436,30 @@ pub struct Facet {
     pub key_prefix: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+impl std::fmt::Debug for Facet {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Facet").finish_non_exhaustive()
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
 pub struct Facets {
     pub included_kinds: &'static [UsageKind],
     pub models: Vec<Facet>,
     pub api_keys: Vec<Facet>,
     pub teams: Vec<Facet>,
     pub projects: Vec<Facet>,
+}
+
+impl std::fmt::Debug for Facets {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Facets")
+            .field("models", &self.models.len())
+            .field("api_keys", &self.api_keys.len())
+            .field("teams", &self.teams.len())
+            .field("projects", &self.projects.len())
+            .finish_non_exhaustive()
+    }
 }
 
 /// One stored record. The four names are the newest ones that the gateway saw, not the names at the
@@ -473,9 +542,20 @@ pub enum UsageReadError {
     /// The database returned a value that the reader cannot read.
     #[error("the usage store holds a value that the gateway cannot read")]
     InvalidData,
+    /// A value of the request or of the view that the store cannot hold, for example a text with a
+    /// NUL character. The same request never succeeds.
+    #[error("a value of the usage request is not valid")]
+    InvalidInput,
+    /// A report cannot filter by this model name: only single records hold it.
+    #[error("a usage report cannot filter by this model name")]
+    FilterNotPossible,
 }
 
 /// The read side of the store.
+///
+/// A team or a project view says that records are missing only with a proof that the node is in the
+/// organization: the view is [verified](UsageView::after_verified_read_usage), or a stored row has
+/// both ids. So a view that is not verified, of a node with no stored row, shows no loss.
 #[async_trait]
 pub trait UsageReader: Send + Sync {
     async fn report(&self, view: &UsageView, query: &ReportQuery) -> Result<UsageReport, UsageReadError>;
@@ -588,15 +668,152 @@ mod tests {
         assert_eq!(UsageView::after_read_usage(UsageScope::Organization { org: ORG }).visibility(), Visibility::Scope);
     }
 
+    /// The text that no `{:?}` of this module can show.
+    const SECRET: &str = "canary";
+
+    fn shows_no_secret(value: &impl std::fmt::Debug) {
+        let text = format!("{value:?}");
+        assert!(!text.contains(SECRET), "{text}");
+    }
+
     #[test]
     fn debug_hides_the_principal_and_the_names() {
-        let own = UsageView::after_read_own_usage(ORG, "canary".to_owned());
+        let secret = || SECRET.to_owned();
+        let own = UsageView::after_read_own_usage(ORG, secret());
         let filter = ReadFilter {
-            principal_prn: Some("canary".to_owned()),
-            model_name: Some("canary".to_owned()),
+            principal_prn: Some(secret()),
+            model_name: Some(secret()),
             ..ReadFilter::default()
         };
-        let text = format!("{own:?} {filter:?}");
-        assert!(!text.contains("canary"), "{text}");
+        let row = BreakdownRow {
+            id: secret(),
+            name: secret(),
+            key_prefix: secret(),
+            totals: Totals::default(),
+        };
+        let breakdown = Breakdown {
+            dimension: Dimension::Principal,
+            rows: vec![row.clone()],
+            other: None,
+        };
+        let facet = Facet {
+            id: secret(),
+            name: secret(),
+            key_prefix: secret(),
+        };
+        let record = StoredRecord {
+            id: NODE,
+            occurred_at: at("2026-12-01T00:00:00Z"),
+            kind: UsageKind::Model,
+            parent_id: None,
+            org_id: ORG,
+            team_id: None,
+            project_id: None,
+            principal_prn: Some(secret()),
+            api_key_id: None,
+            endpoint: secret(),
+            stream: false,
+            model_name: secret(),
+            model_id: None,
+            model_credential_id: None,
+            credential_generation: None,
+            provider: Some(secret()),
+            vendor_model: Some(secret()),
+            outcome: UsageOutcome::Succeeded,
+            http_status: None,
+            error_code: Some(secret()),
+            usage_source: UsageSource::None,
+            usage_asked: false,
+            input_tokens: None,
+            output_tokens: None,
+            cache_read_tokens: None,
+            cache_write_tokens: None,
+            price_input: None,
+            price_output: None,
+            price_cache_read: None,
+            price_cache_write: None,
+            cost_usd: None,
+            cost_status: CostStatus::NoTokens,
+            duration_ms: 0,
+            first_byte_ms: None,
+            request_id: None,
+            correlation_id: None,
+            team_name: Some(secret()),
+            project_name: Some(secret()),
+            principal_name: Some(secret()),
+            key_prefix: Some(secret()),
+        };
+        shows_no_secret(&own);
+        shows_no_secret(&filter);
+        shows_no_secret(&row);
+        shows_no_secret(&breakdown);
+        shows_no_secret(&facet);
+        shows_no_secret(&record);
+        shows_no_secret(&UsageReport {
+            included_kinds: &UsageKind::ALL,
+            bucket: Bucket::Day,
+            totals: Totals::default(),
+            series: Vec::new(),
+            breakdowns: vec![breakdown],
+            losses: Losses::default(),
+            excluded_system_requests: None,
+        });
+        shows_no_secret(&Facets {
+            included_kinds: &UsageKind::ALL,
+            models: vec![facet.clone()],
+            api_keys: vec![facet.clone()],
+            teams: vec![facet.clone()],
+            projects: vec![facet],
+        });
+        shows_no_secret(&RecordPage {
+            included_kinds: &UsageKind::ALL,
+            records: vec![record],
+            next: None,
+            losses: Losses::default(),
+        });
+    }
+
+    /// A type of this module that holds a text must not derive `Debug`, and the test above must
+    /// know it. The text of the module is the list, so a new type cannot be forgotten.
+    #[test]
+    fn no_type_with_a_text_derives_debug() {
+        let source = include_str!("usage_read.rs");
+        let (module, tests) = source.split_once("#[cfg(test)]\nmod tests {").expect("the tests");
+        // Its texts are amounts of money.
+        const NO_NAME: [&str; 1] = ["Totals"];
+        let mut found = Vec::new();
+        let mut attributes = String::new();
+        let mut lines = module.lines();
+        while let Some(line) = lines.next() {
+            if line.starts_with("#[") {
+                attributes.push_str(line);
+                continue;
+            }
+            let name = ["pub struct ", "pub enum ", "struct ", "enum "].iter().find_map(|start| line.strip_prefix(start));
+            if let Some(name) = name {
+                let name: String = name.chars().take_while(char::is_ascii_alphanumeric).collect();
+                let body: Vec<&str> = if line.ends_with('{') { lines.by_ref().take_while(|l| *l != "}").collect() } else { vec![line] };
+                // `#[error("..")]` and comments are not fields.
+                let holds_text = body
+                    .iter()
+                    .map(|l| l.trim())
+                    .filter(|l| !l.starts_with("//") && !l.starts_with("#["))
+                    .any(|l| l.contains("String") || l.contains("str,"));
+                if holds_text && !NO_NAME.contains(&name.as_str()) {
+                    assert!(!attributes.contains("Debug"), "{name} derives Debug and holds a text");
+                    assert!(
+                        tests.contains(&format!("{name} {{")) || tests.contains(&format!("{name}::")),
+                        "{name} is not in debug_hides_the_principal_and_the_names"
+                    );
+                    found.push(name);
+                }
+            }
+            if !line.starts_with("///") {
+                attributes.clear();
+            }
+        }
+        for known in ["UsageView", "ReadFilter", "BreakdownRow", "Facet", "StoredRecord"] {
+            assert!(found.iter().any(|name| name == known), "the scan did not find {known}: {found:?}");
+        }
     }
 }

@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 /// The files of `src/` that can name a constructor. The first one defines them.
 const ALLOWED: &[&str] = &["domain/usage_read.rs"];
 
-const CONSTRUCTORS: [&str; 2] = ["after_read_usage", "after_read_own_usage"];
+const CONSTRUCTORS: [&str; 3] = ["after_read_usage", "after_verified_read_usage", "after_read_own_usage"];
 
 fn sources(dir: &Path, out: &mut Vec<PathBuf>) {
     for entry in std::fs::read_dir(dir).expect("a source directory") {

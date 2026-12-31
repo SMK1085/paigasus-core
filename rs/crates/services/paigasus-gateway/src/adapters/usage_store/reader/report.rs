@@ -274,3 +274,19 @@ pub(super) async fn read(connection: &mut PgConnection, view: &UsageView, query:
         excluded_system_requests,
     })
 }
+
+/// Whether the model filter names a model that only single records hold: a call of the view has this
+/// name and no route. The caller asks only when the hourly sums gave no call. The hourly sums stay
+/// longer than the records, so for a range before the first record the answer is `false`.
+pub(super) async fn only_records_hold_the_model(connection: &mut PgConnection, view: &UsageView, query: &ReportQuery) -> Result<bool, Error> {
+    if query.filter.model_name.as_deref().is_none_or(str::is_empty) {
+        return Ok(false);
+    }
+    let mut sql = QueryBuilder::new("SELECT EXISTS(SELECT 1 FROM usage_record");
+    push_view(&mut sql, view);
+    push_range(&mut sql, "occurred_at", query.range.rounded());
+    push_kinds(&mut sql, kinds(view, query.filter.calls));
+    push_filter(&mut sql, &query.filter);
+    sql.push(" AND model_id IS NULL AND kind <> 'judge') AS found");
+    sql.build().persistent(false).fetch_one(connection).await?.try_get("found")
+}

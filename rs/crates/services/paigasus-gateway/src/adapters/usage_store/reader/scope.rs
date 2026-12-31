@@ -47,8 +47,16 @@ pub(super) fn push_filter(query: &mut QueryBuilder<Postgres>, filter: &ReadFilte
     if let Some(principal) = &filter.principal_prn {
         query.push(" AND principal_prn = ").push_bind(principal.clone());
     }
-    if let Some(model) = &filter.model_name {
-        query.push(" AND model_name = ").push_bind(model.clone());
+    match filter.model_name.as_deref() {
+        // The unknown model. Both tables hold these calls so: the writer keeps the name that the
+        // client sent in a record, and not in an hourly row.
+        Some("") => {
+            query.push(" AND model_id IS NULL AND kind <> 'judge'");
+        }
+        Some(model) => {
+            query.push(" AND model_name = ").push_bind(model.to_owned());
+        }
+        None => {}
     }
 }
 

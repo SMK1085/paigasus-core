@@ -19,8 +19,36 @@ const NAMES: &str = "SELECT kind, id, name FROM usage_label WHERE org_id = $1 AN
 const LOSSES: &str = "SELECT least(coalesce(sum(records), 0), 9223372036854775807)::bigint AS records FROM usage_loss \
     WHERE org_id = $1 AND sink = 'store' AND hour >= $2 AND hour < $3";
 
-/// Whether the organization ever had a call of this team or project.
-const HAS_LABEL: &str = "SELECT EXISTS(SELECT 1 FROM usage_label WHERE org_id = $1 AND kind = $2 AND id = $3) AS found";
+/// The proofs that the organization had a call of this team or project, the cheapest first. A call
+/// with no name makes no label. `usage_record` has an index for the node. `usage_hourly` has none,
+/// so it reads the rows of the organization, and it is last: its rows stay longer than the records.
+const TEAM_PROOFS: [&str; 3] = [
+    "SELECT EXISTS(SELECT 1 FROM usage_label WHERE org_id = $1 AND kind = 'team' AND id = $2::text) AS found",
+    "SELECT EXISTS(SELECT 1 FROM usage_record WHERE org_id = $1 AND team_id = $2) AS found",
+    "SELECT EXISTS(SELECT 1 FROM usage_hourly WHERE org_id = $1 AND team_id = $2) AS found",
+];
+const PROJECT_PROOFS: [&str; 3] = [
+    "SELECT EXISTS(SELECT 1 FROM usage_label WHERE org_id = $1 AND kind = 'project' AND id = $2::text) AS found",
+    "SELECT EXISTS(SELECT 1 FROM usage_record WHERE org_id = $1 AND project_id = $2) AS found",
+    "SELECT EXISTS(SELECT 1 FROM usage_hourly WHERE org_id = $1 AND project_id = $2) AS found",
+];
+
+/// Whether a stored row proves that the node `id` is in the organization of the view.
+async fn has_row(connection: &mut PgConnection, view: &UsageView, proofs: [&'static str; 3], id: Uuid) -> Result<bool, Error> {
+    for proof in proofs {
+        let found = sqlx::query(proof)
+            .persistent(false)
+            .bind(view.scope().org())
+            .bind(id)
+            .fetch_one(&mut *connection)
+            .await?
+            .try_get("found")?;
+        if found {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
 
 /// The ids that need a name.
 #[derive(Default)]
@@ -93,8 +121,9 @@ pub(super) async fn names(connection: &mut PgConnection, view: &UsageView, ids: 
 }
 
 /// The losses of the view (rulings R6 and R7). A number is only for a whole organization. A team or
-/// a project view says "some" only when the organization has a name for that id: without the check,
-/// a PRN with a foreign organization would show one bit of that organization.
+/// a project view says "some" only with a proof that the id is in the organization: the view is
+/// verified, or a stored row has both ids. Without that, a PRN with a foreign organization would
+/// show one bit of that organization.
 pub(super) async fn losses(connection: &mut PgConnection, view: &UsageView, range: ReadRange) -> Result<Losses, Error> {
     let records: i64 = sqlx::query(LOSSES)
         .persistent(false)
@@ -104,22 +133,16 @@ pub(super) async fn losses(connection: &mut PgConnection, view: &UsageView, rang
         .fetch_one(&mut *connection)
         .await?
         .try_get("records")?;
-    let node: Option<(&str, Uuid)> = match *view.scope() {
+    let node: Option<([&str; 3], Uuid)> = match *view.scope() {
         UsageScope::Organization { .. } => None,
-        UsageScope::Team { team, .. } => Some(("team", team)),
-        UsageScope::Project { project, .. } => Some(("project", project)),
+        UsageScope::Team { team, .. } => Some((TEAM_PROOFS, team)),
+        UsageScope::Project { project, .. } => Some((PROJECT_PROOFS, project)),
     };
     let some_missing = match node {
         _ if records == 0 => false,
         None => true,
-        Some((kind, id)) => sqlx::query(HAS_LABEL)
-            .persistent(false)
-            .bind(view.scope().org())
-            .bind(kind)
-            .bind(id.to_string())
-            .fetch_one(connection)
-            .await?
-            .try_get("found")?,
+        Some(_) if view.verified_in_organization() => true,
+        Some((proofs, id)) => has_row(connection, view, proofs, id).await?,
     };
     Ok(Losses {
         some_missing,

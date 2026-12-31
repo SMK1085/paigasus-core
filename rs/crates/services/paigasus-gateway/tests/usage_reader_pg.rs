@@ -7,7 +7,7 @@ mod support;
 use std::sync::Arc;
 use std::time::Duration;
 
-use paigasus_gateway::adapters::usage_store::{PgUsageReader, StoreHealth};
+use paigasus_gateway::adapters::usage_store::{Migrator, PgUsageReader, StoreHealth};
 use paigasus_gateway::domain::usage::{UsageKind, UsageOutcome, UsageRecord, UsageSource};
 use paigasus_gateway::domain::usage_cost::CostStatus;
 use paigasus_gateway::domain::usage_read::{
@@ -18,6 +18,7 @@ use paigasus_iam_core::model_registry::{Prices, parse_price};
 use paigasus_logging::test_support::capture_logs;
 use sea_orm::sqlx::postgres::PgConnectOptions;
 use sea_orm::{ConnectionTrait as _, TransactionTrait as _};
+use sea_orm_migration::MigratorTrait as _;
 use support::tcp_gate::{GateMode, TcpGate};
 use support::usage_pg::{self, execute, scalar_i64};
 use support::usage_seed::{
@@ -689,6 +690,172 @@ async fn losses_have_a_number_only_at_the_organization() {
         }
     );
     assert_eq!(losses(team_view(A, team(A, 1)), later).await, Losses { some_missing: false, records: None });
+}
+
+/// A call that found no route, with the model name that the client sent.
+fn unrouted(n: u128, name: &str) -> UsageRecord {
+    UsageRecord {
+        model_id: None,
+        model_name: name.to_owned(),
+        outcome: UsageOutcome::Refused,
+        ..record(A, n, TEN)
+    }
+}
+
+/// The views of the team and the project 9 of organization `o`.
+fn views_of_node_9(o: u128) -> [UsageView; 2] {
+    [team_view(o, team(A, 9)), project_view(o, project(A, 9))]
+}
+
+async fn losses_of(reader: &PgUsageReader, view: &UsageView) -> (bool, bool) {
+    let report = report(reader, view, &query(december(), ReadFilter::default(), &[])).await;
+    let page = page(reader, view, &page_query(10, None)).await;
+    (report.losses.some_missing, page.losses.some_missing)
+}
+
+/// The team lost each of its records, so no row names it. IAM is the only proof.
+#[tokio::test]
+async fn a_verified_scope_shows_a_loss_with_no_stored_row() {
+    let Some(((_pg, url, _db), reader)) = database().await else { return };
+    seed_two_tenants(&url).await;
+    for scope in [UsageScope::Team { org: org(A), team: team(A, 9) }, UsageScope::Project { org: org(A), project: project(A, 9) }] {
+        assert_eq!(losses_of(&reader, &UsageView::after_verified_read_usage(scope)).await, (true, true), "{scope:?}");
+        // What remains: with no proof and no stored row there is no bit.
+        assert_eq!(losses_of(&reader, &UsageView::after_read_usage(scope)).await, (false, false), "{scope:?}");
+    }
+}
+
+fn of_node_9() -> UsageRecord {
+    UsageRecord {
+        team_id: Some(team(A, 9)),
+        project_id: Some(project(A, 9)),
+        ..record(A, 90, TEN)
+    }
+}
+
+/// A stored call with no name makes no label.
+#[tokio::test]
+async fn a_stored_record_with_no_name_proves_the_node_of_a_loss() {
+    let Some(((_pg, url, db), reader)) = database().await else { return };
+    seed_two_tenants(&url).await;
+    write(&url, &[of_node_9()]).await;
+    execute(&db, "DELETE FROM usage_hourly WHERE team_id IS NOT NULL").await;
+    for view in views_of_node_9(A) {
+        assert_eq!(losses_of(&reader, &view).await, (true, true), "{:?}", view.scope());
+    }
+    // Organization B has losses too, and learns nothing about the node of A.
+    for view in views_of_node_9(B) {
+        assert_eq!(losses_of(&reader, &view).await, (false, false), "{:?}", view.scope());
+    }
+}
+
+/// The hourly sums stay longer than the single records.
+#[tokio::test]
+async fn an_hourly_row_proves_the_node_of_a_loss() {
+    let Some(((_pg, url, db), reader)) = database().await else { return };
+    seed_two_tenants(&url).await;
+    write(&url, &[of_node_9()]).await;
+    execute(&db, "DELETE FROM usage_record").await;
+    for view in views_of_node_9(A) {
+        assert_eq!(losses_of(&reader, &view).await, (true, true), "{:?}", view.scope());
+    }
+    for view in views_of_node_9(B) {
+        assert_eq!(losses_of(&reader, &view).await, (false, false), "{:?}", view.scope());
+    }
+}
+
+fn model_filter(name: &str) -> ReadFilter {
+    ReadFilter {
+        model_name: Some(name.to_owned()),
+        ..calls(CallsFilter::All)
+    }
+}
+
+async fn filtered(reader: &PgUsageReader, filter: ReadFilter) -> (Result<i64, UsageReadError>, usize) {
+    let report = reader.report(&org_view(A), &query(december(), filter.clone(), &[])).await;
+    let page = page(reader, &org_view(A), &RecordsQuery { filter, ..page_query(200, None) }).await;
+    (report.map(|r| r.totals.requests), page.records.len())
+}
+
+/// The hourly sums have no name of a call with no route. A report must not answer 0.
+#[tokio::test]
+async fn a_name_that_only_records_hold_is_no_silent_zero() {
+    let Some(((_pg, url, _db), reader)) = database().await else { return };
+    let mut records: Vec<UsageRecord> = (1..=37).map(|n| unrouted(n, "gpt-5o")).collect();
+    records.push(of_key(A, 1, record(A, 100, TEN)));
+    write(&url, &records).await;
+    assert_eq!(filtered(&reader, model_filter("gpt-5o")).await, (Err(UsageReadError::FilterNotPossible), 37));
+    assert_eq!(filtered(&reader, model_filter("never-sent")).await, (Ok(0), 0));
+    assert_eq!(filtered(&reader, model_filter("fast")).await, (Ok(1), 1));
+    // The name is in the organization, but no call of the team has it.
+    let of_team = ReadFilter {
+        team_id: Some(team(A, 1)),
+        ..model_filter("gpt-5o")
+    };
+    assert_eq!(filtered(&reader, of_team).await, (Ok(0), 0));
+}
+
+/// An empty model name is the bucket of the calls with no route. The breakdown gives that value.
+#[tokio::test]
+async fn the_unknown_model_bucket_is_the_same_in_both_reads() {
+    let Some(((_pg, url, _db), reader)) = database().await else { return };
+    write(&url, &[unrouted(1, "gpt-5o"), unrouted(2, "other"), of_judge(A, 1, record(A, 3, TEN)), record(A, 4, TEN)]).await;
+    assert_eq!(filtered(&reader, model_filter("")).await, (Ok(2), 2));
+}
+
+/// A refused call can name a model that other calls used. The report counts the routed calls only.
+/// The record list has both. This is the documented difference.
+#[tokio::test]
+async fn a_routed_name_counts_only_routed_calls_in_a_report() {
+    let Some(((_pg, url, _db), reader)) = database().await else { return };
+    write(&url, &[record(A, 1, TEN), unrouted(2, "fast")]).await;
+    assert_eq!(filtered(&reader, model_filter("fast")).await, (Ok(1), 2));
+}
+
+#[tokio::test]
+async fn a_nul_character_is_invalid_input_and_no_store_fault() {
+    let Some(((_pg, _url, _db), reader)) = database().await else { return };
+    let (logs, _guard) = capture_logs();
+    let bad = "a\0b";
+    let invalid = Some(UsageReadError::InvalidInput);
+    for filter in [
+        ReadFilter {
+            model_name: Some(bad.to_owned()),
+            ..ReadFilter::default()
+        },
+        ReadFilter {
+            principal_prn: Some(bad.to_owned()),
+            ..ReadFilter::default()
+        },
+    ] {
+        assert_eq!(reader.report(&org_view(A), &query(december(), filter.clone(), &[])).await.err(), invalid);
+        assert_eq!(reader.records(&org_view(A), &RecordsQuery { filter, ..page_query(10, None) }).await.err(), invalid);
+    }
+    let own = UsageView::after_read_own_usage(org(A), bad.to_owned());
+    assert_eq!(reader.report(&own, &query(december(), ReadFilter::default(), &[])).await.err(), invalid);
+    let facets = FacetsQuery {
+        range: december(),
+        calls: CallsFilter::User,
+    };
+    assert_eq!(reader.facets(&own, &facets).await.err(), invalid);
+    assert_eq!(reader.records(&own, &page_query(10, None)).await.err(), invalid);
+    assert_eq!(reader.record(&own, v7(time(TEN), 1)).await.err(), invalid);
+    assert!(!logs.text().contains("a read of the usage store failed"), "{}", logs.text());
+}
+
+/// A database that cannot hold a character of a filter refuses it with SQLSTATE class 22.
+#[tokio::test]
+async fn a_value_that_the_database_refuses_is_invalid_input() {
+    let Some((_pg, url, db)) = usage_pg::migrated_postgres().await else { return };
+    let name = format!("latin_{}", std::process::id());
+    execute(&db, &format!("CREATE DATABASE {name} TEMPLATE template0 ENCODING 'LATIN1' LC_COLLATE 'C' LC_CTYPE 'C'")).await;
+    let (server, _) = url.rsplit_once('/').expect("a database URL");
+    let latin = format!("{server}/{name}");
+    Migrator::up(&usage_pg::connect(&latin).await, None).await.expect("migrate");
+    let (logs, _guard) = capture_logs();
+    let got = reader(&latin).report(&org_view(A), &query(december(), model_filter("\u{20AC}"), &[])).await;
+    assert_eq!(got.err(), Some(UsageReadError::InvalidInput));
+    assert!(!logs.text().contains("a read of the usage store failed"), "{}", logs.text());
 }
 
 #[tokio::test]
