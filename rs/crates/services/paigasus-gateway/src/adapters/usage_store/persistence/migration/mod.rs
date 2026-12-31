@@ -15,7 +15,15 @@ pub const MIGRATION_TABLE: &str = "gateway_usage_migrations";
 
 /// Each table that the migrations make. The background task looks for them after the migration: the
 /// migration table says only that a migration ran one time.
-pub(crate) const TABLES: [&str; 6] = ["usage_record", "usage_record_default", "usage_hourly", "usage_hourly_default", "usage_label", "usage_loss"];
+pub(crate) const TABLES: [&str; 7] = [
+    "usage_record",
+    "usage_record_default",
+    "usage_hourly",
+    "usage_hourly_default",
+    "usage_label",
+    "usage_loss",
+    "usage_loss_batch",
+];
 
 /// The migrations of the usage database.
 pub struct Migrator;

@@ -162,3 +162,16 @@ async fn a_tick_that_waits_for_a_lock_fails_and_the_next_one_works() {
     let report = tick(&db, at("2026-12-10T00:00:00Z"), KEEP).await;
     assert_eq!((report.failed, report.created), (false, 2), "{report:?}");
 }
+
+/// A tick removes the ids of old loss batches, also when the retention keeps all.
+#[tokio::test]
+async fn a_tick_removes_old_loss_batch_ids() {
+    let Some((_pg, _url, db)) = usage_pg::migrated_postgres().await else { return };
+    execute(
+        &db,
+        "INSERT INTO usage_loss_batch (id, written_at) VALUES (gen_random_uuid(), now() - INTERVAL '31 days'), (gen_random_uuid(), now() - INTERVAL '29 days')",
+    )
+    .await;
+    assert!(!tick(&db, Utc::now(), KEEP).await.failed);
+    assert_eq!(count(&db, "usage_loss_batch").await, 1);
+}

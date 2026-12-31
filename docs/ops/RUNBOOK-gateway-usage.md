@@ -78,6 +78,12 @@ A test on 2026-12-31 wrote 3 000 000 records over 3 months into Postgres 16 (20 
 The worst case is one hourly row for each record. Traffic that repeats one principal and one model
 in an hour makes fewer rows. The hourly rows stay for 25 months by default.
 
+To use less disk, make the retention shorter. Set `usage.store.record_retention_months`
+(`GATEWAY_USAGE__STORE__RECORD_RETENTION_MONTHS`) to a smaller number, at least 1, and restart the
+gateway. The hourly sums have their own key, `usage.store.rollup_retention_months`. It must not be
+shorter than the record retention. The gateway then drops the old months when it starts, and you
+cannot get them back. See "Retention".
+
 ## When the database is down
 
 Requests are not affected, except as in "The store address is a refused address" above. The gateway
@@ -111,7 +117,34 @@ gateway starts. You cannot get the data back.
 | `a change of the usage partitions failed` | A lock or a right stops the maintenance. | Read the SQLSTATE of the line. The next tick tries again. |
 | `a table of the usage store does not exist` | The database lost its tables: a drop and a new create, or a failover to an empty server. | No action is necessary. The gateway runs the migration again, and the records in the queue wait. The data of the old tables does not come back. |
 | `the usage store is not ready` with `a table of the store is missing` | Some tables are gone, and `gateway_usage_migrations` says that the migration ran. The gateway does not change them. | Restore the table from a backup. Or drop all usage tables and `gateway_usage_migrations`; this erases the usage data. The gateway then makes them again. |
-| Rows in `usage_record_default` or `usage_hourly_default` | The month partition did not exist at the time of the write. | No action is necessary for the current and the next month: the next tick moves the rows. Rows of other months stay until the retention removes them. |
+| Rows in `usage_record_default` or `usage_hourly_default` | The month partition did not exist at the time of the write. | No action is necessary for the current and the next month: the next tick moves the rows. A failed tick goes again after 60 seconds. Rows of other months stay until the retention removes them. |
+| `a change of the usage partitions failed` with SQLSTATE `57014` again and again | The default partition holds too many rows to move them in 60 seconds. | See "Move many rows by hand". |
+
+## Move many rows by hand
+
+The gateway moves the rows of a month in one transaction with a time limit of 60 seconds. A test
+moved 1 000 000 records in 7 seconds (Postgres 16, one laptop, an emulated image). So the limit
+needs many millions of rows, which is some days of traffic at 10 requests each second. This occurs
+only when each tick failed for that long while the writes succeeded. Repair the cause of the first
+failures, then run the move without a time limit. It is shown for `usage_record` and December 2026.
+For `usage_hourly`, use the column `hour`. The writes of the current month wait during the move and
+stay in the queue of the gateway, so do it at a time with little traffic.
+
+```sql
+BEGIN;
+SET LOCAL statement_timeout = 0;
+SELECT pg_advisory_xact_lock(5581149);
+LOCK TABLE usage_record_default IN ACCESS EXCLUSIVE MODE;
+CREATE TABLE usage_record_2026_12 (LIKE usage_record INCLUDING DEFAULTS INCLUDING CONSTRAINTS);
+WITH moved AS (
+    DELETE FROM usage_record_default
+    WHERE occurred_at >= '2026-12-01 00:00:00+00' AND occurred_at < '2027-01-01 00:00:00+00'
+    RETURNING *
+) INSERT INTO usage_record_2026_12 SELECT * FROM moved;
+ALTER TABLE usage_record ATTACH PARTITION usage_record_2026_12
+    FOR VALUES FROM ('2026-12-01 00:00:00+00') TO ('2027-01-01 00:00:00+00');
+COMMIT;
+```
 
 ## Erase data
 
@@ -152,4 +185,5 @@ DELETE FROM usage_hourly WHERE org_id = :'org' AND principal_prn = :'principal';
 COMMIT;
 ```
 
-`usage_loss` holds no principal, so there is nothing to erase there.
+`usage_loss` holds no principal, so there is nothing to erase there. `usage_loss_batch` holds only the
+ids of loss writes and their times. It holds no data of an organization or a principal.

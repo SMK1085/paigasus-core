@@ -24,6 +24,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use futures::FutureExt;
 use metrics::{counter, gauge};
+use paigasus_kernel::mint_uuid7;
 use paigasus_observability::names;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
@@ -32,6 +33,7 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::application::warn_limit::WarnLimiter;
+use crate::domain::decision_log::{Entropy, OsEntropy};
 use crate::domain::usage::{UsageBackend, UsageBackendError, UsageKind, UsageLoss, UsageOutcome, UsageRecord, UsageSink};
 
 /// The `sink` label of the one queue.
@@ -157,14 +159,6 @@ impl Losses {
         tally.counts.into_iter().map(|((org_id, hour, reason), count)| UsageLoss { org_id, hour, reason, count }).collect()
     }
 
-    /// Puts back the numbers that the backend did not take.
-    fn give_back(&self, losses: &[UsageLoss]) {
-        let mut tally = self.tally.lock().unwrap_or_else(PoisonError::into_inner);
-        for loss in losses {
-            tally.add((loss.org_id, loss.hour, loss.reason), loss.count);
-        }
-    }
-
     fn drop_records(&self, reason: Lost, count: u64) {
         if count == 0 {
             return;
@@ -214,6 +208,7 @@ impl UsageFanout {
         });
         let stop = CancellationToken::new();
         let worker = Worker {
+            pending: None,
             backend: store,
             settings,
             rx,
@@ -282,7 +277,26 @@ enum Wrote {
     Panicked,
 }
 
+/// Losses that are on the way to the backend. They do not change until the backend took them, so that a
+/// next try has the same id and the same numbers.
+struct LossBatch {
+    id: Uuid,
+    losses: Vec<UsageLoss>,
+}
+
+impl LossBatch {
+    fn new(losses: Vec<UsageLoss>) -> LossBatch {
+        let millis = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
+        LossBatch {
+            id: mint_uuid7(millis, OsEntropy.bytes10()),
+            losses,
+        }
+    }
+}
+
 struct Worker {
+    /// The loss batch that the backend did not yet take.
+    pending: Option<LossBatch>,
     backend: Arc<dyn UsageBackend>,
     settings: UsageQueueSettings,
     rx: mpsc::Receiver<Arc<UsageRecord>>,
@@ -343,22 +357,34 @@ impl Worker {
         }
     }
 
-    /// Writes the losses one time. After an error or a panic the numbers wait for the next good
-    /// batch, or for the next time of the timer.
-    async fn write_losses(&self) {
-        let losses = self.losses.take();
-        if losses.is_empty() {
-            return;
-        }
-        match AssertUnwindSafe(async { self.backend.write_losses(&losses).await }).catch_unwind().await {
-            Ok(Ok(())) => {}
-            Ok(Err(_)) => self.losses.give_back(&losses),
-            Err(_) => {
-                if let Some(suppressed) = self.losses.panics.admit((), Instant::now()) {
-                    // Not the text of the panic.
-                    tracing::error!(sink = STORE, suppressed, "the usage backend panicked while it wrote the losses");
+    /// Writes the batch of losses that waits, and then the newer numbers. After an error or a panic the
+    /// batch waits for the next good batch of records, or for the next time of the timer. The newer
+    /// numbers stay in the tally until then.
+    async fn write_losses(&mut self) {
+        // Two at most: a queue that loses records all the time must not hold the worker here.
+        for _ in 0..2 {
+            let batch = match self.pending.take() {
+                Some(batch) => batch,
+                None => {
+                    let losses = self.losses.take();
+                    if losses.is_empty() {
+                        return;
+                    }
+                    LossBatch::new(losses)
                 }
-                self.losses.give_back(&losses);
+            };
+            // The batch stays in `pending` while the call runs, so that no end of this function drops it.
+            let batch = self.pending.insert(batch);
+            match AssertUnwindSafe(async { self.backend.write_losses(batch.id, &batch.losses).await }).catch_unwind().await {
+                Ok(Ok(())) => self.pending = None,
+                Ok(Err(_)) => return,
+                Err(_) => {
+                    if let Some(suppressed) = self.losses.panics.admit((), Instant::now()) {
+                        // Not the text of the panic.
+                        tracing::error!(sink = STORE, suppressed, "the usage backend panicked while it wrote the losses");
+                    }
+                    return;
+                }
             }
         }
     }
@@ -497,6 +523,8 @@ mod tests {
         /// The losses of each accepted call of `write_losses`.
         losses: Mutex<Vec<UsageLoss>>,
         loss_calls: Mutex<Vec<Vec<UsageLoss>>>,
+        /// The batch id of each call.
+        loss_ids: Mutex<Vec<Uuid>>,
         loss_script: Mutex<VecDeque<Step>>,
     }
 
@@ -542,7 +570,8 @@ mod tests {
             Ok(())
         }
 
-        async fn write_losses(&self, losses: &[UsageLoss]) -> Result<(), UsageBackendError> {
+        async fn write_losses(&self, batch: Uuid, losses: &[UsageLoss]) -> Result<(), UsageBackendError> {
+            self.loss_ids.lock().unwrap().push(batch);
             self.loss_calls.lock().unwrap().push(losses.to_vec());
             // Its own statement, so that the panic of the script does not poison the lock.
             let step = self.loss_script.lock().unwrap().pop_front().unwrap_or(Step::Ok);
@@ -923,6 +952,31 @@ mod tests {
             sleep(Duration::from_millis(500)).await;
         }
         assert!(!backend.losses.lock().unwrap().is_empty(), "no try in 40 s");
+    }
+
+    /// A try after an error has the same id and the same numbers, also when more losses arrived. The
+    /// newer numbers go in a batch of their own.
+    #[tokio::test(start_paused = true)]
+    async fn a_next_try_has_the_same_batch() {
+        let backend = MemoryBackend::scripted(&[]);
+        backend.loss_script.lock().unwrap().push_back(Step::Retry);
+        let (fanout, _tasks) = UsageFanout::start(backend.clone(), UsageQueueSettings::default());
+        let bad = || UsageRecord {
+            model_name: "bad".to_owned(),
+            ..record_at(ORG_A, ELEVEN)
+        };
+        for r in [bad(), record_at(ORG_A, ELEVEN)] {
+            fanout.record(r);
+        }
+        sleep(Duration::from_secs(2)).await;
+        for r in [bad(), record_at(ORG_A, ELEVEN)] {
+            fanout.record(r);
+        }
+        sleep(Duration::from_secs(2)).await;
+        let calls = backend.loss_calls.lock().unwrap().clone();
+        let ids = backend.loss_ids.lock().unwrap().clone();
+        assert_eq!(calls, vec![vec![loss(ORG_A, 11, "rejected", 1)]; 3]);
+        assert!(ids.len() == 3 && ids[0] == ids[1] && ids[1] != ids[2], "{ids:?}");
     }
 
     #[test]

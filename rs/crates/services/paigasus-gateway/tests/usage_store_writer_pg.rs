@@ -15,8 +15,8 @@ use paigasus_gateway::application::usage_fanout::{UsageFanout, UsageQueueSetting
 use paigasus_gateway::domain::usage::{TokenCounts, UsageBackend, UsageBackendError, UsageKind, UsageLoss, UsageOutcome, UsageRecord, UsageSink, UsageSource};
 use paigasus_gateway::domain::usage_cost::{CostStatus, cost_of};
 use paigasus_iam_core::model_registry::{Prices, parse_price};
-use sea_orm::DatabaseConnection;
 use sea_orm::sqlx::postgres::PgConnectOptions;
+use sea_orm::{ConnectionTrait as _, DatabaseConnection, TransactionTrait as _};
 use support::usage_pg::{self, execute, scalar_i64, scalar_text};
 use uuid::Uuid;
 
@@ -485,15 +485,17 @@ async fn losses_add_up() {
         reason,
         count,
     };
-    writer.write_losses(&[loss("queue_full", 3)]).await.unwrap();
-    writer.write_losses(&[loss("queue_full", 3)]).await.unwrap();
-    writer.write_losses(&[loss("rejected", 1)]).await.unwrap();
+    writer.write_losses(Uuid::from_u128(1), &[loss("queue_full", 3)]).await.unwrap();
+    writer.write_losses(Uuid::from_u128(2), &[loss("queue_full", 3)]).await.unwrap();
+    writer.write_losses(Uuid::from_u128(3), &[loss("rejected", 1), loss("shutdown", 2)]).await.unwrap();
+    // The same batch again adds nothing.
+    writer.write_losses(Uuid::from_u128(3), &[loss("rejected", 1), loss("shutdown", 2)]).await.unwrap();
     let rows = text(
         &db,
         "SELECT string_agg(concat_ws('/', sink, reason, records), ',' ORDER BY reason) AS v FROM usage_loss WHERE hour = '2026-12-05 10:00:00+00'",
     )
     .await;
-    assert_eq!(rows, "store/queue_full/6,store/rejected/1");
+    assert_eq!(rows, "store/queue_full/6,store/rejected/1,store/shutdown/2");
 }
 
 /// A listener that counts the connections and never answers.
@@ -628,8 +630,8 @@ impl UsageBackend for CountingLosses {
         self.inner.write(batch).await
     }
 
-    async fn write_losses(&self, losses: &[UsageLoss]) -> Result<(), UsageBackendError> {
-        let result = self.inner.write_losses(losses).await;
+    async fn write_losses(&self, batch: Uuid, losses: &[UsageLoss]) -> Result<(), UsageBackendError> {
+        let result = self.inner.write_losses(batch, losses).await;
         self.calls.fetch_add(1, Ordering::SeqCst);
         result
     }
@@ -641,4 +643,132 @@ async fn until(what: &str, check: impl Fn() -> bool) {
         assert!(std::time::Instant::now() < deadline, "{what}");
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
+}
+
+/// A forwarder that loses the answer of one commit: of the first transaction that names `marker`. The
+/// server gets the `COMMIT` and ends it, and the client gets a closed connection.
+async fn lose_one_commit(url: &str, marker: &'static str) -> (String, Arc<AtomicUsize>) {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    let (head, tail) = url.rsplit_once('@').expect("a user");
+    let (address, path) = tail.split_once('/').expect("a database");
+    let target = address.to_owned();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let gate = format!("{head}@{}/{path}", listener.local_addr().expect("address"));
+    let lost = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&lost);
+    tokio::spawn(async move {
+        while let Ok((mut client, _)) = listener.accept().await {
+            let (target, count) = (target.clone(), Arc::clone(&count));
+            tokio::spawn(async move {
+                let mut server = tokio::net::TcpStream::connect(target).await.expect("connect");
+                let holds = |bytes: &[u8], part: &str| bytes.windows(part.len()).any(|w| w == part.as_bytes());
+                let (mut up, mut down) = (vec![0; 65_536], vec![0; 65_536]);
+                let mut marked = false;
+                loop {
+                    tokio::select! {
+                        n = client.read(&mut up) => {
+                            let Ok(n @ 1..) = n else { return };
+                            marked |= holds(&up[..n], marker);
+                            if server.write_all(&up[..n]).await.is_err() {
+                                return;
+                            }
+                            if marked && holds(&up[..n], "COMMIT") && count.load(Ordering::SeqCst) == 0 {
+                                count.store(1, Ordering::SeqCst);
+                                // The answer of the server says that the commit is done.
+                                let _ = server.read(&mut down).await;
+                                return;
+                            }
+                        }
+                        n = server.read(&mut down) => {
+                            let Ok(n @ 1..) = n else { return };
+                            if client.write_all(&down[..n]).await.is_err() {
+                                return;
+                            }
+                        }
+                    }
+                }
+            });
+        }
+    });
+    (gate, lost)
+}
+
+/// SMA-1148: the commit of the losses is done and its answer is lost. The next try counts nothing again.
+#[tokio::test]
+async fn losses_whose_commit_answer_is_lost_count_one_time() {
+    let Some((_pg, url, db)) = usage_pg::migrated_postgres().await else { return };
+    let (gate, lost) = lose_one_commit(&url, "INSERT INTO usage_loss").await;
+    let (writer, _health) = writer(&format!("{gate}?sslmode=disable"));
+    let writer = Arc::new(CountingLosses {
+        inner: writer,
+        calls: AtomicUsize::new(0),
+    });
+    let settings = UsageQueueSettings {
+        max_retry_delay: Duration::from_millis(200),
+        ..UsageQueueSettings::default()
+    };
+    let (fanout, _tasks) = UsageFanout::start(writer.clone(), settings);
+    fanout.record(UsageRecord {
+        model_name: "a\u{0}b".to_owned(),
+        ..record(1)
+    });
+    fanout.record(record(2));
+    until("two writes of the losses", || writer.calls.load(Ordering::SeqCst) >= 2).await;
+    assert_eq!(lost.load(Ordering::SeqCst), 1, "the answer of one commit is lost");
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(scalar_i64(&db, "SELECT sum(records)::bigint AS n FROM usage_loss").await, 1);
+}
+
+/// The measurement of finding 3: an insert that waits for the default partition while the maintainer
+/// attaches the month. It returns the error that the writer of that insert gets.
+#[tokio::test]
+async fn an_insert_during_an_attach_is_not_a_refused_record() {
+    let Some((_pg, url, db)) = usage_pg::migrated_postgres().await else { return };
+    let version = text(&db, "SELECT current_setting('server_version') AS v").await;
+    let (writer, _health) = writer(&url);
+    let writer = Arc::new(writer);
+    for (n, parent, column) in [(1, "usage_record", "occurred_at"), (2, "usage_hourly", "hour")] {
+        let (from, to) = ("TIMESTAMPTZ '2026-12-01 00:00:00+00'", "TIMESTAMPTZ '2027-01-01 00:00:00+00'");
+        let name = format!("{parent}_2026_12");
+        let change = db.begin().await.expect("begin");
+        for statement in [
+            format!("LOCK TABLE {parent}_default IN ACCESS EXCLUSIVE MODE"),
+            format!("CREATE TABLE {name} (LIKE {parent} INCLUDING DEFAULTS INCLUDING CONSTRAINTS)"),
+            format!("WITH moved AS (DELETE FROM {parent}_default WHERE {column} >= {from} AND {column} < {to} RETURNING *) INSERT INTO {name} SELECT * FROM moved"),
+        ] {
+            change.execute_unprepared(&statement).await.expect("statement");
+        }
+        let task = Arc::clone(&writer);
+        let insert = tokio::spawn(async move { write(&task, &[record(n)]).await });
+        let waiting = "SELECT count(*)::bigint AS n FROM pg_locks WHERE NOT granted AND database = (SELECT oid FROM pg_database WHERE datname = current_database())";
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        while scalar_i64(&db, waiting).await == 0 {
+            assert!(std::time::Instant::now() < deadline, "the insert does not wait");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        change
+            .execute_unprepared(&format!("ALTER TABLE {parent} ATTACH PARTITION {name} FOR VALUES FROM ({from}) TO ({to})"))
+            .await
+            .expect("attach");
+        change.commit().await.expect("commit");
+        let first = insert.await.expect("no panic");
+        assert_ne!(first, Err(UsageBackendError::Rejected), "Postgres {version}, {parent}");
+        if first.is_err() {
+            write(&writer, &[record(n)]).await.expect("the next try");
+        }
+    }
+    assert_eq!(count(&db, "usage_record").await, 2);
+    assert_eq!(requests(&db).await, 2);
+}
+
+/// A real CHECK violation stays `Rejected`, so that one bad record does not hold the queue.
+#[tokio::test]
+async fn a_check_violation_is_a_refused_record() {
+    let Some((_pg, url, _db)) = usage_pg::migrated_postgres().await else { return };
+    let (writer, _health) = writer(&url);
+    let bad = UsageRecord {
+        endpoint: "no_such_endpoint",
+        ..record(1)
+    };
+    assert_eq!(write(&writer, &[bad]).await, Err(UsageBackendError::Rejected));
 }

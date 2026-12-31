@@ -3,6 +3,7 @@
 //! What a database error means for a batch (SMA-1148, ruling R11).
 
 use sea_orm::sqlx::Error;
+use sea_orm::sqlx::postgres::PgDatabaseError;
 use sea_orm::{DbErr, RuntimeErr};
 
 use crate::domain::usage::UsageBackendError;
@@ -26,11 +27,26 @@ pub(crate) fn db_sqlstate(err: &DbErr) -> Option<String> {
     }
 }
 
-/// SQLSTATE classes 22 (data), 23 (constraint) and 54 (limit) refuse the data of the batch. Class
+/// The server function that reports a row that is not in the bounds of its partition. The text of the
+/// message changes with the language of the server; this name does not.
+const PARTITION_CHECK: &str = "ExecPartitionCheckEmitError";
+
+/// A row that went to the default partition while the maintainer attached its month. It has the code of
+/// a CHECK violation, and it passes on the next try.
+fn moved_partition(err: &Error) -> bool {
+    let Error::Database(database) = err else { return false };
+    database.try_downcast_ref::<PgDatabaseError>().is_some_and(|e| e.routine() == Some(PARTITION_CHECK))
+}
+
+/// SQLSTATE classes 22 (data), 23 (constraint) and 54 (limit) refuse the data of the batch, but not
+/// [`moved_partition`]. Class
 /// 28 (credentials), `42501` (no privilege) and `3D000` (no database) refuse the gateway. Each
 /// other error can pass later.
 pub(crate) fn classify(err: &Error) -> UsageBackendError {
     let Some(code) = sqlstate(err) else { return UsageBackendError::Retry };
+    if moved_partition(err) {
+        return UsageBackendError::Retry;
+    }
     match code.get(..2) {
         Some("22" | "23" | "54") => UsageBackendError::Rejected,
         Some("28") => UsageBackendError::Refused,

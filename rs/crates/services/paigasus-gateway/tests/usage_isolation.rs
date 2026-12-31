@@ -41,7 +41,7 @@ impl UsageBackend for BadBackend {
         Err(UsageBackendError::Retry)
     }
 
-    async fn write_losses(&self, _losses: &[UsageLoss]) -> Result<(), UsageBackendError> {
+    async fn write_losses(&self, _batch: uuid::Uuid, _losses: &[UsageLoss]) -> Result<(), UsageBackendError> {
         Err(UsageBackendError::Retry)
     }
 }

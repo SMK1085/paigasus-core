@@ -186,9 +186,11 @@ pub trait UsageBackend: Send + Sync {
     /// Writes one batch, in full or not at all.
     async fn write(&self, batch: &[Arc<UsageRecord>]) -> Result<(), UsageBackendError>;
 
-    /// Adds `losses` to the stored numbers. The caller gives them again after an error. There is no
-    /// default body, so that each backend decides what it does with losses.
-    async fn write_losses(&self, losses: &[UsageLoss]) -> Result<(), UsageBackendError>;
+    /// Adds `losses` to the stored numbers, one time for each `batch`. After an error the caller gives
+    /// the same `batch` with the same `losses` again, also when the backend stored them and the answer
+    /// was lost. So a backend must not add a `batch` two times. There is no default body, so that each
+    /// backend decides what it does with losses.
+    async fn write_losses(&self, batch: Uuid, losses: &[UsageLoss]) -> Result<(), UsageBackendError>;
 }
 
 /// The model name of a client. A name that the model registry accepts (ASCII letters, digits and

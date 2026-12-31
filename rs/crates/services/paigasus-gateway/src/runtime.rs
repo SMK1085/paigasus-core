@@ -2174,7 +2174,7 @@ mod tests {
             Ok(())
         }
 
-        async fn write_losses(&self, _losses: &[crate::domain::usage::UsageLoss]) -> Result<(), crate::domain::usage::UsageBackendError> {
+        async fn write_losses(&self, _batch: uuid::Uuid, _losses: &[crate::domain::usage::UsageLoss]) -> Result<(), crate::domain::usage::UsageBackendError> {
             Ok(())
         }
     }

@@ -132,11 +132,19 @@ WHERE usage_label.seen_at < EXCLUDED.seen_at
   AND (usage_label.name <> EXCLUDED.name OR usage_label.seen_at < EXCLUDED.seen_at - interval '1 hour')
 ";
 
-/// The losses of this backend have the sink `store`.
+/// The losses of this backend have the sink `store`. The first part keeps the id of the batch in the
+/// same transaction, and the numbers are added only when the id is new. So a batch whose commit answer
+/// was lost counts one time. A try that runs while the first one is not yet done waits at the id.
 const INSERT_LOSSES: &str = r"
+WITH input AS (
+  SELECT * FROM jsonb_to_recordset($1::jsonb) AS r(batch uuid, org_id uuid, hour timestamptz, reason text, records bigint)
+), fresh AS (
+  INSERT INTO usage_loss_batch (id) SELECT DISTINCT batch FROM input ON CONFLICT DO NOTHING RETURNING id
+)
 INSERT INTO usage_loss (org_id, hour, sink, reason, records)
 SELECT org_id, hour, 'store', reason, records
-FROM jsonb_to_recordset($1::jsonb) AS r(org_id uuid, hour timestamptz, reason text, records bigint)
+FROM input
+WHERE batch IN (SELECT id FROM fresh)
 ORDER BY org_id, hour, reason
 ON CONFLICT (org_id, hour, sink, reason) DO UPDATE SET records = usage_loss.records + EXCLUDED.records
 ";
@@ -237,6 +245,7 @@ impl<'a> RecordRow<'a> {
 
 #[derive(Serialize)]
 struct LossRow {
+    batch: Uuid,
     org_id: Uuid,
     hour: String,
     reason: &'static str,
@@ -401,13 +410,14 @@ impl UsageBackend for PgUsageWriter {
         result
     }
 
-    async fn write_losses(&self, losses: &[UsageLoss]) -> Result<(), UsageBackendError> {
+    async fn write_losses(&self, batch: Uuid, losses: &[UsageLoss]) -> Result<(), UsageBackendError> {
         if losses.is_empty() {
             return Ok(());
         }
         let rows: Vec<LossRow> = losses
             .iter()
             .map(|loss| LossRow {
+                batch,
                 org_id: loss.org_id,
                 hour: timestamp(loss.hour),
                 reason: loss.reason,

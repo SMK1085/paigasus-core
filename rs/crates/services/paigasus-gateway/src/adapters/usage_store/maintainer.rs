@@ -102,6 +102,9 @@ const RECORDS: Table = Table {
 };
 const ROLLUP: Table = Table { name: "usage_hourly", column: "hour" };
 
+/// How long the id of a loss batch stays.
+const LOSS_BATCH_DAYS: u32 = 30;
+
 /// The statements that open each change.
 const SESSION: &str = "SET LOCAL TimeZone = 'UTC'; SET LOCAL lock_timeout = '5s'; SET LOCAL statement_timeout = '60s'";
 
@@ -237,6 +240,12 @@ pub async fn tick(db: &DatabaseConnection, now: DateTime<Utc>, retention: UsageR
         if let Err(e) = change(db, None, &[delete]).await {
             failed(&mut report, "usage_loss", None, &e);
         }
+    }
+    // A batch of losses goes again after an error only, and the worker tries each 30 s. So an id this old
+    // is not used again.
+    let delete = format!("DELETE FROM usage_loss_batch WHERE written_at < now() - INTERVAL '{LOSS_BATCH_DAYS} days'");
+    if let Err(e) = change(db, None, &[delete]).await {
+        failed(&mut report, "usage_loss_batch", None, &e);
     }
     if report != TickReport::default() {
         tracing::info!(

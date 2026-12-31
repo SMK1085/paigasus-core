@@ -15,7 +15,7 @@ use sea_orm_migration::prelude::*;
 pub struct Migration;
 
 /// The statements of `up`, in order.
-const UP: [&str; 12] = [
+const UP: [&str; 13] = [
     "CREATE TABLE usage_record (
         id uuid NOT NULL,
         occurred_at timestamptz NOT NULL,
@@ -109,6 +109,13 @@ const UP: [&str; 12] = [
         records bigint NOT NULL,
         CONSTRAINT usage_loss_pkey PRIMARY KEY (org_id, hour, sink, reason)
     )",
+    // The loss batches that are in `usage_loss`, so that a batch counts one time. It holds no
+    // organization. The maintainer removes old rows.
+    "CREATE TABLE usage_loss_batch (
+        id uuid NOT NULL,
+        written_at timestamptz NOT NULL DEFAULT now(),
+        CONSTRAINT usage_loss_batch_pkey PRIMARY KEY (id)
+    )",
 ];
 
 #[async_trait::async_trait]
@@ -121,7 +128,7 @@ impl MigrationTrait for Migration {
     }
 
     async fn down(&self, manager: &SchemaManager) -> Result<(), DbErr> {
-        for table in ["usage_loss", "usage_label", "usage_hourly", "usage_record"] {
+        for table in ["usage_loss_batch", "usage_loss", "usage_label", "usage_hourly", "usage_record"] {
             manager.get_connection().execute_unprepared(&format!("DROP TABLE IF EXISTS {table}")).await?;
         }
         Ok(())

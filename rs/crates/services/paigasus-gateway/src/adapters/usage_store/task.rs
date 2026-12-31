@@ -145,21 +145,21 @@ impl UsageStoreTask {
     /// Returns when the tables are lost. [`Self::run`] then waits [`FIRST_START_DELAY`] and calls this
     /// again, so that a fault cannot make a tight loop.
     async fn work(&self) {
-        if !self.health.migrated() {
-            self.start().await;
-        }
-        self.watch().await;
+        // A panic of `watch` comes here with the migration done. The next tick then comes soon.
+        let ticked = !self.health.migrated() && self.start().await;
+        self.watch(if ticked { self.times.tick } else { self.times.retry }).await;
     }
 
-    /// Tries until the server answers, is new enough and has the tables.
-    async fn start(&self) {
+    /// Tries until the server answers, is new enough and has the tables. `true` when the maintenance
+    /// tick of the start made each change.
+    async fn start(&self) -> bool {
         let cap = MAX_START_DELAY.min(self.times.retry);
         let mut delay = FIRST_START_DELAY.min(cap);
         // One warn for each change of the cause, not one for each try.
         let mut last = String::new();
         loop {
             match self.try_start().await {
-                Ok(()) => return,
+                Ok(ticked) => return ticked,
                 Err(e) => {
                     let text = e.to_string();
                     if text != last {
@@ -173,7 +173,7 @@ impl UsageStoreTask {
         }
     }
 
-    async fn try_start(&self) -> Result<(), StartError> {
+    async fn try_start(&self) -> Result<bool, StartError> {
         let version = timeout(self.times.ping_limit, self.server_version())
             .await
             .map_err(|_| StartError::Timeout("connect"))?
@@ -207,11 +207,12 @@ impl UsageStoreTask {
             }
         }
         tracing::info!(applied = outcome.migrations_applied, "the usage store is migrated");
-        // A failed tick does not hold the writer: the default partitions exist.
-        let _ = timeout(TICK_LIMIT, tick(&db, Utc::now(), self.retention)).await;
+        // A failed tick does not hold the writer: the default partitions exist. But it must go again soon,
+        // because without the month partition each record goes into the default partition.
+        let report = timeout(TICK_LIMIT, tick(&db, Utc::now(), self.retention)).await;
         close(db).await;
         self.health.set_migrated();
-        Ok(())
+        Ok(report.is_ok_and(|report| !report.failed))
     }
 
     async fn server_version(&self) -> Result<String, sea_orm::sqlx::Error> {
@@ -227,11 +228,11 @@ impl UsageStoreTask {
         SqlxPostgresConnector::from_sqlx_postgres_pool(pool)
     }
 
-    /// The pings and the ticks, until the tables are lost.
-    async fn watch(&self) {
+    /// The pings and the ticks, until the tables are lost. The first tick is after `first_tick`.
+    async fn watch(&self, first_tick: Duration) {
         let mut connection: Option<PgConnection> = None;
         let mut next_ping = Instant::now();
-        let mut next_tick = Instant::now() + self.times.tick;
+        let mut next_tick = Instant::now() + first_tick;
         loop {
             tokio::select! {
                 () = sleep_until(next_ping) => {

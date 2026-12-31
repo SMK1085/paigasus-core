@@ -152,7 +152,7 @@ fn record(n: u128) -> UsageRecord {
 }
 
 /// Each table of the store, with the table of the migrations: the state of a new or an empty database.
-const DROP_ALL: &str = "DROP TABLE usage_record, usage_hourly, usage_label, usage_loss, gateway_usage_migrations";
+const DROP_ALL: &str = "DROP TABLE usage_record, usage_hourly, usage_label, usage_loss, usage_loss_batch, gateway_usage_migrations";
 
 /// The number of records of the store. -1 while the table does not exist.
 async fn records(db: &sea_orm::DatabaseConnection) -> i64 {
@@ -235,5 +235,33 @@ async fn one_lost_table_keeps_the_store_down() {
     until("the cause", || logs.text().contains("a table of the store is missing")).await;
     assert!(!health.migrated() && !health.up());
     assert_eq!(scalar_i64(&db, "SELECT (to_regclass('usage_hourly') IS NOT NULL)::int::bigint AS n").await, 1);
+    stop_within(task, stop).await;
+}
+
+/// SMA-1148: a failed maintenance tick of the start goes again after the `retry` time, not after the `tick`
+/// time. Else the records of one hour go into the default partitions.
+#[tokio::test]
+async fn a_failed_tick_of_the_start_goes_again_soon() {
+    let Some((_pg, url, db)) = usage_pg::migrated_postgres().await else { return };
+    let holder = db.begin().await.expect("begin");
+    // The tick of the start cannot lock the default partition, and its lock time ends.
+    holder.execute_unprepared("LOCK TABLE usage_record_default IN ACCESS SHARE MODE").await.expect("lock");
+    let (task, health, stop) = spawn_with(
+        &url,
+        StoreTaskTimes {
+            retry: Duration::from_millis(200),
+            ..times()
+        },
+    );
+    until("migrated", || health.migrated()).await;
+    let month = format!("usage_record_{}", Utc::now().format("%Y_%m"));
+    let exists = format!("SELECT (to_regclass('{month}') IS NOT NULL)::int::bigint AS n");
+    assert_eq!(scalar_i64(&db, &exists).await, 0, "the tick of the start failed");
+    holder.rollback().await.expect("release");
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while scalar_i64(&db, &exists).await == 0 {
+        assert!(Instant::now() < deadline, "no new tick");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
     stop_within(task, stop).await;
 }

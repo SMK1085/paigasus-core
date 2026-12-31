@@ -20,7 +20,7 @@ impl UsageBackend for Accepts {
         Ok(())
     }
 
-    async fn write_losses(&self, _losses: &[UsageLoss]) -> Result<(), UsageBackendError> {
+    async fn write_losses(&self, _batch: uuid::Uuid, _losses: &[UsageLoss]) -> Result<(), UsageBackendError> {
         Ok(())
     }
 }
