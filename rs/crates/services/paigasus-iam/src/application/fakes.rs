@@ -2279,9 +2279,8 @@ impl InvitationStore for InMemoryInvitations {
 /// In-memory `UserDirectory` (SMA-928). Users are seeded here. Memberships, node grants and the node tree
 /// come from the shared `store`. A principal seeded as a service account never matches.
 ///
-/// The name sort lowercases with Rust `to_lowercase`. Postgres `lower()` differs outside ASCII, so
-/// a parity test between the two uses ASCII names only. The email sort folds only ASCII letters, as
-/// the Postgres expression does.
+/// The name sort lowercases with Rust `to_lowercase`. Postgres `lower()` can differ from it outside
+/// ASCII. The email sort folds only ASCII letters, as the Postgres expression does.
 #[derive(Clone, Default)]
 pub struct InMemoryUserDirectory {
     pub store: TenancyStore,

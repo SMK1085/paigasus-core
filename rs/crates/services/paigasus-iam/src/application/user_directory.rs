@@ -821,16 +821,19 @@ mod tests {
         assert_eq!(ids(&page), vec![pid(10), pid(11)]);
     }
 
+    /// The same two users and orders as the Postgres case in `tests/user_directory_pg.rs`.
     #[tokio::test]
-    async fn the_email_sort_of_the_fake_puts_an_upper_case_non_ascii_letter_first() {
+    async fn the_fake_name_sort_folds_a_non_ascii_letter_and_its_email_sort_does_not() {
         let f = fixture();
         f.allow_root();
-        f.user(14, "\u{c4}nna@x.io", "\u{c4}rger");
-        f.user(15, "\u{e4}nna@x.io", "bob");
-        let first = sorted_search(&f, "", 1, EMAIL_ASC).await.unwrap();
-        assert_eq!(ids(&first), vec![pid(14)]);
-        let second = sorted_search(&f, &first.next_cursor.unwrap(), 1, EMAIL_ASC).await.unwrap();
-        assert_eq!(ids(&second), vec![pid(15)]);
+        f.user(14, "\u{e4}nna@x.io", "\u{e4}rger");
+        f.user(15, "\u{c4}nna@x.io", "\u{c4}rger");
+        for (order, expected) in [(request(1, 1), [14, 15]), (request(1, 2), [15, 14]), (request(2, 1), [15, 14]), (request(2, 2), [14, 15])] {
+            let first = sorted_search(&f, "", 1, order).await.unwrap();
+            assert_eq!(ids(&first), vec![pid(expected[0])], "{order:?}");
+            let second = sorted_search(&f, &first.next_cursor.unwrap(), 1, order).await.unwrap();
+            assert_eq!(ids(&second), vec![pid(expected[1])], "{order:?}");
+        }
     }
 
     #[tokio::test]

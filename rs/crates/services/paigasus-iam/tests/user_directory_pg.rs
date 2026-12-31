@@ -9,8 +9,9 @@
 //! The fake is `#[cfg(test)]`, so an integration test cannot call it.
 //!
 //! **Order parity with the fake.** The ASCII-only cases agree with `InMemoryUserDirectory`.
-//! Postgres `lower()` and Rust `to_lowercase()` differ outside ASCII, so the order test uses
-//! ASCII names only.
+//! Outside ASCII, the `NAME` sort folds letter case and the `EMAIL` sort does not. A test here and
+//! a fake case in `application/user_directory.rs` pin this with the same two users. Postgres
+//! `lower()` and Rust `to_lowercase()` can differ for other letters.
 //!
 //! Runs against an ephemeral Postgres in Docker (see `tests/support/mod.rs`).
 
@@ -916,6 +917,33 @@ async fn the_email_sort_keeps_the_scope_and_the_query() {
     assert_eq!(ids(&hits), vec![pid(2), pid(3), pid(1)]);
     // A later page keeps the scope and the query too.
     assert_eq!(read_pages(&dir, UserSearchQuery { limit: 1, ..base }).await, vec![pid(2), pid(3), pid(1)]);
+}
+
+/// The two users differ only by the case of a non-ASCII letter. The user with `ä` has the lower
+/// PRN. The `NAME` sort folds `Ä`, so the two names are a tie and the PRN orders them. The `EMAIL`
+/// sort folds only ASCII, so `Ä` comes before `ä` in byte order. The `NAME` result needs a database
+/// with a UTF-8 locale.
+#[tokio::test]
+async fn the_name_sort_folds_a_non_ascii_letter_and_the_email_sort_does_not() {
+    let Some((_node, db)) = support::start_migrated_postgres().await else {
+        return;
+    };
+    seed_user(&db, 1, "\u{e4}nna@x.io", "\u{e4}rger", "active").await;
+    seed_user(&db, 2, "\u{c4}nna@x.io", "\u{c4}rger", "active").await;
+    let dir = PgUserDirectory::new(db.clone());
+    for (field, ascending) in [(UserSortField::Name, [1u128, 2]), (UserSortField::Email, [2, 1])] {
+        for direction in [SortDirection::Asc, SortDirection::Desc] {
+            let mut expected: Vec<PrincipalId> = ascending.iter().map(|n| pid(*n)).collect();
+            if direction == SortDirection::Desc {
+                expected.reverse();
+            }
+            let sort = Sort { field, direction };
+            // A page of one row puts a cursor between the two rows.
+            for limit in [1, 4] {
+                assert_eq!(read_all(&dir, sort, limit).await, expected, "{sort:?}, limit {limit}");
+            }
+        }
+    }
 }
 
 /// Two emails that differ only by ASCII case have the same sort value. The PRN orders them.
