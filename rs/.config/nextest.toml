@@ -107,6 +107,12 @@ filter = 'package(=paigasus-iam) and binary(authz_role_grant_query_plan)'
 retries = 0
 
 [[profile.default.overrides]]
+# SMA-1134: this suite asserts on planner choices too, so it has no retry, for the reason above.
+# It stands before the `kind(test)` block, because the first match wins.
+filter = 'package(=paigasus-iam) and binary(list_sort_plans_pg)'
+retries = 0
+
+[[profile.default.overrides]]
 # `=` is an exact-match matcher. Verified that the bare form does NOT match `paigasus-iam-core`
 # either, but the explicit form means no reader has to know the matcher's semantics.
 # `kind(test)` selects integration-test targets only, so paigasus-iam's own --lib unit tests and

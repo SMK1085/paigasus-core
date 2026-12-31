@@ -64,6 +64,7 @@ use crate::adapters::auth::AuthContext;
 use crate::adapters::http::AppState;
 use crate::application::create_user::NewUser;
 use crate::application::error::TenancyError;
+use crate::application::list_args::SortRequest;
 
 /// The `UserService` gRPC server — a thin adapter over `AppState.users` (module docs).
 pub struct UserGrpc {
@@ -236,7 +237,7 @@ impl UserService for UserGrpc {
             let page = self
                 .state
                 .user_directory
-                .search(&actor, &req.query, &req.scope_prn, &req.cursor, req.limit)
+                .search_sorted(&actor, &req.query, &req.scope_prn, &req.cursor, req.limit, SortRequest::new(req.order_by, req.order_direction))
                 .await
                 .map_err(convert::status_to_grpc)?;
             Ok(Response::new(SearchUsersResponse {

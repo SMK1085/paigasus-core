@@ -14,6 +14,7 @@
 //! post-commit `entity_gen` bump still runs unconditionally.
 
 use crate::application::error::TenancyError;
+use crate::application::list_args::ListArgs;
 use crate::application::pagination::Page;
 use paigasus_iam_core::tool_grant::{GrantHookError, ToolGrantsHook};
 use paigasus_iam_core::{
@@ -195,9 +196,10 @@ where
         self.projects.find(id).await?.ok_or(TenancyError::NotFound)
     }
 
-    /// Lists projects under `team`, `ORDER BY created_at, id` (design doc §5.1 rule 9).
-    pub async fn list_by_team(&self, team: Uuid, page: Page) -> Result<Vec<NodeView<Project>>, TenancyError> {
-        Ok(self.projects.list_by_team(team, page.limit, page.offset).await?)
+    /// Lists projects under `team`, with the sort and the filter of `args`. The default
+    /// is `ORDER BY created_at, id` (design doc §5.1 rule 9).
+    pub async fn list_by_team(&self, team: Uuid, page: Page, args: &ListArgs) -> Result<Vec<NodeView<Project>>, TenancyError> {
+        Ok(self.projects.list_by_team(team, &args.resolve(page)?).await?)
     }
 
     /// Renames the slug and/or display name. Requires at least one field
@@ -494,12 +496,12 @@ mod tests {
         clock.set(t0 + Duration::seconds(2));
         let c = svc.create(team, "charlie", "Charlie", &actor(1)).await.unwrap();
 
-        let page = svc.list_by_team(team, Page::new(Some(2), Some(0)).unwrap()).await.unwrap();
+        let page = svc.list_by_team(team, Page::new(Some(2), Some(0)).unwrap(), &ListArgs::default()).await.unwrap();
         assert_eq!(page.len(), 2);
         assert_eq!(page[0].node.id.uuid(), a.node.id.uuid());
         assert_eq!(page[1].node.id.uuid(), b.node.id.uuid());
 
-        let page2 = svc.list_by_team(team, Page::new(Some(2), Some(2)).unwrap()).await.unwrap();
+        let page2 = svc.list_by_team(team, Page::new(Some(2), Some(2)).unwrap(), &ListArgs::default()).await.unwrap();
         assert_eq!(page2.len(), 1);
         assert_eq!(page2[0].node.id.uuid(), c.node.id.uuid());
     }

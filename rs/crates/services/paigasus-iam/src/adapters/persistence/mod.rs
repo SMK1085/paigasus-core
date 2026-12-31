@@ -4,6 +4,7 @@
 
 pub mod db_ping;
 pub mod entities;
+mod list_order;
 pub mod migration;
 pub mod migration_lock;
 pub mod pg_agent_policies;

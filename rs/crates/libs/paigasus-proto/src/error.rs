@@ -334,6 +334,7 @@ mod tests {
         "agent-credential-unavailable",
         // Shared
         "internal",
+        "invalid-sort",
         "invalid-request-body",
         "request-too-large",
         "missing-auth-context",
@@ -385,7 +386,14 @@ mod tests {
         let unexpected: Vec<_> = actual.difference(&expected).collect();
         assert!(missing.is_empty(), "declared in the test but not in the registry: {missing:?}");
         assert!(unexpected.is_empty(), "in the registry but not declared in the test: {unexpected:?}");
-        assert_eq!(actual.len(), 193, "the registry should hold 193 reasons");
+        assert_eq!(actual.len(), 194, "the registry should hold 194 reasons");
+    }
+
+    #[test]
+    fn the_invalid_sort_reason_resolves_both_ways() {
+        assert_eq!(ErrorReason::InvalidSort.as_wire_reason().as_deref(), Some("invalid-sort"));
+        assert_eq!(ErrorReason::from_wire_reason("invalid-sort"), Some(ErrorReason::InvalidSort));
+        assert_eq!(ErrorReason::InvalidSort as i32, 954);
     }
 
     #[test]

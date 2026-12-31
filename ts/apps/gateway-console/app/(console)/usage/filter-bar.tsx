@@ -2,6 +2,12 @@
 //
 // The filter bar of the usage pages (SMA-1149): a GET form, so each view has a URL. It has no state.
 // The action is the full path, because a path without the base path leaves the zone.
+//
+// CLIENT module (SMA-1150): Field clones its child. When a server module makes the child, `next dev`
+// can send it as a lazy reference, Field then throws, and the page answers 500. Each prop is plain
+// data, so the module can be on the client side.
+'use client';
+
 import type { ReactElement } from 'react';
 import { Button, Field, Input } from '@paigasus/ui';
 import { USAGE_COPY } from './copy';

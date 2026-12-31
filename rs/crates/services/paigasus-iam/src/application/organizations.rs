@@ -18,6 +18,7 @@
 //! `policy_gen` post-commit, because it also writes the owner grant — a policy change.
 
 use crate::application::error::TenancyError;
+use crate::application::list_args::ListArgs;
 use crate::application::pagination::Page;
 use paigasus_iam_core::{
     Action, AuditEntry, AuditLog, AuditOutcome, Clock, DomainEvent, EntityGenBumper, EventType, GrantScope, IdGenerator, NodeStatus, NodeView, Organization, OrganizationRepository, Outbox,
@@ -285,9 +286,10 @@ where
         self.repo.find(id).await?.ok_or(TenancyError::NotFound)
     }
 
-    /// Lists organizations, `ORDER BY created_at, id` (design doc §5.1 rule 9).
-    pub async fn list(&self, page: Page) -> Result<Vec<NodeView<Organization>>, TenancyError> {
-        Ok(self.repo.list(page.limit, page.offset).await?)
+    /// Lists organizations, with the sort and the filter of `args`. The default
+    /// is `ORDER BY created_at, id` (design doc §5.1 rule 9).
+    pub async fn list(&self, page: Page, args: &ListArgs) -> Result<Vec<NodeView<Organization>>, TenancyError> {
+        Ok(self.repo.list(&args.resolve(page)?).await?)
     }
 
     /// Renames the slug and/or display name. Requires at least one field

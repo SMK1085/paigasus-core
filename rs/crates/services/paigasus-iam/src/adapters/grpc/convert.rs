@@ -760,6 +760,37 @@ mod tests {
     use super::*;
     use paigasus_iam_core::{ProjectId, Slug, TeamId};
 
+    /// The core numbers and the proto numbers must be equal. A keyset cursor and the request
+    /// resolution both use the core numbers.
+    #[test]
+    fn the_core_sort_numbers_equal_the_proto_numbers() {
+        use paigasus_iam_core::{ApiKeySortField, DeadLetterSortField, NodeSortField, ServiceAccountSortField, SortDirection, SortField, UserSortField};
+        use paigasus_proto::paigasus::common::v1 as common;
+        use paigasus_proto::paigasus::iam::v1 as iam;
+
+        assert_eq!(SortDirection::Asc.number(), common::SortDirection::Asc as i32);
+        assert_eq!(SortDirection::Desc.number(), common::SortDirection::Desc as i32);
+
+        assert_eq!(NodeSortField::CreatedAt.number(), iam::OrganizationSortField::CreatedAt as i32);
+        assert_eq!(NodeSortField::Name.number(), iam::OrganizationSortField::Name as i32);
+        assert_eq!(NodeSortField::Slug.number(), iam::OrganizationSortField::Slug as i32);
+        assert_eq!(NodeSortField::CreatedAt.number(), iam::TeamSortField::CreatedAt as i32);
+        assert_eq!(NodeSortField::Name.number(), iam::TeamSortField::Name as i32);
+        assert_eq!(NodeSortField::Slug.number(), iam::TeamSortField::Slug as i32);
+        assert_eq!(NodeSortField::CreatedAt.number(), iam::ProjectSortField::CreatedAt as i32);
+        assert_eq!(NodeSortField::Name.number(), iam::ProjectSortField::Name as i32);
+        assert_eq!(NodeSortField::Slug.number(), iam::ProjectSortField::Slug as i32);
+        assert_eq!(ServiceAccountSortField::CreatedAt.number(), iam::ServiceAccountSortField::CreatedAt as i32);
+        assert_eq!(ServiceAccountSortField::Name.number(), iam::ServiceAccountSortField::Name as i32);
+        assert_eq!(ApiKeySortField::CreatedAt.number(), iam::ApiKeySortField::CreatedAt as i32);
+        assert_eq!(ApiKeySortField::ExpiresAt.number(), iam::ApiKeySortField::ExpiresAt as i32);
+        assert_eq!(ApiKeySortField::LastUsedAt.number(), iam::ApiKeySortField::LastUsedAt as i32);
+        assert_eq!(UserSortField::Name.number(), iam::UserSortField::Name as i32);
+        assert_eq!(UserSortField::Email.number(), iam::UserSortField::Email as i32);
+        assert_eq!(DeadLetterSortField::Recorded.number(), iam::DeadLetterSortField::Recorded as i32);
+        assert_eq!(DeadLetterSortField::ParkedAt.number(), iam::DeadLetterSortField::ParkedAt as i32);
+    }
+
     /// SMA-974: gRPC has no `Gone`. An expired invite is `FailedPrecondition`, and the reason says why.
     #[test]
     fn gone_is_failed_precondition() {
@@ -1471,6 +1502,7 @@ mod tests {
                 parked_to: None,
                 cursor: String::new(),
                 limit: 0,
+                ..Default::default()
             }
         }
         fn dl_query() -> DeadLetterQuery {
@@ -1493,20 +1525,6 @@ mod tests {
                 .unwrap_err(),
                 gaudit::to_filter(ListAuditEntriesRequest { from: Some(bad_ts), ..audit_req() }).unwrap_err(),
                 ErrorReason::InvalidTimestamp,
-            ),
-            (
-                "audit cursor",
-                haudit::to_filter(AuditQuery {
-                    cursor: Some("not-a-uuid".into()),
-                    ..audit_query()
-                })
-                .unwrap_err(),
-                gaudit::to_filter(ListAuditEntriesRequest {
-                    cursor: "not-a-uuid".into(),
-                    ..audit_req()
-                })
-                .unwrap_err(),
-                ErrorReason::InvalidCursor,
             ),
             (
                 "audit outcome",
@@ -1535,20 +1553,6 @@ mod tests {
                 })
                 .unwrap_err(),
                 ErrorReason::InvalidTimestamp,
-            ),
-            (
-                "dead-letter cursor",
-                hdl::to_filter(DeadLetterQuery {
-                    cursor: Some("not-a-uuid".into()),
-                    ..dl_query()
-                })
-                .unwrap_err(),
-                gdl::to_filter(ListDeadLettersRequest {
-                    cursor: "not-a-uuid".into(),
-                    ..dl_req()
-                })
-                .unwrap_err(),
-                ErrorReason::InvalidCursor,
             ),
             (
                 "membership filter, neither set",

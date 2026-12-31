@@ -9,7 +9,7 @@
 
 use crate::application::tenancy_nodes::TenancyNodes;
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, SubsecRound, Utc};
 use paigasus_iam_core::agent_policy::{AgentPolicyRepository, AgentPolicyVersion};
 use paigasus_iam_core::authz::model::{ContextValue, EntitySlice, ROOT_ENTITY, SliceEntity, root_prn};
 use paigasus_iam_core::authz::roles::starter_policies;
@@ -22,15 +22,17 @@ use paigasus_iam_core::tool_policy::{
     StoredTool, ToolEntry, ToolPolicyRepository, ToolPolicySetKey, ToolPolicySettings, ToolPolicyState, ToolPolicyVersion, VersionStatus, failed_report,
 };
 use paigasus_iam_core::{
-    AccessRequest, Action, AgentGrantRemover, ApiKey, ApiKeyId, ApiKeyRepository, ApiKeyStatus, AuditEntry, AuditFilter, AuditLog, Authorizer, AuthzError, BulkReplayRequest, Clock, ConflictKind,
-    DeadLetterEntry, DeadLetterFilter, DeadLetters, Decision, DomainEvent, Effect, EntityGenBumper, IdGenerator, KeyEntropy, Membership, MembershipAxis, MembershipListQuery, MembershipRecord,
-    MembershipRepository, Mutated, NodeStatus, NodeView, Organization, OrganizationId, OrganizationRepository, Outbox, PolicyDocument, PolicyGenBumper, PolicyStore, PreconditionKind, Principal,
-    PrincipalId, PrincipalKind, PrincipalRepository, PrincipalStatus, Project, ProjectId, ProjectRepository, PutOutcome, RepositoryError, RoleGrant, RoleGrantFilter, RoleGrantQuery, RoleGrantStore,
-    Savepoint, SecretHasher, ServiceAccount, ServiceAccountRecord, ServiceAccountRepository, Slug, Stamp, Team, TeamId, TeamRepository, TenancyNodeRef, Transaction, UnitOfWork, User,
+    AccessRequest, Action, AgentGrantRemover, ApiKey, ApiKeyId, ApiKeyRepository, ApiKeyStatus, AuditEntry, AuditFilter, AuditLog, AuditPage, Authorizer, AuthzError, BulkReplayRequest, Clock,
+    ConflictKind, DeadLetterEntry, DeadLetterFilter, DeadLetterSortField, DeadLetters, Decision, DomainEvent, Effect, EntityGenBumper, IdGenerator, KeyEntropy, Membership, MembershipAxis,
+    MembershipListQuery, MembershipRecord, MembershipRepository, Mutated, NodeStatus, NodeView, Organization, OrganizationId, OrganizationRepository, Outbox, PolicyDocument, PolicyGenBumper,
+    PolicyStore, PreconditionKind, Principal, PrincipalId, PrincipalKind, PrincipalRepository, PrincipalStatus, Project, ProjectId, ProjectRepository, PutOutcome, RepositoryError, RoleGrant,
+    RoleGrantFilter, RoleGrantQuery, RoleGrantStore, Savepoint, SecretHasher, ServiceAccount, ServiceAccountRecord, ServiceAccountRepository, Slug, Stamp, Team, TeamId, TeamRepository,
+    TenancyNodeRef, Transaction, UnitOfWork, User,
 };
+use paigasus_iam_core::{ApiKeySortField, ListQuery, NodeSortField, ServiceAccountSortField, Sort, SortDirection};
 use paigasus_iam_core::{
     Email, EmailChange, ExternalIdentity, INVITATION_RETENTION_DAYS, IdentityLinkStore, Invitation, InvitationLink, InvitationStore, Issuer, LinkHash, UserBatchQuery, UserDirectory, UserSearchHit,
-    UserSearchQuery, UserSortKey, UserSummary, UserWithIdentities,
+    UserSearchQuery, UserSortField, UserSortKey, UserSummary, UserWithIdentities,
 };
 use paigasus_iam_core::{EntitySliceLoader, GrantScope, PlatformAccess, PlatformAccessGuard};
 use paigasus_kernel::{Prn, to_cedar_uid};
@@ -82,6 +84,35 @@ pub struct TenancyStore {
 #[derive(Clone, Default)]
 pub struct InMemoryOrgs(pub TenancyStore);
 
+/// The sort key of a fake list row: `created_at` or the folded text, then the id.
+type NodeRowKey = (Option<DateTime<Utc>>, String, Uuid);
+
+/// The fake twin of the Postgres list query: the text filter, then the sort with the id as the
+/// tiebreak, then the window. `key` gives `(created_at, name, slug, id)`.
+fn node_page<'a, T>(items: impl Iterator<Item = &'a T>, q: &ListQuery<NodeSortField>, key: impl Fn(&'a T) -> (DateTime<Utc>, &'a str, &'a str, Uuid)) -> Vec<&'a T> {
+    let text = q.text.as_ref().map(|t| t.to_lowercase());
+    let mut rows: Vec<(NodeRowKey, &'a T)> = items
+        .filter_map(|item| {
+            let (created_at, name, slug, id) = key(item);
+            let (name, slug) = (name.to_lowercase(), slug.to_lowercase());
+            if text.as_ref().is_some_and(|t| !name.contains(t) && !slug.contains(t)) {
+                return None;
+            }
+            let value = match q.sort.field {
+                NodeSortField::CreatedAt => (Some(created_at), String::new(), id),
+                NodeSortField::Name => (None, name, id),
+                NodeSortField::Slug => (None, slug, id),
+            };
+            Some((value, item))
+        })
+        .collect();
+    rows.sort_by(|a, b| a.0.cmp(&b.0));
+    if q.sort.direction == SortDirection::Desc {
+        rows.reverse();
+    }
+    rows.into_iter().map(|(_, item)| item).skip(q.offset as usize).take(q.limit as usize).collect()
+}
+
 /// Orgs have no ancestors, but effective status is still computed via the shared rule
 /// (D1/D10) rather than hand-rolled as "effective == own".
 fn org_view(org: &Organization) -> NodeView<Organization> {
@@ -114,11 +145,10 @@ impl OrganizationRepository for InMemoryOrgs {
         Ok(self.0.orgs.lock().unwrap().get(&id).map(org_view))
     }
 
-    async fn list(&self, limit: u64, offset: u64) -> Result<Vec<NodeView<Organization>>, RepositoryError> {
+    async fn list(&self, q: &ListQuery<NodeSortField>) -> Result<Vec<NodeView<Organization>>, RepositoryError> {
         let orgs = self.0.orgs.lock().unwrap();
-        let mut items: Vec<&Organization> = orgs.values().collect();
-        items.sort_by_key(|o| (o.created_at, o.id.uuid()));
-        Ok(items.into_iter().skip(offset as usize).take(limit as usize).map(org_view).collect())
+        let page = node_page(orgs.values(), q, |o| (o.created_at, o.name.as_str(), o.slug.as_str(), o.id.uuid()));
+        Ok(page.into_iter().map(org_view).collect())
     }
 
     async fn rename(&self, id: Uuid, new_slug: Option<&Slug>, new_name: Option<&str>, stamp: &Stamp) -> Result<NodeView<Organization>, RepositoryError> {
@@ -207,8 +237,8 @@ impl OrganizationRepository for FailingRenameOrgs {
         self.0.find(id).await
     }
 
-    async fn list(&self, limit: u64, offset: u64) -> Result<Vec<NodeView<Organization>>, RepositoryError> {
-        self.0.list(limit, offset).await
+    async fn list(&self, q: &ListQuery<NodeSortField>) -> Result<Vec<NodeView<Organization>>, RepositoryError> {
+        self.0.list(q).await
     }
 
     async fn rename(&self, id: Uuid, new_slug: Option<&Slug>, new_name: Option<&str>, stamp: &Stamp) -> Result<NodeView<Organization>, RepositoryError> {
@@ -275,11 +305,11 @@ impl TeamRepository for InMemoryTeams {
         Ok(self.0.teams.lock().unwrap().get(&id).map(|t| team_view(&self.0, t)))
     }
 
-    async fn list_by_org(&self, org: Uuid, limit: u64, offset: u64) -> Result<Vec<NodeView<Team>>, RepositoryError> {
+    async fn list_by_org(&self, org: Uuid, q: &ListQuery<NodeSortField>) -> Result<Vec<NodeView<Team>>, RepositoryError> {
         let teams = self.0.teams.lock().unwrap();
-        let mut items: Vec<&Team> = teams.values().filter(|t| t.id.org_uuid() == org).collect();
-        items.sort_by_key(|t| (t.created_at, t.id.uuid()));
-        Ok(items.into_iter().skip(offset as usize).take(limit as usize).map(|t| team_view(&self.0, t)).collect())
+        let below = teams.values().filter(|t| t.id.org_uuid() == org);
+        let page = node_page(below, q, |t| (t.created_at, t.name.as_str(), t.slug.as_str(), t.id.uuid()));
+        Ok(page.into_iter().map(|t| team_view(&self.0, t)).collect())
     }
 
     async fn rename(&self, id: Uuid, new_slug: Option<&Slug>, new_name: Option<&str>, stamp: &Stamp) -> Result<NodeView<Team>, RepositoryError> {
@@ -410,11 +440,11 @@ impl ProjectRepository for InMemoryProjects {
         Ok(self.0.projects.lock().unwrap().get(&id).map(|p| project_view(&self.0, p)))
     }
 
-    async fn list_by_team(&self, team: Uuid, limit: u64, offset: u64) -> Result<Vec<NodeView<Project>>, RepositoryError> {
+    async fn list_by_team(&self, team: Uuid, q: &ListQuery<NodeSortField>) -> Result<Vec<NodeView<Project>>, RepositoryError> {
         let projects = self.0.projects.lock().unwrap();
-        let mut items: Vec<&Project> = projects.values().filter(|p| p.team_id.uuid() == team).collect();
-        items.sort_by_key(|p| (p.created_at, p.id.uuid()));
-        Ok(items.into_iter().skip(offset as usize).take(limit as usize).map(|p| project_view(&self.0, p)).collect())
+        let below = projects.values().filter(|p| p.team_id.uuid() == team);
+        let page = node_page(below, q, |p| (p.created_at, p.name.as_str(), p.slug.as_str(), p.id.uuid()));
+        Ok(page.into_iter().map(|p| project_view(&self.0, p)).collect())
     }
 
     async fn rename(&self, id: Uuid, new_slug: Option<&Slug>, new_name: Option<&str>, stamp: &Stamp) -> Result<NodeView<Project>, RepositoryError> {
@@ -1341,17 +1371,28 @@ impl ServiceAccountRepository for InMemoryServiceAccounts {
         Ok(Some(ServiceAccountRecord { account, status }))
     }
 
-    async fn list_by_owner(&self, owner: &TenancyNodeRef, limit: u64, offset: u64) -> Result<Vec<ServiceAccountRecord>, RepositoryError> {
+    async fn list_by_owner(&self, owner: &TenancyNodeRef, q: &ListQuery<ServiceAccountSortField>) -> Result<Vec<ServiceAccountRecord>, RepositoryError> {
+        let text = q.text.as_ref().map(|t| t.to_lowercase());
         let accounts = self.accounts.lock().unwrap();
-        let mut items: Vec<ServiceAccount> = accounts.values().filter(|sa| &sa.owner == owner).cloned().collect();
+        let mut items: Vec<ServiceAccount> = accounts
+            .values()
+            .filter(|sa| &sa.owner == owner && text.as_ref().is_none_or(|t| sa.name.to_lowercase().contains(t)))
+            .cloned()
+            .collect();
         drop(accounts);
-        items.sort_by_key(|sa| (sa.created_at, sa.principal_id.uuid()));
+        match q.sort.field {
+            ServiceAccountSortField::CreatedAt => items.sort_by_key(|sa| (sa.created_at, sa.principal_id.uuid())),
+            ServiceAccountSortField::Name => items.sort_by_key(|sa| (sa.name.to_lowercase(), sa.principal_id.uuid())),
+        }
+        if q.sort.direction == SortDirection::Desc {
+            items.reverse();
+        }
 
         let statuses = self.statuses.lock().unwrap();
         Ok(items
             .into_iter()
-            .skip(offset as usize)
-            .take(limit as usize)
+            .skip(q.offset as usize)
+            .take(q.limit as usize)
             .map(|account| {
                 let status = statuses.get(&account.principal_id.uuid()).copied().unwrap_or(PrincipalStatus::Active);
                 ServiceAccountRecord { account, status }
@@ -1448,10 +1489,22 @@ impl ApiKeyRepository for InMemoryApiKeys {
         Ok(true)
     }
 
-    async fn list_by_service_account(&self, sa: &PrincipalId, limit: u64, offset: u64) -> Result<Vec<ApiKey>, RepositoryError> {
+    async fn list_by_service_account(&self, sa: &PrincipalId, sort: Sort<ApiKeySortField>, limit: u64, offset: u64) -> Result<Vec<ApiKey>, RepositoryError> {
         let keys = self.0.lock().unwrap();
         let mut items: Vec<&ApiKey> = keys.values().map(|(k, _)| k).filter(|k| &k.service_account_id == sa).collect();
-        items.sort_by_key(|k| (k.created_at, k.id.uuid()));
+        let time = |k: &ApiKey| match sort.field {
+            ApiKeySortField::CreatedAt => Some(k.created_at),
+            ApiKeySortField::ExpiresAt => k.expires_at,
+            ApiKeySortField::LastUsedAt => k.last_used_at,
+        };
+        // A missing time is last in both directions.
+        items.sort_by(|a, b| {
+            let (x, y) = (time(a), time(b));
+            x.is_none().cmp(&y.is_none()).then_with(|| {
+                let order = (x, a.id.uuid()).cmp(&(y, b.id.uuid()));
+                if sort.direction == SortDirection::Desc { order.reverse() } else { order }
+            })
+        });
         Ok(items.into_iter().skip(offset as usize).take(limit as usize).cloned().collect())
     }
 
@@ -1621,7 +1674,7 @@ impl AuditLog for FakeAuditLog {
         Ok(())
     }
 
-    async fn query(&self, _f: &AuditFilter) -> Result<Vec<AuditEntry>, RepositoryError> {
+    async fn query(&self, _f: &AuditFilter) -> Result<AuditPage, RepositoryError> {
         unimplemented!("application-layer unit tests never call query")
     }
 }
@@ -1640,7 +1693,7 @@ impl AuditLog for FailingRecord {
         Err(RepositoryError::Backend(Box::new(std::io::Error::other("audit sink down"))))
     }
 
-    async fn query(&self, _f: &AuditFilter) -> Result<Vec<AuditEntry>, RepositoryError> {
+    async fn query(&self, _f: &AuditFilter) -> Result<AuditPage, RepositoryError> {
         unimplemented!("the callers never query")
     }
 }
@@ -1660,7 +1713,7 @@ impl AuditLog for FailingAuditLog {
         unimplemented!("FailingAuditLog is only used for the out-of-band path")
     }
 
-    async fn query(&self, _f: &AuditFilter) -> Result<Vec<AuditEntry>, RepositoryError> {
+    async fn query(&self, _f: &AuditFilter) -> Result<AuditPage, RepositoryError> {
         unimplemented!("FailingAuditLog is only used for the out-of-band path")
     }
 }
@@ -1690,8 +1743,27 @@ impl FakeDeadLetters {
 
 #[async_trait]
 impl DeadLetters for FakeDeadLetters {
-    async fn list(&self, _f: &DeadLetterFilter) -> Result<Vec<DeadLetterEntry>, RepositoryError> {
-        Ok(self.entries.lock().unwrap().clone())
+    /// The sort, the keyset and the limit of the adapter. It does not apply the filters. It cuts
+    /// each time to microseconds, as Postgres does.
+    async fn list(&self, f: &DeadLetterFilter) -> Result<Vec<DeadLetterEntry>, RepositoryError> {
+        let key = |id: Uuid, parked_at: Option<DateTime<Utc>>| match f.sort.field {
+            DeadLetterSortField::Recorded => (DateTime::UNIX_EPOCH, id),
+            DeadLetterSortField::ParkedAt => (parked_at.map_or(DateTime::UNIX_EPOCH, |t| t.trunc_subsecs(6)), id),
+        };
+        let mut entries = self.entries.lock().unwrap().clone();
+        entries.sort_by_key(|e| key(e.id, e.parked_at));
+        if f.sort.direction == SortDirection::Desc {
+            entries.reverse();
+        }
+        if let Some(c) = f.cursor {
+            let after = key(c.id, c.parked_at);
+            entries.retain(|e| match f.sort.direction {
+                SortDirection::Asc => key(e.id, e.parked_at) > after,
+                SortDirection::Desc => key(e.id, e.parked_at) < after,
+            });
+        }
+        entries.truncate(f.capped_limit() as usize);
+        Ok(entries)
     }
 
     async fn replay_in(&self, _tx: &dyn Transaction, id: Uuid) -> Result<Option<DeadLetterEntry>, RepositoryError> {
@@ -2207,8 +2279,8 @@ impl InvitationStore for InMemoryInvitations {
 /// In-memory `UserDirectory` (SMA-928). Users are seeded here. Memberships, node grants and the node tree
 /// come from the shared `store`. A principal seeded as a service account never matches.
 ///
-/// It lowercases with Rust `to_lowercase`. Postgres `lower()` differs outside ASCII, so a
-/// parity test between the two uses ASCII names only.
+/// The name sort lowercases with Rust `to_lowercase`. Postgres `lower()` can differ from it outside
+/// ASCII. The email sort folds only ASCII letters, as the Postgres expression does.
 #[derive(Clone, Default)]
 pub struct InMemoryUserDirectory {
     pub store: TenancyStore,
@@ -2291,14 +2363,25 @@ impl UserDirectory for InMemoryUserDirectory {
                     status: *status,
                 },
                 key: UserSortKey {
-                    name_key: u.display_name.to_lowercase(),
+                    value: match query.sort.field {
+                        UserSortField::Name => u.display_name.to_lowercase(),
+                        UserSortField::Email => u.email.as_str().to_ascii_lowercase(),
+                    },
                     prn: u.principal_id.canonical(),
                 },
             })
             .collect();
-        hits.sort_by(|a, b| (a.key.name_key.as_bytes(), a.key.prn.as_bytes()).cmp(&(b.key.name_key.as_bytes(), b.key.prn.as_bytes())));
+        let descending = query.sort.direction == SortDirection::Desc;
+        hits.sort_by(|a, b| (a.key.value.as_bytes(), a.key.prn.as_bytes()).cmp(&(b.key.value.as_bytes(), b.key.prn.as_bytes())));
+        if descending {
+            hits.reverse();
+        }
         if let Some(after) = &query.after {
-            hits.retain(|h| (h.key.name_key.as_bytes(), h.key.prn.as_bytes()) > (after.name_key.as_bytes(), after.prn.as_bytes()));
+            let after = (after.value.as_bytes(), after.prn.as_bytes());
+            hits.retain(|h| {
+                let key = (h.key.value.as_bytes(), h.key.prn.as_bytes());
+                if descending { key < after } else { key > after }
+            });
         }
         hits.truncate(usize::try_from(query.limit).unwrap_or(usize::MAX));
         Ok(hits)
@@ -2440,6 +2523,7 @@ mod tests {
             scope,
             after,
             limit,
+            sort: Sort::default(),
         }
     }
 
@@ -2450,11 +2534,11 @@ mod tests {
         dir.seed_user(directory_user(2, "b@x.io", "amy"), PrincipalStatus::Active);
         dir.seed_user(directory_user(1, "a@x.io", "Amy"), PrincipalStatus::Active);
         let all = dir.search(&query("", None, None, 10)).await.unwrap();
-        let order: Vec<(String, String)> = all.iter().map(|h| (h.key.name_key.clone(), h.key.prn.clone())).collect();
+        let order: Vec<(String, String)> = all.iter().map(|h| (h.key.value.clone(), h.key.prn.clone())).collect();
         let mut expected = order.clone();
         expected.sort();
         assert_eq!(order, expected);
-        assert_eq!(all[0].key.name_key, "amy");
+        assert_eq!(all[0].key.value, "amy");
         assert_eq!(all[0].user.principal_id, principal(1), "equal name keys fall back to the smaller prn");
         assert_eq!(all[2].user.principal_id, principal(3));
 

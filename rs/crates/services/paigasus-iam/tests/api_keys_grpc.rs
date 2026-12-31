@@ -342,6 +342,7 @@ async fn service_account_and_api_key_lifecycle_over_grpc() {
                 owner_prn: owner.canonical(),
                 limit: 0,
                 offset: 0,
+                ..Default::default()
             },
             &token,
         ))
@@ -375,6 +376,7 @@ async fn service_account_and_api_key_lifecycle_over_grpc() {
                 service_account_prn: created.prn.clone(),
                 limit: 0,
                 offset: 0,
+                ..Default::default()
             },
             &token,
         ))
@@ -415,6 +417,7 @@ async fn service_account_and_api_key_lifecycle_over_grpc() {
                 owner_prn: owner.canonical(),
                 limit: 0,
                 offset: 0,
+                ..Default::default()
             },
             &token,
         ))
@@ -450,7 +453,12 @@ async fn a_forged_owner_prn_never_creates_a_service_account() {
     let forged_slot = support::prn_with_org(&team.canonical(), &absent_org);
     let forged_region = support::prn_with_region(&team.canonical(), "eu-west-1");
     let create = |owner_prn: String, name: &str| CreateServiceAccountRequest { owner_prn, name: name.to_string() };
-    let list = |owner_prn: String| ListServiceAccountsRequest { owner_prn, limit: 0, offset: 0 };
+    let list = |owner_prn: String| ListServiceAccountsRequest {
+        owner_prn,
+        limit: 0,
+        offset: 0,
+        ..Default::default()
+    };
 
     // B1: a forged org slot and a forged region answer prn-mismatch; nothing is written.
     for (label, forged) in [("org slot", forged_slot.clone()), ("region", forged_region.clone())] {
@@ -598,6 +606,7 @@ async fn a_forged_scope_prn_never_issues_an_api_key() {
                 service_account_prn: sa.prn.clone(),
                 limit: 0,
                 offset: 0,
+                ..Default::default()
             },
             &actor,
         ))

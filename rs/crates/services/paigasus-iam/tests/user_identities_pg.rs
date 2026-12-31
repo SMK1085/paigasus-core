@@ -21,8 +21,8 @@ use paigasus_iam::application::authorize::Authorize;
 use paigasus_iam::application::error::TenancyError;
 use paigasus_iam::application::user_identities::{UserIdentityDeps, UserIdentityService};
 use paigasus_iam_core::{
-    AccessRequest, AuditEntry, AuditFilter, AuditLog, Authorizer, AuthzError, Credential, Decision, Effect, Email, ExternalIdentity, ExternalIdentityRepository, IdentityLinkStore, Issuer, Principal,
-    PrincipalId, PrincipalKind, PrincipalRepository, PrincipalStatus, RepositoryError, Transaction, UnitOfWork, User,
+    AccessRequest, AuditEntry, AuditFilter, AuditLog, AuditPage, Authorizer, AuthzError, Credential, Decision, Effect, Email, ExternalIdentity, ExternalIdentityRepository, IdentityLinkStore, Issuer,
+    Principal, PrincipalId, PrincipalKind, PrincipalRepository, PrincipalStatus, RepositoryError, Transaction, UnitOfWork, User,
 };
 use paigasus_kernel::Prn;
 use sea_orm::{ActiveModelTrait, ConnectionTrait, DatabaseConnection, DbBackend, Set, Statement, TransactionTrait};
@@ -57,7 +57,7 @@ impl AuditLog for FailingAudit {
         Err(RepositoryError::Backend(Box::new(std::io::Error::other("audit sink down"))))
     }
 
-    async fn query(&self, _f: &AuditFilter) -> Result<Vec<AuditEntry>, RepositoryError> {
+    async fn query(&self, _f: &AuditFilter) -> Result<AuditPage, RepositoryError> {
         unimplemented!("the identity calls never query")
     }
 }
@@ -115,6 +115,7 @@ async fn audit_rows(db: &DatabaseConnection, action: &str, resource: &PrincipalI
         })
         .await
         .unwrap()
+        .entries
 }
 
 async fn email_of(db: &DatabaseConnection, id: &PrincipalId) -> String {

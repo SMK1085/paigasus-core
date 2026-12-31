@@ -4,6 +4,7 @@
 //! `event_outbox` rows the relay parked (`parked = true`), plus the operations that retire
 //! them. Pure/kernel-friendly — ids and timestamps are injected by the caller.
 
+use crate::list_sort::{DeadLetterSortField, Sort};
 use crate::ports::{RepositoryError, Transaction};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
@@ -36,6 +37,13 @@ pub struct DeadLetterEntry {
     pub last_error: Option<String>,
 }
 
+/// The last row of the page before. `parked_at: None` counts as the epoch, as in the sort.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DeadLetterPosition {
+    pub id: Uuid,
+    pub parked_at: Option<DateTime<Utc>>,
+}
+
 /// Listing + keyset paging. `parked_from`/`parked_to` filter `parked_at` — NOT `occurred_at`.
 /// The operationally meaningful question is "what parked during last night's outage", which
 /// `occurred_at` cannot answer; the fields are named for the column so no call site can be
@@ -45,7 +53,8 @@ pub struct DeadLetterFilter {
     pub event_type: Option<String>,
     pub parked_from: Option<DateTime<Utc>>,
     pub parked_to: Option<DateTime<Utc>>,
-    pub cursor: Option<Uuid>,
+    pub cursor: Option<DeadLetterPosition>,
+    pub sort: Sort<DeadLetterSortField>,
     pub limit: u64,
 }
 
@@ -118,6 +127,7 @@ mod tests {
             parked_from: None,
             parked_to: None,
             cursor: None,
+            sort: Sort::default(),
             limit,
         };
         assert_eq!(f(0).capped_limit(), 1, "a zero limit floors at 1");

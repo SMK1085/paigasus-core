@@ -87,6 +87,7 @@ use crate::adapters::api_keys::ApiKeyValidationCache;
 use crate::application::authorize::Authorize;
 use crate::application::error::TenancyError;
 use crate::application::key_issue_guard::{KeyIssueGuard, node_resource_prn};
+use crate::application::list_args::SortRequest;
 use crate::application::pagination::Page;
 use crate::application::tenancy_nodes::TenancyNodes;
 use crate::config::ApiKeyConfig;
@@ -372,14 +373,15 @@ where
     }
 
     /// Lists the API keys belonging to `sa_id`: `NotFound` if the SA doesn't exist; authorizes
-    /// `Action::ListApiKeys` AT its owner node; delegates to `repo.list_by_service_account`.
+    /// `Action::ListApiKeys` AT its owner node, then checks `order`; delegates to
+    /// `repo.list_by_service_account`.
     /// Never exposes a secret or hash — `ApiKey` carries neither field at all (structural: the
     /// hash lives only in `ApiKeyRepository::issue`/`find_by_id`'s separate `Vec<u8>`, and the
     /// plaintext is never persisted anywhere, module docs).
-    pub async fn list(&self, actor: &Prn, sa_id: &PrincipalId, page: Page) -> Result<Vec<ApiKey>, TenancyError> {
+    pub async fn list(&self, actor: &Prn, sa_id: &PrincipalId, page: Page, order: SortRequest) -> Result<Vec<ApiKey>, TenancyError> {
         let sa = self.service_accounts.find(sa_id).await?.ok_or(TenancyError::NotFound)?;
         self.authorize.check(actor, Action::ListApiKeys, &owner_resource_prn(&sa.account.owner)).await?;
-        Ok(self.keys.list_by_service_account(sa_id, page.limit, page.offset).await?)
+        Ok(self.keys.list_by_service_account(sa_id, order.resolve()?, page.limit, page.offset).await?)
     }
 }
 
@@ -392,7 +394,7 @@ mod tests {
         forged_variants, seed_org, seed_project, seed_team, store_with_orgs, tenancy_nodes,
     };
     use async_trait::async_trait;
-    use paigasus_iam_core::{OrganizationId, PrincipalStatus, ProjectId, RepositoryError, RoleGrant, ServiceAccount, TeamId, Transaction, parse_token};
+    use paigasus_iam_core::{ApiKeySortField, OrganizationId, PrincipalStatus, ProjectId, RepositoryError, RoleGrant, ServiceAccount, Sort, TeamId, Transaction, parse_token};
     use paigasus_logging::test_support::capture_logs;
     use uuid::Uuid;
 
@@ -507,8 +509,8 @@ mod tests {
         async fn revoke_in(&self, _tx: &dyn Transaction, _id: ApiKeyId, _now: DateTime<Utc>) -> Result<bool, RepositoryError> {
             Err(RepositoryError::Backend(Box::new(std::io::Error::other("simulated mid-txn store failure"))))
         }
-        async fn list_by_service_account(&self, sa: &PrincipalId, limit: u64, offset: u64) -> Result<Vec<ApiKey>, RepositoryError> {
-            self.0.list_by_service_account(sa, limit, offset).await
+        async fn list_by_service_account(&self, sa: &PrincipalId, sort: Sort<ApiKeySortField>, limit: u64, offset: u64) -> Result<Vec<ApiKey>, RepositoryError> {
+            self.0.list_by_service_account(sa, sort, limit, offset).await
         }
         async fn list_ids_by_service_account(&self, sa: &PrincipalId) -> Result<Vec<ApiKeyId>, RepositoryError> {
             self.0.list_ids_by_service_account(sa).await
@@ -1005,7 +1007,7 @@ mod tests {
         let actor = actor_prn(1);
         let new_key = svc.issue(&actor, &sa_id, owner, None, Vec::new(), Vec::new()).await.unwrap();
 
-        let listed = svc.list(&actor, &sa_id, Page::new(None, None).unwrap()).await.unwrap();
+        let listed = svc.list(&actor, &sa_id, Page::new(None, None).unwrap(), SortRequest::default()).await.unwrap();
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].id, new_key.key.id);
     }
@@ -1020,8 +1022,23 @@ mod tests {
         let sa_id = seed_service_account(&service_accounts, owner, 501);
         let actor = actor_prn(1);
 
-        let err = svc.list(&actor, &sa_id, Page::new(None, None).unwrap()).await.unwrap_err();
+        let err = svc.list(&actor, &sa_id, Page::new(None, None).unwrap(), SortRequest::default()).await.unwrap_err();
         assert_eq!(err, TenancyError::Forbidden);
+    }
+
+    #[tokio::test]
+    async fn list_authorizes_before_it_checks_the_sort() {
+        let owner = owner_org(1);
+        let fake = FakeAuthorizer::default();
+        let (svc, _keys, service_accounts, ..) = new_service(fake.clone());
+        let sa_id = seed_service_account(&service_accounts, owner.clone(), 502);
+        let actor = actor_prn(1);
+        let bad_sort = SortRequest { field: 99, direction: 1 };
+
+        let page = Page::new(None, None).unwrap();
+        assert_eq!(svc.list(&actor, &sa_id, page, bad_sort).await.unwrap_err(), TenancyError::Forbidden);
+        fake.allow(Action::ListApiKeys, &owner_resource_prn(&owner));
+        assert_eq!(svc.list(&actor, &sa_id, page, bad_sort).await.unwrap_err(), TenancyError::InvalidSort("order_by"));
     }
 
     #[tokio::test]
@@ -1029,7 +1046,7 @@ mod tests {
         let (svc, ..) = new_service(FakeAuthorizer::default());
         let missing = PrincipalId::from_prn(Prn::build("iam", "", None, "principal", Uuid::from_u128(999)).unwrap());
         let actor = actor_prn(1);
-        let err = svc.list(&actor, &missing, Page::new(None, None).unwrap()).await.unwrap_err();
+        let err = svc.list(&actor, &missing, Page::new(None, None).unwrap(), SortRequest::default()).await.unwrap_err();
         assert_eq!(err, TenancyError::NotFound);
     }
 

@@ -4,11 +4,12 @@
 //! use cases depend on abstractions, not on SeaORM/axum (ADR-0005).
 
 use crate::api_key::{ApiKey, ApiKeyId};
-use crate::audit::{AuditEntry, AuditFilter};
+use crate::audit::{AuditEntry, AuditFilter, AuditPage};
 use crate::authn::{AuthnError, ExternalIdentity, Issuer, Jkt, ProofDefect, TokenScheme, ValidatedClaims};
 use crate::authz::model::RoleGrant;
 use crate::domain_event::DomainEvent;
 use crate::invitation::{Invitation, InvitationLink, LinkHash};
+use crate::list_sort::{ApiKeySortField, ListQuery, NodeSortField, ServiceAccountSortField, Sort, UserSortField};
 use crate::principal::{Principal, PrincipalKind, PrincipalStatus};
 use crate::service_account::{ServiceAccount, ServiceAccountRecord};
 use crate::tenancy::{Membership, NodeStatus, Organization, OrganizationId, Project, ProjectId, Slug, Team, TeamId, TenancyNodeRef};
@@ -186,11 +187,12 @@ pub trait IdentityLinkStore: Send + Sync {
     async fn user_view_in(&self, tx: &dyn Transaction, id: &PrincipalId) -> Result<Option<UserWithIdentities>, RepositoryError>;
 }
 
-/// The sort key of a user search hit: the lowercased display name, then the stored PRN. Both
-/// compare in byte order, so the keyset cursor is stable (SMA-928).
+/// The sort key of a user search hit: the folded value of the sort column, then the stored PRN.
+/// Both compare in byte order, so the keyset cursor is stable (SMA-928, SMA-1134).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UserSortKey {
-    pub name_key: String,
+    /// The folded display name or the folded email, as the sort of the query selects.
+    pub value: String,
     pub prn: String,
 }
 
@@ -219,6 +221,8 @@ pub struct UserSearchQuery {
     pub scope: Option<TenancyNodeRef>,
     pub after: Option<UserSortKey>,
     pub limit: u64,
+    /// `after` holds a value of this sort.
+    pub sort: Sort<UserSortField>,
 }
 
 /// A batch read of users by PRN. `prns` holds 1..=200 distinct principal PRNs. `scope` is a
@@ -232,7 +236,8 @@ pub struct UserBatchQuery {
 /// Read port for the user directory (SMA-928). A hit is a USER; service accounts never match.
 /// With a scope, a user matches when it holds a membership OR a node role grant on the scope node
 /// or on any node below it. A Root grant never matches a node scope.
-/// A user appears once, however many memberships it has. Order: `(name_key, prn)` in byte order.
+/// A user appears once, however many memberships it has. Order: `(value, prn)` in byte order, in the
+/// direction of `UserSearchQuery::sort`.
 #[async_trait]
 pub trait UserDirectory: Send + Sync {
     async fn search(&self, query: &UserSearchQuery) -> Result<Vec<UserSearchHit>, RepositoryError>;
@@ -264,8 +269,9 @@ pub trait OrganizationRepository: Send + Sync {
     /// [`EntityGenBumper`]/[`PolicyGenBumper`] (D7).
     async fn create_in(&self, tx: &dyn Transaction, org: &Organization, default_team: &Team, owner_grant: &RoleGrant, stamp: &Stamp) -> Result<(), RepositoryError>;
     async fn find(&self, id: Uuid) -> Result<Option<NodeView<Organization>>, RepositoryError>;
-    /// ORDER BY created_at, id (rule 9).
-    async fn list(&self, limit: u64, offset: u64) -> Result<Vec<NodeView<Organization>>, RepositoryError>;
+    /// The order is `q.sort`, then id in the same direction. The default is `created_at`, id
+    /// (rule 9). `q.text` matches the name or the slug as a substring, without case.
+    async fn list(&self, q: &ListQuery<NodeSortField>) -> Result<Vec<NodeView<Organization>>, RepositoryError>;
     /// In-txn guard: NotFound if missing; Precondition(NodeArchived) if own status archived.
     async fn rename(&self, id: Uuid, new_slug: Option<&Slug>, new_name: Option<&str>, stamp: &Stamp) -> Result<NodeView<Organization>, RepositoryError>;
     /// Txn-scoped twin of [`OrganizationRepository::rename`]. `Mutated::changed` is `false`
@@ -291,7 +297,8 @@ pub trait TeamRepository: Send + Sync {
     /// post-commit, through [`EntityGenBumper`] (D7).
     async fn create_in(&self, tx: &dyn Transaction, team: &Team, stamp: &Stamp) -> Result<(), RepositoryError>;
     async fn find(&self, id: Uuid) -> Result<Option<NodeView<Team>>, RepositoryError>;
-    async fn list_by_org(&self, org: Uuid, limit: u64, offset: u64) -> Result<Vec<NodeView<Team>>, RepositoryError>;
+    /// Sort and filter as [`OrganizationRepository::list`].
+    async fn list_by_org(&self, org: Uuid, q: &ListQuery<NodeSortField>) -> Result<Vec<NodeView<Team>>, RepositoryError>;
     /// Guard: Precondition(NodeArchived) if team is EFFECTIVELY archived (own or org).
     async fn rename(&self, id: Uuid, new_slug: Option<&Slug>, new_name: Option<&str>, stamp: &Stamp) -> Result<NodeView<Team>, RepositoryError>;
     /// Txn-scoped twin of [`TeamRepository::rename`]. `Mutated::changed` is `false`
@@ -316,7 +323,8 @@ pub trait ProjectRepository: Send + Sync {
     /// post-commit, through [`EntityGenBumper`] (D7).
     async fn create_in(&self, tx: &dyn Transaction, project: &Project, stamp: &Stamp) -> Result<(), RepositoryError>;
     async fn find(&self, id: Uuid) -> Result<Option<NodeView<Project>>, RepositoryError>;
-    async fn list_by_team(&self, team: Uuid, limit: u64, offset: u64) -> Result<Vec<NodeView<Project>>, RepositoryError>;
+    /// Sort and filter as [`OrganizationRepository::list`].
+    async fn list_by_team(&self, team: Uuid, q: &ListQuery<NodeSortField>) -> Result<Vec<NodeView<Project>>, RepositoryError>;
     async fn rename(&self, id: Uuid, new_slug: Option<&Slug>, new_name: Option<&str>, stamp: &Stamp) -> Result<NodeView<Project>, RepositoryError>;
     /// Txn-scoped twin of [`ProjectRepository::rename`]. `Mutated::changed` is `false`
     /// when every supplied field already equalled the stored one — the SMA-440 D5 no-op — and
@@ -546,9 +554,11 @@ pub trait ServiceAccountRepository: Send + Sync {
     /// Returns the `ServiceAccount` alongside its owning `Principal`'s lifecycle status (D16:
     /// status lives on the `Principal`, so a read of the account also reads the principal row).
     async fn find(&self, id: &PrincipalId) -> Result<Option<ServiceAccountRecord>, RepositoryError>;
-    /// ORDER BY created_at, id (rule 9). Each entry's `status` is its own principal's status
-    /// (mirrors `find`'s doc) — not the queried owner's, which has no status of its own here.
-    async fn list_by_owner(&self, owner: &TenancyNodeRef, limit: u64, offset: u64) -> Result<Vec<ServiceAccountRecord>, RepositoryError>;
+    /// The accounts of `owner`, with the sort, the text filter (on the name) and the window of
+    /// `q`. The id is the tiebreak, in the direction of the sort. The default sort is
+    /// `created_at, id` (rule 9). Each entry's `status` is its own principal's status (mirrors
+    /// `find`'s doc) — not the queried owner's, which has no status of its own here.
+    async fn list_by_owner(&self, owner: &TenancyNodeRef, q: &ListQuery<ServiceAccountSortField>) -> Result<Vec<ServiceAccountRecord>, RepositoryError>;
     /// Sets the lifecycle status on the underlying `Principal` row (D16: status lives on
     /// `Principal`, not `ServiceAccount`).
     async fn set_principal_status(&self, id: &PrincipalId, status: PrincipalStatus) -> Result<(), RepositoryError>;
@@ -589,8 +599,10 @@ pub trait ApiKeyRepository: Send + Sync {
     /// after every successful commit regardless of this bool — even a no-op revoke call must
     /// still clear any stale cached validation for `id`.
     async fn revoke_in(&self, tx: &dyn Transaction, id: ApiKeyId, now: DateTime<Utc>) -> Result<bool, RepositoryError>;
-    /// ORDER BY created_at, id (rule 9).
-    async fn list_by_service_account(&self, sa: &PrincipalId, limit: u64, offset: u64) -> Result<Vec<ApiKey>, RepositoryError>;
+    /// The keys of `sa`, with `sort` and the window. The id is the tiebreak, in the direction of
+    /// the sort. A missing time is last in both directions. The default sort is `created_at, id`
+    /// (rule 9).
+    async fn list_by_service_account(&self, sa: &PrincipalId, sort: Sort<ApiKeySortField>, limit: u64, offset: u64) -> Result<Vec<ApiKey>, RepositoryError>;
     /// All key ids owned by a service account, for archive-evict (revoking every key when its
     /// service account is archived) — no pagination, the whole set is needed at once.
     async fn list_ids_by_service_account(&self, sa: &PrincipalId) -> Result<Vec<ApiKeyId>, RepositoryError>;
@@ -615,7 +627,8 @@ pub trait AuditLog: Send + Sync {
     /// Results are newest-first by `id` (UUIDv7, so creation-time-ordered); keyset paging via
     /// [`AuditFilter::cursor`] also pages on that same `id`. `occurred_at` is assigned
     /// independently at entry-construction time and does not affect ordering or paging.
-    async fn query(&self, f: &AuditFilter) -> Result<Vec<AuditEntry>, RepositoryError>;
+    /// The page also holds the time window that the store applied.
+    async fn query(&self, f: &AuditFilter) -> Result<AuditPage, RepositoryError>;
 }
 
 /// Opens one atomic unit of work backed by a single database transaction (SMA-446, Slice B).

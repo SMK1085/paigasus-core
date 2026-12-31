@@ -86,7 +86,7 @@ async fn record_out_of_band_then_query_filters_and_paginates() {
         cursor: None,
         limit: 10,
     };
-    let rows = sink.query(&base_filter).await.expect("query must succeed");
+    let rows = sink.query(&base_filter).await.expect("query must succeed").entries;
     assert_eq!(rows.len(), 2, "only actor a's 2 denials must match, newest-first");
     assert_eq!(rows[0].id, Uuid::from_u128(2), "id DESC: the higher id comes first");
     assert_eq!(rows[1].id, Uuid::from_u128(1));
@@ -96,7 +96,7 @@ async fn record_out_of_band_then_query_filters_and_paginates() {
 
     // Keyset pagination: limit=1 returns only the newest match; passing that row's id as the
     // next `cursor` returns the next-newest, not the same row again.
-    let page1 = sink.query(&AuditFilter { limit: 1, ..base_filter.clone() }).await.expect("page1 query must succeed");
+    let page1 = sink.query(&AuditFilter { limit: 1, ..base_filter.clone() }).await.expect("page1 query must succeed").entries;
     assert_eq!(page1.len(), 1);
     assert_eq!(page1[0].id, Uuid::from_u128(2));
 
@@ -107,7 +107,8 @@ async fn record_out_of_band_then_query_filters_and_paginates() {
             ..base_filter.clone()
         })
         .await
-        .expect("page2 query must succeed");
+        .expect("page2 query must succeed")
+        .entries;
     assert_eq!(page2.len(), 1);
     assert_eq!(page2[0].id, Uuid::from_u128(1));
 
@@ -142,7 +143,8 @@ async fn an_allowed_row_round_trips_through_the_store() {
             limit: 10,
         })
         .await
-        .expect("query must succeed");
+        .expect("query must succeed")
+        .entries;
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].id, id);
     assert_eq!(rows[0].outcome, AuditOutcome::Allowed);
@@ -188,7 +190,8 @@ async fn query_filters_by_occurred_at_from_and_to() {
             limit: 10,
         })
         .await
-        .expect("range query must succeed");
+        .expect("range query must succeed")
+        .entries;
 
     let mut ids: Vec<Uuid> = rows.iter().map(|e| e.id).collect();
     ids.sort();
@@ -227,7 +230,8 @@ async fn query_applies_default_lookback_window() {
             limit: 10,
         })
         .await
-        .unwrap();
+        .unwrap()
+        .entries;
     assert_eq!(rows.len(), 1, "only the row inside the 30-day default window must return");
     assert_eq!(rows[0].id, Uuid::from_u128(900));
 }
@@ -260,7 +264,49 @@ async fn query_to_only_does_not_apply_default_lookback() {
             limit: 10,
         })
         .await
-        .unwrap();
+        .unwrap()
+        .entries;
     assert_eq!(rows.len(), 1, "a to-only query must return rows older than the default lookback (bounded only by max_days)");
     assert_eq!(rows[0].id, Uuid::from_u128(910));
+}
+
+/// SMA-1134: `query` returns the window that it applied.
+#[tokio::test]
+async fn query_reports_the_window_that_it_applied() {
+    let Some((_pg, db)) = support::start_migrated_postgres().await else { return };
+    let sink = PgAuditLog::new(db.clone()).with_query_window(30, 366);
+    let days = chrono::Duration::days;
+    let filter = |from, to| AuditFilter {
+        actor_prn: None,
+        resource_prn: None,
+        action: None,
+        outcome: None,
+        from,
+        to,
+        cursor: None,
+        limit: 10,
+    };
+    let t = chrono::DateTime::from_timestamp(1_800_000_000, 0).unwrap();
+
+    let before = Utc::now();
+    let page = sink.query(&filter(None, None)).await.unwrap();
+    let after = Utc::now();
+    let to = page.effective_to.expect("effective_to");
+    assert!(before <= to && to <= after, "{to}");
+    assert_eq!(page.effective_from, Some(to - days(30)));
+
+    for (from, expected_from) in [(None, t - days(366)), (Some(t - days(400)), t - days(366)), (Some(t - days(10)), t - days(10))] {
+        let page = sink.query(&filter(from, Some(t))).await.unwrap();
+        assert_eq!((page.effective_from, page.effective_to), (Some(expected_from), Some(t)), "from = {from:?}");
+    }
+
+    let before = Utc::now();
+    let page = sink.query(&filter(Some(before - days(400)), None)).await.unwrap();
+    let after = Utc::now();
+    let to = page.effective_to.expect("effective_to");
+    assert!(before <= to && to <= after, "{to}");
+    assert_eq!(page.effective_from, Some(to - days(366)));
+
+    let page = PgAuditLog::new(db).query(&filter(None, None)).await.unwrap();
+    assert_eq!((page.effective_from, page.effective_to), (None, None));
 }

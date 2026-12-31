@@ -12,6 +12,7 @@ pub mod authz;
 pub mod dead_letter;
 pub mod domain_event;
 pub mod invitation;
+pub mod list_sort;
 pub mod model_registry;
 pub mod ports;
 pub mod principal;
@@ -23,7 +24,7 @@ pub mod user;
 pub mod value;
 
 pub use api_key::{ApiKey, ApiKeyDefect, ApiKeyId, ApiKeyStatus, NewApiKey, ParsedToken, display_prefix, format_token, parse_token};
-pub use audit::{AuditEntry, AuditFilter, AuditOutcome};
+pub use audit::{AuditEntry, AuditFilter, AuditOutcome, AuditPage};
 pub use authn::{
     AuthnError, AuthnPrincipal, Credential, EmailVerification, ExternalIdentity, Issuer, Jkt, MAX_PROOF_BYTES, PrincipalContext, ProofDefect, ProvisioningDefect, TokenDefect, TokenEmail, TokenScheme,
     ValidatedClaims,
@@ -34,9 +35,10 @@ pub use authz::{
     PlatformAccess, PlatformAccessGuard, PolicyChange, PolicyDocument, PolicyStore, PutOutcome, RequestContext, Role, RoleGrant, RoleGrantFilter, RoleGrantQuery, RoleGrantRef, RoleGrantStore,
     SystemPolicyReconciler, SystemRoleReconciler, check_self_lockout,
 };
-pub use dead_letter::{BulkReplayRequest, DeadLetterEntry, DeadLetterFilter, DeadLetters};
+pub use dead_letter::{BulkReplayRequest, DeadLetterEntry, DeadLetterFilter, DeadLetterPosition, DeadLetters};
 pub use domain_event::{DomainEvent, EventType};
 pub use invitation::{INVITATION_LINK_HASH_PREFIX, INVITATION_RETENTION_DAYS, INVITATION_TTL_DAYS, Invitation, InvitationLink, InvitationState, LinkHash, LinkToken};
+pub use list_sort::{ApiKeySortField, DeadLetterSortField, ListQuery, NodeSortField, ServiceAccountSortField, Sort, SortDirection, SortField, UserSortField};
 pub use ports::{
     ApiKeyRepository, AuditLog, Authenticator, Clock, ConflictKind, DpopProofChecker, EmailChange, EntityGenBumper, EventPublisher, ExternalIdentityRepository, FollowUpClaims, IdGenerator,
     IdentityLinkStore, InvitationStore, KeyEntropy, MembershipAxis, MembershipListQuery, MembershipRecord, MembershipRepository, Mutated, NewProof, NodeView, OrganizationRepository, Outbox,

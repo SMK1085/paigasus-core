@@ -72,6 +72,7 @@
 use crate::adapters::api_keys::ApiKeyValidationCache;
 use crate::application::authorize::Authorize;
 use crate::application::error::TenancyError;
+use crate::application::list_args::ListArgs;
 use crate::application::pagination::Page;
 use crate::application::tenancy_nodes::TenancyNodes;
 use paigasus_iam_core::{
@@ -201,18 +202,19 @@ where
         Ok(record)
     }
 
-    /// Lists service accounts owned by `owner`, `ORDER BY created_at, id` (rule 9, delegated to
-    /// the repo). SMA-646: loads `owner`'s node (`NotFound` if absent), authorizes
+    /// Lists service accounts owned by `owner`, with the sort and the filter of `args`. The
+    /// default order is `created_at, id` (rule 9, delegated to the repo). `args` is checked
+    /// after the authorization. SMA-646: loads `owner`'s node (`NotFound` if absent), authorizes
     /// `Action::ListServiceAccounts` against its STORED PRN, refuses a differing caller PRN
     /// (`PrnMismatch`), and filters on the STORED node. Before SMA-646 a forged owner PRN
     /// listed the real owner's accounts, each labelled with the forged PRN. The `Page` is built
     /// in the transport, so `InvalidPagination` still outranks a forged owner (spec B7).
-    pub async fn list(&self, actor: &Prn, owner: &TenancyNodeRef, page: Page) -> Result<Vec<ServiceAccountRecord>, TenancyError> {
+    pub async fn list(&self, actor: &Prn, owner: &TenancyNodeRef, page: Page, args: &ListArgs) -> Result<Vec<ServiceAccountRecord>, TenancyError> {
         let owner = self
             .nodes
             .resolve_and_authorize(&self.authorize, actor, Action::ListServiceAccounts, owner, "ListServiceAccounts")
             .await?;
-        Ok(self.repo.list_by_owner(&owner, page.limit, page.offset).await?)
+        Ok(self.repo.list_by_owner(&owner, &args.resolve(page)?).await?)
     }
 
     /// Archives (disables) a service account: `NotFound` if it doesn't exist; authorizes
@@ -265,9 +267,10 @@ mod tests {
         FakeAuthorizer, FakeOutbox, FakeUnitOfWork, FixedClock, InMemoryApiKeys, InMemoryServiceAccounts, SeqIds, TenancyStore, forged_variants, seed_org, seed_project, seed_team, store_with_orgs,
         tenancy_nodes,
     };
+    use crate::application::list_args::SortRequest;
     use async_trait::async_trait;
     use chrono::{TimeZone, Utc};
-    use paigasus_iam_core::{ApiKey, ApiKeyId, ApiKeyStatus, OrganizationId, ProjectId, RepositoryError, TeamId, Transaction};
+    use paigasus_iam_core::{ApiKey, ApiKeyId, ApiKeyStatus, ListQuery, OrganizationId, ProjectId, RepositoryError, ServiceAccountSortField, TeamId, Transaction};
     use paigasus_logging::test_support::capture_logs;
     use uuid::Uuid;
 
@@ -381,8 +384,8 @@ mod tests {
         async fn find(&self, id: &PrincipalId) -> Result<Option<ServiceAccountRecord>, RepositoryError> {
             self.0.find(id).await
         }
-        async fn list_by_owner(&self, owner: &TenancyNodeRef, limit: u64, offset: u64) -> Result<Vec<ServiceAccountRecord>, RepositoryError> {
-            self.0.list_by_owner(owner, limit, offset).await
+        async fn list_by_owner(&self, owner: &TenancyNodeRef, q: &ListQuery<ServiceAccountSortField>) -> Result<Vec<ServiceAccountRecord>, RepositoryError> {
+            self.0.list_by_owner(owner, q).await
         }
         async fn set_principal_status(&self, id: &PrincipalId, status: PrincipalStatus) -> Result<(), RepositoryError> {
             self.0.set_principal_status(id, status).await
@@ -637,13 +640,40 @@ mod tests {
         svc.create(&actor, owner_a.clone(), "a-one").await.unwrap();
         svc.create(&actor, owner_b.clone(), "b-one").await.unwrap();
 
-        let listed = svc.list(&actor, &owner_a, Page::new(None, None).unwrap()).await.unwrap();
+        let listed = svc.list(&actor, &owner_a, Page::new(None, None).unwrap(), &ListArgs::default()).await.unwrap();
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].account.name, "a-one");
         assert_eq!(listed[0].status, PrincipalStatus::Active);
 
         // Listing owner_b was never authorized -> Forbidden.
-        assert_eq!(svc.list(&actor, &owner_b, Page::new(None, None).unwrap()).await.unwrap_err(), TenancyError::Forbidden);
+        assert_eq!(
+            svc.list(&actor, &owner_b, Page::new(None, None).unwrap(), &ListArgs::default()).await.unwrap_err(),
+            TenancyError::Forbidden
+        );
+    }
+
+    #[tokio::test]
+    async fn list_authorizes_before_it_checks_the_sort_and_the_query() {
+        let allowed = owner_org(12);
+        let denied = owner_org(13);
+        let fake = FakeAuthorizer::default();
+        fake.allow(Action::ListServiceAccounts, &owner_resource_prn(&allowed));
+        let (svc, ..) = new_service(fake);
+        let actor = actor_prn(1);
+        let bad_sort = ListArgs {
+            order: SortRequest { field: 99, direction: 1 },
+            ..ListArgs::default()
+        };
+        let bad_query = ListArgs {
+            query: "a".repeat(201),
+            ..ListArgs::default()
+        };
+
+        for (args, error) in [(&bad_sort, TenancyError::InvalidSort("order_by")), (&bad_query, TenancyError::InvalidPagination)] {
+            let page = Page::new(None, None).unwrap();
+            assert_eq!(svc.list(&actor, &denied, page, args).await.unwrap_err(), TenancyError::Forbidden);
+            assert_eq!(svc.list(&actor, &allowed, page, args).await.unwrap_err(), error);
+        }
     }
 
     #[tokio::test]
@@ -711,7 +741,7 @@ mod tests {
         let actor = actor_prn(1);
 
         for (label, forged) in forged_variants(&org, &team, &project) {
-            let err = svc.list(&actor, &forged, Page::new(None, None).unwrap()).await.unwrap_err();
+            let err = svc.list(&actor, &forged, Page::new(None, None).unwrap(), &ListArgs::default()).await.unwrap_err();
             assert_eq!(err, TenancyError::PrnMismatch, "{label}");
         }
     }
@@ -729,7 +759,7 @@ mod tests {
         svc.create(&actor, owner.clone(), "one").await.unwrap();
         svc.create(&actor, owner.clone(), "two").await.unwrap();
 
-        let listed = svc.list(&actor, &owner, Page::new(None, None).unwrap()).await.unwrap();
+        let listed = svc.list(&actor, &owner, Page::new(None, None).unwrap(), &ListArgs::default()).await.unwrap();
         assert_eq!(listed.len(), 2);
         for record in &listed {
             assert_eq!(record.account.owner.canonical(), team.canonical());
@@ -749,7 +779,11 @@ mod tests {
 
         for (label, node) in [("correct", correct), ("forged", forged)] {
             assert_eq!(svc.create(&actor, node.clone(), "ci-bot").await.unwrap_err(), TenancyError::Forbidden, "create {label}");
-            assert_eq!(svc.list(&actor, &node, Page::new(None, None).unwrap()).await.unwrap_err(), TenancyError::Forbidden, "list {label}");
+            assert_eq!(
+                svc.list(&actor, &node, Page::new(None, None).unwrap(), &ListArgs::default()).await.unwrap_err(),
+                TenancyError::Forbidden,
+                "list {label}"
+            );
         }
     }
 
@@ -779,7 +813,7 @@ mod tests {
 
         for node in [owner_org(404), unknown_team] {
             assert_eq!(svc.create(&actor, node.clone(), "ci-bot").await.unwrap_err(), TenancyError::NotFound);
-            assert_eq!(svc.list(&actor, &node, Page::new(None, None).unwrap()).await.unwrap_err(), TenancyError::NotFound);
+            assert_eq!(svc.list(&actor, &node, Page::new(None, None).unwrap(), &ListArgs::default()).await.unwrap_err(), TenancyError::NotFound);
         }
     }
 
@@ -798,7 +832,7 @@ mod tests {
         let actor = actor_prn(1);
 
         let _ = svc.create(&actor, forged.clone(), "ci-bot").await.unwrap_err();
-        let _ = svc.list(&actor, &forged, Page::new(None, None).unwrap()).await.unwrap_err();
+        let _ = svc.list(&actor, &forged, Page::new(None, None).unwrap(), &ListArgs::default()).await.unwrap_err();
 
         let text = logs.text();
         assert_eq!(text.matches("requested_prn=").count(), 2, "one warning per refused call: {text}");

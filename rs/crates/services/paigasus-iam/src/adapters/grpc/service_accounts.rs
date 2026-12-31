@@ -46,6 +46,7 @@ use super::convert::require_present;
 use crate::adapters::auth::AuthContext;
 use crate::adapters::http::AppState;
 use crate::application::error::TenancyError;
+use crate::application::list_args::{ListArgs, SortRequest};
 
 /// The `ServiceAccountService` gRPC server — a thin adapter over the same `AppState` services
 /// the HTTP surface uses (module docs).
@@ -143,7 +144,8 @@ impl ServiceAccountService for ServiceAccountGrpc {
             let owner_prn = require_present(&req.owner_prn, "owner_prn").map_err(convert::status_to_grpc)?;
             let owner = parse_node_prn(owner_prn).map_err(convert::status_to_grpc)?;
             let page = convert::to_page(req.limit, req.offset).map_err(convert::status_to_grpc)?;
-            let accounts = self.state.service_accounts.list(&actor, &owner, page).await.map_err(convert::status_to_grpc)?;
+            let args = ListArgs::new(req.order_by, req.order_direction, req.query);
+            let accounts = self.state.service_accounts.list(&actor, &owner, page, &args).await.map_err(convert::status_to_grpc)?;
             Ok(Response::new(ListServiceAccountsResponse {
                 service_accounts: accounts.iter().map(convert::to_proto_service_account).collect(),
             }))
@@ -236,7 +238,8 @@ impl ServiceAccountService for ServiceAccountGrpc {
             let req = request.into_inner();
             let sa_id = service_account_id(&req.service_account_prn).map_err(convert::status_to_grpc)?;
             let page = convert::to_page(req.limit, req.offset).map_err(convert::status_to_grpc)?;
-            let keys = self.state.api_keys.list(&actor, &sa_id, page).await.map_err(convert::status_to_grpc)?;
+            let order = SortRequest::new(req.order_by, req.order_direction);
+            let keys = self.state.api_keys.list(&actor, &sa_id, page, order).await.map_err(convert::status_to_grpc)?;
             Ok(Response::new(ListApiKeysResponse {
                 api_keys: keys.iter().map(convert::to_proto_api_key).collect(),
             }))

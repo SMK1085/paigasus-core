@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // Every load state of a usage page, crossed with the view of the caller and with a team or a project
-// in the URL (SMA-1149). The fake UsageService selects the view as the gateway does: it authorizes
-// the scope first, and only then it can fail.
+// in the URL (SMA-1149). The Usage page, the Spend page and the tab "Usage" of a team and a project
+// (SMA-1150) each run the table. The fake UsageService selects the view as the gateway does: it
+// authorizes the scope first, and only then it can fail.
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -12,7 +13,7 @@ import { organizationPrn } from '@paigasus/console-core';
 import { startFakeUsage, usageError, type FakeUsage, type FakeUsageHandlers } from '@paigasus/console-core/testing';
 import { createUsageClient, disposeTransports } from '@paigasus/sdk/usage';
 import { UsageVisibility } from '@paigasus/sdk/usage/types';
-import { UsageFrame } from '../../app/(console)/usage/frame';
+import { UsageFrame, type UsagePageKind } from '../../app/(console)/usage/frame';
 import { loadUsage, type UsageLoad, type UsageScope } from '../../app/(console)/usage/load';
 import { IDS } from './support';
 
@@ -76,19 +77,28 @@ function gateway(role: Role, state: State, failScope: 'none' | 'node-facets' = '
 const QUERY: Record<Url, Record<string, string>> = { none: {}, team: { team: IDS.teamA1 }, project: { project: IDS.projectA1 } };
 const BAD_DATES = { range: 'custom', from: '2026-03-02', to: '2026-03-01' };
 
-async function run(state: State, role: Role, url: Url, failScope: 'none' | 'node-facets' = 'none'): Promise<{ load: UsageLoad; html: string; calls: string }> {
+const NODE_SCOPES = {
+  team: { kind: 'team', orgId: IDS.orgA, teamId: IDS.teamA1 },
+  project: { kind: 'project', orgId: IDS.orgA, projectId: IDS.projectA1 },
+} as const satisfies Record<'team' | 'project', UsageScope>;
+
+async function run(state: State, role: Role, url: Url, failScope: 'none' | 'node-facets' = 'none', page: UsagePageKind = 'usage'): Promise<{ load: UsageLoad; html: string; calls: string }> {
   usage.setHandlers(gateway(role, state, failScope));
-  const load = await loadUsage({ state: state === 'absent' ? 'absent' : 'available', client: createUsageClient({ baseUrl: usage.grpcUrl }, { bearer: 'tok' }), options: {}, now: NOW }, ORG, {
-    ...QUERY[url],
-    ...(state === 'refused' ? BAD_DATES : {}),
-  });
+  // For the tab of a team or a project, the URL gives the scope of the page, not a filter.
+  const scope = page === 'node' && url !== 'none' ? NODE_SCOPES[url] : ORG;
+  const load = await loadUsage(
+    { state: state === 'absent' ? 'absent' : 'available', client: createUsageClient({ baseUrl: usage.grpcUrl }, { bearer: 'tok' }), options: {}, now: NOW },
+    scope,
+    { ...(page === 'node' ? {} : QUERY[url]), ...(state === 'refused' ? BAD_DATES : {}) },
+    { principals: page === 'spend' },
+  );
   // R: the report. F: the lists of the page scope. f: the lists of the team or the project.
   const calls = usage.calls
     .map((call) => (call.method === 'GetUsageReport' ? 'R' : call.request.scopePrn === ORG_PRN ? 'F' : 'f'))
     .sort()
     .join('');
   if (load.kind === 'unavailable' || load.kind === 'page-error') return { load, html: '', calls };
-  const frame = await UsageFrame({ load, path: '/gateway/orgs/x/usage', page: 'usage', children: () => null });
+  const frame = await UsageFrame({ load, path: '/gateway/orgs/x/usage', page, children: () => null });
   const html = renderToStaticMarkup(
     <ZoneProvider zone="gateway" zones={{ gateway: '/gateway' }}>
       {frame}
@@ -135,14 +145,56 @@ const ROWS: readonly Row[] = URLS.flatMap((url): Row[] => {
     ['both-failed', 'nodeAdmin', url, unknown(url)],
     ['both-failed', 'nobody', url, error('FR')],
     ['not-found', 'admin', url, error('FR')],
+    ['not-found', 'member', url, error('FR')],
+    ['not-found', 'nodeAdmin', url, error('FR')],
+    ['not-found', 'nobody', url, error('FR')],
     ['absent', 'admin', url, { kind: 'unavailable', calls: '' }],
     ['absent', 'member', url, { kind: 'unavailable', calls: '' }],
+    ['absent', 'nodeAdmin', url, { kind: 'unavailable', calls: '' }],
+    ['absent', 'nobody', url, { kind: 'unavailable', calls: '' }],
   ];
 });
 
-describe('each load state, view and URL', () => {
-  it.each(ROWS)('%s, %s, %s in the URL', async (state, role, url, expected) => {
-    const { load, html, calls } = await run(state, role, url);
+/**
+ * The tab of a team or a project. The bar has no list of teams or projects. A member and a caller
+ * with no right get 403 for each state that reaches the gateway.
+ */
+const NODE_ROWS: readonly Row[] = (['team', 'project'] as const).flatMap((url): Row[] => {
+  const admin = (kind: UsageLoad['kind'], calls: string, lists = false): Expected => ({ kind, calls, fields: ['calls', 'key'], member: false, lists });
+  const noView: Expected = { kind: 'section-error', calls: 'Rf', fields: [], member: false, lists: true };
+  const rows: Row[] = [];
+  for (const role of ['admin', 'nodeAdmin'] as const) {
+    rows.push(
+      ['ok', role, url, admin('ok', 'Rf')],
+      ['refused', role, url, admin('refused', 'f')],
+      ['report-failed', role, url, admin('section-error', 'Rf')],
+      ['facets-failed', role, url, admin('ok', 'Rf', true)],
+      ['both-failed', role, url, noView],
+      ['not-found', role, url, error('Rf')],
+      ['absent', role, url, { kind: 'unavailable', calls: '' }],
+    );
+  }
+  for (const role of ['member', 'nobody'] as const) {
+    rows.push(
+      ['ok', role, url, error('Rf')],
+      ['refused', role, url, error('f')],
+      ['report-failed', role, url, error('Rf')],
+      ['facets-failed', role, url, error('Rf')],
+      ['both-failed', role, url, error('Rf')],
+      ['not-found', role, url, error('Rf')],
+      ['absent', role, url, { kind: 'unavailable', calls: '' }],
+    );
+  }
+  return rows;
+});
+
+describe.each([
+  ['the Usage page', 'usage', ROWS],
+  ['the Spend page', 'spend', ROWS],
+  ['the tab of a team or a project', 'node', NODE_ROWS],
+] as const)('each load state, view and URL of %s', (_name, page, rows) => {
+  it.each(rows)('%s, %s, %s in the URL', async (state, role, url, expected) => {
+    const { load, html, calls } = await run(state, role, url, 'none', page);
     expect({ kind: load.kind, calls }).toEqual({ kind: expected.kind, calls: expected.calls });
     if (expected.fields === undefined) return;
     expect({ fields: fields(html), member: html.includes(MEMBER_LINE), lists: html.includes(LISTS_LINE) }).toEqual({ fields: expected.fields, member: expected.member, lists: expected.lists });

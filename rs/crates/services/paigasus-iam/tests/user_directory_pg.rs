@@ -9,8 +9,9 @@
 //! The fake is `#[cfg(test)]`, so an integration test cannot call it.
 //!
 //! **Order parity with the fake.** The ASCII-only cases agree with `InMemoryUserDirectory`.
-//! Postgres `lower()` and Rust `to_lowercase()` differ outside ASCII, so the order test uses
-//! ASCII names only.
+//! Outside ASCII, the `NAME` sort folds letter case and the `EMAIL` sort does not. A test here and
+//! a fake case in `application/user_directory.rs` pin this with the same two users. Postgres
+//! `lower()` and Rust `to_lowercase()` can differ for other letters.
 //!
 //! Runs against an ephemeral Postgres in Docker (see `tests/support/mod.rs`).
 
@@ -20,7 +21,9 @@ use chrono::Utc;
 use paigasus_iam::adapters::persistence::PgUserDirectory;
 use paigasus_iam::adapters::persistence::entities::{principal, user};
 use paigasus_iam_core::authz::model::root_prn;
-use paigasus_iam_core::{OrganizationId, PrincipalId, PrincipalStatus, ProjectId, TeamId, TenancyNodeRef, UserBatchQuery, UserDirectory, UserSearchHit, UserSearchQuery};
+use paigasus_iam_core::{
+    OrganizationId, PrincipalId, PrincipalStatus, ProjectId, Sort, SortDirection, TeamId, TenancyNodeRef, UserBatchQuery, UserDirectory, UserSearchHit, UserSearchQuery, UserSortField,
+};
 use paigasus_kernel::Prn;
 use sea_orm::{ActiveModelTrait, ConnectionTrait, DatabaseConnection, DbBackend, Set, Statement};
 use uuid::Uuid;
@@ -236,6 +239,7 @@ fn q(text: &str, scope: Option<&TenancyNodeRef>) -> UserSearchQuery {
         scope: scope.cloned(),
         after: None,
         limit: 50,
+        sort: Sort::default(),
     }
 }
 
@@ -368,11 +372,11 @@ async fn the_keyset_cursor_pages_without_gaps_or_repeats() {
     let dir = PgUserDirectory::new(db.clone());
     let whole = dir.search(&UserSearchQuery { limit: 10, ..q("", None) }).await.unwrap();
     let expected: Vec<(String, String)> = {
-        let mut keys: Vec<(String, String)> = whole.iter().map(|h| (h.key.name_key.clone(), h.key.prn.clone())).collect();
+        let mut keys: Vec<(String, String)> = whole.iter().map(|h| (h.key.value.clone(), h.key.prn.clone())).collect();
         keys.sort();
         keys
     };
-    let got: Vec<(String, String)> = whole.iter().map(|h| (h.key.name_key.clone(), h.key.prn.clone())).collect();
+    let got: Vec<(String, String)> = whole.iter().map(|h| (h.key.value.clone(), h.key.prn.clone())).collect();
     assert_eq!(got, expected, "the order is (lower(display_name), prn) in byte order");
     assert_eq!(whole.len(), 5);
 
@@ -644,7 +648,8 @@ async fn a_lookup_writes_one_audit_row_for_a_hit_and_one_for_a_miss() {
             limit: 50,
         })
         .await
-        .unwrap();
+        .unwrap()
+        .entries;
     assert_eq!(rows.len(), 2, "one row for the hit and one for the miss: {rows:?}");
     let mut found: Vec<(String, bool)> = rows.iter().map(|r| (r.detail["email"].as_str().unwrap().to_string(), r.detail["found"].as_bool().unwrap())).collect();
     found.sort();
@@ -744,7 +749,8 @@ async fn a_lookup_answers_only_for_a_user_of_the_organization_of_the_node() {
             limit: 50,
         })
         .await
-        .unwrap();
+        .unwrap()
+        .entries;
     let shape = |email: &str| {
         let row = rows.iter().find(|r| r.detail["email"] == email).unwrap_or_else(|| panic!("no audit row for {email}: {rows:?}"));
         row.detail.clone()
@@ -832,4 +838,128 @@ async fn a_corrupt_row_of_a_user_in_another_organization_is_not_found() {
     exec(&db, format!(r#"UPDATE "principal" SET prn = 'not-a-prn' WHERE id = '{}'"#, bad.uuid())).await;
     let got = state.user_directory.lookup_for_membership(&actor, &tree.o1.canonical(), "corrupt@x.io").await;
     assert_eq!(got, Err(paigasus_iam::application::error::TenancyError::NotFound));
+}
+
+/// Reads the whole list in pages of `limit`. Each `after` is the key of the last row.
+async fn read_all(dir: &PgUserDirectory, sort: Sort<UserSortField>, limit: u64) -> Vec<PrincipalId> {
+    read_pages(dir, UserSearchQuery { sort, limit, ..q("", None) }).await
+}
+
+/// Reads all pages of `base`, from the first page.
+async fn read_pages(dir: &PgUserDirectory, base: UserSearchQuery) -> Vec<PrincipalId> {
+    let mut got = Vec::new();
+    let mut after = None;
+    for _ in 0..20 {
+        let page = dir.search(&UserSearchQuery { after, ..base.clone() }).await.unwrap();
+        if page.is_empty() {
+            return got;
+        }
+        after = page.last().map(|h| h.key.clone());
+        got.extend(ids(&page));
+    }
+    panic!("the list does not end: {base:?}");
+}
+
+/// Reads each field of `orders` in both directions. `Asc` must give the users in the listed order,
+/// and `Desc` in the reverse order. A page of one row puts a cursor between each two rows.
+async fn assert_pages_in_both_directions<const N: usize>(dir: &PgUserDirectory, orders: [(UserSortField, [u128; N]); 2]) {
+    for (field, ascending) in orders {
+        for direction in [SortDirection::Asc, SortDirection::Desc] {
+            let mut expected: Vec<PrincipalId> = ascending.iter().map(|n| pid(*n)).collect();
+            if direction == SortDirection::Desc {
+                expected.reverse();
+            }
+            let sort = Sort { field, direction };
+            for limit in [1, 4] {
+                assert_eq!(read_all(dir, sort, limit).await, expected, "{sort:?}, limit {limit}");
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn each_user_sort_pages_without_gaps_or_repeats_in_both_directions() {
+    let Some((_node, db)) = support::start_migrated_postgres().await else {
+        return;
+    };
+    let long = format!("\"q\u{201c}{}", "\u{fc}".repeat(2000));
+    for (n, email, name) in [
+        (1u128, "b@x.io", "Dora"),
+        (2, "B2@x.io", "amy"),
+        (3, "a@x.io", "Amy"),
+        (4, "\u{c4}nna@x.io", "\u{c4}rger"),
+        (5, "\u{e4}nna@x.io", "bob"),
+        (6, "z@x.io", long.as_str()),
+    ] {
+        seed_user(&db, n, email, name, "active").await;
+    }
+    let dir = PgUserDirectory::new(db.clone());
+    assert_pages_in_both_directions(&dir, [(UserSortField::Email, [3, 2, 1, 6, 4, 5]), (UserSortField::Name, [6, 2, 3, 5, 1, 4])]).await;
+}
+
+#[tokio::test]
+async fn the_email_sort_keeps_the_scope_and_the_query() {
+    let Some((_node, db)) = support::start_migrated_postgres().await else {
+        return;
+    };
+    let tree = seed_tree(&db).await;
+    for (n, email, node) in [
+        (1u128, "a@x.io", &tree.o1),
+        (2, "c@x.io", &tree.t1),
+        (3, "b@x.io", &tree.p1),
+        (4, "d@x.io", &tree.o2),
+        (5, "e@y.io", &tree.o1),
+    ] {
+        let u = seed_user(&db, n, email, "Name", "active").await;
+        join(&db, &u, node).await;
+    }
+    let dir = PgUserDirectory::new(db.clone());
+    let sort = Sort {
+        field: UserSortField::Email,
+        direction: SortDirection::Desc,
+    };
+    let base = UserSearchQuery { sort, ..q("x.io", Some(&tree.o1)) };
+    let hits = dir.search(&base).await.unwrap();
+    assert_eq!(ids(&hits), vec![pid(2), pid(3), pid(1)]);
+    // A later page keeps the scope and the query too.
+    assert_eq!(read_pages(&dir, UserSearchQuery { limit: 1, ..base }).await, vec![pid(2), pid(3), pid(1)]);
+}
+
+/// The two users differ only by the case of a non-ASCII letter. The user with `ä` has the lower
+/// PRN. The `NAME` sort folds `Ä`, so the two names are a tie and the PRN orders them. The `EMAIL`
+/// sort folds only ASCII, so `Ä` comes before `ä` in byte order. The `NAME` result needs a database
+/// with a UTF-8 locale.
+#[tokio::test]
+async fn the_name_sort_folds_a_non_ascii_letter_and_the_email_sort_does_not() {
+    let Some((_node, db)) = support::start_migrated_postgres().await else {
+        return;
+    };
+    seed_user(&db, 1, "\u{e4}nna@x.io", "\u{e4}rger", "active").await;
+    seed_user(&db, 2, "\u{c4}nna@x.io", "\u{c4}rger", "active").await;
+    let dir = PgUserDirectory::new(db.clone());
+    assert_pages_in_both_directions(&dir, [(UserSortField::Name, [1, 2]), (UserSortField::Email, [2, 1])]).await;
+}
+
+/// Two emails that differ only by ASCII case have the same sort value. The PRN orders them.
+#[tokio::test]
+async fn the_email_sort_breaks_a_case_tie_by_prn() {
+    let Some((_node, db)) = support::start_migrated_postgres().await else {
+        return;
+    };
+    // `B@x.io` is before `b@x.io` in byte order. Its PRN is after the PRN of `b@x.io`.
+    for (n, email) in [(1u128, "c@x.io"), (3, "B@x.io"), (2, "b@x.io"), (4, "a@x.io")] {
+        seed_user(&db, n, email, "Name", "active").await;
+    }
+    let dir = PgUserDirectory::new(db.clone());
+    for (direction, expected) in [(SortDirection::Asc, [4u128, 2, 3, 1]), (SortDirection::Desc, [1, 3, 2, 4])] {
+        let sort = Sort {
+            field: UserSortField::Email,
+            direction,
+        };
+        let expected: Vec<PrincipalId> = expected.iter().map(|n| pid(*n)).collect();
+        // A page of one row puts a cursor between the two rows of the tie.
+        for limit in [1, 4] {
+            assert_eq!(read_all(&dir, sort, limit).await, expected, "{sort:?}, limit {limit}");
+        }
+    }
 }
