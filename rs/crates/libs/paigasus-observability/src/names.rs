@@ -181,6 +181,23 @@ pub const GATEWAY_DECISION_LOG_BACKLOG: &str = "gateway_decision_log_backlog";
 pub const GATEWAY_DECISION_LOG_GENERATION_CHECK_ERRORS_TOTAL: &str = "gateway_decision_log_generation_check_errors_total";
 /// Unix time in seconds of the last Redis reset that a relay of this pod detected (SMA-821). The gauge is not primed.
 pub const GATEWAY_DECISION_LOG_LAST_RESET_TIMESTAMP_SECONDS: &str = "gateway_decision_log_last_reset_timestamp_seconds";
+// Gateway agent call records (SMA-1044 § 10). No label carries an agent, an org or a value of the caller.
+/// Records that the call record log accepted from the recorder (counted before the queue).
+pub const GATEWAY_AGENT_CALL_LOG_RECORDED_TOTAL: &str = "gateway_agent_call_log_recorded_total";
+/// Call record events that the writer put into the Redis stream.
+pub const GATEWAY_AGENT_CALL_LOG_WRITTEN_TOTAL: &str = "gateway_agent_call_log_written_total";
+/// Call record events that the gateway dropped; `reason` has the values of the decision log that apply.
+pub const GATEWAY_AGENT_CALL_LOG_DROPPED_TOTAL: &str = "gateway_agent_call_log_dropped_total";
+/// Panics that a task of the call lane caught and survived; `task` = `writer` | `relay`.
+pub const GATEWAY_AGENT_CALL_LOG_TASK_RESTARTS_TOTAL: &str = "gateway_agent_call_log_task_restarts_total";
+/// Call record events with a JetStream PubAck (the relay).
+pub const GATEWAY_AGENT_CALL_LOG_PUBLISHED_TOTAL: &str = "gateway_agent_call_log_published_total";
+/// Full losses of the Redis data of the call lane that the relay detected. The limits are in spec § 8.1.
+pub const GATEWAY_AGENT_CALL_LOG_REDIS_RESETS_TOTAL: &str = "gateway_agent_call_log_redis_resets_total";
+/// Seconds from the publish of a call record event to its PubAck.
+pub const GATEWAY_AGENT_CALL_LOG_PUBLISH_SECONDS: &str = "gateway_agent_call_log_publish_seconds";
+/// `XLEN` of the call record stream in Redis, sampled every 15 s by the relay.
+pub const GATEWAY_AGENT_CALL_LOG_BACKLOG: &str = "gateway_agent_call_log_backlog";
 /// Tenant decision trace export requests (SMA-802 § 5.7); `outcome` = `ok` | `bad_request` |
 /// `denied` | `busy` | `too_many` | `timeout` | `unavailable` | `wrong_org`.
 pub const GATEWAY_DECISION_TRACE_EXPORTS_TOTAL: &str = "gateway_decision_trace_exports_total";
@@ -1186,6 +1203,14 @@ pub const ALL: &[&str] = &[
     GATEWAY_DECISION_LOG_BACKLOG,
     GATEWAY_DECISION_LOG_GENERATION_CHECK_ERRORS_TOTAL,
     GATEWAY_DECISION_LOG_LAST_RESET_TIMESTAMP_SECONDS,
+    GATEWAY_AGENT_CALL_LOG_RECORDED_TOTAL,
+    GATEWAY_AGENT_CALL_LOG_WRITTEN_TOTAL,
+    GATEWAY_AGENT_CALL_LOG_DROPPED_TOTAL,
+    GATEWAY_AGENT_CALL_LOG_TASK_RESTARTS_TOTAL,
+    GATEWAY_AGENT_CALL_LOG_PUBLISHED_TOTAL,
+    GATEWAY_AGENT_CALL_LOG_REDIS_RESETS_TOTAL,
+    GATEWAY_AGENT_CALL_LOG_PUBLISH_SECONDS,
+    GATEWAY_AGENT_CALL_LOG_BACKLOG,
     GATEWAY_DECISION_TRACE_EXPORTS_TOTAL,
     GATEWAY_MCP_UPSTREAM_REFUSALS_TOTAL,
     GATEWAY_MCP_MESSAGES_TOTAL,
@@ -1507,6 +1532,24 @@ mod tests {
             GATEWAY_DECISION_LOG_LAST_RESET_TIMESTAMP_SECONDS,
             GATEWAY_DECISION_TRACE_EXPORTS_TOTAL,
         ] {
+            assert!(ALL.contains(&name), "{name} is missing from ALL");
+        }
+    }
+
+    #[test]
+    fn the_gateway_agent_call_log_families_are_registered() {
+        let families = [
+            (GATEWAY_AGENT_CALL_LOG_RECORDED_TOTAL, "recorded_total"),
+            (GATEWAY_AGENT_CALL_LOG_WRITTEN_TOTAL, "written_total"),
+            (GATEWAY_AGENT_CALL_LOG_DROPPED_TOTAL, "dropped_total"),
+            (GATEWAY_AGENT_CALL_LOG_TASK_RESTARTS_TOTAL, "task_restarts_total"),
+            (GATEWAY_AGENT_CALL_LOG_PUBLISHED_TOTAL, "published_total"),
+            (GATEWAY_AGENT_CALL_LOG_REDIS_RESETS_TOTAL, "redis_resets_total"),
+            (GATEWAY_AGENT_CALL_LOG_PUBLISH_SECONDS, "publish_seconds"),
+            (GATEWAY_AGENT_CALL_LOG_BACKLOG, "backlog"),
+        ];
+        for (name, suffix) in families {
+            assert_eq!(name, format!("gateway_agent_call_log_{suffix}"));
             assert!(ALL.contains(&name), "{name} is missing from ALL");
         }
     }

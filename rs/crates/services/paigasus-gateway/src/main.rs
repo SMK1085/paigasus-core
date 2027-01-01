@@ -468,7 +468,7 @@ async fn serve() -> anyhow::Result<()> {
     runtime::supervise(servers, shutdown_signal(), tx, limits.charge_tasks, history.tasks, decision_log.tasks, usage_tasks).await
 }
 
-/// Registers `# HELP`/`# TYPE` exposition text for the 69 metric families listed below (SMA-755 counted
+/// Registers `# HELP`/`# TYPE` exposition text for the 78 metric families listed below (SMA-755 counted
 /// them; the number is a plain count, not a gate). `paigasus-gateway` emits them (spec §4.1 and later), via the `names::` consts so this can't drift from `names::ALL`. Mirrors
 /// the meanings documented in `docs/ops/RUNBOOK-observability.md` §2.3.
 fn describe_gateway_metrics() {
@@ -684,6 +684,32 @@ fn describe_gateway_metrics() {
     );
     describe_histogram!(names::GATEWAY_DECISION_LOG_PUBLISH_SECONDS, "Seconds from the publish of a decision event to its JetStream PubAck.");
     describe_gauge!(names::GATEWAY_DECISION_LOG_BACKLOG, "Entries in the decision stream in Redis (XLEN), sampled every 15 s by the relay.");
+    describe_counter!(names::GATEWAY_AGENT_CALL_LOG_RECORDED_TOTAL, "Agent call records that the call record log accepted.");
+    describe_counter!(names::GATEWAY_AGENT_CALL_LOG_WRITTEN_TOTAL, "Agent call events that the writer put into the Redis stream.");
+    describe_counter!(
+        names::GATEWAY_AGENT_CALL_LOG_DROPPED_TOTAL,
+        "Agent call events that the gateway dropped, labeled by reason (queue_full, closed, redis_unavailable, write_error, breaker_open, backlog_full, publish_rejected, redis_deleted, shutdown)."
+    );
+    describe_counter!(
+        names::GATEWAY_AGENT_CALL_LOG_TASK_RESTARTS_TOTAL,
+        "Panics that a task of the agent call lane caught and survived, labeled by task (writer, relay)."
+    );
+    describe_counter!(
+        names::GATEWAY_AGENT_CALL_LOG_PUBLISHED_TOTAL,
+        "Agent call events that the relay published to JetStream and that got a PubAck."
+    );
+    describe_counter!(
+        names::GATEWAY_AGENT_CALL_LOG_REDIS_RESETS_TOTAL,
+        "Redis losses of the agent call stream that the relay detected (the consumer group was gone)."
+    );
+    describe_histogram!(
+        names::GATEWAY_AGENT_CALL_LOG_PUBLISH_SECONDS,
+        "Seconds from the publish of an agent call event to its JetStream PubAck."
+    );
+    describe_gauge!(
+        names::GATEWAY_AGENT_CALL_LOG_BACKLOG,
+        "Entries in the agent call stream in Redis (XLEN), sampled every 15 s by the relay."
+    );
     describe_counter!(names::GATEWAY_USAGE_RECORDS_TOTAL, "Usage records that the capture made, labeled by kind (model, judge) (SMA-1122).");
     describe_counter!(names::GATEWAY_USAGE_WRITTEN_TOTAL, "Usage records that a backend accepted, labeled by sink (store).");
     describe_counter!(
