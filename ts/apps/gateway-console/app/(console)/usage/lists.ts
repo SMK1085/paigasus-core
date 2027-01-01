@@ -8,11 +8,11 @@ import type { NavEntryState } from '@paigasus/app-shell';
 import { organizationPrn, projectPrn, teamPrn } from '@paigasus/console-core';
 import type { PaigasusError } from '@paigasus/sdk/errors/types';
 import type { ListUsageFacetsResponse, UsageClient, UsageFacet } from '@paigasus/sdk/usage';
-import { UsageCalls, UsageVisibility } from '@paigasus/sdk/usage/types';
+import { UsageCalls } from '@paigasus/sdk/usage/types';
 import type { UsageResult } from '../../../lib/usage';
 import { optionName } from './names';
 import type { CallsChoice, UsageQuery } from './query';
-import type { ReportView } from './view';
+import { visibilityOf, type ReportView } from './view';
 
 export type UsageScope =
   | { readonly kind: 'organization'; readonly orgId: string }
@@ -62,9 +62,6 @@ function options(entries: readonly FacetView[], selected: string | null): readon
 
 const byId = (facet: UsageFacet): FacetView => ({ value: facet.id, label: optionName(facet.name === '' ? facet.id : facet.name) });
 
-/** An unknown visibility is the own view (D6). */
-const viewOf = (answer: ListUsageFacetsResponse): ReportView['visibility'] => (answer.visibility === UsageVisibility.SCOPE ? 'scope' : 'own');
-
 /** `answer` is null when the call failed. Each list then holds the selected value only. */
 export function facetsView(answer: ListUsageFacetsResponse | null, query: UsageQuery): FacetsView {
   // The filter sends a model name, so each name is in the list one time.
@@ -81,7 +78,7 @@ export function facetsView(answer: ListUsageFacetsResponse | null, query: UsageQ
     teams: options((answer?.teams ?? []).map(byId), query.team),
     projects: options((answer?.projects ?? []).map(byId), query.project),
     failed: answer === null,
-    view: answer === null ? null : viewOf(answer),
+    view: answer === null ? null : visibilityOf(answer.visibility),
   };
 }
 
@@ -106,9 +103,9 @@ export async function listsFor(
   { samePlace, reportIsScope, again }: { readonly samePlace: boolean; readonly reportIsScope: boolean; readonly again: () => Promise<UsageResult<ListUsageFacetsResponse>> },
 ): Promise<FacetsView> {
   if (!first.ok) return facetsView(null, query);
-  if (samePlace || viewOf(first.value) === 'scope') return facetsView(first.value, query);
+  if (samePlace || visibilityOf(first.value.visibility) === 'scope') return facetsView(first.value, query);
   const second = await again();
-  if (second.ok && viewOf(second.value) === 'scope') return facetsView(second.value, query);
+  if (second.ok && visibilityOf(second.value.visibility) === 'scope') return facetsView(second.value, query);
   // A denial here says that the own view is the right one, unless the report says otherwise.
   if (!reportIsScope && !second.ok && second.error.presentation === 'forbidden') return facetsView(first.value, query);
   return facetsView(null, query);
