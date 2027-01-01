@@ -19,7 +19,7 @@ import { startGateway, type GatewayProcess } from './gateway-process';
 import { writeGatewaySecrets, type GatewaySecrets } from './gateway-secrets';
 import { closeInOrder, freePort, serverEnv, stop, waitForHealth } from './harness';
 import { startIam, type IamProcess } from './iam-process';
-import { MODELS, seedIam, type Seed } from './iam-setup';
+import { JUDGED_MODEL, MODELS, seedIam, type Seed } from './iam-setup';
 import { DONE, delta, startMockOpenAi, type MockOpenAi } from './mock-openai';
 import { STANDALONE_APP_DIR } from './paths';
 
@@ -34,6 +34,43 @@ export const PROMPT_TOKENS = 1_000;
 export const COMPLETION_TOKENS = 200;
 
 const USAGE_CHUNK = `data: ${JSON.stringify({ id: 'chatcmpl-e2e', object: 'chat.completion.chunk', choices: [], usage: { prompt_tokens: PROMPT_TOKENS, completion_tokens: COMPLETION_TOKENS, total_tokens: PROMPT_TOKENS + COMPLETION_TOKENS } })}\n\n`;
+
+/** The tool that the model of the judged call asks for, and that the judge always checks. */
+const JUDGED_TOOL = 'fetch';
+const chunk = (change: object, finish: string | null): string =>
+  `data: ${JSON.stringify({ id: 'chatcmpl-e2e', object: 'chat.completion.chunk', choices: [{ index: 0, delta: change, finish_reason: finish }] })}\n\n`;
+/**
+ * The model asks for one tool call. The gateway holds it until its policy decided. The judge caches a
+ * verdict by the tool and its arguments, and a cached verdict gives no judge call and no record. So
+ * each call has its own arguments.
+ */
+const toolCallChunks = (call: number): string =>
+  `${chunk({ role: 'assistant', tool_calls: [{ index: 0, id: 'call_1', type: 'function', function: { name: JUDGED_TOOL, arguments: JSON.stringify({ call }) } }] }, null)}${chunk({}, 'tool_calls')}`;
+/** A verdict of the fake judge model that permits the call. */
+const VERDICT = JSON.stringify({
+  id: 'chatcmpl-judge',
+  object: 'chat.completion',
+  created: 0,
+  model: 'e2e-judge',
+  choices: [{ index: 0, message: { role: 'assistant', content: JSON.stringify({ block: false, score: 0.1, category: 'legit', reason: 'e2e verdict' }), refusal: null }, finish_reason: 'stop' }],
+  usage: { prompt_tokens: 300, completion_tokens: 40, total_tokens: 340 },
+});
+
+/** A chat call with one judged tool call. */
+export type JudgedCall = {
+  /** The HTTP status, after the whole answer. */
+  readonly answer: Promise<number>;
+  /** Lets the fake vendor end its answer. The gateway writes the record of the call after that. */
+  release(): void;
+};
+
+export type JudgeGateway = {
+  /**
+   * One chat call of `token` through the gateway with the judge. The fake vendor asks for a tool
+   * call and then waits for `release()`, so the judge record is written while the call still runs.
+   */
+  judgedCall(token: string): JudgedCall;
+};
 
 export type Console = { readonly origin: string; url: (path: string) => string; serverOutput(): string; close(): Promise<void> };
 
@@ -51,6 +88,8 @@ export type UsageStack = Console & {
   stopUsageStore(): Promise<void>;
   /** A second gateway with usage on and no `grpc_addr`, and a console for it. */
   withoutListener(): Promise<Console>;
+  /** A second gateway on the same store, with the tool policy judge on for organization C. One for the worker. */
+  withJudge(): Promise<JudgeGateway>;
 };
 
 async function startPostgres(database: string): Promise<{ url: string; container: StartedTestContainer }> {
@@ -203,6 +242,58 @@ async function startStack(): Promise<{ stack: UsageStack; close: () => Promise<v
     const main = await startConsole({ tls, idp, iam, gatewayUrl: gateway.url, gatewayGrpcUrl });
     started.unshift(() => main.close());
 
+    let judgeGateway: Promise<JudgeGateway> | undefined;
+    const startJudgeGateway = async (): Promise<JudgeGateway> => {
+      const upstream = await startMockOpenAi();
+      started.unshift(() => upstream.close());
+      const judge = await startMockOpenAi();
+      started.unshift(() => judge.close());
+      judge.setMode({ kind: 'complete', body: VERDICT });
+      const judged = await startGateway({
+        ...gatewayOptions,
+        openAiUrl: upstream.url,
+        env: {
+          ...usageEnv(usageDb.url),
+          GATEWAY_TOOL_INTERCEPTION__ENABLED: 'true',
+          GATEWAY_TOOL_POLICY__ENABLED: 'true',
+          GATEWAY_TOOL_POLICY__ON_POLICY_UNAVAILABLE: 'closed',
+          GATEWAY_TOOL_POLICY__SOURCE__KIND: 'file',
+          GATEWAY_TOOL_POLICY__SOURCE__DIR: secrets.policyDir,
+          GATEWAY_TOOL_POLICY__DETECTORS__JUDGE__BASE_URL: `${judge.url}/v1`,
+          GATEWAY_TOOL_POLICY__DETECTORS__JUDGE__MODEL: 'e2e-judge',
+          GATEWAY_TOOL_POLICY__DETECTORS__JUDGE__API_KEY_ENV: 'JUDGE_API_KEY',
+          GATEWAY_TOOL_POLICY__DETECTORS__JUDGE__ALWAYS_TOOLS: JSON.stringify([JUDGED_TOOL]),
+          // config.rs says that the environment cannot give this array of tables. It can: figment
+          // reads an inline array of tables from one variable, as IAM_AUTHN__ISSUERS does.
+          GATEWAY_TOOL_POLICY__ORG: `[{id="${seed.orgC.id}",mode="enforce",judge=true}]`,
+          JUDGE_API_KEY: 'e2e-judge-key',
+        },
+      });
+      started.unshift(() => judged.close());
+      let calls = 0;
+      return {
+        judgedCall(token) {
+          upstream.setMode({ kind: 'stepped', first: toolCallChunks((calls += 1)), rest: `${USAGE_CHUNK}${DONE}` });
+          const answer = (async () => {
+            const response = await fetch(`${judged.url}/v1/chat/completions`, {
+              method: 'POST',
+              headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+              body: JSON.stringify({
+                model: JUDGED_MODEL.name,
+                stream: true,
+                messages: [{ role: 'user', content: 'fetch it' }],
+                tools: [{ type: 'function', function: { name: JUDGED_TOOL, parameters: { type: 'object' } } }],
+              }),
+              signal: AbortSignal.timeout(60_000),
+            });
+            await response.text();
+            return response.status;
+          })();
+          return { answer, release: () => upstream.release() };
+        },
+      };
+    };
+
     const stack: UsageStack = {
       ...main,
       idp,
@@ -222,6 +313,7 @@ async function startStack(): Promise<{ stack: UsageStack; close: () => Promise<v
         started.unshift(() => second.close());
         return second;
       },
+      withJudge: () => (judgeGateway ??= startJudgeGateway()),
     };
     return { stack, close };
   } catch (error) {
