@@ -18,9 +18,9 @@ use tokio::sync::{Mutex, mpsc, watch};
 use tokio::time::Instant;
 
 use super::DropReason;
-use super::lane::{DECISIONS, Lane};
+use super::lane::Lane;
 use super::redis_conn::RedisSlot;
-use super::supervised::run_lane_supervised;
+use super::supervised::run_supervised;
 
 /// Events in one pipeline.
 const BATCH: usize = 64;
@@ -250,13 +250,8 @@ impl State {
     }
 }
 
-/// [`run_lane_writer`] of the decision lane.
-pub async fn run_writer(rx: mpsc::Receiver<Bytes>, slot: RedisSlot, s: WriterSettings, shutdown: watch::Receiver<()>, budget: Duration) {
-    run_lane_writer(&DECISIONS, rx, slot, s, shutdown, budget).await;
-}
-
 /// Run the writer of `lane` until the shutdown signal, then drain for at most `budget`.
-pub async fn run_lane_writer(lane: &'static Lane, rx: mpsc::Receiver<Bytes>, slot: RedisSlot, s: WriterSettings, shutdown: watch::Receiver<()>, budget: Duration) {
+pub async fn run_writer(lane: &'static Lane, rx: mpsc::Receiver<Bytes>, slot: RedisSlot, s: WriterSettings, shutdown: watch::Receiver<()>, budget: Duration) {
     let state = Arc::new(State {
         lane,
         rx: Mutex::new(rx),
@@ -268,7 +263,7 @@ pub async fn run_lane_writer(lane: &'static Lane, rx: mpsc::Receiver<Bytes>, slo
     });
     let it_state = Arc::clone(&state);
     let it_shutdown = shutdown.clone();
-    run_lane_supervised(lane, "writer", shutdown, move || {
+    run_supervised(lane, "writer", shutdown, move || {
         let state = Arc::clone(&it_state);
         let sd = it_shutdown.clone();
         async move { state.iteration(sd).await }
@@ -279,6 +274,7 @@ pub async fn run_lane_writer(lane: &'static Lane, rx: mpsc::Receiver<Bytes>, slo
 
 #[cfg(test)]
 mod tests {
+    use super::super::lane::DECISIONS;
     use super::*;
     use metrics_util::debugging::{DebugValue, DebuggingRecorder};
     use paigasus_observability::names;
@@ -321,6 +317,7 @@ mod tests {
         }
         let (stop, shutdown) = watch::channel(());
         let task = tokio::spawn(run_writer(
+            &DECISIONS,
             rx,
             RedisSlot::new(),
             WriterSettings {

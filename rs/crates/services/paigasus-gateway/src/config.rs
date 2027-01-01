@@ -1837,16 +1837,8 @@ impl Default for AgentCallLogConfig {
     }
 }
 
-/// `[agents.call_log.nats]`: the publisher connection of the call records.
-#[derive(Debug, Clone, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct AgentCallNatsConfig {
-    #[serde(skip_serializing)]
-    pub url: SecretString,
-    pub creds_file: Option<String>,
-    /// A PEM bundle that REPLACES the system trust store. Absent: the native system roots.
-    pub ca_file: Option<String>,
-}
+/// `[agents.call_log.nats]`: the publisher connection of the call records. It has the keys of `[decision_log.nats]`.
+pub type AgentCallNatsConfig = DecisionLogNatsConfig;
 
 impl AgentCallLogConfig {
     fn validate(&self, agents_enabled: bool) -> Result<(), String> {
@@ -2983,7 +2975,7 @@ impl DecisionExportConfig {
     }
 }
 
-/// `[decision_log.nats]`: the relay's publisher connection. The key names match `[tool_policy.nats]` (P-21).
+/// `[decision_log.nats]` and `[agents.call_log.nats]`: the relay's publisher connection of a log lane. The key names match `[tool_policy.nats]` (P-21).
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct DecisionLogNatsConfig {

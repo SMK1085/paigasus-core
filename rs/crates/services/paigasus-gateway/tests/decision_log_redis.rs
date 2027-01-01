@@ -17,6 +17,7 @@ use paigasus_gateway::adapters::decision_log::gen_kv::NatsGenKv;
 use paigasus_gateway::adapters::decision_log::gen_redis::{GroupOutcome, Sample, detect, ensure_group, epoch_key, gen_key, sample};
 use paigasus_gateway::adapters::decision_log::generation::{GenKv, GenRecord, KvError, RedisView, entry_key, new_id};
 use paigasus_gateway::adapters::decision_log::jetstream as dl_js;
+use paigasus_gateway::adapters::decision_log::lane::DECISIONS;
 use paigasus_gateway::adapters::decision_log::redis_conn::breaker_metrics;
 use paigasus_gateway::adapters::decision_log::relay::delete_consumer_if_empty;
 use paigasus_gateway::adapters::decision_log::{CHECK_ERROR_KINDS, RedisDecisionLog, RedisSlot, RelaySettings, WriterSettings, connect_loop, proto, run_relay, run_writer};
@@ -174,7 +175,7 @@ async fn redis_7_4(what: &str) -> Option<(ContainerAsync<Redis>, String)> {
 
 async fn connected_slot(url: &str) -> RedisSlot {
     let slot = RedisSlot::new();
-    slot.set(paigasus_redis::connect(url, breaker_metrics()).await.expect("connect to the test Redis"));
+    slot.set(paigasus_redis::connect(url, breaker_metrics(&DECISIONS)).await.expect("connect to the test Redis"));
     slot
 }
 
@@ -186,7 +187,7 @@ struct Writer {
 impl Writer {
     fn start(rx: tokio::sync::mpsc::Receiver<Bytes>, slot: RedisSlot, max_len: u64, budget: Duration) -> Writer {
         let (stop, shutdown) = watch::channel(());
-        let task = tokio::spawn(run_writer(rx, slot, settings(max_len), shutdown, budget));
+        let task = tokio::spawn(run_writer(&DECISIONS, rx, slot, settings(max_len), shutdown, budget));
         Writer { stop, task }
     }
 
@@ -234,7 +235,7 @@ async fn redis_down_at_boot_counts_redis_unavailable_then_writes() {
     let _local = metrics::set_default_local_recorder(&recorder);
     let slot = RedisSlot::new();
     let (stop, shutdown) = watch::channel(());
-    let connect = tokio::spawn(connect_loop(SecretString::from(format!("redis://127.0.0.1:{port}")), slot.clone(), shutdown.clone()));
+    let connect = tokio::spawn(connect_loop(&DECISIONS, SecretString::from(format!("redis://127.0.0.1:{port}")), slot.clone(), shutdown.clone()));
     let (log, rx) = RedisDecisionLog::new(64);
     let writer = Writer::start(rx, slot.clone(), 1000, Duration::from_secs(2));
     for seq in 1..=3 {
@@ -267,7 +268,7 @@ async fn an_open_breaker_counts_breaker_open() {
     let recorder = DebuggingRecorder::new();
     let snap = Tally::new(recorder.snapshotter());
     let _local = metrics::set_default_local_recorder(&recorder);
-    let handle = paigasus_redis::with_open_breaker_for_tests("redis://127.0.0.1:1", breaker_metrics()).expect("a lazy handle");
+    let handle = paigasus_redis::with_open_breaker_for_tests("redis://127.0.0.1:1", breaker_metrics(&DECISIONS)).expect("a lazy handle");
     let slot = RedisSlot::new();
     slot.set(handle);
     let (log, rx) = RedisDecisionLog::new(64);
@@ -288,7 +289,7 @@ async fn a_silent_redis_counts_write_error() {
     let _local = metrics::set_default_local_recorder(&recorder);
     let blackhole = paigasus_redis::test_support::start().await;
     let slot = RedisSlot::new();
-    slot.set(paigasus_redis::new_lazy_for_tests(&blackhole.url, breaker_metrics()).expect("a lazy handle"));
+    slot.set(paigasus_redis::new_lazy_for_tests(&blackhole.url, breaker_metrics(&DECISIONS)).expect("a lazy handle"));
     let (log, rx) = RedisDecisionLog::new(64);
     for seq in 1..=3 {
         log.record(record(seq));
@@ -329,7 +330,7 @@ async fn shutdown_drains_then_counts_the_rest_as_shutdown() {
     let _local = metrics::set_default_local_recorder(&recorder);
     let blackhole = paigasus_redis::test_support::start().await;
     let slot = RedisSlot::new();
-    slot.set(paigasus_redis::new_lazy_for_tests(&blackhole.url, breaker_metrics()).expect("a lazy handle"));
+    slot.set(paigasus_redis::new_lazy_for_tests(&blackhole.url, breaker_metrics(&DECISIONS)).expect("a lazy handle"));
     let (log, rx) = RedisDecisionLog::new(64);
     for seq in 1..=4 {
         log.record(record(seq));
@@ -337,7 +338,7 @@ async fn shutdown_drains_then_counts_the_rest_as_shutdown() {
     // The signal comes before the writer starts and the budget is 0: every queued event is a shutdown drop.
     let (stop, shutdown) = watch::channel(());
     stop.send(()).expect("a receiver is alive");
-    run_writer(rx, slot, settings(1000), shutdown, Duration::ZERO).await;
+    run_writer(&DECISIONS, rx, slot, settings(1000), shutdown, Duration::ZERO).await;
     assert_eq!(snap.dropped("shutdown"), 4);
     assert_eq!(snap.written(), 0);
     log.record(record(5));
@@ -358,7 +359,7 @@ async fn shutdown_with_a_budget_writes_what_is_queued() {
     }
     let (stop, shutdown) = watch::channel(());
     stop.send(()).expect("a receiver is alive");
-    run_writer(rx, connected_slot(&url).await, settings(1000), shutdown, Duration::from_secs(5)).await;
+    run_writer(&DECISIONS, rx, connected_slot(&url).await, settings(1000), shutdown, Duration::from_secs(5)).await;
     assert_eq!(xlen(&node).await, 3);
     assert_eq!(snap.written(), 3);
     assert_eq!(snap.dropped("shutdown"), 0);
@@ -372,14 +373,14 @@ async fn shutdown_covers_the_in_flight_write_and_counts_it_with_the_queue() {
     // A Redis that accepts and never answers: the first write stays in flight.
     let blackhole = paigasus_redis::test_support::start().await;
     let slot = RedisSlot::new();
-    slot.set(paigasus_redis::new_lazy_for_tests(&blackhole.url, breaker_metrics()).expect("a lazy handle"));
+    slot.set(paigasus_redis::new_lazy_for_tests(&blackhole.url, breaker_metrics(&DECISIONS)).expect("a lazy handle"));
     let (log, rx) = RedisDecisionLog::new(64);
     for seq in 1..=2 {
         log.record(record(seq));
     }
     let budget = Duration::from_millis(300);
     let (stop, shutdown) = watch::channel(());
-    let task = tokio::spawn(run_writer(rx, slot, settings(1000), shutdown, budget));
+    let task = tokio::spawn(run_writer(&DECISIONS, rx, slot, settings(1000), shutdown, budget));
     wait_for("the writer dials Redis", || async { blackhole.accepted() >= 1 }).await;
     // Three more events wait in the queue behind the write in flight.
     for seq in 3..=5 {
@@ -519,7 +520,7 @@ async fn relay_js(url: &str, violations: dl_js::Violations) -> jetstream::Contex
         creds_file: None,
         ca_file: None,
     };
-    dl_js::connect(&cfg, violations).await.expect("the relay NATS client is made")
+    dl_js::connect(&DECISIONS, &cfg, violations).await.expect("the relay NATS client is made")
 }
 
 fn fast(consumer: &str) -> RelaySettings {
@@ -542,7 +543,7 @@ struct Relay {
 impl Relay {
     fn start(slot: RedisSlot, js: jetstream::Context, s: RelaySettings, violations: dl_js::Violations) -> Relay {
         let (stop, shutdown) = watch::channel(());
-        let task = tokio::spawn(run_relay(slot, js, s, violations, shutdown, Duration::from_secs(2)));
+        let task = tokio::spawn(run_relay(&DECISIONS, slot, js, s, violations, shutdown, Duration::from_secs(2)));
         Relay { stop, task }
     }
 
@@ -1035,7 +1036,7 @@ async fn a_shutdown_during_a_hung_kv_step_ends_in_time() {
 }
 
 /// I1 (final review): the same hung KV step, with the PRODUCTION values: `kv_timeout` 5 s from
-/// `RelaySettings::new`, and the gateway's own `DecisionLogTasks::drain` with `DECISION_LOG_DRAIN_BUDGET`. The
+/// `RelaySettings::new`, and the gateway's own `LaneTasks::drain` with `LANE_DRAIN_BUDGET`. The
 /// relay must end inside the drain budget, so drain logs no "aborted" warning, and no KV step outlives it.
 #[tokio::test]
 async fn a_production_drain_during_a_hung_kv_step_aborts_nothing_and_leaves_no_step() {
@@ -1057,18 +1058,19 @@ async fn a_production_drain_during_a_hung_kv_step_aborts_nothing_and_leaves_no_s
     assert_eq!(s.kv_timeout, Duration::from_secs(5), "the production KV timeout");
     let (stop, shutdown) = watch::channel(());
     let relay = tokio::spawn(run_relay(
+        &DECISIONS,
         connected_slot(&redis_url).await,
         relay_js(&nats_url, v.clone()).await,
         s,
         v,
         shutdown,
-        runtime::DECISION_LOG_DRAIN_BUDGET,
+        runtime::LANE_DRAIN_BUDGET,
     ));
-    let tasks = runtime::DecisionLogTasks::new(stop, tokio::spawn(async {}), relay, tokio::spawn(async {}));
+    let tasks = runtime::LaneTasks::new(&DECISIONS, stop, tokio::spawn(async {}), relay, tokio::spawn(async {}));
     wait_for("the first KV record", || async { kv_record(&admin).await.is_some() }).await;
     nats.pause().await.expect("pause NATS");
     wait_for_a_hung_kv_step(&snap).await;
-    tasks.drain(runtime::DECISION_LOG_DRAIN_BUDGET).await;
+    tasks.drain(runtime::LANE_DRAIN_BUDGET).await;
     assert!(!logs.text().contains("did not stop in time and was aborted"), "the relay outlived the drain budget: {}", logs.text());
     // `drain` logs a task panic and returns normally, so a relay that panicked after its KV cleanup would pass the
     // line above. Check for the panic diagnostic too.
@@ -1431,7 +1433,7 @@ async fn a_consumer_with_a_new_pending_entry_is_not_deleted() {
     let Some((node, redis_url)) = redis_7_4("decision_log_redis relay prune race").await else {
         return;
     };
-    let mut conn = paigasus_redis::connect(&redis_url, breaker_metrics()).await.expect("connect to the test Redis");
+    let mut conn = paigasus_redis::connect(&redis_url, breaker_metrics(&DECISIONS)).await.expect("connect to the test Redis");
     make_group(&node).await;
     redis_cli(&node, &["XADD", KEY, "*", "e", "x"]).await;
     // The relay read XINFO while "c1" had no pending entry. Now another relay claims an entry into "c1".
@@ -1753,7 +1755,7 @@ async fn the_kv_adapter_makes_the_handle_again_after_a_cancelled_call() {
 // ---- The generation record Redis scripts (SMA-821 Task 7) ----
 
 async fn script_conn(url: &str) -> paigasus_redis::RedisHandle {
-    paigasus_redis::connect(url, breaker_metrics()).await.expect("connect to the test Redis")
+    paigasus_redis::connect(url, breaker_metrics(&DECISIONS)).await.expect("connect to the test Redis")
 }
 
 async fn gen_value(node: &ContainerAsync<Redis>) -> String {

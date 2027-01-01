@@ -3,9 +3,11 @@
 //! The relay task (SMA-755 § 5.7, § 5.8). It reads the Redis stream with a consumer group and publishes the
 //! ORIGINAL bytes of each entry to JetStream. The route function of the lane reads the subject and the message id.
 //! After the PubAcks it runs `XACK` and `XDEL` in one `MULTI`. It claims the entries of a dead instance with
-//! `XAUTOCLAIM`, and prunes old consumers. It does not count on `NOGROUP`: it makes the group again, and a new
-//! generation with it. A sampler reads `XLEN` every 15 s, sets the backlog gauge, and runs the generation check
-//! (SMA-821): one single-flight KV step with a timeout, which never blocks the relay or the sampler.
+//! `XAUTOCLAIM`, and prunes old consumers. On `NOGROUP` it makes the group again, and a new generation with
+//! it. A lane with [`LossCheck::CountNoGroup`] counts the loss then. A lane with [`LossCheck::GenerationRecord`] does
+//! not. A sampler reads `XLEN` every 15 s and sets the backlog gauge. For a lane with a generation record it also
+//! runs the generation check (SMA-821): one single-flight KV step with a timeout, which never blocks the relay or
+//! the sampler.
 //!
 //! Logs name error kinds and classes only. They never hold an event, a payload or the URL.
 
@@ -28,9 +30,9 @@ use super::gen_kv::NatsGenKv;
 use super::gen_redis::{self, GroupOutcome};
 use super::generation::{Generation, LocalTuple, entry_key, new_id};
 use super::jetstream::{MAX_BYTES, PublishClass, Violations, api_error_of, classify, max_bytes_for_account, stream_config, violation_since};
-use super::lane::{DECISIONS, Lane, LossCheck, StreamMode};
+use super::lane::{Lane, LossCheck, StreamMode};
 use super::redis_conn::RedisSlot;
-use super::supervised::run_lane_supervised;
+use super::supervised::run_supervised;
 
 /// Entries in one read, and in one claim page.
 const COUNT: usize = 256;
@@ -206,7 +208,8 @@ where
 }
 
 /// The names of the config values in which the live stream `have` differs from `want`. A lane that waits for its
-/// stream cannot read the account disk, so it has no `max_bytes` to compare.
+/// stream cannot read the account disk, so it has no `max_bytes` to compare. It does not compare `num_replicas`: the
+/// operator tool that makes the stream sets the replicas for the deployment.
 fn stream_drift(mode: StreamMode, have: &jetstream::stream::Config, want: &jetstream::stream::Config) -> Vec<&'static str> {
     let creates = matches!(mode, StreamMode::Create);
     [
@@ -692,7 +695,7 @@ impl State {
 
 /// How long the sampler waits for an in-flight KV step after the shutdown signal, before it aborts the step.
 /// It is never longer than the shutdown `budget` of [`run_relay`], so the relay ends inside the drain time that
-/// the gateway gives it (`runtime::DecisionLogTasks::drain`). A step ends by itself within `kv_timeout`.
+/// the gateway gives it (`runtime::LaneTasks::drain`). A step ends by itself within `kv_timeout`.
 #[must_use]
 pub fn step_shutdown_wait(s: &RelaySettings, budget: Duration) -> Duration {
     budget.min(s.kv_timeout)
@@ -707,14 +710,9 @@ impl Drop for InFlight {
     }
 }
 
-/// [`run_lane_relay`] of the decision lane.
-pub async fn run_relay(slot: RedisSlot, js: jetstream::Context, s: RelaySettings, violations: Violations, shutdown: watch::Receiver<()>, budget: Duration) {
-    run_lane_relay(&DECISIONS, slot, js, s, violations, shutdown, budget).await;
-}
-
 /// Run the relay of `lane` until the shutdown signal. The batch in flight gets `budget` after the signal. The entries
 /// that are not acked stay in Redis for the next instance.
-pub async fn run_lane_relay(lane: &'static Lane, slot: RedisSlot, js: jetstream::Context, s: RelaySettings, violations: Violations, shutdown: watch::Receiver<()>, budget: Duration) {
+pub async fn run_relay(lane: &'static Lane, slot: RedisSlot, js: jetstream::Context, s: RelaySettings, violations: Violations, shutdown: watch::Receiver<()>, budget: Duration) {
     let now = Instant::now();
     let kv = match lane.loss {
         LossCheck::GenerationRecord => Some(NatsGenKv::new(js.clone(), entry_key(&s.key))),
@@ -741,7 +739,7 @@ pub async fn run_lane_relay(lane: &'static Lane, slot: RedisSlot, js: jetstream:
     });
     let relay_state = Arc::clone(&state);
     let relay_shutdown = shutdown.clone();
-    let relay = run_lane_supervised(lane, "relay", shutdown.clone(), move || {
+    let relay = run_supervised(lane, "relay", shutdown.clone(), move || {
         let state = Arc::clone(&relay_state);
         let sd = relay_shutdown.clone();
         async move {
@@ -763,6 +761,7 @@ pub async fn run_lane_relay(lane: &'static Lane, slot: RedisSlot, js: jetstream:
 
 #[cfg(test)]
 mod tests {
+    use super::super::lane::DECISIONS;
     use super::*;
     use std::collections::HashMap;
 

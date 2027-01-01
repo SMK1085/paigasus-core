@@ -78,11 +78,6 @@ impl DropReason {
     }
 }
 
-/// Count `n` dropped events of the decision lane for `reason`.
-pub fn count_dropped(reason: DropReason, n: u64) {
-    DECISIONS.count_dropped(reason, n);
-}
-
 /// The `kind` label values of the generation check error counter. `CheckErrorKind::as_label` returns these strings.
 pub const CHECK_ERROR_KINDS: [&str; 6] = ["timeout", "permission", "no_bucket", "redis", "foreign_writer", "other"];
 
@@ -112,7 +107,7 @@ pub struct LaneQueue {
 }
 
 impl LaneQueue {
-    /// Make the queue and its receiver. The receiver goes to `run_lane_writer`.
+    /// Make the queue and its receiver. The receiver goes to `run_writer`.
     #[must_use]
     pub fn new(lane: &'static Lane, capacity: usize) -> (Self, mpsc::Receiver<Bytes>) {
         let (tx, rx) = mpsc::channel(capacity.max(1));

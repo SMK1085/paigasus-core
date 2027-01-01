@@ -473,7 +473,8 @@ async fn serve() -> anyhow::Result<()> {
 
     // Supervise: stop on the first of a shutdown signal or any task ending, broadcast graceful
     // shutdown to the rest, and surface the first error (SMA-463).
-    runtime::supervise(servers, shutdown_signal(), tx, limits.charge_tasks, history.tasks, decision_log.tasks, agent_calls.tasks, usage_tasks).await
+    let lanes = decision_log.tasks.into_iter().chain(agent_calls.tasks).collect();
+    runtime::supervise(servers, shutdown_signal(), tx, limits.charge_tasks, history.tasks, lanes, usage_tasks).await
 }
 
 /// Registers `# HELP`/`# TYPE` exposition text for the 78 metric families listed below (SMA-755 counted

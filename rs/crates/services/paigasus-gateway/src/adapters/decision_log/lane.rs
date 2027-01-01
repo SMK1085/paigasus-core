@@ -10,7 +10,6 @@ use metrics::counter;
 use paigasus_observability::names;
 use paigasus_proto::paigasus::gateway::v1 as pb;
 use prost::Message;
-use secrecy::SecretString;
 
 use super::DropReason;
 use super::jetstream::{CLIENT_NAME, INBOX_PREFIX, STREAM, SUBJECT_PREFIX, subject_for};
@@ -90,14 +89,6 @@ impl Lane {
     }
 }
 
-/// The NATS settings of a lane.
-#[derive(Debug, Clone, Copy)]
-pub struct LaneNats<'a> {
-    pub url: &'a SecretString,
-    pub creds_file: Option<&'a str>,
-    pub ca_file: Option<&'a str>,
-}
-
 /// The lane of the tool decisions (SMA-755).
 pub static DECISIONS: Lane = Lane {
     adjective: "decision",
@@ -134,11 +125,13 @@ fn route_decision(bytes: &Bytes) -> Option<LaneRoute> {
 #[cfg(test)]
 mod tests {
     use super::super::LaneQueue;
-    use super::super::jetstream::{ViolationRoute, Violations, connect_lane, route_lane_violation};
-    use super::super::supervised::run_lane_supervised;
+    use super::super::jetstream::{ViolationRoute, Violations, connect, route_violation};
+    use super::super::supervised::run_supervised;
     use super::*;
+    use crate::config::DecisionLogNatsConfig;
     use crate::test_support::counter as read_counter;
     use metrics_util::debugging::{DebugValue, DebuggingRecorder};
+    use secrecy::SecretString;
     use std::sync::atomic::Ordering;
     use tokio::sync::watch;
 
@@ -196,9 +189,9 @@ mod tests {
         for (lane, other) in [(&DECISIONS, &TEST_LANE), (&TEST_LANE, &DECISIONS)] {
             let v = Violations::default();
             let refused = |prefix: &str| format!(r#"nats: Permissions Violation for Publish to "{prefix}.x""#);
-            assert_eq!(route_lane_violation(lane, &refused(other.subject_prefix), &v), ViolationRoute::Kv);
+            assert_eq!(route_violation(lane, &refused(other.subject_prefix), &v), ViolationRoute::Kv);
             assert_eq!(v.publish.load(Ordering::SeqCst), 0, "{}: the prefix of the other lane", lane.setting);
-            assert_eq!(route_lane_violation(lane, &refused(lane.subject_prefix), &v), ViolationRoute::Publish);
+            assert_eq!(route_violation(lane, &refused(lane.subject_prefix), &v), ViolationRoute::Publish);
             assert_eq!(v.publish.load(Ordering::SeqCst), 1, "{}: its own prefix", lane.setting);
             assert_eq!(v.kv.load(Ordering::SeqCst), 1);
         }
@@ -208,14 +201,13 @@ mod tests {
     async fn a_nats_error_names_the_setting_of_the_lane() {
         let dir = tempfile::tempdir().expect("a temp dir");
         let missing = dir.path().join("missing.creds");
-        let url = SecretString::from("nats://user:canary@127.0.0.1:1".to_owned());
+        let nats = DecisionLogNatsConfig {
+            url: SecretString::from("nats://user:canary@127.0.0.1:1".to_owned()),
+            creds_file: Some(missing.display().to_string()),
+            ca_file: None,
+        };
         for lane in [&DECISIONS, &TEST_LANE] {
-            let nats = LaneNats {
-                url: &url,
-                creds_file: missing.to_str(),
-                ca_file: None,
-            };
-            let err = connect_lane(lane, nats, Violations::default()).await.expect_err("the file does not exist");
+            let err = connect(lane, &nats, Violations::default()).await.expect_err("the file does not exist");
             let text = format!("{err} {err:?}");
             assert!(err.to_string().starts_with(&format!("{}.nats.creds_file ", lane.setting)), "{text}");
             assert!(!text.contains("canary") && !text.contains("127.0.0.1"), "the error holds the URL: {text}");
@@ -229,7 +221,7 @@ mod tests {
         let _local = metrics::set_default_local_recorder(&recorder);
         let (tx, rx) = watch::channel(());
         let mut tx = Some(tx);
-        run_lane_supervised(&TEST_LANE, "writer", rx, move || {
+        run_supervised(&TEST_LANE, "writer", rx, move || {
             // The sender goes away, so the loop ends after this one panic.
             drop(tx.take());
             async { panic!("the iteration panics") }

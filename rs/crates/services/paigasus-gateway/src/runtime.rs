@@ -16,12 +16,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Context;
+use bytes::Bytes;
 use metrics::counter;
 use paigasus_gateway_core::{AllowAll, ToolCallDecider};
 use paigasus_kernel::tool_policy::history::HistoryDigester;
 use paigasus_observability::names;
 use secrecy::SecretString;
-use tokio::sync::watch;
+use tokio::sync::{mpsc, watch};
 use tokio::task::{JoinHandle, JoinSet};
 use tokio_util::task::TaskTracker;
 
@@ -29,10 +30,7 @@ use crate::adapters::agent_call_log::{AGENT_CALLS, RedisAgentCallLog, TracingAge
 use crate::adapters::agent_client::AgentClients;
 use crate::adapters::agent_host::{AgentHostAddress, GrpcAgentRouteSource, LinkCredential, LookupRules, ThreadKey};
 use crate::adapters::decision_log::jetstream;
-use crate::adapters::decision_log::lane::{DECISIONS, Lane, LaneNats};
-use crate::adapters::decision_log::redis_conn::connect_lane_redis;
-use crate::adapters::decision_log::relay::run_lane_relay;
-use crate::adapters::decision_log::writer::run_lane_writer;
+use crate::adapters::decision_log::lane::{DECISIONS, Lane};
 use crate::adapters::decision_log::{RedisDecisionLog, RedisSlot, RelaySettings, WriterSettings, connect_loop, prime_decision_log_metrics, run_relay, run_writer};
 use crate::adapters::deny_list::{DenyList, DenyName, DenyRules};
 use crate::adapters::detectors::{BuiltInDetector, NonceSource, OsNonce, WebhookDetector, prime_webhook_failure_metrics};
@@ -373,7 +371,7 @@ pub const CHARGE_DRAIN_BUDGET: Duration = Duration::from_secs(5);
 
 /// SMA-755 § 5.6, P-18: how long shutdown waits for the writer and the relay of a log lane. The decision log and
 /// the call records (SMA-1044) drain at the same time.
-pub const DECISION_LOG_DRAIN_BUDGET: Duration = Duration::from_secs(2);
+pub const LANE_DRAIN_BUDGET: Duration = Duration::from_secs(2);
 
 /// SMA-1122: how long shutdown waits for the usage records that are still in the queue.
 pub const USAGE_DRAIN_BUDGET: Duration = Duration::from_secs(5);
@@ -396,25 +394,22 @@ pub const USAGE_DRAIN_BUDGET: Duration = Duration::from_secs(5);
 ///   charges, for at most [`CHARGE_DRAIN_BUDGET`] in all. A settle that still runs is lost and logged. It leaves its
 ///   events `pending`, and `pending` events still count. An observe task can wait for a settle, so one slow MCP call
 ///   can count as two lost tasks. A lost observe task loses the observed result event.
-/// - `decision_log`: the writer and the relay run outside `servers`, on a shutdown watch of their own (P-18).
-///   They drain last, after the servers and after the charges, because a server that stops can still
-///   record a decision. They get at most [`DECISION_LOG_DRAIN_BUDGET`]. They never end the gateway.
-/// - `agent_calls`: the same three tasks for the call records (SMA-1044). They drain at the same time as
-///   `decision_log`, so the shutdown does not get longer.
+/// - `lanes`: the tasks of the decision log and of the call records (SMA-1044). They run outside `servers`, and each
+///   lane has a shutdown watch of its own (P-18). They drain last, after the servers and after the charges, because a
+///   server that stops can still record a decision or a call. All lanes drain at the same time, for at most
+///   [`LANE_DRAIN_BUDGET`]. They never end the gateway.
 /// - `usage`: the worker of the usage queue (SMA-1122). It drains after the servers, together with the
 ///   charges, for at most [`USAGE_DRAIN_BUDGET`], because a stream that ends records its usage then.
 /// - Callers must pass either a non-empty `servers` or a `shutdown` that resolves; an
 ///   empty set with a non-resolving `shutdown` would disable both `select!` arms and
 ///   wait forever. The gateway always spawns its main HTTP task, so it never hits this.
-#[allow(clippy::too_many_arguments)]
 pub async fn supervise(
     mut servers: JoinSet<anyhow::Result<()>>,
     shutdown: impl Future<Output = ()>,
     tx: watch::Sender<()>,
     charges: Option<TaskTracker>,
     history: Option<TaskTracker>,
-    decision_log: Option<DecisionLogTasks>,
-    agent_calls: Option<DecisionLogTasks>,
+    lanes: Vec<LaneTasks>,
     usage: Option<UsageTasks>,
 ) -> anyhow::Result<()> {
     // Stop on the first of: shutdown signal, or a server task ending.
@@ -473,18 +468,13 @@ pub async fn supervise(
             }
         }
     );
-    let drain_lane = |tasks: Option<DecisionLogTasks>| async {
-        if let Some(tasks) = tasks {
-            tasks.drain(DECISION_LOG_DRAIN_BUDGET).await;
-        }
-    };
-    tokio::join!(drain_lane(decision_log), drain_lane(agent_calls));
+    futures::future::join_all(lanes.into_iter().map(|lane| lane.drain(LANE_DRAIN_BUDGET))).await;
     result
 }
 
-/// The three tasks of one log lane: the Redis decision log, or the call records (SMA-1044). They run outside the server `JoinSet` (P-18): a failure of
+/// The three tasks of one log lane. They run outside the server `JoinSet` (P-18): a failure of
 /// one of them never stops the gateway (spec § 5.6).
-pub struct DecisionLogTasks {
+pub struct LaneTasks {
     lane: &'static Lane,
     shutdown: watch::Sender<()>,
     writer: JoinHandle<()>,
@@ -492,19 +482,13 @@ pub struct DecisionLogTasks {
     connector: JoinHandle<()>,
 }
 
-/// The time that [`DecisionLogTasks::drain`] adds to the budget before it aborts a task.
-pub const DECISION_LOG_DRAIN_GRACE: Duration = Duration::from_millis(500);
+/// The time that [`LaneTasks::drain`] adds to the budget before it aborts a task.
+pub const LANE_DRAIN_GRACE: Duration = Duration::from_millis(500);
 
-impl DecisionLogTasks {
-    /// [`DecisionLogTasks::for_lane`] of the decision lane.
-    #[must_use]
-    pub fn new(shutdown: watch::Sender<()>, writer: JoinHandle<()>, relay: JoinHandle<()>, connector: JoinHandle<()>) -> Self {
-        Self::for_lane(&DECISIONS, shutdown, writer, relay, connector)
-    }
-
+impl LaneTasks {
     /// The tasks and the sender of their shutdown watch. Each task must hold a receiver of `shutdown`.
     #[must_use]
-    pub fn for_lane(lane: &'static Lane, shutdown: watch::Sender<()>, writer: JoinHandle<()>, relay: JoinHandle<()>, connector: JoinHandle<()>) -> Self {
+    pub fn new(lane: &'static Lane, shutdown: watch::Sender<()>, writer: JoinHandle<()>, relay: JoinHandle<()>, connector: JoinHandle<()>) -> Self {
         Self {
             lane,
             shutdown,
@@ -515,7 +499,7 @@ impl DecisionLogTasks {
     }
 
     /// Send the shutdown signal, then wait for the three tasks. The writer and the relay drain for at most
-    /// `budget` themselves. A task that is still running `budget` plus [`DECISION_LOG_DRAIN_GRACE`] after the
+    /// `budget` themselves. A task that is still running `budget` plus [`LANE_DRAIN_GRACE`] after the
     /// signal is aborted.
     pub async fn drain(self, budget: Duration) {
         let Self {
@@ -526,7 +510,7 @@ impl DecisionLogTasks {
             connector,
         } = self;
         let _ = shutdown.send(());
-        let grace = budget + DECISION_LOG_DRAIN_GRACE;
+        let grace = budget + LANE_DRAIN_GRACE;
         tokio::join!(
             wait_task(lane, "writer", writer, grace),
             wait_task(lane, "relay", relay, grace),
@@ -546,12 +530,32 @@ async fn wait_task(lane: &Lane, name: &'static str, mut handle: JoinHandle<()>, 
     }
 }
 
+/// Spawn the connect loop, the writer and the relay of `lane`, with a Redis slot and a shutdown watch of their own.
+/// `consumer` is the consumer name of the relay: the instance id of the recorder.
+fn spawn_lane(
+    lane: &'static Lane,
+    redis_url: SecretString,
+    js: async_nats::jetstream::Context,
+    violations: jetstream::Violations,
+    queue: mpsc::Receiver<Bytes>,
+    settings: WriterSettings,
+    consumer: String,
+) -> LaneTasks {
+    let relay_settings = RelaySettings::new(settings.key.clone(), consumer);
+    let slot = RedisSlot::new();
+    let (shutdown, rx) = watch::channel(());
+    let connector = tokio::spawn(connect_loop(lane, redis_url, slot.clone(), rx.clone()));
+    let writer = tokio::spawn(run_writer(lane, queue, slot.clone(), settings, rx.clone(), LANE_DRAIN_BUDGET));
+    let relay = tokio::spawn(run_relay(lane, slot, js, relay_settings, violations, rx, LANE_DRAIN_BUDGET));
+    LaneTasks::new(lane, shutdown, writer, relay, connector)
+}
+
 /// What the composition root wires for the decision log.
 pub struct DecisionLogRuntime {
     /// The one recorder (P-8). The same `Arc` goes to the decider, the request side and the report site.
     pub recorder: Arc<DecisionRecorder>,
     /// The writer, the relay and the connect loop. `None` with `[decision_log] enabled = false`.
-    pub tasks: Option<DecisionLogTasks>,
+    pub tasks: Option<LaneTasks>,
 }
 
 /// Build the decision log from a config that passed [`GatewayConfig::validate`]. With the log off, the
@@ -574,38 +578,18 @@ pub async fn build_decision_log(config: &GatewayConfig, clock: Arc<dyn Clock>, e
     let redis_url = dl.redis_url.clone().ok_or_else(|| anyhow::anyhow!("decision_log.enabled = true requires decision_log.redis_url"))?;
     let nats = dl.nats.as_ref().ok_or_else(|| anyhow::anyhow!("decision_log.enabled = true requires [decision_log.nats]"))?;
     let violations = jetstream::Violations::default();
-    let js = jetstream::connect(nats, violations.clone()).await?;
+    let js = jetstream::connect(&DECISIONS, nats, violations.clone()).await?;
     let (log, queue) = RedisDecisionLog::new(dl.queue_capacity);
     let recorder = Arc::new(DecisionRecorder::new(Arc::new(log), clock, entropy, dl.digest_key()));
     prime_decision_log_metrics();
 
-    let key = format!("{}:decisions", dl.key_prefix);
-    let slot = RedisSlot::new();
-    let (shutdown, rx) = watch::channel(());
-    let connector = tokio::spawn(connect_loop(redis_url, slot.clone(), rx.clone()));
-    let writer = tokio::spawn(run_writer(
-        queue,
-        slot.clone(),
-        WriterSettings {
-            key: key.clone(),
-            max_len: dl.stream_max_len,
-        },
-        rx.clone(),
-        DECISION_LOG_DRAIN_BUDGET,
-    ));
-    let relay = tokio::spawn(run_relay(
-        slot,
-        js,
-        RelaySettings::new(key, recorder.instance_id().to_string()),
-        violations,
-        rx,
-        DECISION_LOG_DRAIN_BUDGET,
-    ));
+    let settings = WriterSettings {
+        key: format!("{}:decisions", dl.key_prefix),
+        max_len: dl.stream_max_len,
+    };
+    let tasks = spawn_lane(&DECISIONS, redis_url, js, violations, queue, settings, recorder.instance_id().to_string());
     tracing::info!("the decision log is on (SMA-755): tool decisions go to a Redis stream and from there to JetStream");
-    Ok(DecisionLogRuntime {
-        recorder,
-        tasks: Some(DecisionLogTasks::new(shutdown, writer, relay, connector)),
-    })
+    Ok(DecisionLogRuntime { recorder, tasks: Some(tasks) })
 }
 
 /// What the composition root wires for the call records (SMA-1044).
@@ -613,7 +597,7 @@ pub struct AgentCallRuntime {
     /// The one recorder of the process.
     pub recorder: Arc<AgentCallRecorder>,
     /// The writer, the relay and the connect loop. `None` with `[agents.call_log] enabled = false`.
-    pub tasks: Option<DecisionLogTasks>,
+    pub tasks: Option<LaneTasks>,
 }
 
 /// Build the call records from a config that passed [`GatewayConfig::validate`]. With the log off, each record
@@ -641,46 +625,19 @@ pub async fn build_agent_calls(config: &GatewayConfig, clock: Arc<dyn Clock>, en
         .nats
         .as_ref()
         .ok_or_else(|| anyhow::anyhow!("agents.call_log.enabled = true requires [agents.call_log.nats]"))?;
-    let nats = LaneNats {
-        url: &nats.url,
-        creds_file: nats.creds_file.as_deref(),
-        ca_file: nats.ca_file.as_deref(),
-    };
     let violations = jetstream::Violations::default();
-    let js = jetstream::connect_lane(&AGENT_CALLS, nats, violations.clone()).await?;
+    let js = jetstream::connect(&AGENT_CALLS, nats, violations.clone()).await?;
     let (log, queue) = RedisAgentCallLog::new(log_config.queue_capacity);
     let recorder = Arc::new(AgentCallRecorder::new(Arc::new(log), clock, entropy));
     prime_agent_call_log_metrics();
 
-    let key = format!("{}:agent_calls", log_config.key_prefix);
-    let slot = RedisSlot::new();
-    let (shutdown, rx) = watch::channel(());
-    let connector = tokio::spawn(connect_lane_redis(&AGENT_CALLS, redis_url, slot.clone(), rx.clone()));
-    let writer = tokio::spawn(run_lane_writer(
-        &AGENT_CALLS,
-        queue,
-        slot.clone(),
-        WriterSettings {
-            key: key.clone(),
-            max_len: log_config.stream_max_len,
-        },
-        rx.clone(),
-        DECISION_LOG_DRAIN_BUDGET,
-    ));
-    let relay = tokio::spawn(run_lane_relay(
-        &AGENT_CALLS,
-        slot,
-        js,
-        RelaySettings::new(key, recorder.instance_id().to_string()),
-        violations,
-        rx,
-        DECISION_LOG_DRAIN_BUDGET,
-    ));
+    let settings = WriterSettings {
+        key: format!("{}:agent_calls", log_config.key_prefix),
+        max_len: log_config.stream_max_len,
+    };
+    let tasks = spawn_lane(&AGENT_CALLS, redis_url, js, violations, queue, settings, recorder.instance_id().to_string());
     tracing::info!("the agent call log is on (SMA-1044): call records go to a Redis stream and from there to JetStream");
-    Ok(AgentCallRuntime {
-        recorder,
-        tasks: Some(DecisionLogTasks::for_lane(&AGENT_CALLS, shutdown, writer, relay, connector)),
-    })
+    Ok(AgentCallRuntime { recorder, tasks: Some(tasks) })
 }
 
 /// D16: close the tracker and wait at most `budget`. Returns the number of charges still running
@@ -2330,18 +2287,18 @@ mod tests {
     }
 
     /// I1 (SMA-821): with the production values, the relay's wait for an in-flight KV step after the shutdown
-    /// signal fits inside the time that `DecisionLogTasks::drain` gives the relay task. A wait of `kv_timeout`
+    /// signal fits inside the time that `LaneTasks::drain` gives the relay task. A wait of `kv_timeout`
     /// (5 s) would not fit, and drain would abort the relay while the step runs on.
     #[test]
     fn the_relay_step_wait_fits_inside_the_drain_time() {
         let s = RelaySettings::new("k".to_owned(), "c".to_owned());
-        let wait = crate::adapters::decision_log::relay::step_shutdown_wait(&s, DECISION_LOG_DRAIN_BUDGET);
+        let wait = crate::adapters::decision_log::relay::step_shutdown_wait(&s, LANE_DRAIN_BUDGET);
         assert!(
-            wait < DECISION_LOG_DRAIN_BUDGET + DECISION_LOG_DRAIN_GRACE,
+            wait < LANE_DRAIN_BUDGET + LANE_DRAIN_GRACE,
             "the relay waits {wait:?} for a KV step, and drain aborts it after {:?}",
-            DECISION_LOG_DRAIN_BUDGET + DECISION_LOG_DRAIN_GRACE
+            LANE_DRAIN_BUDGET + LANE_DRAIN_GRACE
         );
-        assert!(wait <= DECISION_LOG_DRAIN_BUDGET, "the step wait is above the relay's own budget");
+        assert!(wait <= LANE_DRAIN_BUDGET, "the step wait is above the relay's own budget");
     }
 
     /// Spawn a task that returns `Ok(())` only once the shutdown broadcast fires.
@@ -2362,7 +2319,7 @@ mod tests {
         servers.spawn(async { Err(anyhow::anyhow!("boom")) });
 
         // `shutdown` never fires; the only way out is the failing task.
-        let result = supervise(servers, pending(), tx, None, None, None, None, None).await;
+        let result = supervise(servers, pending(), tx, None, None, Vec::new(), None).await;
 
         let err = result.expect_err("a failing task must surface as Err");
         assert_eq!(err.to_string(), "boom");
@@ -2376,7 +2333,7 @@ mod tests {
         spawn_until_shutdown(&mut servers, rx.clone());
 
         // `shutdown` is ready immediately → supervise broadcasts, both tasks drain Ok.
-        let result = supervise(servers, ready(()), tx, None, None, None, None, None).await;
+        let result = supervise(servers, ready(()), tx, None, None, Vec::new(), None).await;
 
         assert!(result.is_ok(), "clean shutdown must drain all tasks to Ok, got {result:?}");
     }
@@ -2389,7 +2346,7 @@ mod tests {
         // A task that returns Ok before any shutdown — the warn branch, not an error.
         servers.spawn(async { Ok(()) });
 
-        let result = supervise(servers, pending(), tx, None, None, None, None, None).await;
+        let result = supervise(servers, pending(), tx, None, None, Vec::new(), None).await;
 
         assert!(result.is_ok(), "a clean early return is not an error, got {result:?}");
     }
@@ -2403,7 +2360,7 @@ mod tests {
         servers.spawn(async { Err(anyhow::anyhow!("late boom")) });
 
         // Whichever `select!` arm wins, the drain must still surface the error.
-        let result = supervise(servers, ready(()), tx, None, None, None, None, None).await;
+        let result = supervise(servers, ready(()), tx, None, None, Vec::new(), None).await;
 
         let err = result.expect_err("the error must survive even when shutdown wins the select");
         assert_eq!(err.to_string(), "late boom");
@@ -2457,7 +2414,7 @@ mod tests {
         });
         let idle = tokio::spawn(std::future::pending::<()>());
         let relay = tokio::spawn(async {});
-        let tasks = DecisionLogTasks::new(dl_tx, writer, relay, idle);
+        let tasks = LaneTasks::new(&DECISIONS, dl_tx, writer, relay, idle);
 
         let (tx, mut rx) = watch::channel(());
         let mut servers = JoinSet::new();
@@ -2481,15 +2438,15 @@ mod tests {
             server_log.record(build_response(header, &ctx, &ReportedCall::new(entry, None, None)));
             Ok(())
         });
-        let result = supervise(servers, ready(()), tx, None, None, Some(tasks), None, None).await;
+        let result = supervise(servers, ready(()), tx, None, None, vec![tasks], None).await;
         assert!(result.is_ok());
         assert_eq!(seen.load(Ordering::SeqCst), 1, "the writer saw the decision that a server recorded while it stopped");
     }
 
     /// A lane with one task that ends only at the abort.
-    fn stuck_lane(lane: &'static Lane) -> DecisionLogTasks {
+    fn stuck_lane(lane: &'static Lane) -> LaneTasks {
         let (shutdown, _) = watch::channel(());
-        DecisionLogTasks::for_lane(lane, shutdown, tokio::spawn(pending()), tokio::spawn(async {}), tokio::spawn(async {}))
+        LaneTasks::new(lane, shutdown, tokio::spawn(pending()), tokio::spawn(async {}), tokio::spawn(async {}))
     }
 
     #[tokio::test(start_paused = true)]
@@ -2497,9 +2454,9 @@ mod tests {
         let (logs, _guard) = paigasus_logging::test_support::capture_logs_at(tracing::Level::WARN);
         let (tx, _rx) = watch::channel(());
         let started = tokio::time::Instant::now();
-        let result = supervise(JoinSet::new(), ready(()), tx, None, None, Some(stuck_lane(&DECISIONS)), Some(stuck_lane(&AGENT_CALLS)), None).await;
+        let result = supervise(JoinSet::new(), ready(()), tx, None, None, vec![stuck_lane(&DECISIONS), stuck_lane(&AGENT_CALLS)], None).await;
         assert!(result.is_ok());
-        let (took, one) = (started.elapsed(), DECISION_LOG_DRAIN_BUDGET + DECISION_LOG_DRAIN_GRACE);
+        let (took, one) = (started.elapsed(), LANE_DRAIN_BUDGET + LANE_DRAIN_GRACE);
         assert!(took >= one && took < one + Duration::from_millis(100), "{took:?}");
         let text = logs.text();
         for name in ["a decision-log task did not stop", "an agent-call-log task did not stop"] {
@@ -2519,7 +2476,7 @@ mod tests {
             tokio::task::yield_now().await;
             flag.store(true, Ordering::SeqCst);
         });
-        let result = supervise(servers, ready(()), tx, Some(charges), None, None, None, None).await;
+        let result = supervise(servers, ready(()), tx, Some(charges), None, Vec::new(), None).await;
         assert!(result.is_ok());
         assert!(landed.load(Ordering::SeqCst), "supervise waits for an in-flight charge");
     }
@@ -2554,7 +2511,7 @@ mod tests {
             fanout.record(crate::test_support::usage_record(uuid::Uuid::from_u128(1)));
             Ok(())
         });
-        let result = supervise(servers, ready(()), tx, None, None, None, None, Some(tasks)).await;
+        let result = supervise(servers, ready(()), tx, None, None, Vec::new(), Some(tasks)).await;
         assert!(result.is_ok());
         assert_eq!(backend.0.load(Ordering::SeqCst), 1);
     }
@@ -2571,7 +2528,7 @@ mod tests {
             tokio::task::yield_now().await;
             flag.store(true, Ordering::SeqCst);
         });
-        let result = supervise(servers, ready(()), tx, None, Some(history), None, None, None).await;
+        let result = supervise(servers, ready(()), tx, None, Some(history), Vec::new(), None).await;
         assert!(result.is_ok());
         assert!(landed.load(Ordering::SeqCst), "supervise waits for an in-flight history task");
     }

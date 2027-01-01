@@ -65,8 +65,9 @@ pub static AGENT_CALLS: Lane = Lane {
     loss: LossCheck::CountNoGroup(names::GATEWAY_AGENT_CALL_LOG_REDIS_RESETS_TOTAL),
 };
 
-/// The config that the relay compares with the live stream. It has no `max_bytes`: that value comes from the account
-/// disk, and the user of the lane cannot read the account.
+/// The config of the stream. The relay compares it with the live stream, with two exceptions. It has no `max_bytes`:
+/// that value comes from the account disk, and the user of the lane cannot read the account. The relay also does not
+/// compare `num_replicas`, because the tool that makes the stream sets it for the deployment.
 #[must_use]
 pub fn stream_config() -> jetstream::stream::Config {
     jetstream::stream::Config {
@@ -115,7 +116,7 @@ pub struct RedisAgentCallLog {
 }
 
 impl RedisAgentCallLog {
-    /// Make the log and the receiver of its queue. The receiver goes to `run_lane_writer`.
+    /// Make the log and the receiver of its queue. The receiver goes to `run_writer`.
     #[must_use]
     pub fn new(queue_capacity: usize) -> (Self, mpsc::Receiver<Bytes>) {
         let (queue, rx) = LaneQueue::new(&AGENT_CALLS, queue_capacity);

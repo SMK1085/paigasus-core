@@ -23,7 +23,7 @@ use axum::http::{Request, StatusCode};
 use metrics_util::debugging::{DebugValue, DebuggingRecorder, Snapshotter};
 use paigasus_gateway::adapters::agent_call_log::{self as call_log, AGENT_CALLS};
 use paigasus_gateway::adapters::decision_log::jetstream as dl_js;
-use paigasus_gateway::adapters::decision_log::supervised::run_lane_supervised;
+use paigasus_gateway::adapters::decision_log::supervised::run_supervised;
 use paigasus_gateway::application::agent_call::{AgentCallDraft, AgentCallRecorder, CallFacts};
 use paigasus_gateway::config::GatewayConfig;
 use paigasus_gateway::domain::agent_call::CredentialType;
@@ -576,7 +576,7 @@ async fn a_panic_in_a_task_of_the_call_lane_counts_a_restart() {
         let _local = metrics::set_default_local_recorder(&recorder);
         let (stop, shutdown) = watch::channel(());
         let mut stop = Some(stop);
-        run_lane_supervised(&AGENT_CALLS, task, shutdown, move || {
+        run_supervised(&AGENT_CALLS, task, shutdown, move || {
             // The sender goes away, so the loop ends after this one panic.
             drop(stop.take());
             async { panic!("the iteration panics") }

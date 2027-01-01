@@ -22,7 +22,7 @@ use async_nats::jetstream::{self, context::PublishErrorKind};
 use secrecy::ExposeSecret;
 use uuid::Uuid;
 
-use super::lane::{DECISIONS, Lane, LaneNats, LossCheck};
+use super::lane::{Lane, LossCheck};
 use crate::config::DecisionLogNatsConfig;
 
 /// The name of the stream.
@@ -79,16 +79,11 @@ pub fn violation_subject(text: &str) -> Option<&str> {
     Some(&text[start..start + len])
 }
 
-/// [`route_lane_violation`] of the decision lane.
-pub fn route_violation(text: &str, v: &Violations) -> ViolationRoute {
-    route_lane_violation(&DECISIONS, text, v)
-}
-
 /// Add 1 to the counter of the side that a refused publish belongs to, and return that side. A subject that
 /// starts with the subject prefix of `lane` and a dot is the publish side. All other texts, with or without a
 /// subject, are the KV side: a KV refusal must never delete an event, so an unknown text goes to the side that
 /// deletes nothing.
-pub fn route_lane_violation(lane: &Lane, text: &str, v: &Violations) -> ViolationRoute {
+pub fn route_violation(lane: &Lane, text: &str, v: &Violations) -> ViolationRoute {
     let route = match violation_subject(text) {
         Some(subject) if subject.strip_prefix(lane.subject_prefix).is_some_and(|rest| rest.starts_with('.')) => ViolationRoute::Publish,
         _ => ViolationRoute::Kv,
@@ -347,36 +342,22 @@ pub fn classify(kind: PublishErrorKind, api: Option<ApiError>, violation_seen: b
     }
 }
 
-/// [`connect_lane`] of the decision lane.
-///
-/// # Errors
-///
-/// The errors of [`connect_lane`].
-pub async fn connect(cfg: &DecisionLogNatsConfig, violations: Violations) -> Result<jetstream::Context, NatsError> {
-    let nats = LaneNats {
-        url: &cfg.url,
-        creds_file: cfg.creds_file.as_deref(),
-        ca_file: cfg.ca_file.as_deref(),
-    };
-    connect_lane(&DECISIONS, nats, violations).await
-}
-
 /// Make the JetStream context of `lane`. The creds file is read and parsed once here, so a missing or bad file is a boot
 /// error that names the path. Then the callback re-reads it on every connect attempt, so a rotation takes
 /// effect on the next reconnect. A broker that is down is not an error: the client connects in the background.
 /// `violations` holds two generation counters. The event callback routes each refused publish by its quoted
-/// subject ([`route_lane_violation`]) and adds 1 to one of them. A publish reads `violations.publish` before it starts
+/// subject ([`route_violation`]) and adds 1 to one of them. A publish reads `violations.publish` before it starts
 /// and calls a `TimedOut` permanent only if it changed (P-14). `violations.kv` counts the other refusals, so a
 /// refused KV call never makes a publish permanent.
 ///
 /// # Errors
 ///
 /// [`NatsError`] when the creds file cannot be read or parsed, or when the options are refused.
-pub async fn connect_lane(lane: &'static Lane, nats: LaneNats<'_>, violations: Violations) -> Result<jetstream::Context, NatsError> {
+pub async fn connect(lane: &'static Lane, cfg: &DecisionLogNatsConfig, violations: Violations) -> Result<jetstream::Context, NatsError> {
     let setting = lane.setting;
-    let mut opts = match nats.creds_file {
+    let mut opts = match &cfg.creds_file {
         Some(path) => {
-            let path = path.to_owned();
+            let path = path.clone();
             let raw = tokio::fs::read_to_string(&path)
                 .await
                 .map_err(|source| NatsError::Credentials { setting, path: path.clone(), source })?;
@@ -389,7 +370,7 @@ pub async fn connect_lane(lane: &'static Lane, nats: LaneNats<'_>, violations: V
         None => async_nats::ConnectOptions::new(),
     };
     opts = opts.name(lane.client_name).custom_inbox_prefix(lane.inbox_prefix).retry_on_initial_connect().max_reconnects(None);
-    if let Some(ca) = nats.ca_file {
+    if let Some(ca) = &cfg.ca_file {
         opts = opts.add_root_certificates(PathBuf::from(ca));
     }
     let last_kv_log = Arc::new(AtomicU64::new(0));
@@ -401,7 +382,7 @@ pub async fn connect_lane(lane: &'static Lane, nats: LaneNats<'_>, violations: V
                 async_nats::Event::ServerError(err) => {
                     let text = err.to_string();
                     if is_publish_violation(&text) {
-                        match route_lane_violation(lane, &text, &violations) {
+                        match route_violation(lane, &text, &violations) {
                             ViolationRoute::Publish => tracing::error!("the {}-log NATS publisher has no permission to publish", lane.adjective),
                             ViolationRoute::Kv => {
                                 // At most one log line each 60 s: the KV step runs on a timer. A clock failure gives 0, which logs nothing.
@@ -423,12 +404,13 @@ pub async fn connect_lane(lane: &'static Lane, nats: LaneNats<'_>, violations: V
             }
         }
     });
-    let client = opts.connect(nats.url.expose_secret()).await.map_err(|e| NatsError::Connect { setting, kind: e.kind() })?;
+    let client = opts.connect(cfg.url.expose_secret()).await.map_err(|e| NatsError::Connect { setting, kind: e.kind() })?;
     Ok(jetstream::new(client))
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::lane::DECISIONS;
     use super::*;
 
     #[test]
@@ -464,27 +446,30 @@ mod tests {
     fn a_violation_is_routed_by_its_quoted_subject() {
         let v = Violations::default();
         assert_eq!(
-            route_violation(r#"nats: Permissions Violation for Publish to "gateway.decision.0190a100-0000-7000-8000-0000000000a1""#, &v),
+            route_violation(&DECISIONS, r#"nats: Permissions Violation for Publish to "gateway.decision.0190a100-0000-7000-8000-0000000000a1""#, &v),
             ViolationRoute::Publish
         );
         assert_eq!(
-            route_violation(r#"nats: Permissions Violation for Publish to "$JS.API.STREAM.INFO.KV_GATEWAY_DECISIONS_GEN""#, &v),
+            route_violation(&DECISIONS, r#"nats: Permissions Violation for Publish to "$JS.API.STREAM.INFO.KV_GATEWAY_DECISIONS_GEN""#, &v),
             ViolationRoute::Kv
         );
-        assert_eq!(route_violation(r#"Permissions Violation for Publish to "$KV.GATEWAY_DECISIONS_GEN.ab""#, &v), ViolationRoute::Kv);
         assert_eq!(
-            route_violation("Permissions Violation for Publish to gateway.decision.x", &v),
+            route_violation(&DECISIONS, r#"Permissions Violation for Publish to "$KV.GATEWAY_DECISIONS_GEN.ab""#, &v),
+            ViolationRoute::Kv
+        );
+        assert_eq!(
+            route_violation(&DECISIONS, "Permissions Violation for Publish to gateway.decision.x", &v),
             ViolationRoute::Kv,
             "no quotes: never the publish side"
         );
-        assert_eq!(route_violation(r#"Permissions Violation for Publish to "gateway.decisionx""#, &v), ViolationRoute::Kv);
+        assert_eq!(route_violation(&DECISIONS, r#"Permissions Violation for Publish to "gateway.decisionx""#, &v), ViolationRoute::Kv);
         for text in [
             r#"Permissions Violation for Publish to """#,
             r#"Permissions Violation for Publish to " gateway.decision.x""#,
             r#"Permissions Violation for Publish to "GATEWAY.DECISION.x""#,
             r#"Permissions Violation for Publish to "gateway.decisionx""#,
         ] {
-            assert_eq!(route_violation(text, &v), ViolationRoute::Kv, "{text}");
+            assert_eq!(route_violation(&DECISIONS, text, &v), ViolationRoute::Kv, "{text}");
         }
         assert_eq!(v.publish.load(Ordering::SeqCst), 1);
         assert_eq!(v.kv.load(Ordering::SeqCst), 8);
@@ -507,7 +492,7 @@ mod tests {
     fn a_kv_violation_does_not_make_a_publish_timeout_permanent() {
         let v = Violations::default();
         let before = v.publish.load(Ordering::SeqCst);
-        let route = route_violation(r#"Permissions Violation for Publish to "$KV.GATEWAY_DECISIONS_GEN.ab""#, &v);
+        let route = route_violation(&DECISIONS, r#"Permissions Violation for Publish to "$KV.GATEWAY_DECISIONS_GEN.ab""#, &v);
         assert_eq!(route, ViolationRoute::Kv);
         assert_eq!(classify(PublishErrorKind::TimedOut, None, violation_since(&v.publish, before), false), PublishClass::Transient);
     }
