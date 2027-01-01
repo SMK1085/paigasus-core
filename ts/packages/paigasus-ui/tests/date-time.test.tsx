@@ -78,3 +78,12 @@ describe('seconds', () => {
     expect(renderToStaticMarkup(<DateTime value="2026-12-29T15:24:07Z" seconds dateOnly />)).toContain('>29 Dec 2026<');
   });
 });
+
+describe('zone', () => {
+  it('leaves out UTC for a text whose column header or label names it', () => {
+    expect(formatDateTime('2026-12-29T15:24:07Z', { seconds: true, zone: false })).toBe('29 Dec 2026, 15:24:07');
+    const html = renderToStaticMarkup(<DateTime value="2026-12-29T15:24:07Z" seconds zone={false} />);
+    expect(html).toContain('>29 Dec 2026, 15:24:07<');
+    expect(html).toContain('title="2026-12-29T15:24:07Z"');
+  });
+});

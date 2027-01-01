@@ -103,6 +103,9 @@ Use `<DateTime>` for a date that is an element. Use `formatDateTime` or `formatD
 a sentence. The text is always UTC, for example `29 Dec 2026, 15:24 UTC` or `29 Dec 2026`. Seconds are
 cut. The title of `<time>` holds the exact ISO time.
 
+In a table, `seconds` shows the seconds, and `zone={false}` leaves out `UTC`. Use `zone={false}` only
+when the column header or a label names UTC.
+
 - The input is an ISO text with a zone, an ISO date, a `Date` or epoch milliseconds. A date and time
   with no zone gives `null`, and `<DateTime>` then shows `fallback`.
 - A text that repeats an input value of the user stays ISO, so the user can compare it with the input.
