@@ -564,6 +564,7 @@ async fn the_routes_need_read_agent_routes_and_no_key_scope() {
         entry_paths: made.entry_paths,
         allow_system_messages: false,
         sealed_credential: None,
+        credential_result: 0,
     };
     assert_eq!(found, [want], "the disabled agent is not there");
 
@@ -641,6 +642,8 @@ fn a_route_has_no_field_for_the_instructions_the_model_or_the_framework() {
         allow_system_messages: _,
         // SMA-1045: a blob that only the gateway can open.
         sealed_credential: _,
+        // SMA-1047: the last call result. It is no health state: the reachability is not here.
+        credential_result: _,
     } = pb::AgentRoute::default();
 }
 

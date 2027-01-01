@@ -10,6 +10,7 @@ import { getTransport } from './transport';
 import type { Auth, TransportOptions } from './transport';
 
 export {
+  AgentCredentialResult,
   AgentEntryPath,
   AgentReachability,
   AgentService,

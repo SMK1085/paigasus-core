@@ -128,6 +128,9 @@ fn agent_message(view: ExternalAgentView) -> pb::ExternalAgent {
         reachability_reason: record.observation.reason,
         last_check_time: None,
         last_success_time: None,
+        // The stored credential result is not read yet.
+        credential_result: 0,
+        credential_check_time: None,
     };
     if let Some(at) = record.observation.last_check_at {
         set_time!(observation.last_check_time, at);
@@ -221,6 +224,8 @@ fn route_message(record: ExternalAgentRecord) -> pb::AgentRoute {
             blob: blob.as_bytes().to_vec().into(),
             generation: record.credential_generation,
         }),
+        // The stored credential result is not read yet.
+        credential_result: 0,
     }
 }
 
@@ -402,5 +407,13 @@ impl AgentRouteService for AgentRouteGrpcSlot {
             })
         })
         .await
+    }
+
+    async fn claim_agent_probes(&self, _: Request<pb::ClaimAgentProbesRequest>) -> Result<Response<pb::ClaimAgentProbesResponse>, Status> {
+        Err(Status::unimplemented("not part of this release"))
+    }
+
+    async fn report_agent_observations(&self, _: Request<pb::ReportAgentObservationsRequest>) -> Result<Response<pb::ReportAgentObservationsResponse>, Status> {
+        Err(Status::unimplemented("not part of this release"))
     }
 }
