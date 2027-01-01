@@ -313,6 +313,10 @@ Who sees what:
   pages. Calls of API keys are not included.
 - A caller with no right gets the 403 view. A member who opens the logs of a team or a project gets
   it too.
+- IAM cannot delete a team or a project. It can only archive one. The usage rows, the links and the
+  lists of an archived team or project work as before.
+- A team or project ID in the URL that IAM does not know gets the 403 view. IAM does not say if the
+  ID exists.
 - A request that does not exist, that is not in the view of the caller, or that the retention
   removed gets the same 404 view, "Request not found".
 - A team or project list holds calls of API keys only, because a call of a signed-in person has no

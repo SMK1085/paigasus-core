@@ -217,3 +217,44 @@ test('R68: a link of a Spend row opens the list with the requests of that row (S
   await expect(logRows(page)).toHaveCount(1);
   await expect(logRows(page)).toContainText(MODELS.unpriced.name);
 });
+
+// IAM has no delete for a team: an archive is the only removal. The usage report keeps the row of an
+// archived team, so its link must still open the requests.
+test('R69: the link of an archived team opens its requests, and an unknown team is refused (SMA-1164)', async ({ page, stack }) => {
+  const { orgA, team, platform } = stack.seed;
+  const usage = `/gateway/orgs/${orgA.id}/usage`;
+  const setArchived = async (action: 'archive' | 'restore'): Promise<void> => {
+    const response = await fetch(`${stack.iam.httpUrl}/v1/teams/${team.id}/${action}`, { method: 'POST', headers: { authorization: `Bearer ${platform.token}` } });
+    expect(response.status).toBe(200);
+  };
+  const followTeamRow = async (): Promise<void> => {
+    await page.goto(stack.url(usage));
+    const link = page.getByRole('region', { name: 'By team' }).getByRole('link', { name: 'Platform Team' });
+    await reloadUntil(page, async () => {
+      await expect(link).toBeVisible({ timeout: 1_000 });
+    });
+    await link.click();
+    await page.waitForURL((url) => url.pathname === logsPath(orgA.id) && url.searchParams.get('team') === team.id);
+    await expect(logRows(page)).toHaveCount(1);
+    await expect(logRows(page)).toContainText(MODELS.serviceOnly.name);
+    await recordLink(page, MODELS.serviceOnly.name).click();
+    await expect(page.getByTestId('record-page')).toContainText('team-bot');
+  };
+  await as(page, stack, 'ada', usage);
+  await followTeamRow();
+  await expect(page.getByText('Archived', { exact: true })).toHaveCount(0);
+
+  await setArchived('archive');
+  try {
+    await followTeamRow();
+    await expect(page.getByText('Archived', { exact: true })).toBeVisible();
+  } finally {
+    // The other rows of this stack use the team.
+    await setArchived('restore');
+  }
+
+  // A typed id that IAM does not know gets the refusal view, not a list.
+  expect((await page.goto(stack.url(`${logsPath(orgA.id)}?team=00000000-0000-7000-8000-000000000000`)))?.status()).toBe(403);
+  await expect(page.getByText('You do not have access')).toBeVisible();
+  await expect(logRows(page)).toHaveCount(0);
+});
