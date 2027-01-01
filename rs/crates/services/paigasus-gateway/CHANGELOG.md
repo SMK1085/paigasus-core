@@ -8,6 +8,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 A maintainer writes this file by hand. release-plz does not process this crate, because its Cargo
 manifest sets `publish = false` (SMA-658, spec § 3.1).
 
+## [0.15.0] - 2027-01-01
+
+### Added
+
+- The Postgres store for the usage records, `[usage.store]` with `kind = "postgres"` (SMA-1148, #831). It needs Postgres
+  15 or newer and a database that belongs to the gateway only. The gateway makes the tables itself. **Usage stays off by
+  default.** A database that is down stops no start and no model call.
+- The usage reads: `UsageService` on an optional gRPC port, with the settings `grpc_addr` and `[grpc_tls]` (SMA-1156, #839;
+  SMA-1158, #840, #841). IAM authorizes each read. The gateway advertises `gateway.usage` only when usage is on and
+  `grpc_addr` is set.
+- The model setting "Ask for usage" (SMA-1155, #835). For a chat stream of a model with the setting, the gateway asks the
+  vendor for the usage and removes the usage record from the answer, unless the client asked for it. This needs IAM 0.17.0.
+- Metrics and alert rules for the store, the reads and the certificate of the gRPC port.
+
+### Upgrade notes
+
+- With usage off and no model with the setting, no setting must change. The gateway then opens no new port and no
+  database connection.
+- To turn usage on, read `docs/ops/RUNBOOK-gateway-usage.md`. Each replica uses at most 6 database connections.
+- The gRPC port carries access tokens. Set `[grpc_tls]`, or put a TLS proxy in front of it. Permit only the gateway
+  console to reach it.
+- **With usage on, a certificate or key in `[grpc_tls]` that the gateway cannot use at the start stops the whole gateway,
+  also the model calls.** To recover, remove `grpc_addr` and `[grpc_tls]`.
+- The setting "Ask for usage" was not tested against a real vendor. Turn it on for one model first. See
+  `docs/ops/RUNBOOK-model-credentials.md`, section 12.3.
+- Before a rollback to 0.14.0, remove `[usage]` and each variable `GATEWAY_USAGE__*`. Version 0.14.0 refuses the keys of
+  the store, and it does not start with `usage.enabled = true`. It ignores `grpc_addr`. A rollback was not tested.
+
 ## [0.14.0] - 2026-12-31
 
 ### Added

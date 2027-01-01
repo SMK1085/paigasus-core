@@ -8,6 +8,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 A maintainer writes this file by hand. release-plz does not process this crate, because its Cargo
 manifest sets `publish = false` (SMA-658, spec § 3.1).
 
+## [0.17.0] - 2027-01-01
+
+### Added
+
+- The model setting `ask_stream_usage` ("Ask for usage"), off by default (SMA-1124, #829). IAM stores it and sends it to
+  the gateway with the model routes. `PutModel` with no value keeps the stored value. IAM refuses `true` for a model with
+  an `anthropic` credential (`model-field-invalid`).
+- Sort for the lists of organizations, teams, projects, service accounts, API keys, users and dead letters, and a text
+  filter for the organizations, teams, projects and service accounts, on gRPC (SMA-1134, #836). An unknown sort gives the
+  new code `invalid-sort`. The HTTP lists do not change, and no console uses the sort yet.
+- The audit list reports the time window that IAM applied (`effective_from`, `effective_to`) (#836).
+
+### Changed
+
+- On gRPC, the audit list and the dead-letter list do the authorization before they read the cursor. A caller with no
+  right and a bad cursor now gets the denial (#836).
+
+### Upgrade notes
+
+- **This version has the migration `m0028_model_ask_stream_usage`.** It adds one column. IAM 0.16.0 and earlier do not
+  start on a database that holds it.
+- Deploy IAM first, then the gateway, then the gateway console. There is no new setting. The starter policy stays at
+  revision 21.
+- **A rollback to 0.16.0 needs SQL while IAM is stopped, and it deletes the stored values of the setting.** Do the steps
+  of `docs/ops/RUNBOOK-model-credentials.md`, section 4.7. Do not use `helm rollback`.
+
 ## [0.16.0] - 2026-12-31
 
 ### Added
