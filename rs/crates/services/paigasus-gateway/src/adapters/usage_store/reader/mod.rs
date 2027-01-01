@@ -22,18 +22,17 @@ use sea_orm::sqlx::pool::PoolConnection;
 use sea_orm::sqlx::postgres::{PgConnectOptions, PgPool};
 use sea_orm::sqlx::{Connection as _, Error, Postgres, QueryBuilder, Row as _};
 use tokio::time::Instant;
+use tokio::time::error::Elapsed;
 use uuid::Uuid;
 
 pub use pool::{READ_ACQUIRE_TIMEOUT, READ_CONNECTIONS, READ_STATEMENT_TIMEOUT};
 
+use self::shared::{Deadline, QUERY_CANCELED};
 use super::health::StoreHealth;
 use super::sql_error::{classify, sqlstate};
 use super::writer::IDLE_LIMIT;
 use crate::application::warn_limit::WarnLimiter;
 use crate::domain::usage_read::{Facets, FacetsQuery, ReadFilter, RecordPage, RecordsQuery, ReportQuery, StoredRecord, UsageReadError, UsageReader, UsageReport, UsageView};
-
-/// The SQLSTATE `query_canceled`, which the statement timeout gives.
-const QUERY_CANCELED: &str = "57014";
 
 /// The statements of one read see one state of the database, and they cannot write (ruling R9).
 const SNAPSHOT: &str = "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY";
@@ -67,11 +66,20 @@ fn read_error(error: &Error) -> UsageReadError {
     }
 }
 
+/// The longest time of one whole read: the connection and each statement. The server ends one slow
+/// statement after its timeout, but a connection that the network forgot gives no answer at all.
+/// The limit is the wait for a connection and one statement, 7 s by default. That is below the 8 s
+/// of a call of the usage service.
+fn read_limit(statement_timeout: Duration) -> Duration {
+    READ_ACQUIRE_TIMEOUT + statement_timeout
+}
+
 /// The reader of one replica.
 pub struct PgUsageReader {
     pool: PgPool,
     health: Arc<StoreHealth>,
     warns: WarnLimiter<()>,
+    limit: Duration,
 }
 
 impl PgUsageReader {
@@ -89,6 +97,7 @@ impl PgUsageReader {
             pool: pool::read_pool(options, statement_timeout, idle_limit),
             health,
             warns: WarnLimiter::new(WARN_WINDOW),
+            limit: read_limit(statement_timeout),
         }
     }
 
@@ -106,6 +115,29 @@ impl PgUsageReader {
             return Err(UsageReadError::Unavailable);
         }
         self.pool.acquire().await.map_err(|e| self.failed(&e))
+    }
+
+    /// The connection of one read, and the end of that read.
+    async fn start(&self) -> Result<(PoolConnection<Postgres>, Deadline), UsageReadError> {
+        let deadline = Deadline(Instant::now() + self.limit);
+        Ok((self.connection().await?, deadline))
+    }
+
+    /// The answer of a read that ran up to its end. A read with no answer closes its connection
+    /// and does not give it back: a statement can still wait on it. The server ends each slow
+    /// statement itself and says so, so this end means that no answer came.
+    fn finish<T>(&self, connection: PoolConnection<Postgres>, read: Result<Result<T, Error>, Elapsed>) -> Result<T, UsageReadError> {
+        match read {
+            Ok(answer) => answer.map_err(|e| self.failed(&e)),
+            Err(_) => {
+                // Detach frees the place in the pool, and the drop closes the socket.
+                drop(connection.detach());
+                if let Some(suppressed) = self.warns.admit((), Instant::now()) {
+                    tracing::warn!(suppressed, "a read of the usage store got no answer in time");
+                }
+                Err(UsageReadError::Unavailable)
+            }
+        }
     }
 
     /// The plan of the real statement of a report, as JSON, for the plan tests.
@@ -150,47 +182,64 @@ impl PgUsageReader {
 impl UsageReader for PgUsageReader {
     async fn report(&self, view: &UsageView, query: &ReportQuery) -> Result<UsageReport, UsageReadError> {
         storable(view, Some(&query.filter))?;
-        let mut connection = self.connection().await?;
-        let mut snapshot = connection.begin_with(SNAPSHOT).await.map_err(|e| self.failed(&e))?;
-        let report = report::read(&mut snapshot, view, query).await.map_err(|e| self.failed(&e))?;
-        // The hourly sums have no name of a call with no route. A 0 would be false.
-        if report.totals.requests == 0 && report::only_records_hold_the_model(&mut snapshot, view, query).await.map_err(|e| self.failed(&e))? {
-            return Err(UsageReadError::FilterNotPossible);
+        let (mut connection, deadline) = self.start().await?;
+        let read = async {
+            let mut snapshot = connection.begin_with(SNAPSHOT).await?;
+            let report = report::read(&mut snapshot, deadline, view, query).await?;
+            // The hourly sums have no name of a call with no route. A 0 would be false.
+            let refused = report.totals.requests == 0 && report::only_records_hold_the_model(&mut snapshot, deadline, view, query).await?;
+            snapshot.commit().await?;
+            Ok((report, refused))
+        };
+        let read = tokio::time::timeout_at(deadline.0, read).await;
+        match self.finish(connection, read)? {
+            (_, true) => Err(UsageReadError::FilterNotPossible),
+            (report, false) => Ok(report),
         }
-        snapshot.commit().await.map_err(|e| self.failed(&e))?;
-        Ok(report)
     }
 
     async fn facets(&self, view: &UsageView, query: &FacetsQuery) -> Result<Facets, UsageReadError> {
         storable(view, None)?;
-        let mut connection = self.connection().await?;
-        let mut snapshot = connection.begin_with(SNAPSHOT).await.map_err(|e| self.failed(&e))?;
-        let facets = facets::read(&mut snapshot, view, query).await.map_err(|e| self.failed(&e))?;
-        snapshot.commit().await.map_err(|e| self.failed(&e))?;
-        Ok(facets)
+        let (mut connection, deadline) = self.start().await?;
+        let read = async {
+            let mut snapshot = connection.begin_with(SNAPSHOT).await?;
+            let facets = facets::read(&mut snapshot, view, query).await?;
+            snapshot.commit().await?;
+            Ok(facets)
+        };
+        let read = tokio::time::timeout_at(deadline.0, read).await;
+        self.finish(connection, read)
     }
 
     async fn records(&self, view: &UsageView, query: &RecordsQuery) -> Result<RecordPage, UsageReadError> {
         storable(view, Some(&query.filter))?;
-        let mut connection = self.connection().await?;
-        let mut snapshot = connection.begin_with(SNAPSHOT).await.map_err(|e| self.failed(&e))?;
-        let page = records::read_page(&mut snapshot, view, query).await.map_err(|e| self.failed(&e))?;
-        snapshot.commit().await.map_err(|e| self.failed(&e))?;
-        Ok(page)
+        let (mut connection, deadline) = self.start().await?;
+        let read = async {
+            let mut snapshot = connection.begin_with(SNAPSHOT).await?;
+            let page = records::read_page(&mut snapshot, deadline, view, query).await?;
+            snapshot.commit().await?;
+            Ok(page)
+        };
+        let read = tokio::time::timeout_at(deadline.0, read).await;
+        self.finish(connection, read)
     }
 
     async fn record(&self, view: &UsageView, id: Uuid) -> Result<Option<StoredRecord>, UsageReadError> {
         storable(view, None)?;
-        // An id that cannot name a record opens no connection.
         if !self.health.migrated() {
             return Err(UsageReadError::Unavailable);
         }
+        // An id that cannot name a record opens no connection.
         let Some(statement) = records::record_statement("", view, id) else { return Ok(None) };
-        let mut connection = self.connection().await?;
-        let mut snapshot = connection.begin_with(SNAPSHOT).await.map_err(|e| self.failed(&e))?;
-        let record = records::read_one(&mut snapshot, view, statement).await.map_err(|e| self.failed(&e))?;
-        snapshot.commit().await.map_err(|e| self.failed(&e))?;
-        Ok(record)
+        let (mut connection, deadline) = self.start().await?;
+        let read = async {
+            let mut snapshot = connection.begin_with(SNAPSHOT).await?;
+            let record = records::read_one(&mut snapshot, view, statement).await?;
+            snapshot.commit().await?;
+            Ok(record)
+        };
+        let read = tokio::time::timeout_at(deadline.0, read).await;
+        self.finish(connection, read)
     }
 }
 

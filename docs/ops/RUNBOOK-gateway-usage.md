@@ -132,6 +132,20 @@ the model, the outcome, "no price" or "estimated" has no index of its own. It re
 of the scope, and it can also pass 5 seconds when very many records match nothing. A shorter range
 helps in both cases.
 
+Time limits of one read:
+
+- The server stops one statement after 5 seconds. The read then fails as too slow.
+- One whole read, with the wait for a connection, ends after 7 seconds. A read that got no answer
+  in that time fails as not available, and the gateway closes its connection. A statement that the
+  server stops gives its own error first, so this limit mostly means a connection that went silent.
+  The log line is `a read of the usage store got no answer in time`.
+- Two checks have a limit of 1 second, and the read goes on when they pass it. A team or a project
+  view then shows no "records are missing" note. A report with a model filter that no hourly sum
+  matches then answers 0. Without the limit it says that it cannot filter by that name. This
+  happens in an organization with very many rows.
+
+A connection that went silent can stay open on the server until the server's TCP keepalive ends it.
+
 ## When the database is down
 
 Requests are not affected, except as in "The store address is a refused address" above. The gateway

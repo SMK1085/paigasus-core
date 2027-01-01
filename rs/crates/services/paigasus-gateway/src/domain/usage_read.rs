@@ -256,7 +256,8 @@ impl ReadRange {
 ///   only the routed calls and the calls of the judge with that name. A record list can have more:
 ///   refused calls with the same name.
 /// - When no call of the report has the name, and a record with no route has it, a report gives
-///   [`UsageReadError::FilterNotPossible`] and not 0.
+///   [`UsageReadError::FilterNotPossible`] and not 0. This check has a short time limit, because
+///   no index has the model name. When it passes the limit, the report gives its 0.
 #[derive(Clone, PartialEq, Eq, Default)]
 pub struct ReadFilter {
     pub calls: CallsFilter,
@@ -555,7 +556,12 @@ pub enum UsageReadError {
 ///
 /// A team or a project view says that records are missing only with a proof that the node is in the
 /// organization: the view is [verified](UsageView::after_verified_read_usage), or a stored row has
-/// both ids. So a view that is not verified, of a node with no stored row, shows no loss.
+/// both ids. So a view that is not verified, of a node with no stored row, shows no loss. The same
+/// holds when the search for a proof passes its short time limit.
+///
+/// Each read has a time limit of its own. A read that gets no answer in time gives
+/// [`UsageReadError::Unavailable`], and a statement that the server stops gives
+/// [`UsageReadError::TooSlow`].
 #[async_trait]
 pub trait UsageReader: Send + Sync {
     async fn report(&self, view: &UsageView, query: &ReportQuery) -> Result<UsageReport, UsageReadError>;

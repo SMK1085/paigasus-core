@@ -280,6 +280,40 @@ async fn a_dropped_read_gives_its_connection_back() {
     assert!(a.is_ok() && b.is_ok() && c.is_ok() && d.is_ok());
 }
 
+/// The path drops with no reset while four statements run. No read waits with no end, and no read
+/// keeps its place in the pool.
+#[tokio::test]
+async fn four_silent_reads_do_not_block_the_next_read() {
+    let Some((_pg, url, db)) = usage_pg::migrated_postgres().await else { return };
+    let (gate, reader) = gated(&url).await;
+    let reader = Arc::new(reader);
+    let lock = db.begin().await.expect("begin");
+    lock.execute_unprepared("LOCK TABLE usage_hourly IN ACCESS EXCLUSIVE MODE").await.expect("lock");
+    let reads: Vec<_> = (0..4)
+        .map(|_| {
+            let reader = Arc::clone(&reader);
+            tokio::spawn(async move { reader.report(&org_view(A), &query(december(), ReadFilter::default(), &[])).await })
+        })
+        .collect();
+    let waiting = "SELECT count(*)::bigint AS n FROM pg_stat_activity \
+        WHERE datname = current_database() AND application_name = 'paigasus-gateway-usage-read' AND wait_event_type = 'Lock'";
+    for _ in 0..100 {
+        if scalar_i64(&db, waiting).await == 4 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(scalar_i64(&db, waiting).await, 4, "four statements run");
+    gate.drop_open_silently();
+    lock.rollback().await.expect("rollback");
+    for read in reads {
+        let got = tokio::time::timeout(Duration::from_secs(12), read).await.expect("the read waits with no end").expect("the task");
+        assert_eq!(got.err(), Some(UsageReadError::Unavailable));
+    }
+    // At once: the four connections are closed and hold no place.
+    report(&reader, &org_view(A), &query(december(), ReadFilter::default(), &[])).await;
+}
+
 #[tokio::test]
 async fn a_read_does_not_change_the_health() {
     let Some((_pg, url, db)) = usage_pg::migrated_postgres().await else { return };
@@ -858,6 +892,39 @@ async fn a_value_that_the_database_refuses_is_invalid_input() {
     let got = reader(&latin).report(&org_view(A), &query(december(), model_filter("\u{20AC}"), &[])).await;
     assert_eq!(got.err(), Some(UsageReadError::InvalidInput));
     assert!(!logs.text().contains("a read of the usage store failed"), "{}", logs.text());
+}
+
+/// The last proof reads each hourly row of the organization. A slow one shows no loss, and the
+/// page still comes. A lock stands for the slow read.
+#[tokio::test]
+async fn a_slow_proof_of_a_loss_does_not_fail_the_read() {
+    let Some(((_pg, url, db), reader)) = database().await else { return };
+    seed_two_tenants(&url).await;
+    let view = team_view(A, team(A, 9));
+    for table in ["usage_hourly", "usage_record"] {
+        let lock = db.begin().await.expect("begin");
+        lock.execute_unprepared(&format!("LOCK TABLE {table} IN ACCESS EXCLUSIVE MODE")).await.expect("lock");
+        // Each read does not need the locked table for its own rows.
+        let losses = if table == "usage_hourly" {
+            reader.records(&view, &page_query(10, None)).await.map(|page| page.losses)
+        } else {
+            reader.report(&view, &query(december(), ReadFilter::default(), &[Dimension::Team])).await.map(|report| report.losses)
+        };
+        assert_eq!(losses, Ok(Losses { some_missing: false, records: None }), "{table}");
+        lock.rollback().await.expect("rollback");
+    }
+}
+
+/// The check of the model filter reads the records. A slow check gives the zero of the sums.
+#[tokio::test]
+async fn a_slow_check_of_the_model_filter_gives_zero() {
+    let Some(((_pg, url, db), reader)) = database().await else { return };
+    write(&url, &[unrouted(1, "gpt-5o")]).await;
+    let lock = db.begin().await.expect("begin");
+    lock.execute_unprepared("LOCK TABLE usage_record IN ACCESS EXCLUSIVE MODE").await.expect("lock");
+    let got = reader.report(&org_view(A), &query(december(), model_filter("gpt-5o"), &[])).await;
+    assert_eq!(got.map(|report| report.totals.requests), Ok(0));
+    lock.rollback().await.expect("rollback");
 }
 
 #[tokio::test]

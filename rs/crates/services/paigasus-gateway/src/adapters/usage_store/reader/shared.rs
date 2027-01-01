@@ -3,11 +3,15 @@
 //! The names and the losses, which a report and the record list both read (SMA-1156).
 
 use std::collections::{BTreeSet, HashMap};
+use std::time::Duration;
 
-use sea_orm::sqlx::postgres::PgConnection;
-use sea_orm::sqlx::{self, Error, Row as _};
+use sea_orm::sqlx::postgres::{PgArguments, PgConnection};
+use sea_orm::sqlx::query::Query;
+use sea_orm::sqlx::{self, AssertSqlSafe, Connection as _, Error, Postgres, Row as _};
+use tokio::time::Instant;
 use uuid::Uuid;
 
+use super::super::sql_error::sqlstate;
 use crate::domain::usage_read::{Losses, ReadRange, UsageScope, UsageView};
 
 /// The newest names of the ids of one answer. An id is unique only inside its organization.
@@ -19,9 +23,53 @@ const NAMES: &str = "SELECT kind, id, name FROM usage_label WHERE org_id = $1 AN
 const LOSSES: &str = "SELECT least(coalesce(sum(records), 0), 9223372036854775807)::bigint AS records FROM usage_loss \
     WHERE org_id = $1 AND sink = 'store' AND hour >= $2 AND hour < $3";
 
+/// The longest time of one statement that the answer can do without: a proof of a loss, or the
+/// check of the model filter.
+const OPTIONAL_LIMIT: Duration = Duration::from_secs(1);
+
+/// The time that stays free after such a statement, for the rest of the read.
+const OPTIONAL_RESERVE: Duration = Duration::from_millis(500);
+
+/// The SQLSTATE `query_canceled`, which the statement timeout gives.
+pub(super) const QUERY_CANCELED: &str = "57014";
+
+/// The end of one read. A statement that the answer can do without gets only a part of the time
+/// that is left, so it cannot make the read fail.
+#[derive(Clone, Copy)]
+pub(super) struct Deadline(pub(super) Instant);
+
+impl Deadline {
+    /// `None`: no time is left for such a statement.
+    fn optional_limit(self) -> Option<Duration> {
+        let left = self.0.saturating_duration_since(Instant::now()).saturating_sub(OPTIONAL_RESERVE);
+        // A timeout of 0 ms is no limit for Postgres.
+        Some(left.min(OPTIONAL_LIMIT)).filter(|limit| limit.as_millis() > 0)
+    }
+}
+
+/// Runs one `EXISTS ... AS found` of the snapshot with its own short limit. `None`: it passed the
+/// limit, and the read goes on. The savepoint keeps the snapshot usable after that, and takes the
+/// limit away again.
+pub(super) async fn optional_exists(connection: &mut PgConnection, deadline: Deadline, query: Query<'_, Postgres, PgArguments>) -> Result<Option<bool>, Error> {
+    let Some(limit) = deadline.optional_limit() else { return Ok(None) };
+    let mut savepoint = connection.begin().await?;
+    // The text holds one number of the gateway.
+    sqlx::raw_sql(AssertSqlSafe(format!("SET LOCAL statement_timeout = '{}ms'", limit.as_millis())))
+        .execute(&mut *savepoint)
+        .await?;
+    let found = query.persistent(false).fetch_one(&mut *savepoint).await;
+    savepoint.rollback().await?;
+    match found {
+        Ok(row) => row.try_get("found").map(Some),
+        Err(e) if sqlstate(&e).as_deref() == Some(QUERY_CANCELED) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
 /// The proofs that the organization had a call of this team or project, the cheapest first. A call
 /// with no name makes no label. `usage_record` has an index for the node. `usage_hourly` has none,
-/// so it reads the rows of the organization, and it is last: its rows stay longer than the records.
+/// so it can read each hourly row of the organization, and it is last: its rows stay longer than
+/// the records. Each proof has a short limit.
 const TEAM_PROOFS: [&str; 3] = [
     "SELECT EXISTS(SELECT 1 FROM usage_label WHERE org_id = $1 AND kind = 'team' AND id = $2::text) AS found",
     "SELECT EXISTS(SELECT 1 FROM usage_record WHERE org_id = $1 AND team_id = $2) AS found",
@@ -33,18 +81,16 @@ const PROJECT_PROOFS: [&str; 3] = [
     "SELECT EXISTS(SELECT 1 FROM usage_hourly WHERE org_id = $1 AND project_id = $2) AS found",
 ];
 
-/// Whether a stored row proves that the node `id` is in the organization of the view.
-async fn has_row(connection: &mut PgConnection, view: &UsageView, proofs: [&'static str; 3], id: Uuid) -> Result<bool, Error> {
+/// Whether a stored row proves that the node `id` is in the organization of the view. A proof
+/// that is too slow gives `false`: a view then shows no loss, which tells a foreign caller nothing.
+async fn has_row(connection: &mut PgConnection, deadline: Deadline, view: &UsageView, proofs: [&'static str; 3], id: Uuid) -> Result<bool, Error> {
     for proof in proofs {
-        let found = sqlx::query(proof)
-            .persistent(false)
-            .bind(view.scope().org())
-            .bind(id)
-            .fetch_one(&mut *connection)
-            .await?
-            .try_get("found")?;
-        if found {
-            return Ok(true);
+        let query = sqlx::query(proof).bind(view.scope().org()).bind(id);
+        match optional_exists(connection, deadline, query).await? {
+            Some(true) => return Ok(true),
+            Some(false) => {}
+            // The next proof costs more than this one.
+            None => break,
         }
     }
     Ok(false)
@@ -124,7 +170,7 @@ pub(super) async fn names(connection: &mut PgConnection, view: &UsageView, ids: 
 /// a project view says "some" only with a proof that the id is in the organization: the view is
 /// verified, or a stored row has both ids. Without that, a PRN with a foreign organization would
 /// show one bit of that organization.
-pub(super) async fn losses(connection: &mut PgConnection, view: &UsageView, range: ReadRange) -> Result<Losses, Error> {
+pub(super) async fn losses(connection: &mut PgConnection, deadline: Deadline, view: &UsageView, range: ReadRange) -> Result<Losses, Error> {
     let records: i64 = sqlx::query(LOSSES)
         .persistent(false)
         .bind(view.scope().org())
@@ -142,7 +188,7 @@ pub(super) async fn losses(connection: &mut PgConnection, view: &UsageView, rang
         _ if records == 0 => false,
         None => true,
         Some(_) if view.verified_in_organization() => true,
-        Some((proofs, id)) => has_row(connection, view, proofs, id).await?,
+        Some((proofs, id)) => has_row(connection, deadline, view, proofs, id).await?,
     };
     Ok(Losses {
         some_missing,

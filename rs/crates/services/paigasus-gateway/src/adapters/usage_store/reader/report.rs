@@ -12,7 +12,7 @@ use sea_orm::sqlx::postgres::{PgConnection, PgRow};
 use sea_orm::sqlx::{Error, Postgres, QueryBuilder, Row as _};
 
 use super::scope::{push_filter, push_kinds, push_range, push_view};
-use super::shared::{NameIds, losses, names};
+use super::shared::{Deadline, NameIds, losses, names, optional_exists};
 use crate::domain::usage::UsageKind;
 use crate::domain::usage_read::{Breakdown, BreakdownOrder, BreakdownRow, Bucket, CallsFilter, Dimension, MAX_BREAKDOWN_LIMIT, Point, ReportQuery, Totals, UsageReport, UsageView, Visibility, kinds};
 
@@ -171,7 +171,7 @@ fn totals(row: &PgRow) -> Result<Totals, Error> {
 }
 
 /// The report of one view. The caller holds one snapshot around it.
-pub(super) async fn read(connection: &mut PgConnection, view: &UsageView, query: &ReportQuery) -> Result<UsageReport, Error> {
+pub(super) async fn read(connection: &mut PgConnection, deadline: Deadline, view: &UsageView, query: &ReportQuery) -> Result<UsageReport, Error> {
     let dimensions = dimensions(query);
     let rows = statement("", view, query).build().persistent(false).fetch_all(&mut *connection).await?;
 
@@ -262,7 +262,7 @@ pub(super) async fn read(connection: &mut PgConnection, view: &UsageView, query:
         }
     }
     // After the names, so that a test can hold the report between two statements.
-    let losses = losses(connection, view, query.range.rounded()).await?;
+    let losses = losses(connection, deadline, view, query.range.rounded()).await?;
 
     Ok(UsageReport {
         included_kinds: kinds(view, query.filter.calls),
@@ -277,8 +277,10 @@ pub(super) async fn read(connection: &mut PgConnection, view: &UsageView, query:
 
 /// Whether the model filter names a model that only single records hold: a call of the view has this
 /// name and no route. The caller asks only when the hourly sums gave no call. The hourly sums stay
-/// longer than the records, so for a range before the first record the answer is `false`.
-pub(super) async fn only_records_hold_the_model(connection: &mut PgConnection, view: &UsageView, query: &ReportQuery) -> Result<bool, Error> {
+/// longer than the records, so for a range before the first record the answer is `false`. Postgres
+/// reads only the partitions of the range that exist, and the retention removes the old ones. No
+/// index has the model name, so the check has a short limit.
+pub(super) async fn only_records_hold_the_model(connection: &mut PgConnection, deadline: Deadline, view: &UsageView, query: &ReportQuery) -> Result<bool, Error> {
     if query.filter.model_name.as_deref().is_none_or(str::is_empty) {
         return Ok(false);
     }
@@ -288,5 +290,6 @@ pub(super) async fn only_records_hold_the_model(connection: &mut PgConnection, v
     push_kinds(&mut sql, kinds(view, query.filter.calls));
     push_filter(&mut sql, &query.filter);
     sql.push(" AND model_id IS NULL AND kind <> 'judge') AS found");
-    sql.build().persistent(false).fetch_one(connection).await?.try_get("found")
+    // A check that is too slow gives `false`: the report then gives the zero of its sums.
+    Ok(optional_exists(connection, deadline, sql.build()).await?.unwrap_or(false))
 }

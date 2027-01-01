@@ -11,7 +11,7 @@ use sea_orm::sqlx::{Error, Postgres, QueryBuilder, Row as _};
 use uuid::Uuid;
 
 use super::scope::{push_filter, push_kinds, push_range, push_view};
-use super::shared::{NameIds, Names, losses, names};
+use super::shared::{Deadline, NameIds, Names, losses, names};
 use crate::domain::usage::{UsageKind, UsageOutcome, UsageSource};
 use crate::domain::usage_cost::CostStatus;
 use crate::domain::usage_read::{CallsFilter, MAX_PAGE_SIZE, RecordKey, RecordPage, RecordsQuery, StoredRecord, UsageView, kinds};
@@ -174,7 +174,7 @@ fn name_records(records: &mut [StoredRecord], names: &Names) {
 }
 
 /// One page of the view. The caller holds one snapshot around it.
-pub(super) async fn read_page(connection: &mut PgConnection, view: &UsageView, query: &RecordsQuery) -> Result<RecordPage, Error> {
+pub(super) async fn read_page(connection: &mut PgConnection, deadline: Deadline, view: &UsageView, query: &RecordsQuery) -> Result<RecordPage, Error> {
     let rows = page_statement("", view, query).build().persistent(false).fetch_all(&mut *connection).await?;
     let mut records = rows.iter().map(record).collect::<Result<Vec<_>, _>>()?;
     let size = page_size(query) as usize;
@@ -186,7 +186,7 @@ pub(super) async fn read_page(connection: &mut PgConnection, view: &UsageView, q
     });
     let names = names(connection, view, name_ids(&records)).await?;
     name_records(&mut records, &names);
-    let losses = losses(connection, view, query.range.rounded()).await?;
+    let losses = losses(connection, deadline, view, query.range.rounded()).await?;
     Ok(RecordPage {
         included_kinds: kinds(view, query.filter.calls),
         records,
