@@ -26,8 +26,12 @@ pub enum ObservationReport {
     Unknown,
 }
 
+/// The value of the label `kind` for a health report.
+const HEALTH: &str = "health";
+/// The value of the label `kind` for a credential report.
+const CREDENTIAL: &str = "credential";
 /// The values of the label `kind` of the report counter.
-const KINDS: [&str; 2] = ["health", "credential"];
+const KINDS: [&str; 2] = [HEALTH, CREDENTIAL];
 
 /// Make each series of the report counter at 0, so that `increase()` sees the first entry.
 pub fn prime_agent_observation_metrics() {
@@ -85,20 +89,10 @@ impl AgentRoutes {
         let mut counts = ReportCounts::default();
         for report in &reports {
             let (kind, applied) = match report {
-                ObservationReport::Health(report) => (
-                    Some(KINDS[0]),
-                    match report {
-                        Some(report) => self.registry.report_health(report).await?,
-                        None => false,
-                    },
-                ),
-                ObservationReport::Credential(report) => (
-                    Some(KINDS[1]),
-                    match report {
-                        Some(report) => self.registry.report_credential(report).await?,
-                        None => false,
-                    },
-                ),
+                ObservationReport::Health(Some(report)) => (Some(HEALTH), self.registry.report_health(report).await?),
+                ObservationReport::Credential(Some(report)) => (Some(CREDENTIAL), self.registry.report_credential(report).await?),
+                ObservationReport::Health(None) => (Some(HEALTH), false),
+                ObservationReport::Credential(None) => (Some(CREDENTIAL), false),
                 ObservationReport::Unknown => (None, false),
             };
             if let Some(kind) = kind {

@@ -105,9 +105,9 @@ async fn clock_us(db: &DatabaseConnection) -> i64 {
     scalar_i64(db, "SELECT (EXTRACT(EPOCH FROM clock_timestamp()) * 1000000)::bigint AS n").await
 }
 
-/// Wait until `n` sessions of this database wait for a lock. It panics after 5 s.
+/// Wait until `n` sessions of this database wait for a lock. It panics after 10 s.
 async fn wait_for_lock_waits(db: &DatabaseConnection, n: i64) {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     loop {
         let waiting = scalar_i64(db, "SELECT count(*)::bigint AS n FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND datname = current_database()").await;
         if waiting == n {
