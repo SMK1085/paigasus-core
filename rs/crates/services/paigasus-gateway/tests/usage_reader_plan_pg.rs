@@ -31,12 +31,13 @@ fn person(n: u128) -> String {
 }
 
 /// Writes the records with SQL, and their hourly sums. `n / 20 % 1000 = 0` is the rare value.
+/// One record of each 20 is a judge record, so that the planner knows of system calls.
 const SEED: &str = r"
 INSERT INTO usage_record (id, occurred_at, kind, org_id, team_id, project_id, principal_prn, api_key_id, endpoint, stream,
   model_name, model_id, outcome, usage_source, usage_asked, input_tokens, output_tokens, cost_usd, cost_status, duration_ms, request_id)
 SELECT
   (lpad(to_hex((extract(epoch FROM at) * 1000)::bigint), 12, '0') || '7000' || '8' || lpad(to_hex(n), 15, '0'))::uuid,
-  at, 'model',
+  at, CASE WHEN k % 20 = 3 THEN 'judge' ELSE 'model' END,
   ('00000000-0000-0000-0001-' || lpad(to_hex(org), 12, '0'))::uuid,
   ('00000000-0000-0000-0002-' || lpad(to_hex(CASE WHEN rare THEN 999 ELSE k % 10 END), 12, '0'))::uuid,
   ('00000000-0000-0000-0003-' || lpad(to_hex(CASE WHEN rare THEN 999 ELSE k % 10 END), 12, '0'))::uuid,
@@ -196,6 +197,13 @@ async fn each_record_list_uses_its_index() {
     let none = ReadFilter::default;
     let cases = [
         ("organization", org_view(), records_query(none()), "org_id_occurred_at_id_idx"),
+        // SMA-1173: no index holds the kind, so the system list reads along the organization.
+        (
+            "system calls",
+            org_view(),
+            records_query(ReadFilter { calls: CallsFilter::System, ..none() }),
+            "org_id_occurred_at_id_idx",
+        ),
         ("team scope", team_view, records_query(none()), "org_id_team_id_occurred_at_id_idx"),
         (
             "team filter",
