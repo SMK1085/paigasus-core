@@ -43,6 +43,7 @@ use crate::adapters::iam::{AgentAuthz, CallerCredential};
 use crate::application::agent_credential::AgentCredentialOpener;
 use crate::application::agent_routes::{AgentRouteCache, RouteEnd};
 use crate::application::mcp::streams::{StreamCounter, StreamGuard};
+use crate::domain::agent_call::StreamEnd;
 use crate::domain::agent_routes::{AgentProtocol, AgentRoute, EntryPath};
 use crate::domain::{CallerContext, Credential};
 
@@ -443,8 +444,8 @@ impl Clock {
     }
 }
 
-/// How the stream of the agent ended: the outcome, the error code and the text for the client.
-type Failure = (&'static str, &'static LazyLock<String>, &'static str);
+/// How the stream of the agent ended: the end, the error code and the text for the client.
+type Failure = (StreamEnd, &'static LazyLock<String>, &'static str);
 
 impl Relay {
     /// Start the task and give the frames for the client.
@@ -472,8 +473,8 @@ impl Relay {
             failure = self.relay(&frames) => Some(failure),
             () = frames.closed() => None,
             end = routes.ended(org, &route) => Some(match end {
-                RouteEnd::Changed => (ROUTE_CHANGED, &AGENT_ROUTE_CHANGED, "The agent was disabled or changed."),
-                RouteEnd::Unavailable => (REGISTRY_UNAVAILABLE, &AGENT_REGISTRY_UNAVAILABLE, "The agent registry is unavailable."),
+                RouteEnd::Changed => (StreamEnd::RouteChanged, &AGENT_ROUTE_CHANGED, "The agent was disabled or changed."),
+                RouteEnd::Unavailable => (StreamEnd::RegistryUnavailable, &AGENT_REGISTRY_UNAVAILABLE, "The agent registry is unavailable."),
             }),
         };
         let Self {
@@ -486,16 +487,17 @@ impl Relay {
         drop(upstream);
         // After the end of the run, a break or a limit changes nothing for the client.
         // The client got the end of the run when no frame waits. A later close does not change the outcome.
-        record.outcome = match (filter.run_end(), failure) {
-            (Some(_), None) if !ready.is_empty() => CLIENT_CLOSED,
-            (Some(RunEnd::Finished), _) => COMPLETED,
-            (Some(RunEnd::Error), _) => AGENT_ERROR,
-            (None, None) => CLIENT_CLOSED,
-            (None, Some((outcome, code, text))) => {
+        let end = match (filter.run_end(), failure) {
+            (Some(_), None) if !ready.is_empty() => StreamEnd::ClientClosed,
+            (Some(RunEnd::Finished), _) => StreamEnd::Completed,
+            (Some(RunEnd::Error), _) => StreamEnd::AgentError,
+            (None, None) => StreamEnd::ClientClosed,
+            (None, Some((end, code, text))) => {
                 ready.push_back(run_error(code, text));
-                outcome
+                end
             }
         };
+        record.outcome = end.as_str();
         // The log line comes before the end of the body.
         drop(record);
         let _ = rest.send(ready);
@@ -537,8 +539,11 @@ impl Relay {
             };
             let (items, end) = match read {
                 Some(Ok(chunk)) => (self.filter.push(&chunk), None),
-                Some(Err(_)) => return (BROKEN, &AGENT_UNAVAILABLE, "The connection to the agent broke."),
-                None => (self.filter.finish(), Some((BROKEN, &AGENT_UNAVAILABLE, "The agent ended the stream before the end of the run."))),
+                Some(Err(_)) => return (StreamEnd::Broken, &AGENT_UNAVAILABLE, "The connection to the agent broke."),
+                None => (
+                    self.filter.finish(),
+                    Some((StreamEnd::Broken, &AGENT_UNAVAILABLE, "The agent ended the stream before the end of the run.")),
+                ),
             };
             if let Some(failure) = self.accept(items).or(end) {
                 return failure;
@@ -581,7 +586,7 @@ impl Relay {
                         StreamFailure::MalformedEvent => "An event of the agent is not valid.",
                         StreamFailure::ReservedInterrupt => "The agent used a reserved interrupt reason.",
                     };
-                    return Some((EVENT_REFUSED, &AGENT_EVENT_REFUSED, text));
+                    return Some((StreamEnd::EventRefused, &AGENT_EVENT_REFUSED, text));
                 }
             }
         }
@@ -589,8 +594,8 @@ impl Relay {
     }
 }
 
-const LIMIT: Failure = (STREAM_LIMIT, &AGENT_STREAM_LIMIT, "The run reached the time limit of the gateway.");
-const IDLE: Failure = (IDLE_LIMIT, &AGENT_STREAM_LIMIT, "The agent sent no event for too long.");
+const LIMIT: Failure = (StreamEnd::StreamLimit, &AGENT_STREAM_LIMIT, "The run reached the time limit of the gateway.");
+const IDLE: Failure = (StreamEnd::IdleLimit, &AGENT_STREAM_LIMIT, "The agent sent no event for too long.");
 
 /// The `RUN_ERROR` event of the gateway.
 fn run_error(code: &str, message: &str) -> Bytes {
@@ -625,6 +630,13 @@ mod tests {
         use AgentCallError::{Address, Connect, Credential, NotSse, Redirect, Status, Timeout};
         for e in [Address, Connect, Timeout, Redirect, Credential, Status, NotSse] {
             assert!(OUTCOMES.contains(&e.outcome()), "{e:?}");
+        }
+    }
+
+    #[test]
+    fn each_stream_end_is_a_primed_outcome() {
+        for end in StreamEnd::ALL {
+            assert!(OUTCOMES.contains(&end.as_str()), "{end:?}");
         }
     }
 
