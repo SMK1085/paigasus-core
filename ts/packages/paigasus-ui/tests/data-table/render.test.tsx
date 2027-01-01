@@ -7,7 +7,7 @@ import { hydrateRoot } from 'react-dom/client';
 import { renderToString } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { PagerProps } from '../../src/components/pager';
-import { DataTable, type DataTableMode } from '../../src/data-table/index';
+import { DataTable, defineDataTable, type DataTableMode } from '../../src/data-table/index';
 import { LinkProvider, type LinkProps } from '../../src/nav/link';
 import { expectNoAxeViolations } from '../axe';
 import { lettersTable, PEOPLE, peopleTable, type Letter, type Person } from './support';
@@ -279,5 +279,28 @@ describe('the server render and axe', () => {
   it('has no axe violations with the empty state', async () => {
     render(<DataTable table={peopleTable} rows={NONE} mode={server({ nextHref: '/n' })} label="People" empty={{ title: 'No people' }} />);
     await expectNoAxeViolations();
+  });
+});
+
+describe('a column with nowrap', () => {
+  const table = defineDataTable<Person>({
+    rowId: (row) => row.id,
+    columns: (col) => [
+      col.accessor('name', { header: 'Name', rowHeader: true, nowrap: true }),
+      col.accessor('team', { header: 'Team', sort: true, nowrap: true, cellProps: () => ({ className: 'font-mono' }) }),
+      col.accessor('age', { header: 'Age' }),
+    ],
+  });
+
+  it('keeps the header and the cells of the column on one line, and no other column', () => {
+    render(<DataTable table={table} rows={PEOPLE.slice(0, 1)} mode={COMPLETE} label="People" />);
+    const [name, team, age] = screen.getAllByRole('columnheader');
+    expect(name).toHaveClass('whitespace-nowrap');
+    expect(team).toHaveClass('whitespace-nowrap');
+    expect(age).not.toHaveClass('whitespace-nowrap');
+    expect(screen.getByRole('rowheader')).toHaveClass('whitespace-nowrap');
+    const cells = screen.getAllByRole('cell');
+    expect(cells[0]).toHaveClass('whitespace-nowrap', 'font-mono');
+    expect(cells[1]).not.toHaveClass('whitespace-nowrap');
   });
 });

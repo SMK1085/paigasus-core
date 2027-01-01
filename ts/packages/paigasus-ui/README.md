@@ -255,6 +255,9 @@ light and in dark to that pull request.
 Use `DataTable` for a console table. It has one look for the header, the sort, the filter, the group
 rows, the pages and the empty state.
 
+When a list must keep one record on one line, set `nowrap` on each column. For a long name in such a
+cell, use `TruncatedText` from the package root.
+
 - Import `DataTable` and `defineDataTable` from `@paigasus/ui/data-table`. The package root does not
   export them.
 - Only the files in `src/data-table/` import the table library, `@tanstack/react-table`. A lint rule
@@ -306,6 +309,7 @@ A column takes these options. It takes no option of the library.
 | `headerHidden` | `boolean`                           | only a screen reader reads the header                                         |
 | `rowHeader`    | `boolean`                           | the cell is a `<th scope="row">`                                              |
 | `align`        | `'start' \| 'end'`                  | the alignment of the header and the cells                                     |
+| `nowrap`       | `boolean`                           | the header and the cells stay on one line, and a wide table scrolls           |
 | `cellProps`    | `(row, context) => attributes`      | `className`, `id`, `data-*` and `aria-*` of the `<td>`                        |
 
 A definition also has these keys:

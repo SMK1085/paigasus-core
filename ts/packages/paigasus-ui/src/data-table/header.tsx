@@ -4,6 +4,7 @@
 import type { Column, ColumnSort } from '@tanstack/react-table';
 import type { ReactElement } from 'react';
 import { TableHead, TableHeader, TableRow } from '../components/table';
+import { cn } from '../lib/cn';
 import type { LayerFeatures, LayerRow } from './features';
 import { SortableTableHead } from './sortable-head';
 
@@ -25,7 +26,7 @@ export type HeaderProps = {
 function HeaderCell({ column, sort }: { readonly column: LayerColumn; readonly sort: HeaderSort | null }): ReactElement | null {
   const options = column.columnDef.meta?.options;
   if (options === undefined) return null;
-  const className = options.align === 'end' ? 'text-right' : undefined;
+  const className = cn(options.align === 'end' && 'text-right', options.nowrap === true && 'whitespace-nowrap') || undefined;
   // A hidden name would give a button that the user cannot see.
   if (options.headerHidden === true) {
     return (

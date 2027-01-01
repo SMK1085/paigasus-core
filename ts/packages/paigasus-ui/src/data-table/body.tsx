@@ -40,13 +40,14 @@ function BodyCell({ cell, context }: { readonly cell: Cell<LayerFeatures, LayerR
   const options = cell.column.columnDef.meta?.options;
   const { className, ...attributes } = options?.cellProps?.(cell.row.original, context) ?? {};
   const align = options?.align === 'end' ? 'text-right' : undefined;
+  const wrap = options?.nowrap === true ? 'whitespace-nowrap' : undefined;
   const content = <FlexRender cell={cell} />;
   return options?.rowHeader === true ? (
-    <th {...attributes} scope="row" className={cn('p-2 text-left align-middle font-medium', align, className)}>
+    <th {...attributes} scope="row" className={cn('p-2 text-left align-middle font-medium', align, wrap, className)}>
       {content}
     </th>
   ) : (
-    <TableCell {...attributes} className={cn(align, className)}>
+    <TableCell {...attributes} className={cn(align, wrap, className)}>
       {content}
     </TableCell>
   );
