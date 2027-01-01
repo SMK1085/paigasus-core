@@ -8,8 +8,9 @@
 
 use std::path::{Path, PathBuf};
 
-/// The files of `src/` that can name a constructor. The first one defines them.
-const ALLOWED: &[&str] = &["domain/usage_read.rs"];
+/// The files of `src/` that can name a constructor. The use case asks IAM; the domain file defines
+/// them.
+const ALLOWED: &[&str] = &["application/usage_read/access.rs", "domain/usage_read.rs"];
 
 const CONSTRUCTORS: [&str; 3] = ["after_read_usage", "after_verified_read_usage", "after_read_own_usage"];
 
@@ -29,7 +30,7 @@ fn only_the_use_case_makes_a_usage_view() {
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut files = Vec::new();
     sources(&src, &mut files);
-    let callers: Vec<String> = files
+    let mut callers: Vec<String> = files
         .iter()
         .filter(|path| {
             let text = std::fs::read_to_string(path).expect("a source file");
@@ -37,5 +38,6 @@ fn only_the_use_case_makes_a_usage_view() {
         })
         .map(|path| path.strip_prefix(&src).expect("a path below src").to_string_lossy().replace('\\', "/"))
         .collect();
+    callers.sort_unstable();
     assert_eq!(callers, ALLOWED, "a new place can make a UsageView without a check by IAM");
 }

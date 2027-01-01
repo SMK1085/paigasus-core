@@ -25,4 +25,5 @@ pub mod request_meter;
 pub mod tool_history;
 pub mod tool_policy;
 pub mod usage_fanout;
+pub mod usage_read;
 pub(crate) mod warn_limit;

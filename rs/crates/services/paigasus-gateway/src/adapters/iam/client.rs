@@ -18,11 +18,13 @@ use paigasus_iam_core::model_registry::RecordState;
 use paigasus_proto::paigasus::iam::v1::authn_service_client::AuthnServiceClient;
 use paigasus_proto::paigasus::iam::v1::authorization_service_client::AuthorizationServiceClient;
 use paigasus_proto::paigasus::iam::v1::model_service_client::ModelServiceClient;
+use paigasus_proto::paigasus::iam::v1::tenancy_service_client::TenancyServiceClient;
 use std::collections::BTreeMap;
 use std::time::Duration;
 
 use paigasus_proto::paigasus::iam::v1::{
-    AuthorizeAuditedRequest, IntrospectApiKeyRequest, IntrospectApiKeyResponse, IntrospectRequest, IntrospectResponse, IsAuthorizedRequest, ListModelCredentialsRequest, ModelCredential,
+    AuthorizeAuditedRequest, GetProjectRequest, GetTeamRequest, IntrospectApiKeyRequest, IntrospectApiKeyResponse, IntrospectRequest, IntrospectResponse, IsAuthorizedRequest,
+    ListModelCredentialsRequest, ModelCredential,
 };
 
 pub use paigasus_proto::paigasus::iam::v1::DpopContext;
@@ -157,6 +159,58 @@ pub trait AgentAuthz: Send + Sync {
     async fn can_invoke_agent(&self, caller: &CallerCredential, principal_prn: &str, agent_prn: &str, entry_path: &str) -> Result<bool, IamError>;
 }
 
+/// A team or a project as IAM stores it (SMA-1158): its PRN and the PRN of its organization.
+/// `Debug` shows no PRN.
+#[derive(Clone, PartialEq, Eq)]
+pub struct StoredNode {
+    pub prn: String,
+    pub org_prn: String,
+}
+
+impl std::fmt::Debug for StoredNode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("StoredNode { .. }")
+    }
+}
+
+/// The kind of a node below an organization.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NodeKind {
+    Team,
+    Project,
+}
+
+/// The read of one team or project (SMA-1158), the proof of its organization. It is a port of its
+/// own, because only the usage reads ask it. IAM answers only when the stored PRN of the node is
+/// `prn`, so a forged organization slot gets an error.
+#[async_trait]
+pub trait TenancyNodes: Send + Sync {
+    /// `GetTeam` or `GetProject` with the credential of the caller.
+    async fn stored_node(&self, caller: &CallerCredential, kind: NodeKind, prn: &str) -> Result<StoredNode, IamError>;
+}
+
+#[async_trait]
+impl TenancyNodes for IamClient {
+    async fn stored_node(&self, caller: &CallerCredential, kind: NodeKind, prn: &str) -> Result<StoredNode, IamError> {
+        let mut tenancy = self.tenancy.clone();
+        let missing = || IamError::Rpc(tonic::Status::internal("malformed IAM node answer"));
+        match kind {
+            NodeKind::Team => {
+                let mut req = with_correlation(Request::new(GetTeamRequest { prn: prn.to_owned() }));
+                attach_credential(&mut req, caller)?;
+                let node = bounded(self.call_timeout, Duration::ZERO, tenancy.get_team(req)).await?.into_inner().team.ok_or_else(missing)?;
+                Ok(StoredNode { prn: node.prn, org_prn: node.org_prn })
+            }
+            NodeKind::Project => {
+                let mut req = with_correlation(Request::new(GetProjectRequest { prn: prn.to_owned() }));
+                attach_credential(&mut req, caller)?;
+                let node = bounded(self.call_timeout, Duration::ZERO, tenancy.get_project(req)).await?.into_inner().project.ok_or_else(missing)?;
+                Ok(StoredNode { prn: node.prn, org_prn: node.org_prn })
+            }
+        }
+    }
+}
+
 /// The wire action of the agent routes.
 const INVOKE_AGENT_ACTION: &str = "InvokeAgent";
 
@@ -180,6 +234,7 @@ pub struct IamClient {
     authz: AuthorizationServiceClient<Channel>,
     health: HealthClient<Channel>,
     models: ModelServiceClient<Channel>,
+    tenancy: TenancyServiceClient<Channel>,
     /// `iam.call_timeout_ms`. It bounds each whole call (see [`bounded`]).
     call_timeout: Duration,
 }
@@ -200,7 +255,8 @@ impl IamClient {
             authn: AuthnServiceClient::new(channel.clone()),
             authz: AuthorizationServiceClient::new(channel.clone()),
             health: HealthClient::new(channel.clone()),
-            models: ModelServiceClient::new(channel),
+            models: ModelServiceClient::new(channel.clone()),
+            tenancy: TenancyServiceClient::new(channel),
             call_timeout: Duration::from_millis(cfg.call_timeout_ms),
         })
     }

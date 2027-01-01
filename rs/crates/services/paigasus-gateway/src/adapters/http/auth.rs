@@ -58,7 +58,7 @@ use tonic::{Code, Status};
 use tonic_types::StatusExt;
 
 use super::error::GatewayError;
-use crate::adapters::iam::client::CredentialSummary;
+use crate::adapters::iam::client::{CredentialSummary, NodeKind, StoredNode, TenancyNodes};
 use crate::adapters::iam::{AgentAuthz, CallerCredential, DpopContext, Iam, IamError};
 use crate::application::agent_run::AgentCaller;
 use crate::application::credential_test::Person;
@@ -146,7 +146,10 @@ pub fn dpop_challenge(dpop_enabled: bool, scheme: SchemeUsed, err: &GatewayError
     // The export route and the vendor key test take Bearer only: telling a DPoP client to use
     // DPoP would be wrong. The vendor key test renders its refusals with no call of this function
     // (`post_credential_test` uses `into_response`). Its arm is a defence for a later caller.
-    if matches!(err, GatewayError::DecisionExportDpopUnsupported | GatewayError::CredentialTestDpopUnsupported) {
+    if matches!(
+        err,
+        GatewayError::DecisionExportDpopUnsupported | GatewayError::CredentialTestDpopUnsupported | GatewayError::UsageDpopUnsupported
+    ) {
         return None;
     }
     let value = match (scheme, err) {
@@ -498,6 +501,94 @@ pub async fn authenticate_person(iam: &dyn Iam, headers: &HeaderMap) -> Result<P
         principal_prn: user.principal_prn,
         credential: CallerCredential::Bearer(token),
     })
+}
+
+/// The authenticated caller of a usage read (SMA-1158). `Debug` shows no PRN and no secret.
+#[derive(Clone, PartialEq, Eq)]
+pub struct UsageCaller {
+    /// From the answer of IAM, never from the request.
+    pub principal_prn: String,
+    pub credential: CallerCredential,
+    /// The scope PRN of an API key, from IAM. `None` for a signed-in person.
+    pub key_scope: Option<String>,
+}
+
+impl std::fmt::Debug for UsageCaller {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("UsageCaller").field("credential", &self.credential).finish_non_exhaustive()
+    }
+}
+
+/// Authenticate the caller of a usage read: the credential legs of [`require_iam_auth`] with a
+/// Bearer credential only, and no authorization. The DPoP scheme is refused with no IAM call, also
+/// with gateway DPoP off. `x-api-key` is not read.
+///
+/// # Errors
+///
+/// The [`GatewayError`] of the first failed step.
+pub async fn authenticate_usage_caller(iam: &dyn Iam, headers: &HeaderMap) -> Result<UsageCaller, GatewayError> {
+    let token = match credentials(headers, true, false) {
+        None => return Err(GatewayError::MissingBearer),
+        Some(Credentials::Dpop { .. }) => return Err(GatewayError::UsageDpopUnsupported),
+        Some(Credentials::Bearer(token)) => token,
+    };
+    let (key, api_key_inconclusive) = key_leg(iam, &token).await;
+    let (principal_prn, key_scope, credential) = match key {
+        Some(resp) => {
+            if resp.scope_prn.is_empty() {
+                tracing::error!(key_id = %resp.key_id, "introspect returned an empty scope_prn — IAM plumbing bug (SMA-446 D11)");
+                return Err(GatewayError::MissingScope);
+            }
+            (resp.principal_prn, Some(resp.scope_prn), CallerCredential::ApiKey(token))
+        }
+        None => {
+            let user = oidc_leg(iam, &token, api_key_inconclusive).await?;
+            (user.principal_prn, None, CallerCredential::Bearer(token))
+        }
+    };
+    // The own view filters by this value, so an empty one is a fault.
+    if principal_prn.is_empty() {
+        return Err(GatewayError::Internal);
+    }
+    Ok(UsageCaller { principal_prn, credential, key_scope })
+}
+
+/// The read of a team or a project with the credential of the caller (SMA-1158), with the IAM call
+/// metric. Each refusal of IAM is [`GatewayError::AuthzDenied`], so an unknown node, a node with no
+/// right and a forged organization slot give the same answer.
+pub(crate) async fn stored_node_for(nodes: &dyn TenancyNodes, caller: &CallerCredential, kind: NodeKind, prn: &str) -> Result<StoredNode, GatewayError> {
+    let started = Instant::now();
+    match nodes.stored_node(caller, kind, prn).await {
+        Ok(node) => {
+            record_iam_call("get_node", "ok", started);
+            Ok(node)
+        }
+        Err(err) => {
+            let mapped = node_error(&err);
+            let result = if mapped == GatewayError::AuthzDenied { "denied" } else { iam_result(&err) };
+            record_iam_call("get_node", result, started);
+            Err(mapped)
+        }
+    }
+}
+
+/// The map of an error of `GetTeam` or `GetProject`. It differs from [`authz_error`]: here
+/// `PermissionDenied` is an ordinary answer, and `NotFound` and `InvalidArgument` (`prn-mismatch`)
+/// are refusals too. Each other code is an outage, never an allow.
+fn node_error(err: &IamError) -> GatewayError {
+    match err {
+        IamError::Connect(_) => GatewayError::IamUnavailable,
+        IamError::Rpc(status) => match status.code() {
+            Code::PermissionDenied => match iam_reason_quiet(status).as_deref() {
+                Some(reason) if reason == PRINCIPAL_INACTIVE.as_str() || reason == PROVISIONING_FAILED.as_str() => GatewayError::InvalidCredential,
+                _ => GatewayError::AuthzDenied,
+            },
+            Code::NotFound | Code::InvalidArgument => GatewayError::AuthzDenied,
+            Code::Unauthenticated => unauthenticated_error(status),
+            Code::ResourceExhausted => resource_exhausted_error(status),
+            _ => GatewayError::IamUnavailable,
+        },
+    }
 }
 
 /// Render a refusal of the export route, with the DPoP challenge rules of [`dpop_challenge`].

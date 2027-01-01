@@ -317,6 +317,11 @@ pub enum GatewayError {
     /// The test of a vendor key got a DPoP-bound token → 401, same code as
     /// `CredentialTestCallerUnsupported`. Not retryable.
     CredentialTestDpopUnsupported,
+    /// SMA-1158: a usage read with the DPoP scheme → 401. The usage reads take a Bearer token or an
+    /// API key.
+    UsageDpopUnsupported,
+    /// SMA-1158: an API key asks for usage outside its own scope → 403, before any IAM question.
+    UsageScopeOutsideKey,
     // ---- external agents (SMA-1040) ----------------------------------------------------------
     /// No agent for this caller on this route → 404. One answer for an unknown label, a disabled
     /// agent, a different org, a different protocol, a missing entry path and a refused
@@ -688,6 +693,20 @@ impl GatewayError {
                 None,
                 "The vendor key test does not accept a DPoP-bound token. Use a Bearer token.",
             ),
+            GatewayError::UsageDpopUnsupported => (
+                StatusCode::UNAUTHORIZED,
+                "invalid_request_error",
+                Some("usage-dpop-unsupported"),
+                None,
+                "The usage reads do not accept a DPoP-bound token. Use a Bearer token.",
+            ),
+            GatewayError::UsageScopeOutsideKey => (
+                StatusCode::FORBIDDEN,
+                "invalid_request_error",
+                Some("insufficient-permissions"),
+                None,
+                "The caller is not permitted to perform this action.",
+            ),
             GatewayError::AgentNotFound => (
                 StatusCode::NOT_FOUND,
                 "invalid_request_error",
@@ -804,6 +823,8 @@ impl GatewayError {
             | Self::CredentialTestNotFound
             | Self::CredentialTestCallerUnsupported
             | Self::CredentialTestDpopUnsupported
+            | Self::UsageDpopUnsupported
+            | Self::UsageScopeOutsideKey
             | Self::AgentNotFound
             | Self::AgentInputRefused
             | Self::AgentCredentialRefused => Retryable::No,
