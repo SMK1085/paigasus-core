@@ -198,6 +198,7 @@ shared (`Arc`), so the second queue costs little memory.
 | store | present | absent | The three pages |
 | store and organization exports on | present | present | The three pages and the export settings |
 | store configured, database down | present | as configured | The pages show the section error. The menu stays |
+| store configured, no `grpc_addr` | absent | as configured | No menu entries. |
 
 The capability follows the configuration, not the health of the database. Otherwise the menu would
 change at each short outage.
@@ -616,13 +617,27 @@ that uses an OIDC token.
 **The rule in the gateway.** Each request names one `scope_prn`: an organization, a team or a
 project. It has no field that selects the view. For each of the four calls:
 
-1. The gateway authenticates the caller and takes the principal from the answer of IAM.
-2. It asks IAM `IsAuthorized` for `ReadUsage` on `scope_prn`, with the caller's own credential.
-   *Allow* gives `visibility = SCOPE`.
-3. On *deny*, when the scope is an organization and the caller is a person, it asks `ReadOwnUsage`
-   on the same organization. *Allow* gives `visibility = OWN`.
-4. Else `PERMISSION_DENIED`. When IAM does not answer, `UNAVAILABLE`. A failed step 2 never goes to
-   step 3.
+1. The gateway authenticates the caller. It takes the principal, and for a signed-in person the
+   role grants, from the answer of IAM.
+2. IAM writes an audit record for each question that it denies. So for a signed-in person and an
+   organization scope, when the person has role grants and each one is of a built-in role with no
+   `ReadUsage`, the gateway asks `ReadOwnUsage` first. *Allow* gives `visibility = OWN`. On *deny*,
+   it asks `ReadUsage`, because a policy can give that right with no role.
+3. Each other caller gets the question `ReadUsage` on `scope_prn` first. *Allow* gives
+   `visibility = SCOPE`. On *deny*, when the scope is an organization and the caller is a person, the
+   gateway asks `ReadOwnUsage` on the same organization. *Allow* gives `visibility = OWN`.
+4. Else `PERMISSION_DENIED`. When IAM does not answer, `UNAVAILABLE`. A failed question never goes to
+   the next one.
+5. For a team or a project, an allowed `ReadUsage` is not enough, because IAM does not check the
+   organization in the PRN. The gateway also reads the node (`GetTeam`, `GetProject`) with the
+   credential of the caller. So `ReadUsage` at a team or a project also needs the right to read that
+   node. When IAM does not give the node, its usage is readable through the organization scope with
+   a filter. The gateway has no credential of its own for this read.
+
+A consequence of step 2: a policy that gives `ReadUsage` with no role grant is not visible to the
+gateway. A person with such a policy, with role grants of roles with no `ReadUsage` only, and with
+`ReadOwnUsage`, gets the own view. An IAM answer that says "this caller has `ReadUsage` here", with no
+audit record for a no, would close this.
 
 The gateway makes one value from this result: the checked scope, and for `OWN` also the principal.
 `UsageReader` takes this value as a required argument, so no read can run without it. Each query adds
@@ -637,10 +652,20 @@ result smaller. A filter with another principal gives an empty result. `GetUsage
 - The page token holds a hash of the scope, the visibility, the principal and the filters.
 - A record with no team (an organization key or a person) is visible at the organization scope only.
 - The caller sends a Bearer token or an API key. DPoP is refused, as on the trace export.
-- An allowed read writes no audit row. IAM can write a denied row for step 2, as it does for each
-  `mayI` question of the console today.
+- An allowed read writes no audit row. IAM writes a denied row for a question that it denies. A page
+  sends two reads, the report and the filter lists, and each read asks its own questions. On an
+  organization page with no team or project filter, these cause no denied question: a person with
+  `ReadUsage` there, and a person whose role grants are all of roles with no `ReadUsage` and who has
+  `ReadOwnUsage`.
+- Each other person with no `ReadUsage` on the scope of the page causes denied questions. A person with
+  `ReadOwnUsage` on the organization page (for example a `team_admin`) causes two for one page load. A
+  person with neither right there causes four. A member on a team or a project page causes two. The console does not show the tab of a team or a project to a person with no administrator role
+  there (SMA-1159), when it knows all the role grants of the person.
+  SMA-1160 removes the remaining denied questions.
 
-**Listener.** `grpc_addr` in the gateway configuration, needed when usage is on. TLS is the listener
+**Listener.** `grpc_addr` in the gateway configuration. When usage is on and it is not set, the gateway
+starts with a warning, writes the records, serves no reads and does not advertise `gateway.usage`
+(owner decision 2026-12-31). TLS is the listener
 that IAM and the agent host use (`paigasus-tls`, feature `listener`, ADR-0033). The console gets
 `PAIGASUS_GATEWAY_GRPC_URL` and `PAIGASUS_GATEWAY_GRPC_CA_PATH`, both optional. The CA file replaces
 the default roots, as the IAM one does. When the URL is not set, the pages are not available.
@@ -648,7 +673,7 @@ the default roots, as the IAM one does. When the URL is not set, the pages are n
 ### 8. Configuration
 
 ```toml
-grpc_addr = "0.0.0.0:8089"      # needed with usage
+grpc_addr = "0.0.0.0:8089"      # optional. Without it: records, but no reads and no pages
 
 [usage]
 enabled = false                 # default

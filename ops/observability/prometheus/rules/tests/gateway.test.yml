@@ -1104,3 +1104,2396 @@ tests:
       - eval_time: 25m
         alertname: GatewayAgentCallLogTaskRestarts
         exp_alerts: []
+
+  # GatewayUsageReadsFailing. Most cases below run in three layouts. Job `x` has one replica. Job `x-sick` also has a
+  # healthy replica with many good reads, so only the replica part of the rule can fire. Job `x-divided` divides the
+  # failed reads between replicas, at most 4 for one series, so only the job part can fire.
+  # Half of the reads fail.
+  - interval: 1m
+    input_series:
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway",instance="a",method="GetUsageReport",result="store_unavailable"}'
+        values: '0+1x40'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway",instance="a",method="GetUsageReport",result="ok"}'
+        values: '0+1x40'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-sick",instance="a",method="GetUsageReport",result="store_unavailable"}'
+        values: '0+1x40'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-sick",instance="a",method="GetUsageReport",result="ok"}'
+        values: '0+1x40'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-sick",instance="healthy",method="GetUsageReport",result="ok"}'
+        values: '0+1000x70'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-divided",instance="p0",method="GetUsageReport",result="store_unavailable"}'
+        values: '0+1x4 4x35'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-divided",instance="q",method="GetUsageReport",result="store_unavailable"}'
+        values: '0x4 1+1x35'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-divided",instance="q",method="GetUsageReport",result="ok"}'
+        values: '0+1x40'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: GatewayUsageReadsFailing
+        exp_alerts:
+          - exp_labels: { severity: warning, job: paigasus-gateway }
+            exp_annotations: &usage
+              summary: "Gateway usage reads fail"
+              description: 'In the last 30m at least 5 usage reads of the gateway, or of one of its replicas, failed or ended with no answer, and they were more than 20 % of the reads that succeeded or failed. The Usage and Spend pages show an error for these reads. Chat requests are not affected. See RUNBOOK-observability.md, section "GatewayUsageReadsFailing".'
+              runbook_url: "docs/ops/RUNBOOK-observability.md#gatewayusagereadsfailing--usage-reads-fail-warning"
+          - exp_labels: { severity: warning, job: paigasus-gateway-sick }
+            exp_annotations: *usage
+          - exp_labels: { severity: warning, job: paigasus-gateway-divided }
+            exp_annotations: *usage
+
+  # GatewayUsageReadsFailing: one read of ten fails.
+  - interval: 1m
+    input_series:
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway",instance="a",method="GetUsageReport",result="store_unavailable"}'
+        values: '0+1x40'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway",instance="a",method="GetUsageReport",result="ok"}'
+        values: '0+9x40'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-sick",instance="a",method="GetUsageReport",result="store_unavailable"}'
+        values: '0+1x40'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-sick",instance="a",method="GetUsageReport",result="ok"}'
+        values: '0+9x40'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-sick",instance="healthy",method="GetUsageReport",result="ok"}'
+        values: '0+1000x70'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-divided",instance="p0",method="GetUsageReport",result="store_unavailable"}'
+        values: '0+1x4 4x35'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-divided",instance="q",method="GetUsageReport",result="store_unavailable"}'
+        values: '0x4 1+1x35'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-divided",instance="q",method="GetUsageReport",result="ok"}'
+        values: '0+9x40'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: GatewayUsageReadsFailing
+        exp_alerts: []
+
+  # GatewayUsageReadsFailing: each read fails, but fewer than 5 in 30m.
+  - interval: 1m
+    input_series:
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway",instance="a",method="GetUsageReport",result="store_unavailable"}'
+        values: '0+0.1x40'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway",instance="a",method="GetUsageReport",result="ok"}'
+        values: '0x40'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-sick",instance="a",method="GetUsageReport",result="store_unavailable"}'
+        values: '0+0.1x40'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-sick",instance="a",method="GetUsageReport",result="ok"}'
+        values: '0x40'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-sick",instance="healthy",method="GetUsageReport",result="ok"}'
+        values: '0+1000x70'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-divided",instance="p0",method="GetUsageReport",result="store_unavailable"}'
+        values: '0+0.1x40'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-divided",instance="q",method="GetUsageReport",result="store_unavailable"}'
+        values: '0x40'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-divided",instance="q",method="GetUsageReport",result="ok"}'
+        values: '0x40'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: GatewayUsageReadsFailing
+        exp_alerts: []
+
+  # GatewayUsageReadsFailing: the result too_slow counts.
+  - interval: 1m
+    input_series:
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway",instance="a",method="GetUsageReport",result="too_slow"}'
+        values: '0+1x40'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway",instance="a",method="GetUsageReport",result="ok"}'
+        values: '0+1x40'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-sick",instance="a",method="GetUsageReport",result="too_slow"}'
+        values: '0+1x40'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-sick",instance="a",method="GetUsageReport",result="ok"}'
+        values: '0+1x40'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-sick",instance="healthy",method="GetUsageReport",result="ok"}'
+        values: '0+1000x70'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-divided",instance="p0",method="GetUsageReport",result="too_slow"}'
+        values: '0+1x4 4x35'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-divided",instance="q",method="GetUsageReport",result="too_slow"}'
+        values: '0x4 1+1x35'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-divided",instance="q",method="GetUsageReport",result="ok"}'
+        values: '0+1x40'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: GatewayUsageReadsFailing
+        exp_alerts:
+          - exp_labels: { severity: warning, job: paigasus-gateway }
+            exp_annotations: *usage
+          - exp_labels: { severity: warning, job: paigasus-gateway-sick }
+            exp_annotations: *usage
+          - exp_labels: { severity: warning, job: paigasus-gateway-divided }
+            exp_annotations: *usage
+
+  # GatewayUsageReadsFailing: the result error counts.
+  - interval: 1m
+    input_series:
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway",instance="a",method="GetUsageReport",result="error"}'
+        values: '0+1x40'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway",instance="a",method="GetUsageReport",result="ok"}'
+        values: '0+1x40'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-sick",instance="a",method="GetUsageReport",result="error"}'
+        values: '0+1x40'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-sick",instance="a",method="GetUsageReport",result="ok"}'
+        values: '0+1x40'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-sick",instance="healthy",method="GetUsageReport",result="ok"}'
+        values: '0+1000x70'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-divided",instance="p0",method="GetUsageReport",result="error"}'
+        values: '0+1x4 4x35'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-divided",instance="q",method="GetUsageReport",result="error"}'
+        values: '0x4 1+1x35'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-divided",instance="q",method="GetUsageReport",result="ok"}'
+        values: '0+1x40'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: GatewayUsageReadsFailing
+        exp_alerts:
+          - exp_labels: { severity: warning, job: paigasus-gateway }
+            exp_annotations: *usage
+          - exp_labels: { severity: warning, job: paigasus-gateway-sick }
+            exp_annotations: *usage
+          - exp_labels: { severity: warning, job: paigasus-gateway-divided }
+            exp_annotations: *usage
+
+  # GatewayUsageReadsFailing: the result cancelled counts: the caller got no answer.
+  - interval: 1m
+    input_series:
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway",instance="a",method="GetUsageReport",result="cancelled"}'
+        values: '0+1x40'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway",instance="a",method="GetUsageReport",result="ok"}'
+        values: '0+1x40'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-sick",instance="a",method="GetUsageReport",result="cancelled"}'
+        values: '0+1x40'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-sick",instance="a",method="GetUsageReport",result="ok"}'
+        values: '0+1x40'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-sick",instance="healthy",method="GetUsageReport",result="ok"}'
+        values: '0+1000x70'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-divided",instance="p0",method="GetUsageReport",result="cancelled"}'
+        values: '0+1x4 4x35'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-divided",instance="q",method="GetUsageReport",result="cancelled"}'
+        values: '0x4 1+1x35'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-divided",instance="q",method="GetUsageReport",result="ok"}'
+        values: '0+1x40'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: GatewayUsageReadsFailing
+        exp_alerts:
+          - exp_labels: { severity: warning, job: paigasus-gateway }
+            exp_annotations: *usage
+          - exp_labels: { severity: warning, job: paigasus-gateway-sick }
+            exp_annotations: *usage
+          - exp_labels: { severity: warning, job: paigasus-gateway-divided }
+            exp_annotations: *usage
+
+  # GatewayUsageReadsFailing: a denied read does not count.
+  - interval: 1m
+    input_series:
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway",instance="a",method="GetUsageReport",result="denied"}'
+        values: '0+1x40'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway",instance="a",method="GetUsageReport",result="ok"}'
+        values: '0+1x40'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-sick",instance="a",method="GetUsageReport",result="denied"}'
+        values: '0+1x40'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-sick",instance="a",method="GetUsageReport",result="ok"}'
+        values: '0+1x40'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-sick",instance="healthy",method="GetUsageReport",result="ok"}'
+        values: '0+1000x70'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-divided",instance="q",method="GetUsageReport",result="denied"}'
+        values: '0+1x40'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-divided",instance="q",method="GetUsageReport",result="ok"}'
+        values: '0+1x40'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: GatewayUsageReadsFailing
+        exp_alerts: []
+
+  # GatewayUsageReadsFailing: an IAM outage does not count.
+  - interval: 1m
+    input_series:
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway",instance="a",method="GetUsageReport",result="iam_unavailable"}'
+        values: '0+1x40'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway",instance="a",method="GetUsageReport",result="ok"}'
+        values: '0+1x40'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-sick",instance="a",method="GetUsageReport",result="iam_unavailable"}'
+        values: '0+1x40'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-sick",instance="a",method="GetUsageReport",result="ok"}'
+        values: '0+1x40'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-sick",instance="healthy",method="GetUsageReport",result="ok"}'
+        values: '0+1000x70'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-divided",instance="q",method="GetUsageReport",result="iam_unavailable"}'
+        values: '0+1x40'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-divided",instance="q",method="GetUsageReport",result="ok"}'
+        values: '0+1x40'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: GatewayUsageReadsFailing
+        exp_alerts: []
+
+  # GatewayUsageReadsFailing: a store that gives no answer. Most reads get `limited`, and those do not dilute the failed ones.
+  - interval: 1m
+    input_series:
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway",instance="a",method="GetUsageReport",result="store_unavailable"}'
+        values: '0+2x40'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway",instance="a",method="GetUsageReport",result="limited"}'
+        values: '0+9x40'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-sick",instance="a",method="GetUsageReport",result="store_unavailable"}'
+        values: '0+2x40'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-sick",instance="a",method="GetUsageReport",result="limited"}'
+        values: '0+9x40'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-sick",instance="healthy",method="GetUsageReport",result="ok"}'
+        values: '0+1000x70'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-divided",instance="p0",method="GetUsageReport",result="store_unavailable"}'
+        values: '0 2 4x38'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-divided",instance="q",method="GetUsageReport",result="store_unavailable"}'
+        values: '0x2 2+2x37'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-divided",instance="q",method="GetUsageReport",result="limited"}'
+        values: '0+9x40'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: GatewayUsageReadsFailing
+        exp_alerts:
+          - exp_labels: { severity: warning, job: paigasus-gateway }
+            exp_annotations: *usage
+          - exp_labels: { severity: warning, job: paigasus-gateway-sick }
+            exp_annotations: *usage
+          - exp_labels: { severity: warning, job: paigasus-gateway-divided }
+            exp_annotations: *usage
+
+  # GatewayUsageReadsFailing: a flood of denied reads does not dilute a failing store.
+  - interval: 1m
+    input_series:
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway",instance="a",method="GetUsageReport",result="store_unavailable"}'
+        values: '0+1x40'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway",instance="a",method="GetUsageReport",result="denied"}'
+        values: '0+9x40'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-sick",instance="a",method="GetUsageReport",result="store_unavailable"}'
+        values: '0+1x40'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-sick",instance="a",method="GetUsageReport",result="denied"}'
+        values: '0+9x40'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-sick",instance="healthy",method="GetUsageReport",result="ok"}'
+        values: '0+1000x70'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-divided",instance="p0",method="GetUsageReport",result="store_unavailable"}'
+        values: '0+1x4 4x35'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-divided",instance="q",method="GetUsageReport",result="store_unavailable"}'
+        values: '0x4 1+1x35'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-divided",instance="q",method="GetUsageReport",result="denied"}'
+        values: '0+9x40'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: GatewayUsageReadsFailing
+        exp_alerts:
+          - exp_labels: { severity: warning, job: paigasus-gateway }
+            exp_annotations: *usage
+          - exp_labels: { severity: warning, job: paigasus-gateway-sick }
+            exp_annotations: *usage
+          - exp_labels: { severity: warning, job: paigasus-gateway-divided }
+            exp_annotations: *usage
+
+  # GatewayUsageReadsFailing: one user with 2 failed reads each 5 minutes.
+  - interval: 1m
+    input_series:
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway",instance="a",method="GetUsageReport",result="store_unavailable"}'
+        values: '0x4 2x4 4x4 6x4 8x4 10x4 12x4 14x4 16x4 18x4 20x4 22x4 24x4'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-sick",instance="a",method="GetUsageReport",result="store_unavailable"}'
+        values: '0x4 2x4 4x4 6x4 8x4 10x4 12x4 14x4 16x4 18x4 20x4 22x4 24x4'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-sick",instance="healthy",method="GetUsageReport",result="ok"}'
+        values: '0+1000x70'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-divided",instance="p0",method="GetUsageReport",result="store_unavailable"}'
+        values: '0x4 2x4 4x54'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-divided",instance="q",method="GetUsageReport",result="store_unavailable"}'
+        values: '0x14 2x4 4x4 6x4 8x4 10x4 12x4 14x4 16x4 18x4 20x4'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: GatewayUsageReadsFailing
+        exp_alerts:
+          - exp_labels: { severity: warning, job: paigasus-gateway }
+            exp_annotations: *usage
+          - exp_labels: { severity: warning, job: paigasus-gateway-sick }
+            exp_annotations: *usage
+          - exp_labels: { severity: warning, job: paigasus-gateway-divided }
+            exp_annotations: *usage
+      - eval_time: 60m
+        alertname: GatewayUsageReadsFailing
+        exp_alerts:
+          - exp_labels: { severity: warning, job: paigasus-gateway }
+            exp_annotations: *usage
+          - exp_labels: { severity: warning, job: paigasus-gateway-sick }
+            exp_annotations: *usage
+          - exp_labels: { severity: warning, job: paigasus-gateway-divided }
+            exp_annotations: *usage
+
+  # GatewayUsageReadsFailing: a burst of 8 failed reads, then no read. The alert fires once and then ends.
+  - interval: 1m
+    input_series:
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway",instance="a",method="GetUsageReport",result="store_unavailable"}'
+        values: '0x10 4 8x60'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-sick",instance="a",method="GetUsageReport",result="store_unavailable"}'
+        values: '0x10 4 8x60'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-sick",instance="healthy",method="GetUsageReport",result="ok"}'
+        values: '0+1000x70'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-divided",instance="p0",method="GetUsageReport",result="store_unavailable"}'
+        values: '0x10 4x61'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-divided",instance="q",method="GetUsageReport",result="store_unavailable"}'
+        values: '0x11 4x60'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: GatewayUsageReadsFailing
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: GatewayUsageReadsFailing
+        exp_alerts:
+          - exp_labels: { severity: warning, job: paigasus-gateway }
+            exp_annotations: *usage
+          - exp_labels: { severity: warning, job: paigasus-gateway-sick }
+            exp_annotations: *usage
+          - exp_labels: { severity: warning, job: paigasus-gateway-divided }
+            exp_annotations: *usage
+      - eval_time: 35m
+        alertname: GatewayUsageReadsFailing
+        exp_alerts:
+          - exp_labels: { severity: warning, job: paigasus-gateway }
+            exp_annotations: *usage
+          - exp_labels: { severity: warning, job: paigasus-gateway-sick }
+            exp_annotations: *usage
+          - exp_labels: { severity: warning, job: paigasus-gateway-divided }
+            exp_annotations: *usage
+      - eval_time: 50m
+        alertname: GatewayUsageReadsFailing
+        exp_alerts: []
+
+  # GatewayUsageReadsFailing: many good reads with a few failures.
+  - interval: 1m
+    input_series:
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway",instance="a",method="GetUsageReport",result="ok"}'
+        values: '0+10x40'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway",instance="a",method="GetUsageReport",result="store_unavailable"}'
+        values: '0+0.3x40'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-sick",instance="a",method="GetUsageReport",result="ok"}'
+        values: '0+10x40'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-sick",instance="a",method="GetUsageReport",result="store_unavailable"}'
+        values: '0+0.3x40'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-sick",instance="healthy",method="GetUsageReport",result="ok"}'
+        values: '0+1000x70'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-divided",instance="q",method="GetUsageReport",result="ok"}'
+        values: '0+10x40'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-divided",instance="p1",method="GetUsageReport",result="store_unavailable"}'
+        values: '0+0.3x13 4x26'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-divided",instance="q",method="GetUsageReport",result="store_unavailable"}'
+        values: '0x13 0.2+0.3x26'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: GatewayUsageReadsFailing
+        exp_alerts: []
+
+  # GatewayUsageReadsFailing: only results that a caller can cause at will, and no fault.
+  - interval: 1m
+    input_series:
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway",instance="a",method="GetUsageReport",result="ok"}'
+        values: '0x40'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway",instance="a",method="GetUsageReport",result="denied"}'
+        values: '0+5x40'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway",instance="a",method="GetUsageReport",result="invalid"}'
+        values: '0+5x40'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway",instance="a",method="GetUsageReport",result="limited"}'
+        values: '0+5x40'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway",instance="a",method="GetUsageReport",result="store_unavailable"}'
+        values: '0x40'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-sick",instance="a",method="GetUsageReport",result="ok"}'
+        values: '0x40'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-sick",instance="a",method="GetUsageReport",result="denied"}'
+        values: '0+5x40'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-sick",instance="a",method="GetUsageReport",result="invalid"}'
+        values: '0+5x40'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-sick",instance="a",method="GetUsageReport",result="limited"}'
+        values: '0+5x40'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-sick",instance="a",method="GetUsageReport",result="store_unavailable"}'
+        values: '0x40'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-sick",instance="healthy",method="GetUsageReport",result="ok"}'
+        values: '0+1000x70'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-divided",instance="q",method="GetUsageReport",result="ok"}'
+        values: '0x40'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-divided",instance="q",method="GetUsageReport",result="denied"}'
+        values: '0+5x40'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-divided",instance="q",method="GetUsageReport",result="invalid"}'
+        values: '0+5x40'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-divided",instance="q",method="GetUsageReport",result="limited"}'
+        values: '0+5x40'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-divided",instance="p4",method="GetUsageReport",result="store_unavailable"}'
+        values: '0x40'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-divided",instance="q",method="GetUsageReport",result="store_unavailable"}'
+        values: '0x40'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: GatewayUsageReadsFailing
+        exp_alerts: []
+
+  # GatewayUsageReadsFailing: no traffic. The series are at their first zero.
+  - interval: 1m
+    input_series:
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway",instance="a",method="GetUsageReport",result="ok"}'
+        values: '0x40'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway",instance="a",method="GetUsageReport",result="store_unavailable"}'
+        values: '0x40'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway",instance="a",method="GetUsageReport",result="too_slow"}'
+        values: '0x40'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway",instance="a",method="GetUsageReport",result="error"}'
+        values: '0x40'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway",instance="a",method="GetUsageReport",result="cancelled"}'
+        values: '0x40'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-sick",instance="a",method="GetUsageReport",result="ok"}'
+        values: '0x40'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-sick",instance="a",method="GetUsageReport",result="store_unavailable"}'
+        values: '0x40'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-sick",instance="a",method="GetUsageReport",result="too_slow"}'
+        values: '0x40'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-sick",instance="a",method="GetUsageReport",result="error"}'
+        values: '0x40'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-sick",instance="a",method="GetUsageReport",result="cancelled"}'
+        values: '0x40'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-sick",instance="healthy",method="GetUsageReport",result="ok"}'
+        values: '0+1000x70'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-divided",instance="q",method="GetUsageReport",result="ok"}'
+        values: '0x40'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-divided",instance="p1",method="GetUsageReport",result="store_unavailable"}'
+        values: '0x40'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-divided",instance="q",method="GetUsageReport",result="store_unavailable"}'
+        values: '0x40'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-divided",instance="p2",method="GetUsageReport",result="too_slow"}'
+        values: '0x40'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-divided",instance="q",method="GetUsageReport",result="too_slow"}'
+        values: '0x40'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-divided",instance="p3",method="GetUsageReport",result="error"}'
+        values: '0x40'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-divided",instance="q",method="GetUsageReport",result="error"}'
+        values: '0x40'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-divided",instance="p4",method="GetUsageReport",result="cancelled"}'
+        values: '0x40'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-divided",instance="q",method="GetUsageReport",result="cancelled"}'
+        values: '0x40'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: GatewayUsageReadsFailing
+        exp_alerts: []
+
+  # GatewayUsageReadsFailing: the edges of the result `store_unavailable`. `five` has 5 failed reads and `four` has 4.
+  # `over` has 21 failed reads of 100, and `at` has 20 of 100. `just` has 201 of 1000. `few` has 4 failed reads of 10.
+  - interval: 1m
+    input_series:
+      - series: 'gateway_usage_reads_total{job="five",instance="a",method="GetUsageReport",result="store_unavailable"}'
+        values: '0x4 5x54'
+      - series: 'gateway_usage_reads_total{job="five-sick",instance="a",method="GetUsageReport",result="store_unavailable"}'
+        values: '0x4 5x54'
+      - series: 'gateway_usage_reads_total{job="five-sick",instance="healthy",method="GetUsageReport",result="ok"}'
+        values: '0+1000x70'
+      - series: 'gateway_usage_reads_total{job="five-divided",instance="p0",method="GetUsageReport",result="store_unavailable"}'
+        values: '0x4 4x54'
+      - series: 'gateway_usage_reads_total{job="five-divided",instance="q",method="GetUsageReport",result="store_unavailable"}'
+        values: '0x4 1x54'
+      - series: 'gateway_usage_reads_total{job="four",instance="a",method="GetUsageReport",result="store_unavailable"}'
+        values: '0x4 4x54'
+      - series: 'gateway_usage_reads_total{job="four-sick",instance="a",method="GetUsageReport",result="store_unavailable"}'
+        values: '0x4 4x54'
+      - series: 'gateway_usage_reads_total{job="four-sick",instance="healthy",method="GetUsageReport",result="ok"}'
+        values: '0+1000x70'
+      - series: 'gateway_usage_reads_total{job="four-divided",instance="p0",method="GetUsageReport",result="store_unavailable"}'
+        values: '0x4 4x54'
+      - series: 'gateway_usage_reads_total{job="four-divided",instance="q",method="GetUsageReport",result="store_unavailable"}'
+        values: '0x59'
+      - series: 'gateway_usage_reads_total{job="over",instance="a",method="GetUsageReport",result="store_unavailable"}'
+        values: '0x4 21x54'
+      - series: 'gateway_usage_reads_total{job="over",instance="a",method="GetUsageReport",result="ok"}'
+        values: '0x4 79x54'
+      - series: 'gateway_usage_reads_total{job="over-sick",instance="a",method="GetUsageReport",result="store_unavailable"}'
+        values: '0x4 21x54'
+      - series: 'gateway_usage_reads_total{job="over-sick",instance="a",method="GetUsageReport",result="ok"}'
+        values: '0x4 79x54'
+      - series: 'gateway_usage_reads_total{job="over-sick",instance="healthy",method="GetUsageReport",result="ok"}'
+        values: '0+1000x70'
+      - series: 'gateway_usage_reads_total{job="over-divided",instance="p0",method="GetUsageReport",result="store_unavailable"}'
+        values: '0x4 4x54'
+      - series: 'gateway_usage_reads_total{job="over-divided",instance="q",method="GetUsageReport",result="store_unavailable"}'
+        values: '0x4 17x54'
+      - series: 'gateway_usage_reads_total{job="over-divided",instance="q",method="GetUsageReport",result="ok"}'
+        values: '0x4 79x54'
+      - series: 'gateway_usage_reads_total{job="at",instance="a",method="GetUsageReport",result="store_unavailable"}'
+        values: '0x4 20x54'
+      - series: 'gateway_usage_reads_total{job="at",instance="a",method="GetUsageReport",result="ok"}'
+        values: '0x4 80x54'
+      - series: 'gateway_usage_reads_total{job="at-sick",instance="a",method="GetUsageReport",result="store_unavailable"}'
+        values: '0x4 20x54'
+      - series: 'gateway_usage_reads_total{job="at-sick",instance="a",method="GetUsageReport",result="ok"}'
+        values: '0x4 80x54'
+      - series: 'gateway_usage_reads_total{job="at-sick",instance="healthy",method="GetUsageReport",result="ok"}'
+        values: '0+1000x70'
+      - series: 'gateway_usage_reads_total{job="at-divided",instance="p0",method="GetUsageReport",result="store_unavailable"}'
+        values: '0x4 4x54'
+      - series: 'gateway_usage_reads_total{job="at-divided",instance="q",method="GetUsageReport",result="store_unavailable"}'
+        values: '0x4 16x54'
+      - series: 'gateway_usage_reads_total{job="at-divided",instance="q",method="GetUsageReport",result="ok"}'
+        values: '0x4 80x54'
+      - series: 'gateway_usage_reads_total{job="just",instance="a",method="GetUsageReport",result="store_unavailable"}'
+        values: '0x4 201x54'
+      - series: 'gateway_usage_reads_total{job="just",instance="a",method="GetUsageReport",result="ok"}'
+        values: '0x4 799x54'
+      - series: 'gateway_usage_reads_total{job="just-sick",instance="a",method="GetUsageReport",result="store_unavailable"}'
+        values: '0x4 201x54'
+      - series: 'gateway_usage_reads_total{job="just-sick",instance="a",method="GetUsageReport",result="ok"}'
+        values: '0x4 799x54'
+      - series: 'gateway_usage_reads_total{job="just-sick",instance="healthy",method="GetUsageReport",result="ok"}'
+        values: '0+1000x70'
+      - series: 'gateway_usage_reads_total{job="just-divided",instance="p0",method="GetUsageReport",result="store_unavailable"}'
+        values: '0x4 4x54'
+      - series: 'gateway_usage_reads_total{job="just-divided",instance="q",method="GetUsageReport",result="store_unavailable"}'
+        values: '0x4 197x54'
+      - series: 'gateway_usage_reads_total{job="just-divided",instance="q",method="GetUsageReport",result="ok"}'
+        values: '0x4 799x54'
+      - series: 'gateway_usage_reads_total{job="few",instance="a",method="GetUsageReport",result="store_unavailable"}'
+        values: '0x4 4x54'
+      - series: 'gateway_usage_reads_total{job="few",instance="a",method="GetUsageReport",result="ok"}'
+        values: '0x4 6x54'
+      - series: 'gateway_usage_reads_total{job="few-sick",instance="a",method="GetUsageReport",result="store_unavailable"}'
+        values: '0x4 4x54'
+      - series: 'gateway_usage_reads_total{job="few-sick",instance="a",method="GetUsageReport",result="ok"}'
+        values: '0x4 6x54'
+      - series: 'gateway_usage_reads_total{job="few-sick",instance="healthy",method="GetUsageReport",result="ok"}'
+        values: '0+1000x70'
+      - series: 'gateway_usage_reads_total{job="few-divided",instance="p0",method="GetUsageReport",result="store_unavailable"}'
+        values: '0x4 4x54'
+      - series: 'gateway_usage_reads_total{job="few-divided",instance="q",method="GetUsageReport",result="store_unavailable"}'
+        values: '0x59'
+      - series: 'gateway_usage_reads_total{job="few-divided",instance="q",method="GetUsageReport",result="ok"}'
+        values: '0x4 6x54'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: GatewayUsageReadsFailing
+        exp_alerts:
+          - exp_labels: { severity: warning, job: five }
+            exp_annotations: *usage
+          - exp_labels: { severity: warning, job: five-sick }
+            exp_annotations: *usage
+          - exp_labels: { severity: warning, job: five-divided }
+            exp_annotations: *usage
+          - exp_labels: { severity: warning, job: over }
+            exp_annotations: *usage
+          - exp_labels: { severity: warning, job: over-sick }
+            exp_annotations: *usage
+          - exp_labels: { severity: warning, job: over-divided }
+            exp_annotations: *usage
+          - exp_labels: { severity: warning, job: just }
+            exp_annotations: *usage
+          - exp_labels: { severity: warning, job: just-sick }
+            exp_annotations: *usage
+          - exp_labels: { severity: warning, job: just-divided }
+            exp_annotations: *usage
+
+  # GatewayUsageReadsFailing: the edges of the result `too_slow`. `five` has 5 failed reads and `four` has 4.
+  # `over` has 21 failed reads of 100, and `at` has 20 of 100. `just` has 201 of 1000. `few` has 4 failed reads of 10.
+  - interval: 1m
+    input_series:
+      - series: 'gateway_usage_reads_total{job="five",instance="a",method="GetUsageReport",result="too_slow"}'
+        values: '0x4 5x54'
+      - series: 'gateway_usage_reads_total{job="five-sick",instance="a",method="GetUsageReport",result="too_slow"}'
+        values: '0x4 5x54'
+      - series: 'gateway_usage_reads_total{job="five-sick",instance="healthy",method="GetUsageReport",result="ok"}'
+        values: '0+1000x70'
+      - series: 'gateway_usage_reads_total{job="five-divided",instance="p0",method="GetUsageReport",result="too_slow"}'
+        values: '0x4 4x54'
+      - series: 'gateway_usage_reads_total{job="five-divided",instance="q",method="GetUsageReport",result="too_slow"}'
+        values: '0x4 1x54'
+      - series: 'gateway_usage_reads_total{job="four",instance="a",method="GetUsageReport",result="too_slow"}'
+        values: '0x4 4x54'
+      - series: 'gateway_usage_reads_total{job="four-sick",instance="a",method="GetUsageReport",result="too_slow"}'
+        values: '0x4 4x54'
+      - series: 'gateway_usage_reads_total{job="four-sick",instance="healthy",method="GetUsageReport",result="ok"}'
+        values: '0+1000x70'
+      - series: 'gateway_usage_reads_total{job="four-divided",instance="p0",method="GetUsageReport",result="too_slow"}'
+        values: '0x4 4x54'
+      - series: 'gateway_usage_reads_total{job="four-divided",instance="q",method="GetUsageReport",result="too_slow"}'
+        values: '0x59'
+      - series: 'gateway_usage_reads_total{job="over",instance="a",method="GetUsageReport",result="too_slow"}'
+        values: '0x4 21x54'
+      - series: 'gateway_usage_reads_total{job="over",instance="a",method="GetUsageReport",result="ok"}'
+        values: '0x4 79x54'
+      - series: 'gateway_usage_reads_total{job="over-sick",instance="a",method="GetUsageReport",result="too_slow"}'
+        values: '0x4 21x54'
+      - series: 'gateway_usage_reads_total{job="over-sick",instance="a",method="GetUsageReport",result="ok"}'
+        values: '0x4 79x54'
+      - series: 'gateway_usage_reads_total{job="over-sick",instance="healthy",method="GetUsageReport",result="ok"}'
+        values: '0+1000x70'
+      - series: 'gateway_usage_reads_total{job="over-divided",instance="p0",method="GetUsageReport",result="too_slow"}'
+        values: '0x4 4x54'
+      - series: 'gateway_usage_reads_total{job="over-divided",instance="q",method="GetUsageReport",result="too_slow"}'
+        values: '0x4 17x54'
+      - series: 'gateway_usage_reads_total{job="over-divided",instance="q",method="GetUsageReport",result="ok"}'
+        values: '0x4 79x54'
+      - series: 'gateway_usage_reads_total{job="at",instance="a",method="GetUsageReport",result="too_slow"}'
+        values: '0x4 20x54'
+      - series: 'gateway_usage_reads_total{job="at",instance="a",method="GetUsageReport",result="ok"}'
+        values: '0x4 80x54'
+      - series: 'gateway_usage_reads_total{job="at-sick",instance="a",method="GetUsageReport",result="too_slow"}'
+        values: '0x4 20x54'
+      - series: 'gateway_usage_reads_total{job="at-sick",instance="a",method="GetUsageReport",result="ok"}'
+        values: '0x4 80x54'
+      - series: 'gateway_usage_reads_total{job="at-sick",instance="healthy",method="GetUsageReport",result="ok"}'
+        values: '0+1000x70'
+      - series: 'gateway_usage_reads_total{job="at-divided",instance="p0",method="GetUsageReport",result="too_slow"}'
+        values: '0x4 4x54'
+      - series: 'gateway_usage_reads_total{job="at-divided",instance="q",method="GetUsageReport",result="too_slow"}'
+        values: '0x4 16x54'
+      - series: 'gateway_usage_reads_total{job="at-divided",instance="q",method="GetUsageReport",result="ok"}'
+        values: '0x4 80x54'
+      - series: 'gateway_usage_reads_total{job="just",instance="a",method="GetUsageReport",result="too_slow"}'
+        values: '0x4 201x54'
+      - series: 'gateway_usage_reads_total{job="just",instance="a",method="GetUsageReport",result="ok"}'
+        values: '0x4 799x54'
+      - series: 'gateway_usage_reads_total{job="just-sick",instance="a",method="GetUsageReport",result="too_slow"}'
+        values: '0x4 201x54'
+      - series: 'gateway_usage_reads_total{job="just-sick",instance="a",method="GetUsageReport",result="ok"}'
+        values: '0x4 799x54'
+      - series: 'gateway_usage_reads_total{job="just-sick",instance="healthy",method="GetUsageReport",result="ok"}'
+        values: '0+1000x70'
+      - series: 'gateway_usage_reads_total{job="just-divided",instance="p0",method="GetUsageReport",result="too_slow"}'
+        values: '0x4 4x54'
+      - series: 'gateway_usage_reads_total{job="just-divided",instance="q",method="GetUsageReport",result="too_slow"}'
+        values: '0x4 197x54'
+      - series: 'gateway_usage_reads_total{job="just-divided",instance="q",method="GetUsageReport",result="ok"}'
+        values: '0x4 799x54'
+      - series: 'gateway_usage_reads_total{job="few",instance="a",method="GetUsageReport",result="too_slow"}'
+        values: '0x4 4x54'
+      - series: 'gateway_usage_reads_total{job="few",instance="a",method="GetUsageReport",result="ok"}'
+        values: '0x4 6x54'
+      - series: 'gateway_usage_reads_total{job="few-sick",instance="a",method="GetUsageReport",result="too_slow"}'
+        values: '0x4 4x54'
+      - series: 'gateway_usage_reads_total{job="few-sick",instance="a",method="GetUsageReport",result="ok"}'
+        values: '0x4 6x54'
+      - series: 'gateway_usage_reads_total{job="few-sick",instance="healthy",method="GetUsageReport",result="ok"}'
+        values: '0+1000x70'
+      - series: 'gateway_usage_reads_total{job="few-divided",instance="p0",method="GetUsageReport",result="too_slow"}'
+        values: '0x4 4x54'
+      - series: 'gateway_usage_reads_total{job="few-divided",instance="q",method="GetUsageReport",result="too_slow"}'
+        values: '0x59'
+      - series: 'gateway_usage_reads_total{job="few-divided",instance="q",method="GetUsageReport",result="ok"}'
+        values: '0x4 6x54'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: GatewayUsageReadsFailing
+        exp_alerts:
+          - exp_labels: { severity: warning, job: five }
+            exp_annotations: *usage
+          - exp_labels: { severity: warning, job: five-sick }
+            exp_annotations: *usage
+          - exp_labels: { severity: warning, job: five-divided }
+            exp_annotations: *usage
+          - exp_labels: { severity: warning, job: over }
+            exp_annotations: *usage
+          - exp_labels: { severity: warning, job: over-sick }
+            exp_annotations: *usage
+          - exp_labels: { severity: warning, job: over-divided }
+            exp_annotations: *usage
+          - exp_labels: { severity: warning, job: just }
+            exp_annotations: *usage
+          - exp_labels: { severity: warning, job: just-sick }
+            exp_annotations: *usage
+          - exp_labels: { severity: warning, job: just-divided }
+            exp_annotations: *usage
+
+  # GatewayUsageReadsFailing: the edges of the result `error`. `five` has 5 failed reads and `four` has 4.
+  # `over` has 21 failed reads of 100, and `at` has 20 of 100. `just` has 201 of 1000. `few` has 4 failed reads of 10.
+  - interval: 1m
+    input_series:
+      - series: 'gateway_usage_reads_total{job="five",instance="a",method="GetUsageReport",result="error"}'
+        values: '0x4 5x54'
+      - series: 'gateway_usage_reads_total{job="five-sick",instance="a",method="GetUsageReport",result="error"}'
+        values: '0x4 5x54'
+      - series: 'gateway_usage_reads_total{job="five-sick",instance="healthy",method="GetUsageReport",result="ok"}'
+        values: '0+1000x70'
+      - series: 'gateway_usage_reads_total{job="five-divided",instance="p0",method="GetUsageReport",result="error"}'
+        values: '0x4 4x54'
+      - series: 'gateway_usage_reads_total{job="five-divided",instance="q",method="GetUsageReport",result="error"}'
+        values: '0x4 1x54'
+      - series: 'gateway_usage_reads_total{job="four",instance="a",method="GetUsageReport",result="error"}'
+        values: '0x4 4x54'
+      - series: 'gateway_usage_reads_total{job="four-sick",instance="a",method="GetUsageReport",result="error"}'
+        values: '0x4 4x54'
+      - series: 'gateway_usage_reads_total{job="four-sick",instance="healthy",method="GetUsageReport",result="ok"}'
+        values: '0+1000x70'
+      - series: 'gateway_usage_reads_total{job="four-divided",instance="p0",method="GetUsageReport",result="error"}'
+        values: '0x4 4x54'
+      - series: 'gateway_usage_reads_total{job="four-divided",instance="q",method="GetUsageReport",result="error"}'
+        values: '0x59'
+      - series: 'gateway_usage_reads_total{job="over",instance="a",method="GetUsageReport",result="error"}'
+        values: '0x4 21x54'
+      - series: 'gateway_usage_reads_total{job="over",instance="a",method="GetUsageReport",result="ok"}'
+        values: '0x4 79x54'
+      - series: 'gateway_usage_reads_total{job="over-sick",instance="a",method="GetUsageReport",result="error"}'
+        values: '0x4 21x54'
+      - series: 'gateway_usage_reads_total{job="over-sick",instance="a",method="GetUsageReport",result="ok"}'
+        values: '0x4 79x54'
+      - series: 'gateway_usage_reads_total{job="over-sick",instance="healthy",method="GetUsageReport",result="ok"}'
+        values: '0+1000x70'
+      - series: 'gateway_usage_reads_total{job="over-divided",instance="p0",method="GetUsageReport",result="error"}'
+        values: '0x4 4x54'
+      - series: 'gateway_usage_reads_total{job="over-divided",instance="q",method="GetUsageReport",result="error"}'
+        values: '0x4 17x54'
+      - series: 'gateway_usage_reads_total{job="over-divided",instance="q",method="GetUsageReport",result="ok"}'
+        values: '0x4 79x54'
+      - series: 'gateway_usage_reads_total{job="at",instance="a",method="GetUsageReport",result="error"}'
+        values: '0x4 20x54'
+      - series: 'gateway_usage_reads_total{job="at",instance="a",method="GetUsageReport",result="ok"}'
+        values: '0x4 80x54'
+      - series: 'gateway_usage_reads_total{job="at-sick",instance="a",method="GetUsageReport",result="error"}'
+        values: '0x4 20x54'
+      - series: 'gateway_usage_reads_total{job="at-sick",instance="a",method="GetUsageReport",result="ok"}'
+        values: '0x4 80x54'
+      - series: 'gateway_usage_reads_total{job="at-sick",instance="healthy",method="GetUsageReport",result="ok"}'
+        values: '0+1000x70'
+      - series: 'gateway_usage_reads_total{job="at-divided",instance="p0",method="GetUsageReport",result="error"}'
+        values: '0x4 4x54'
+      - series: 'gateway_usage_reads_total{job="at-divided",instance="q",method="GetUsageReport",result="error"}'
+        values: '0x4 16x54'
+      - series: 'gateway_usage_reads_total{job="at-divided",instance="q",method="GetUsageReport",result="ok"}'
+        values: '0x4 80x54'
+      - series: 'gateway_usage_reads_total{job="just",instance="a",method="GetUsageReport",result="error"}'
+        values: '0x4 201x54'
+      - series: 'gateway_usage_reads_total{job="just",instance="a",method="GetUsageReport",result="ok"}'
+        values: '0x4 799x54'
+      - series: 'gateway_usage_reads_total{job="just-sick",instance="a",method="GetUsageReport",result="error"}'
+        values: '0x4 201x54'
+      - series: 'gateway_usage_reads_total{job="just-sick",instance="a",method="GetUsageReport",result="ok"}'
+        values: '0x4 799x54'
+      - series: 'gateway_usage_reads_total{job="just-sick",instance="healthy",method="GetUsageReport",result="ok"}'
+        values: '0+1000x70'
+      - series: 'gateway_usage_reads_total{job="just-divided",instance="p0",method="GetUsageReport",result="error"}'
+        values: '0x4 4x54'
+      - series: 'gateway_usage_reads_total{job="just-divided",instance="q",method="GetUsageReport",result="error"}'
+        values: '0x4 197x54'
+      - series: 'gateway_usage_reads_total{job="just-divided",instance="q",method="GetUsageReport",result="ok"}'
+        values: '0x4 799x54'
+      - series: 'gateway_usage_reads_total{job="few",instance="a",method="GetUsageReport",result="error"}'
+        values: '0x4 4x54'
+      - series: 'gateway_usage_reads_total{job="few",instance="a",method="GetUsageReport",result="ok"}'
+        values: '0x4 6x54'
+      - series: 'gateway_usage_reads_total{job="few-sick",instance="a",method="GetUsageReport",result="error"}'
+        values: '0x4 4x54'
+      - series: 'gateway_usage_reads_total{job="few-sick",instance="a",method="GetUsageReport",result="ok"}'
+        values: '0x4 6x54'
+      - series: 'gateway_usage_reads_total{job="few-sick",instance="healthy",method="GetUsageReport",result="ok"}'
+        values: '0+1000x70'
+      - series: 'gateway_usage_reads_total{job="few-divided",instance="p0",method="GetUsageReport",result="error"}'
+        values: '0x4 4x54'
+      - series: 'gateway_usage_reads_total{job="few-divided",instance="q",method="GetUsageReport",result="error"}'
+        values: '0x59'
+      - series: 'gateway_usage_reads_total{job="few-divided",instance="q",method="GetUsageReport",result="ok"}'
+        values: '0x4 6x54'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: GatewayUsageReadsFailing
+        exp_alerts:
+          - exp_labels: { severity: warning, job: five }
+            exp_annotations: *usage
+          - exp_labels: { severity: warning, job: five-sick }
+            exp_annotations: *usage
+          - exp_labels: { severity: warning, job: five-divided }
+            exp_annotations: *usage
+          - exp_labels: { severity: warning, job: over }
+            exp_annotations: *usage
+          - exp_labels: { severity: warning, job: over-sick }
+            exp_annotations: *usage
+          - exp_labels: { severity: warning, job: over-divided }
+            exp_annotations: *usage
+          - exp_labels: { severity: warning, job: just }
+            exp_annotations: *usage
+          - exp_labels: { severity: warning, job: just-sick }
+            exp_annotations: *usage
+          - exp_labels: { severity: warning, job: just-divided }
+            exp_annotations: *usage
+
+  # GatewayUsageReadsFailing: the edges of the result `cancelled`. `five` has 5 failed reads and `four` has 4.
+  # `over` has 21 failed reads of 100, and `at` has 20 of 100. `just` has 201 of 1000. `few` has 4 failed reads of 10.
+  - interval: 1m
+    input_series:
+      - series: 'gateway_usage_reads_total{job="five",instance="a",method="GetUsageReport",result="cancelled"}'
+        values: '0x4 5x54'
+      - series: 'gateway_usage_reads_total{job="five-sick",instance="a",method="GetUsageReport",result="cancelled"}'
+        values: '0x4 5x54'
+      - series: 'gateway_usage_reads_total{job="five-sick",instance="healthy",method="GetUsageReport",result="ok"}'
+        values: '0+1000x70'
+      - series: 'gateway_usage_reads_total{job="five-divided",instance="p0",method="GetUsageReport",result="cancelled"}'
+        values: '0x4 4x54'
+      - series: 'gateway_usage_reads_total{job="five-divided",instance="q",method="GetUsageReport",result="cancelled"}'
+        values: '0x4 1x54'
+      - series: 'gateway_usage_reads_total{job="four",instance="a",method="GetUsageReport",result="cancelled"}'
+        values: '0x4 4x54'
+      - series: 'gateway_usage_reads_total{job="four-sick",instance="a",method="GetUsageReport",result="cancelled"}'
+        values: '0x4 4x54'
+      - series: 'gateway_usage_reads_total{job="four-sick",instance="healthy",method="GetUsageReport",result="ok"}'
+        values: '0+1000x70'
+      - series: 'gateway_usage_reads_total{job="four-divided",instance="p0",method="GetUsageReport",result="cancelled"}'
+        values: '0x4 4x54'
+      - series: 'gateway_usage_reads_total{job="four-divided",instance="q",method="GetUsageReport",result="cancelled"}'
+        values: '0x59'
+      - series: 'gateway_usage_reads_total{job="over",instance="a",method="GetUsageReport",result="cancelled"}'
+        values: '0x4 21x54'
+      - series: 'gateway_usage_reads_total{job="over",instance="a",method="GetUsageReport",result="ok"}'
+        values: '0x4 79x54'
+      - series: 'gateway_usage_reads_total{job="over-sick",instance="a",method="GetUsageReport",result="cancelled"}'
+        values: '0x4 21x54'
+      - series: 'gateway_usage_reads_total{job="over-sick",instance="a",method="GetUsageReport",result="ok"}'
+        values: '0x4 79x54'
+      - series: 'gateway_usage_reads_total{job="over-sick",instance="healthy",method="GetUsageReport",result="ok"}'
+        values: '0+1000x70'
+      - series: 'gateway_usage_reads_total{job="over-divided",instance="p0",method="GetUsageReport",result="cancelled"}'
+        values: '0x4 4x54'
+      - series: 'gateway_usage_reads_total{job="over-divided",instance="q",method="GetUsageReport",result="cancelled"}'
+        values: '0x4 17x54'
+      - series: 'gateway_usage_reads_total{job="over-divided",instance="q",method="GetUsageReport",result="ok"}'
+        values: '0x4 79x54'
+      - series: 'gateway_usage_reads_total{job="at",instance="a",method="GetUsageReport",result="cancelled"}'
+        values: '0x4 20x54'
+      - series: 'gateway_usage_reads_total{job="at",instance="a",method="GetUsageReport",result="ok"}'
+        values: '0x4 80x54'
+      - series: 'gateway_usage_reads_total{job="at-sick",instance="a",method="GetUsageReport",result="cancelled"}'
+        values: '0x4 20x54'
+      - series: 'gateway_usage_reads_total{job="at-sick",instance="a",method="GetUsageReport",result="ok"}'
+        values: '0x4 80x54'
+      - series: 'gateway_usage_reads_total{job="at-sick",instance="healthy",method="GetUsageReport",result="ok"}'
+        values: '0+1000x70'
+      - series: 'gateway_usage_reads_total{job="at-divided",instance="p0",method="GetUsageReport",result="cancelled"}'
+        values: '0x4 4x54'
+      - series: 'gateway_usage_reads_total{job="at-divided",instance="q",method="GetUsageReport",result="cancelled"}'
+        values: '0x4 16x54'
+      - series: 'gateway_usage_reads_total{job="at-divided",instance="q",method="GetUsageReport",result="ok"}'
+        values: '0x4 80x54'
+      - series: 'gateway_usage_reads_total{job="just",instance="a",method="GetUsageReport",result="cancelled"}'
+        values: '0x4 201x54'
+      - series: 'gateway_usage_reads_total{job="just",instance="a",method="GetUsageReport",result="ok"}'
+        values: '0x4 799x54'
+      - series: 'gateway_usage_reads_total{job="just-sick",instance="a",method="GetUsageReport",result="cancelled"}'
+        values: '0x4 201x54'
+      - series: 'gateway_usage_reads_total{job="just-sick",instance="a",method="GetUsageReport",result="ok"}'
+        values: '0x4 799x54'
+      - series: 'gateway_usage_reads_total{job="just-sick",instance="healthy",method="GetUsageReport",result="ok"}'
+        values: '0+1000x70'
+      - series: 'gateway_usage_reads_total{job="just-divided",instance="p0",method="GetUsageReport",result="cancelled"}'
+        values: '0x4 4x54'
+      - series: 'gateway_usage_reads_total{job="just-divided",instance="q",method="GetUsageReport",result="cancelled"}'
+        values: '0x4 197x54'
+      - series: 'gateway_usage_reads_total{job="just-divided",instance="q",method="GetUsageReport",result="ok"}'
+        values: '0x4 799x54'
+      - series: 'gateway_usage_reads_total{job="few",instance="a",method="GetUsageReport",result="cancelled"}'
+        values: '0x4 4x54'
+      - series: 'gateway_usage_reads_total{job="few",instance="a",method="GetUsageReport",result="ok"}'
+        values: '0x4 6x54'
+      - series: 'gateway_usage_reads_total{job="few-sick",instance="a",method="GetUsageReport",result="cancelled"}'
+        values: '0x4 4x54'
+      - series: 'gateway_usage_reads_total{job="few-sick",instance="a",method="GetUsageReport",result="ok"}'
+        values: '0x4 6x54'
+      - series: 'gateway_usage_reads_total{job="few-sick",instance="healthy",method="GetUsageReport",result="ok"}'
+        values: '0+1000x70'
+      - series: 'gateway_usage_reads_total{job="few-divided",instance="p0",method="GetUsageReport",result="cancelled"}'
+        values: '0x4 4x54'
+      - series: 'gateway_usage_reads_total{job="few-divided",instance="q",method="GetUsageReport",result="cancelled"}'
+        values: '0x59'
+      - series: 'gateway_usage_reads_total{job="few-divided",instance="q",method="GetUsageReport",result="ok"}'
+        values: '0x4 6x54'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: GatewayUsageReadsFailing
+        exp_alerts:
+          - exp_labels: { severity: warning, job: five }
+            exp_annotations: *usage
+          - exp_labels: { severity: warning, job: five-sick }
+            exp_annotations: *usage
+          - exp_labels: { severity: warning, job: five-divided }
+            exp_annotations: *usage
+          - exp_labels: { severity: warning, job: over }
+            exp_annotations: *usage
+          - exp_labels: { severity: warning, job: over-sick }
+            exp_annotations: *usage
+          - exp_labels: { severity: warning, job: over-divided }
+            exp_annotations: *usage
+          - exp_labels: { severity: warning, job: just }
+            exp_annotations: *usage
+          - exp_labels: { severity: warning, job: just-sick }
+            exp_annotations: *usage
+          - exp_labels: { severity: warning, job: just-divided }
+            exp_annotations: *usage
+
+  # GatewayUsageReadsFailing: the results that are in neither part change nothing. `over` has 21 % failed reads
+  # and fires, `at` has 20 %, and `four` has 4 failed reads.
+  - interval: 1m
+    input_series:
+      - series: 'gateway_usage_reads_total{job="over",instance="a",method="GetUsageReport",result="store_unavailable"}'
+        values: '0x4 21x54'
+      - series: 'gateway_usage_reads_total{job="over",instance="a",method="GetUsageReport",result="ok"}'
+        values: '0x4 79x54'
+      - series: 'gateway_usage_reads_total{job="over",instance="a",method="GetUsageReport",result="denied"}'
+        values: '0x4 100x54'
+      - series: 'gateway_usage_reads_total{job="over",instance="a",method="GetUsageReport",result="invalid"}'
+        values: '0x4 100x54'
+      - series: 'gateway_usage_reads_total{job="over",instance="a",method="GetUsageReport",result="limited"}'
+        values: '0x4 100x54'
+      - series: 'gateway_usage_reads_total{job="over",instance="a",method="GetUsageReport",result="iam_unavailable"}'
+        values: '0x4 100x54'
+      - series: 'gateway_usage_reads_total{job="over-sick",instance="a",method="GetUsageReport",result="store_unavailable"}'
+        values: '0x4 21x54'
+      - series: 'gateway_usage_reads_total{job="over-sick",instance="a",method="GetUsageReport",result="ok"}'
+        values: '0x4 79x54'
+      - series: 'gateway_usage_reads_total{job="over-sick",instance="a",method="GetUsageReport",result="denied"}'
+        values: '0x4 100x54'
+      - series: 'gateway_usage_reads_total{job="over-sick",instance="a",method="GetUsageReport",result="invalid"}'
+        values: '0x4 100x54'
+      - series: 'gateway_usage_reads_total{job="over-sick",instance="a",method="GetUsageReport",result="limited"}'
+        values: '0x4 100x54'
+      - series: 'gateway_usage_reads_total{job="over-sick",instance="a",method="GetUsageReport",result="iam_unavailable"}'
+        values: '0x4 100x54'
+      - series: 'gateway_usage_reads_total{job="over-sick",instance="healthy",method="GetUsageReport",result="ok"}'
+        values: '0+1000x70'
+      - series: 'gateway_usage_reads_total{job="over-divided",instance="p0",method="GetUsageReport",result="store_unavailable"}'
+        values: '0x4 4x54'
+      - series: 'gateway_usage_reads_total{job="over-divided",instance="q",method="GetUsageReport",result="store_unavailable"}'
+        values: '0x4 17x54'
+      - series: 'gateway_usage_reads_total{job="over-divided",instance="q",method="GetUsageReport",result="ok"}'
+        values: '0x4 79x54'
+      - series: 'gateway_usage_reads_total{job="over-divided",instance="q",method="GetUsageReport",result="denied"}'
+        values: '0x4 100x54'
+      - series: 'gateway_usage_reads_total{job="over-divided",instance="q",method="GetUsageReport",result="invalid"}'
+        values: '0x4 100x54'
+      - series: 'gateway_usage_reads_total{job="over-divided",instance="q",method="GetUsageReport",result="limited"}'
+        values: '0x4 100x54'
+      - series: 'gateway_usage_reads_total{job="over-divided",instance="q",method="GetUsageReport",result="iam_unavailable"}'
+        values: '0x4 100x54'
+      - series: 'gateway_usage_reads_total{job="at",instance="a",method="GetUsageReport",result="store_unavailable"}'
+        values: '0x4 20x54'
+      - series: 'gateway_usage_reads_total{job="at",instance="a",method="GetUsageReport",result="ok"}'
+        values: '0x4 80x54'
+      - series: 'gateway_usage_reads_total{job="at",instance="a",method="GetUsageReport",result="denied"}'
+        values: '0x4 100x54'
+      - series: 'gateway_usage_reads_total{job="at",instance="a",method="GetUsageReport",result="invalid"}'
+        values: '0x4 100x54'
+      - series: 'gateway_usage_reads_total{job="at",instance="a",method="GetUsageReport",result="limited"}'
+        values: '0x4 100x54'
+      - series: 'gateway_usage_reads_total{job="at",instance="a",method="GetUsageReport",result="iam_unavailable"}'
+        values: '0x4 100x54'
+      - series: 'gateway_usage_reads_total{job="at-sick",instance="a",method="GetUsageReport",result="store_unavailable"}'
+        values: '0x4 20x54'
+      - series: 'gateway_usage_reads_total{job="at-sick",instance="a",method="GetUsageReport",result="ok"}'
+        values: '0x4 80x54'
+      - series: 'gateway_usage_reads_total{job="at-sick",instance="a",method="GetUsageReport",result="denied"}'
+        values: '0x4 100x54'
+      - series: 'gateway_usage_reads_total{job="at-sick",instance="a",method="GetUsageReport",result="invalid"}'
+        values: '0x4 100x54'
+      - series: 'gateway_usage_reads_total{job="at-sick",instance="a",method="GetUsageReport",result="limited"}'
+        values: '0x4 100x54'
+      - series: 'gateway_usage_reads_total{job="at-sick",instance="a",method="GetUsageReport",result="iam_unavailable"}'
+        values: '0x4 100x54'
+      - series: 'gateway_usage_reads_total{job="at-sick",instance="healthy",method="GetUsageReport",result="ok"}'
+        values: '0+1000x70'
+      - series: 'gateway_usage_reads_total{job="at-divided",instance="p0",method="GetUsageReport",result="store_unavailable"}'
+        values: '0x4 4x54'
+      - series: 'gateway_usage_reads_total{job="at-divided",instance="q",method="GetUsageReport",result="store_unavailable"}'
+        values: '0x4 16x54'
+      - series: 'gateway_usage_reads_total{job="at-divided",instance="q",method="GetUsageReport",result="ok"}'
+        values: '0x4 80x54'
+      - series: 'gateway_usage_reads_total{job="at-divided",instance="q",method="GetUsageReport",result="denied"}'
+        values: '0x4 100x54'
+      - series: 'gateway_usage_reads_total{job="at-divided",instance="q",method="GetUsageReport",result="invalid"}'
+        values: '0x4 100x54'
+      - series: 'gateway_usage_reads_total{job="at-divided",instance="q",method="GetUsageReport",result="limited"}'
+        values: '0x4 100x54'
+      - series: 'gateway_usage_reads_total{job="at-divided",instance="q",method="GetUsageReport",result="iam_unavailable"}'
+        values: '0x4 100x54'
+      - series: 'gateway_usage_reads_total{job="four",instance="a",method="GetUsageReport",result="store_unavailable"}'
+        values: '0x4 4x54'
+      - series: 'gateway_usage_reads_total{job="four",instance="a",method="GetUsageReport",result="denied"}'
+        values: '0x4 100x54'
+      - series: 'gateway_usage_reads_total{job="four",instance="a",method="GetUsageReport",result="invalid"}'
+        values: '0x4 100x54'
+      - series: 'gateway_usage_reads_total{job="four",instance="a",method="GetUsageReport",result="limited"}'
+        values: '0x4 100x54'
+      - series: 'gateway_usage_reads_total{job="four",instance="a",method="GetUsageReport",result="iam_unavailable"}'
+        values: '0x4 100x54'
+      - series: 'gateway_usage_reads_total{job="four-sick",instance="a",method="GetUsageReport",result="store_unavailable"}'
+        values: '0x4 4x54'
+      - series: 'gateway_usage_reads_total{job="four-sick",instance="a",method="GetUsageReport",result="denied"}'
+        values: '0x4 100x54'
+      - series: 'gateway_usage_reads_total{job="four-sick",instance="a",method="GetUsageReport",result="invalid"}'
+        values: '0x4 100x54'
+      - series: 'gateway_usage_reads_total{job="four-sick",instance="a",method="GetUsageReport",result="limited"}'
+        values: '0x4 100x54'
+      - series: 'gateway_usage_reads_total{job="four-sick",instance="a",method="GetUsageReport",result="iam_unavailable"}'
+        values: '0x4 100x54'
+      - series: 'gateway_usage_reads_total{job="four-sick",instance="healthy",method="GetUsageReport",result="ok"}'
+        values: '0+1000x70'
+      - series: 'gateway_usage_reads_total{job="four-divided",instance="p0",method="GetUsageReport",result="store_unavailable"}'
+        values: '0x4 4x54'
+      - series: 'gateway_usage_reads_total{job="four-divided",instance="q",method="GetUsageReport",result="store_unavailable"}'
+        values: '0x59'
+      - series: 'gateway_usage_reads_total{job="four-divided",instance="q",method="GetUsageReport",result="denied"}'
+        values: '0x4 100x54'
+      - series: 'gateway_usage_reads_total{job="four-divided",instance="q",method="GetUsageReport",result="invalid"}'
+        values: '0x4 100x54'
+      - series: 'gateway_usage_reads_total{job="four-divided",instance="q",method="GetUsageReport",result="limited"}'
+        values: '0x4 100x54'
+      - series: 'gateway_usage_reads_total{job="four-divided",instance="q",method="GetUsageReport",result="iam_unavailable"}'
+        values: '0x4 100x54'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: GatewayUsageReadsFailing
+        exp_alerts:
+          - exp_labels: { severity: warning, job: over }
+            exp_annotations: *usage
+          - exp_labels: { severity: warning, job: over-sick }
+            exp_annotations: *usage
+          - exp_labels: { severity: warning, job: over-divided }
+            exp_annotations: *usage
+
+  # GatewayUsageReadsFailing: the methods of one replica add up.
+  - interval: 1m
+    input_series:
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway",instance="a",method="GetUsageReport",result="store_unavailable"}'
+        values: '0x4 3x54'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway",instance="a",method="ListUsageFacets",result="too_slow"}'
+        values: '0x4 2x54'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-sick",instance="a",method="GetUsageReport",result="store_unavailable"}'
+        values: '0x4 3x54'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-sick",instance="a",method="ListUsageFacets",result="too_slow"}'
+        values: '0x4 2x54'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-sick",instance="healthy",method="GetUsageReport",result="ok"}'
+        values: '0+1000x70'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-divided",instance="p0",method="GetUsageReport",result="store_unavailable"}'
+        values: '0x4 3x54'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-divided",instance="q",method="GetUsageReport",result="store_unavailable"}'
+        values: '0x59'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-divided",instance="p1",method="ListUsageFacets",result="too_slow"}'
+        values: '0x4 2x54'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-divided",instance="q",method="ListUsageFacets",result="too_slow"}'
+        values: '0x59'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: GatewayUsageReadsFailing
+        exp_alerts:
+          - exp_labels: { severity: warning, job: paigasus-gateway }
+            exp_annotations: *usage
+          - exp_labels: { severity: warning, job: paigasus-gateway-sick }
+            exp_annotations: *usage
+          - exp_labels: { severity: warning, job: paigasus-gateway-divided }
+            exp_annotations: *usage
+
+  # GatewayUsageReadsFailing: the 2m hold and the 30m window. 5 reads fail between 4m and 5m. They count until
+  # 33m, and not at 34m.
+  - interval: 1m
+    input_series:
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway",instance="a",method="GetUsageReport",result="store_unavailable"}'
+        values: '0x4 5x54'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-sick",instance="a",method="GetUsageReport",result="store_unavailable"}'
+        values: '0x4 5x54'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-sick",instance="healthy",method="GetUsageReport",result="ok"}'
+        values: '0+1000x70'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-divided",instance="p0",method="GetUsageReport",result="store_unavailable"}'
+        values: '0x4 4x54'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-divided",instance="q",method="GetUsageReport",result="store_unavailable"}'
+        values: '0x4 1x54'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: GatewayUsageReadsFailing
+        exp_alerts: []
+      - eval_time: 7m
+        alertname: GatewayUsageReadsFailing
+        exp_alerts:
+          - exp_labels: { severity: warning, job: paigasus-gateway }
+            exp_annotations: *usage
+          - exp_labels: { severity: warning, job: paigasus-gateway-sick }
+            exp_annotations: *usage
+          - exp_labels: { severity: warning, job: paigasus-gateway-divided }
+            exp_annotations: *usage
+      - eval_time: 33m
+        alertname: GatewayUsageReadsFailing
+        exp_alerts:
+          - exp_labels: { severity: warning, job: paigasus-gateway }
+            exp_annotations: *usage
+          - exp_labels: { severity: warning, job: paigasus-gateway-sick }
+            exp_annotations: *usage
+          - exp_labels: { severity: warning, job: paigasus-gateway-divided }
+            exp_annotations: *usage
+      - eval_time: 34m
+        alertname: GatewayUsageReadsFailing
+        exp_alerts: []
+
+  # GatewayUsageReadsFailing: the window of the minimum. 4 reads fail at 5m and 1 at 25m.
+  - interval: 1m
+    input_series:
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway",instance="a",method="GetUsageReport",result="store_unavailable"}'
+        values: '0x4 4x19 5x34'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-sick",instance="a",method="GetUsageReport",result="store_unavailable"}'
+        values: '0x4 4x19 5x34'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-sick",instance="healthy",method="GetUsageReport",result="ok"}'
+        values: '0+1000x70'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-divided",instance="p0",method="GetUsageReport",result="store_unavailable"}'
+        values: '0x4 4x54'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-divided",instance="q",method="GetUsageReport",result="store_unavailable"}'
+        values: '0x24 1x34'
+    alert_rule_test:
+      - eval_time: 33m
+        alertname: GatewayUsageReadsFailing
+        exp_alerts:
+          - exp_labels: { severity: warning, job: paigasus-gateway }
+            exp_annotations: *usage
+          - exp_labels: { severity: warning, job: paigasus-gateway-sick }
+            exp_annotations: *usage
+          - exp_labels: { severity: warning, job: paigasus-gateway-divided }
+            exp_annotations: *usage
+      - eval_time: 34m
+        alertname: GatewayUsageReadsFailing
+        exp_alerts: []
+
+  # GatewayUsageReadsFailing: the window of the failed part of the ratio. In `a`, 30 reads fail at 5m. At 25m, 5 more
+  # fail and 95 succeed. At 34m the ratio is 5 of 100. In `old`, 21 reads fail at 5m and 79 succeed at 25m: the alert
+  # fires at 33m.
+  - interval: 1m
+    input_series:
+      - series: 'gateway_usage_reads_total{job="a",instance="a",method="GetUsageReport",result="store_unavailable"}'
+        values: '0x4 30x19 35x34'
+      - series: 'gateway_usage_reads_total{job="a",instance="a",method="GetUsageReport",result="ok"}'
+        values: '0x24 95x34'
+      - series: 'gateway_usage_reads_total{job="a-sick",instance="a",method="GetUsageReport",result="store_unavailable"}'
+        values: '0x4 30x19 35x34'
+      - series: 'gateway_usage_reads_total{job="a-sick",instance="a",method="GetUsageReport",result="ok"}'
+        values: '0x24 95x34'
+      - series: 'gateway_usage_reads_total{job="a-sick",instance="healthy",method="GetUsageReport",result="ok"}'
+        values: '0+1000x70'
+      - series: 'gateway_usage_reads_total{job="a-divided",instance="p0",method="GetUsageReport",result="store_unavailable"}'
+        values: '0x4 4x54'
+      - series: 'gateway_usage_reads_total{job="a-divided",instance="q",method="GetUsageReport",result="store_unavailable"}'
+        values: '0x4 26x19 31x34'
+      - series: 'gateway_usage_reads_total{job="a-divided",instance="q",method="GetUsageReport",result="ok"}'
+        values: '0x24 95x34'
+      - series: 'gateway_usage_reads_total{job="old",instance="a",method="GetUsageReport",result="store_unavailable"}'
+        values: '0x4 21x54'
+      - series: 'gateway_usage_reads_total{job="old",instance="a",method="GetUsageReport",result="ok"}'
+        values: '0x24 79x34'
+      - series: 'gateway_usage_reads_total{job="old-sick",instance="a",method="GetUsageReport",result="store_unavailable"}'
+        values: '0x4 21x54'
+      - series: 'gateway_usage_reads_total{job="old-sick",instance="a",method="GetUsageReport",result="ok"}'
+        values: '0x24 79x34'
+      - series: 'gateway_usage_reads_total{job="old-sick",instance="healthy",method="GetUsageReport",result="ok"}'
+        values: '0+1000x70'
+      - series: 'gateway_usage_reads_total{job="old-divided",instance="p0",method="GetUsageReport",result="store_unavailable"}'
+        values: '0x4 4x54'
+      - series: 'gateway_usage_reads_total{job="old-divided",instance="q",method="GetUsageReport",result="store_unavailable"}'
+        values: '0x4 17x54'
+      - series: 'gateway_usage_reads_total{job="old-divided",instance="q",method="GetUsageReport",result="ok"}'
+        values: '0x24 79x34'
+    alert_rule_test:
+      - eval_time: 34m
+        alertname: GatewayUsageReadsFailing
+        exp_alerts: []
+      - eval_time: 33m
+        alertname: GatewayUsageReadsFailing
+        exp_alerts:
+          - exp_labels: { severity: warning, job: a }
+            exp_annotations: *usage
+          - exp_labels: { severity: warning, job: a-sick }
+            exp_annotations: *usage
+          - exp_labels: { severity: warning, job: a-divided }
+            exp_annotations: *usage
+          - exp_labels: { severity: warning, job: old }
+            exp_annotations: *usage
+          - exp_labels: { severity: warning, job: old-sick }
+            exp_annotations: *usage
+          - exp_labels: { severity: warning, job: old-divided }
+            exp_annotations: *usage
+
+  # GatewayUsageReadsFailing: the window of the whole of the ratio. 80 reads succeed at 5m and 20 fail at 25m. At 33m
+  # the ratio is 20 of 100. At 34m the good reads left the window, and the alert fires after the 2m hold.
+  - interval: 1m
+    input_series:
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway",instance="a",method="GetUsageReport",result="ok"}'
+        values: '0x4 80x54'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway",instance="a",method="GetUsageReport",result="store_unavailable"}'
+        values: '0x24 20x34'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-sick",instance="a",method="GetUsageReport",result="ok"}'
+        values: '0x4 80x54'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-sick",instance="a",method="GetUsageReport",result="store_unavailable"}'
+        values: '0x24 20x34'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-sick",instance="healthy",method="GetUsageReport",result="ok"}'
+        values: '0+1000x70'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-divided",instance="q",method="GetUsageReport",result="ok"}'
+        values: '0x4 80x54'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-divided",instance="p1",method="GetUsageReport",result="store_unavailable"}'
+        values: '0x24 4x34'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-divided",instance="q",method="GetUsageReport",result="store_unavailable"}'
+        values: '0x24 16x34'
+    alert_rule_test:
+      - eval_time: 35m
+        alertname: GatewayUsageReadsFailing
+        exp_alerts: []
+      - eval_time: 36m
+        alertname: GatewayUsageReadsFailing
+        exp_alerts:
+          - exp_labels: { severity: warning, job: paigasus-gateway }
+            exp_annotations: *usage
+          - exp_labels: { severity: warning, job: paigasus-gateway-sick }
+            exp_annotations: *usage
+          - exp_labels: { severity: warning, job: paigasus-gateway-divided }
+            exp_annotations: *usage
+
+  # GatewayUsageReadsFailing: the window of the whole of the ratio of the job. 80 reads succeed at 5m on one replica, and
+  # 4 fail at 25m on each of 5 others, so the replica part cannot fire. At 34m the good reads leave the window.
+  - interval: 1m
+    input_series:
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway",instance="good",method="GetUsageReport",result="ok"}'
+        values: '0x4 80x55'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway",instance="p0",method="GetUsageReport",result="store_unavailable"}'
+        values: '0x24 4x35'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway",instance="p1",method="GetUsageReport",result="store_unavailable"}'
+        values: '0x24 4x35'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway",instance="p2",method="GetUsageReport",result="store_unavailable"}'
+        values: '0x24 4x35'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway",instance="p3",method="GetUsageReport",result="store_unavailable"}'
+        values: '0x24 4x35'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway",instance="p4",method="GetUsageReport",result="store_unavailable"}'
+        values: '0x24 4x35'
+    alert_rule_test:
+      - eval_time: 35m
+        alertname: GatewayUsageReadsFailing
+        exp_alerts: []
+      - eval_time: 36m
+        alertname: GatewayUsageReadsFailing
+        exp_alerts:
+          - exp_labels: { severity: warning, job: paigasus-gateway }
+            exp_annotations: *usage
+
+  # GatewayUsageReadsFailing: three replicas, one person who opens the page each 5 minutes, 2 failed reads for each
+  # load. The connection moves, so each replica has 4 failed reads. Each read fails, and one alert fires for the job.
+  - interval: 1m
+    input_series:
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway",instance="a",method="GetUsageReport",result="store_unavailable"}'
+        values: '0x4 2x4 4x49'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway",instance="b",method="GetUsageReport",result="store_unavailable"}'
+        values: '0x14 2x4 4x39'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway",instance="c",method="GetUsageReport",result="store_unavailable"}'
+        values: '0x24 2x4 4x29'
+    alert_rule_test:
+      - eval_time: 34m
+        alertname: GatewayUsageReadsFailing
+        exp_alerts:
+          - exp_labels: { severity: warning, job: paigasus-gateway }
+            exp_annotations: *usage
+
+  # GatewayUsageReadsFailing: one sick replica of three, with many good reads on the others. The share of the job is
+  # 6 of 206. The replica part fires, because each read of `a` fails.
+  - interval: 1m
+    input_series:
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway",instance="a",method="GetUsageReport",result="store_unavailable"}'
+        values: '0x4 6x54'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway",instance="b",method="GetUsageReport",result="ok"}'
+        values: '0x4 100x54'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway",instance="c",method="GetUsageReport",result="ok"}'
+        values: '0x4 100x54'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: GatewayUsageReadsFailing
+        exp_alerts:
+          - exp_labels: { severity: warning, job: paigasus-gateway }
+            exp_annotations: *usage
+
+  # GatewayUsageReadsFailing: one sick replica of three with the same traffic as the others. Both parts are true, and
+  # the job gets one alert.
+  - interval: 1m
+    input_series:
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway",instance="a",method="GetUsageReport",result="store_unavailable"}'
+        values: '0x4 12x54'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway",instance="b",method="GetUsageReport",result="ok"}'
+        values: '0x4 12x54'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway",instance="c",method="GetUsageReport",result="ok"}'
+        values: '0x4 12x54'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: GatewayUsageReadsFailing
+        exp_alerts:
+          - exp_labels: { severity: warning, job: paigasus-gateway }
+            exp_annotations: *usage
+
+  # GatewayUsageReadsFailing: three healthy replicas, each with 4 failed reads of 100. Nothing fires.
+  - interval: 1m
+    input_series:
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway",instance="a",method="GetUsageReport",result="store_unavailable"}'
+        values: '0x4 4x54'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway",instance="a",method="GetUsageReport",result="ok"}'
+        values: '0x4 96x54'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway",instance="b",method="GetUsageReport",result="store_unavailable"}'
+        values: '0x4 4x54'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway",instance="b",method="GetUsageReport",result="ok"}'
+        values: '0x4 96x54'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway",instance="c",method="GetUsageReport",result="store_unavailable"}'
+        values: '0x4 4x54'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway",instance="c",method="GetUsageReport",result="ok"}'
+        values: '0x4 96x54'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: GatewayUsageReadsFailing
+        exp_alerts: []
+
+  # GatewayUsageReadsFailing: two gateways, each with 3 failed reads, on replicas of the same name. The jobs do not
+  # add up.
+  - interval: 1m
+    input_series:
+      - series: 'gateway_usage_reads_total{job="one",instance="a",method="GetUsageReport",result="store_unavailable"}'
+        values: '0x4 3x54'
+      - series: 'gateway_usage_reads_total{job="two",instance="a",method="GetUsageReport",result="store_unavailable"}'
+        values: '0x4 3x54'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: GatewayUsageReadsFailing
+        exp_alerts: []
+
+  # GatewayUsageReadsIamUnavailable. Most cases run in three layouts, as the cases of GatewayUsageReadsFailing: `x` (one replica), `x-sick`
+  # (also a healthy replica, so only the replica part can fire) and `x-divided` (only the job part can fire).
+  # Half of the reads get no decision.
+  - interval: 1m
+    input_series:
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway",instance="a",method="GetUsageReport",result="iam_unavailable"}'
+        values: '0+1x40'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway",instance="a",method="GetUsageReport",result="ok"}'
+        values: '0+1x40'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-sick",instance="a",method="GetUsageReport",result="iam_unavailable"}'
+        values: '0+1x40'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-sick",instance="a",method="GetUsageReport",result="ok"}'
+        values: '0+1x40'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-sick",instance="healthy",method="GetUsageReport",result="ok"}'
+        values: '0+1000x70'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-divided",instance="p0",method="GetUsageReport",result="iam_unavailable"}'
+        values: '0+1x4 4x35'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-divided",instance="q",method="GetUsageReport",result="iam_unavailable"}'
+        values: '0x4 1+1x35'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-divided",instance="q",method="GetUsageReport",result="ok"}'
+        values: '0+1x40'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: GatewayUsageReadsIamUnavailable
+        exp_alerts:
+          - exp_labels: { severity: warning, job: paigasus-gateway }
+            exp_annotations: &usage_iam
+              summary: "Gateway usage reads get no decision from IAM"
+              description: 'In the last 30m at least 5 usage reads of the gateway, or of one of its replicas, got no decision from IAM, and they were more than 20 % of the reads that succeeded or failed. The Usage and Spend pages show an error for these reads. This alert does not read the chat requests. See RUNBOOK-observability.md, section "GatewayUsageReadsIamUnavailable".'
+              runbook_url: "docs/ops/RUNBOOK-observability.md#gatewayusagereadsiamunavailable--usage-reads-get-no-iam-decision-warning"
+          - exp_labels: { severity: warning, job: paigasus-gateway-sick }
+            exp_annotations: *usage_iam
+          - exp_labels: { severity: warning, job: paigasus-gateway-divided }
+            exp_annotations: *usage_iam
+
+  # GatewayUsageReadsIamUnavailable: the edges. `five` has 5 reads with no decision and `four` has 4. `over` has 21 of 100, `at` 20 of 100,
+  # `just` 201 of 1000 and `few` 4 of 10.
+  - interval: 1m
+    input_series:
+      - series: 'gateway_usage_reads_total{job="five",instance="a",method="GetUsageReport",result="iam_unavailable"}'
+        values: '0x4 5x54'
+      - series: 'gateway_usage_reads_total{job="five-sick",instance="a",method="GetUsageReport",result="iam_unavailable"}'
+        values: '0x4 5x54'
+      - series: 'gateway_usage_reads_total{job="five-sick",instance="healthy",method="GetUsageReport",result="ok"}'
+        values: '0+1000x70'
+      - series: 'gateway_usage_reads_total{job="five-divided",instance="p0",method="GetUsageReport",result="iam_unavailable"}'
+        values: '0x4 4x54'
+      - series: 'gateway_usage_reads_total{job="five-divided",instance="q",method="GetUsageReport",result="iam_unavailable"}'
+        values: '0x4 1x54'
+      - series: 'gateway_usage_reads_total{job="four",instance="a",method="GetUsageReport",result="iam_unavailable"}'
+        values: '0x4 4x54'
+      - series: 'gateway_usage_reads_total{job="four-sick",instance="a",method="GetUsageReport",result="iam_unavailable"}'
+        values: '0x4 4x54'
+      - series: 'gateway_usage_reads_total{job="four-sick",instance="healthy",method="GetUsageReport",result="ok"}'
+        values: '0+1000x70'
+      - series: 'gateway_usage_reads_total{job="four-divided",instance="p0",method="GetUsageReport",result="iam_unavailable"}'
+        values: '0x4 4x54'
+      - series: 'gateway_usage_reads_total{job="four-divided",instance="q",method="GetUsageReport",result="iam_unavailable"}'
+        values: '0x59'
+      - series: 'gateway_usage_reads_total{job="over",instance="a",method="GetUsageReport",result="iam_unavailable"}'
+        values: '0x4 21x54'
+      - series: 'gateway_usage_reads_total{job="over",instance="a",method="GetUsageReport",result="ok"}'
+        values: '0x4 79x54'
+      - series: 'gateway_usage_reads_total{job="over-sick",instance="a",method="GetUsageReport",result="iam_unavailable"}'
+        values: '0x4 21x54'
+      - series: 'gateway_usage_reads_total{job="over-sick",instance="a",method="GetUsageReport",result="ok"}'
+        values: '0x4 79x54'
+      - series: 'gateway_usage_reads_total{job="over-sick",instance="healthy",method="GetUsageReport",result="ok"}'
+        values: '0+1000x70'
+      - series: 'gateway_usage_reads_total{job="over-divided",instance="p0",method="GetUsageReport",result="iam_unavailable"}'
+        values: '0x4 4x54'
+      - series: 'gateway_usage_reads_total{job="over-divided",instance="q",method="GetUsageReport",result="iam_unavailable"}'
+        values: '0x4 17x54'
+      - series: 'gateway_usage_reads_total{job="over-divided",instance="q",method="GetUsageReport",result="ok"}'
+        values: '0x4 79x54'
+      - series: 'gateway_usage_reads_total{job="at",instance="a",method="GetUsageReport",result="iam_unavailable"}'
+        values: '0x4 20x54'
+      - series: 'gateway_usage_reads_total{job="at",instance="a",method="GetUsageReport",result="ok"}'
+        values: '0x4 80x54'
+      - series: 'gateway_usage_reads_total{job="at-sick",instance="a",method="GetUsageReport",result="iam_unavailable"}'
+        values: '0x4 20x54'
+      - series: 'gateway_usage_reads_total{job="at-sick",instance="a",method="GetUsageReport",result="ok"}'
+        values: '0x4 80x54'
+      - series: 'gateway_usage_reads_total{job="at-sick",instance="healthy",method="GetUsageReport",result="ok"}'
+        values: '0+1000x70'
+      - series: 'gateway_usage_reads_total{job="at-divided",instance="p0",method="GetUsageReport",result="iam_unavailable"}'
+        values: '0x4 4x54'
+      - series: 'gateway_usage_reads_total{job="at-divided",instance="q",method="GetUsageReport",result="iam_unavailable"}'
+        values: '0x4 16x54'
+      - series: 'gateway_usage_reads_total{job="at-divided",instance="q",method="GetUsageReport",result="ok"}'
+        values: '0x4 80x54'
+      - series: 'gateway_usage_reads_total{job="just",instance="a",method="GetUsageReport",result="iam_unavailable"}'
+        values: '0x4 201x54'
+      - series: 'gateway_usage_reads_total{job="just",instance="a",method="GetUsageReport",result="ok"}'
+        values: '0x4 799x54'
+      - series: 'gateway_usage_reads_total{job="just-sick",instance="a",method="GetUsageReport",result="iam_unavailable"}'
+        values: '0x4 201x54'
+      - series: 'gateway_usage_reads_total{job="just-sick",instance="a",method="GetUsageReport",result="ok"}'
+        values: '0x4 799x54'
+      - series: 'gateway_usage_reads_total{job="just-sick",instance="healthy",method="GetUsageReport",result="ok"}'
+        values: '0+1000x70'
+      - series: 'gateway_usage_reads_total{job="just-divided",instance="p0",method="GetUsageReport",result="iam_unavailable"}'
+        values: '0x4 4x54'
+      - series: 'gateway_usage_reads_total{job="just-divided",instance="q",method="GetUsageReport",result="iam_unavailable"}'
+        values: '0x4 197x54'
+      - series: 'gateway_usage_reads_total{job="just-divided",instance="q",method="GetUsageReport",result="ok"}'
+        values: '0x4 799x54'
+      - series: 'gateway_usage_reads_total{job="few",instance="a",method="GetUsageReport",result="iam_unavailable"}'
+        values: '0x4 4x54'
+      - series: 'gateway_usage_reads_total{job="few",instance="a",method="GetUsageReport",result="ok"}'
+        values: '0x4 6x54'
+      - series: 'gateway_usage_reads_total{job="few-sick",instance="a",method="GetUsageReport",result="iam_unavailable"}'
+        values: '0x4 4x54'
+      - series: 'gateway_usage_reads_total{job="few-sick",instance="a",method="GetUsageReport",result="ok"}'
+        values: '0x4 6x54'
+      - series: 'gateway_usage_reads_total{job="few-sick",instance="healthy",method="GetUsageReport",result="ok"}'
+        values: '0+1000x70'
+      - series: 'gateway_usage_reads_total{job="few-divided",instance="p0",method="GetUsageReport",result="iam_unavailable"}'
+        values: '0x4 4x54'
+      - series: 'gateway_usage_reads_total{job="few-divided",instance="q",method="GetUsageReport",result="iam_unavailable"}'
+        values: '0x59'
+      - series: 'gateway_usage_reads_total{job="few-divided",instance="q",method="GetUsageReport",result="ok"}'
+        values: '0x4 6x54'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: GatewayUsageReadsIamUnavailable
+        exp_alerts:
+          - exp_labels: { severity: warning, job: five }
+            exp_annotations: *usage_iam
+          - exp_labels: { severity: warning, job: five-sick }
+            exp_annotations: *usage_iam
+          - exp_labels: { severity: warning, job: five-divided }
+            exp_annotations: *usage_iam
+          - exp_labels: { severity: warning, job: over }
+            exp_annotations: *usage_iam
+          - exp_labels: { severity: warning, job: over-sick }
+            exp_annotations: *usage_iam
+          - exp_labels: { severity: warning, job: over-divided }
+            exp_annotations: *usage_iam
+          - exp_labels: { severity: warning, job: just }
+            exp_annotations: *usage_iam
+          - exp_labels: { severity: warning, job: just-sick }
+            exp_annotations: *usage_iam
+          - exp_labels: { severity: warning, job: just-divided }
+            exp_annotations: *usage_iam
+
+  # GatewayUsageReadsIamUnavailable: the result store_unavailable is in the whole and not in the part. `over` has 21 of 100, `at` 20 of 100, and
+  # `none` has only store_unavailable. `low` has 4 reads with no decision and 4 of store_unavailable: too few.
+  - interval: 1m
+    input_series:
+      - series: 'gateway_usage_reads_total{job="over",instance="a",method="GetUsageReport",result="iam_unavailable"}'
+        values: '0x4 21x54'
+      - series: 'gateway_usage_reads_total{job="over",instance="a",method="GetUsageReport",result="store_unavailable"}'
+        values: '0x4 79x54'
+      - series: 'gateway_usage_reads_total{job="over-sick",instance="a",method="GetUsageReport",result="iam_unavailable"}'
+        values: '0x4 21x54'
+      - series: 'gateway_usage_reads_total{job="over-sick",instance="a",method="GetUsageReport",result="store_unavailable"}'
+        values: '0x4 79x54'
+      - series: 'gateway_usage_reads_total{job="over-sick",instance="healthy",method="GetUsageReport",result="ok"}'
+        values: '0+1000x70'
+      - series: 'gateway_usage_reads_total{job="over-divided",instance="p0",method="GetUsageReport",result="iam_unavailable"}'
+        values: '0x4 4x54'
+      - series: 'gateway_usage_reads_total{job="over-divided",instance="q",method="GetUsageReport",result="iam_unavailable"}'
+        values: '0x4 17x54'
+      - series: 'gateway_usage_reads_total{job="over-divided",instance="q",method="GetUsageReport",result="store_unavailable"}'
+        values: '0x4 79x54'
+      - series: 'gateway_usage_reads_total{job="at",instance="a",method="GetUsageReport",result="iam_unavailable"}'
+        values: '0x4 20x54'
+      - series: 'gateway_usage_reads_total{job="at",instance="a",method="GetUsageReport",result="store_unavailable"}'
+        values: '0x4 80x54'
+      - series: 'gateway_usage_reads_total{job="at-sick",instance="a",method="GetUsageReport",result="iam_unavailable"}'
+        values: '0x4 20x54'
+      - series: 'gateway_usage_reads_total{job="at-sick",instance="a",method="GetUsageReport",result="store_unavailable"}'
+        values: '0x4 80x54'
+      - series: 'gateway_usage_reads_total{job="at-sick",instance="healthy",method="GetUsageReport",result="ok"}'
+        values: '0+1000x70'
+      - series: 'gateway_usage_reads_total{job="at-divided",instance="p0",method="GetUsageReport",result="iam_unavailable"}'
+        values: '0x4 4x54'
+      - series: 'gateway_usage_reads_total{job="at-divided",instance="q",method="GetUsageReport",result="iam_unavailable"}'
+        values: '0x4 16x54'
+      - series: 'gateway_usage_reads_total{job="at-divided",instance="q",method="GetUsageReport",result="store_unavailable"}'
+        values: '0x4 80x54'
+      - series: 'gateway_usage_reads_total{job="none",instance="a",method="GetUsageReport",result="store_unavailable"}'
+        values: '0x4 100x54'
+      - series: 'gateway_usage_reads_total{job="none-sick",instance="a",method="GetUsageReport",result="store_unavailable"}'
+        values: '0x4 100x54'
+      - series: 'gateway_usage_reads_total{job="none-sick",instance="healthy",method="GetUsageReport",result="ok"}'
+        values: '0+1000x70'
+      - series: 'gateway_usage_reads_total{job="none-divided",instance="q",method="GetUsageReport",result="store_unavailable"}'
+        values: '0x4 100x54'
+      - series: 'gateway_usage_reads_total{job="low",instance="a",method="GetUsageReport",result="iam_unavailable"}'
+        values: '0x4 4x54'
+      - series: 'gateway_usage_reads_total{job="low",instance="a",method="GetUsageReport",result="store_unavailable"}'
+        values: '0x4 4x54'
+      - series: 'gateway_usage_reads_total{job="low-sick",instance="a",method="GetUsageReport",result="iam_unavailable"}'
+        values: '0x4 4x54'
+      - series: 'gateway_usage_reads_total{job="low-sick",instance="a",method="GetUsageReport",result="store_unavailable"}'
+        values: '0x4 4x54'
+      - series: 'gateway_usage_reads_total{job="low-sick",instance="healthy",method="GetUsageReport",result="ok"}'
+        values: '0+1000x70'
+      - series: 'gateway_usage_reads_total{job="low-divided",instance="p0",method="GetUsageReport",result="iam_unavailable"}'
+        values: '0x4 4x54'
+      - series: 'gateway_usage_reads_total{job="low-divided",instance="q",method="GetUsageReport",result="iam_unavailable"}'
+        values: '0x59'
+      - series: 'gateway_usage_reads_total{job="low-divided",instance="q",method="GetUsageReport",result="store_unavailable"}'
+        values: '0x4 4x54'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: GatewayUsageReadsIamUnavailable
+        exp_alerts:
+          - exp_labels: { severity: warning, job: over }
+            exp_annotations: *usage_iam
+          - exp_labels: { severity: warning, job: over-sick }
+            exp_annotations: *usage_iam
+          - exp_labels: { severity: warning, job: over-divided }
+            exp_annotations: *usage_iam
+
+  # GatewayUsageReadsIamUnavailable: the result too_slow is in the whole and not in the part. `over` has 21 of 100, `at` 20 of 100, and
+  # `none` has only too_slow. `low` has 4 reads with no decision and 4 of too_slow: too few.
+  - interval: 1m
+    input_series:
+      - series: 'gateway_usage_reads_total{job="over",instance="a",method="GetUsageReport",result="iam_unavailable"}'
+        values: '0x4 21x54'
+      - series: 'gateway_usage_reads_total{job="over",instance="a",method="GetUsageReport",result="too_slow"}'
+        values: '0x4 79x54'
+      - series: 'gateway_usage_reads_total{job="over-sick",instance="a",method="GetUsageReport",result="iam_unavailable"}'
+        values: '0x4 21x54'
+      - series: 'gateway_usage_reads_total{job="over-sick",instance="a",method="GetUsageReport",result="too_slow"}'
+        values: '0x4 79x54'
+      - series: 'gateway_usage_reads_total{job="over-sick",instance="healthy",method="GetUsageReport",result="ok"}'
+        values: '0+1000x70'
+      - series: 'gateway_usage_reads_total{job="over-divided",instance="p0",method="GetUsageReport",result="iam_unavailable"}'
+        values: '0x4 4x54'
+      - series: 'gateway_usage_reads_total{job="over-divided",instance="q",method="GetUsageReport",result="iam_unavailable"}'
+        values: '0x4 17x54'
+      - series: 'gateway_usage_reads_total{job="over-divided",instance="q",method="GetUsageReport",result="too_slow"}'
+        values: '0x4 79x54'
+      - series: 'gateway_usage_reads_total{job="at",instance="a",method="GetUsageReport",result="iam_unavailable"}'
+        values: '0x4 20x54'
+      - series: 'gateway_usage_reads_total{job="at",instance="a",method="GetUsageReport",result="too_slow"}'
+        values: '0x4 80x54'
+      - series: 'gateway_usage_reads_total{job="at-sick",instance="a",method="GetUsageReport",result="iam_unavailable"}'
+        values: '0x4 20x54'
+      - series: 'gateway_usage_reads_total{job="at-sick",instance="a",method="GetUsageReport",result="too_slow"}'
+        values: '0x4 80x54'
+      - series: 'gateway_usage_reads_total{job="at-sick",instance="healthy",method="GetUsageReport",result="ok"}'
+        values: '0+1000x70'
+      - series: 'gateway_usage_reads_total{job="at-divided",instance="p0",method="GetUsageReport",result="iam_unavailable"}'
+        values: '0x4 4x54'
+      - series: 'gateway_usage_reads_total{job="at-divided",instance="q",method="GetUsageReport",result="iam_unavailable"}'
+        values: '0x4 16x54'
+      - series: 'gateway_usage_reads_total{job="at-divided",instance="q",method="GetUsageReport",result="too_slow"}'
+        values: '0x4 80x54'
+      - series: 'gateway_usage_reads_total{job="none",instance="a",method="GetUsageReport",result="too_slow"}'
+        values: '0x4 100x54'
+      - series: 'gateway_usage_reads_total{job="none-sick",instance="a",method="GetUsageReport",result="too_slow"}'
+        values: '0x4 100x54'
+      - series: 'gateway_usage_reads_total{job="none-sick",instance="healthy",method="GetUsageReport",result="ok"}'
+        values: '0+1000x70'
+      - series: 'gateway_usage_reads_total{job="none-divided",instance="q",method="GetUsageReport",result="too_slow"}'
+        values: '0x4 100x54'
+      - series: 'gateway_usage_reads_total{job="low",instance="a",method="GetUsageReport",result="iam_unavailable"}'
+        values: '0x4 4x54'
+      - series: 'gateway_usage_reads_total{job="low",instance="a",method="GetUsageReport",result="too_slow"}'
+        values: '0x4 4x54'
+      - series: 'gateway_usage_reads_total{job="low-sick",instance="a",method="GetUsageReport",result="iam_unavailable"}'
+        values: '0x4 4x54'
+      - series: 'gateway_usage_reads_total{job="low-sick",instance="a",method="GetUsageReport",result="too_slow"}'
+        values: '0x4 4x54'
+      - series: 'gateway_usage_reads_total{job="low-sick",instance="healthy",method="GetUsageReport",result="ok"}'
+        values: '0+1000x70'
+      - series: 'gateway_usage_reads_total{job="low-divided",instance="p0",method="GetUsageReport",result="iam_unavailable"}'
+        values: '0x4 4x54'
+      - series: 'gateway_usage_reads_total{job="low-divided",instance="q",method="GetUsageReport",result="iam_unavailable"}'
+        values: '0x59'
+      - series: 'gateway_usage_reads_total{job="low-divided",instance="q",method="GetUsageReport",result="too_slow"}'
+        values: '0x4 4x54'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: GatewayUsageReadsIamUnavailable
+        exp_alerts:
+          - exp_labels: { severity: warning, job: over }
+            exp_annotations: *usage_iam
+          - exp_labels: { severity: warning, job: over-sick }
+            exp_annotations: *usage_iam
+          - exp_labels: { severity: warning, job: over-divided }
+            exp_annotations: *usage_iam
+
+  # GatewayUsageReadsIamUnavailable: the result error is in the whole and not in the part. `over` has 21 of 100, `at` 20 of 100, and
+  # `none` has only error. `low` has 4 reads with no decision and 4 of error: too few.
+  - interval: 1m
+    input_series:
+      - series: 'gateway_usage_reads_total{job="over",instance="a",method="GetUsageReport",result="iam_unavailable"}'
+        values: '0x4 21x54'
+      - series: 'gateway_usage_reads_total{job="over",instance="a",method="GetUsageReport",result="error"}'
+        values: '0x4 79x54'
+      - series: 'gateway_usage_reads_total{job="over-sick",instance="a",method="GetUsageReport",result="iam_unavailable"}'
+        values: '0x4 21x54'
+      - series: 'gateway_usage_reads_total{job="over-sick",instance="a",method="GetUsageReport",result="error"}'
+        values: '0x4 79x54'
+      - series: 'gateway_usage_reads_total{job="over-sick",instance="healthy",method="GetUsageReport",result="ok"}'
+        values: '0+1000x70'
+      - series: 'gateway_usage_reads_total{job="over-divided",instance="p0",method="GetUsageReport",result="iam_unavailable"}'
+        values: '0x4 4x54'
+      - series: 'gateway_usage_reads_total{job="over-divided",instance="q",method="GetUsageReport",result="iam_unavailable"}'
+        values: '0x4 17x54'
+      - series: 'gateway_usage_reads_total{job="over-divided",instance="q",method="GetUsageReport",result="error"}'
+        values: '0x4 79x54'
+      - series: 'gateway_usage_reads_total{job="at",instance="a",method="GetUsageReport",result="iam_unavailable"}'
+        values: '0x4 20x54'
+      - series: 'gateway_usage_reads_total{job="at",instance="a",method="GetUsageReport",result="error"}'
+        values: '0x4 80x54'
+      - series: 'gateway_usage_reads_total{job="at-sick",instance="a",method="GetUsageReport",result="iam_unavailable"}'
+        values: '0x4 20x54'
+      - series: 'gateway_usage_reads_total{job="at-sick",instance="a",method="GetUsageReport",result="error"}'
+        values: '0x4 80x54'
+      - series: 'gateway_usage_reads_total{job="at-sick",instance="healthy",method="GetUsageReport",result="ok"}'
+        values: '0+1000x70'
+      - series: 'gateway_usage_reads_total{job="at-divided",instance="p0",method="GetUsageReport",result="iam_unavailable"}'
+        values: '0x4 4x54'
+      - series: 'gateway_usage_reads_total{job="at-divided",instance="q",method="GetUsageReport",result="iam_unavailable"}'
+        values: '0x4 16x54'
+      - series: 'gateway_usage_reads_total{job="at-divided",instance="q",method="GetUsageReport",result="error"}'
+        values: '0x4 80x54'
+      - series: 'gateway_usage_reads_total{job="none",instance="a",method="GetUsageReport",result="error"}'
+        values: '0x4 100x54'
+      - series: 'gateway_usage_reads_total{job="none-sick",instance="a",method="GetUsageReport",result="error"}'
+        values: '0x4 100x54'
+      - series: 'gateway_usage_reads_total{job="none-sick",instance="healthy",method="GetUsageReport",result="ok"}'
+        values: '0+1000x70'
+      - series: 'gateway_usage_reads_total{job="none-divided",instance="q",method="GetUsageReport",result="error"}'
+        values: '0x4 100x54'
+      - series: 'gateway_usage_reads_total{job="low",instance="a",method="GetUsageReport",result="iam_unavailable"}'
+        values: '0x4 4x54'
+      - series: 'gateway_usage_reads_total{job="low",instance="a",method="GetUsageReport",result="error"}'
+        values: '0x4 4x54'
+      - series: 'gateway_usage_reads_total{job="low-sick",instance="a",method="GetUsageReport",result="iam_unavailable"}'
+        values: '0x4 4x54'
+      - series: 'gateway_usage_reads_total{job="low-sick",instance="a",method="GetUsageReport",result="error"}'
+        values: '0x4 4x54'
+      - series: 'gateway_usage_reads_total{job="low-sick",instance="healthy",method="GetUsageReport",result="ok"}'
+        values: '0+1000x70'
+      - series: 'gateway_usage_reads_total{job="low-divided",instance="p0",method="GetUsageReport",result="iam_unavailable"}'
+        values: '0x4 4x54'
+      - series: 'gateway_usage_reads_total{job="low-divided",instance="q",method="GetUsageReport",result="iam_unavailable"}'
+        values: '0x59'
+      - series: 'gateway_usage_reads_total{job="low-divided",instance="q",method="GetUsageReport",result="error"}'
+        values: '0x4 4x54'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: GatewayUsageReadsIamUnavailable
+        exp_alerts:
+          - exp_labels: { severity: warning, job: over }
+            exp_annotations: *usage_iam
+          - exp_labels: { severity: warning, job: over-sick }
+            exp_annotations: *usage_iam
+          - exp_labels: { severity: warning, job: over-divided }
+            exp_annotations: *usage_iam
+
+  # GatewayUsageReadsIamUnavailable: the result cancelled is in the whole and not in the part. `over` has 21 of 100, `at` 20 of 100, and
+  # `none` has only cancelled. `low` has 4 reads with no decision and 4 of cancelled: too few.
+  - interval: 1m
+    input_series:
+      - series: 'gateway_usage_reads_total{job="over",instance="a",method="GetUsageReport",result="iam_unavailable"}'
+        values: '0x4 21x54'
+      - series: 'gateway_usage_reads_total{job="over",instance="a",method="GetUsageReport",result="cancelled"}'
+        values: '0x4 79x54'
+      - series: 'gateway_usage_reads_total{job="over-sick",instance="a",method="GetUsageReport",result="iam_unavailable"}'
+        values: '0x4 21x54'
+      - series: 'gateway_usage_reads_total{job="over-sick",instance="a",method="GetUsageReport",result="cancelled"}'
+        values: '0x4 79x54'
+      - series: 'gateway_usage_reads_total{job="over-sick",instance="healthy",method="GetUsageReport",result="ok"}'
+        values: '0+1000x70'
+      - series: 'gateway_usage_reads_total{job="over-divided",instance="p0",method="GetUsageReport",result="iam_unavailable"}'
+        values: '0x4 4x54'
+      - series: 'gateway_usage_reads_total{job="over-divided",instance="q",method="GetUsageReport",result="iam_unavailable"}'
+        values: '0x4 17x54'
+      - series: 'gateway_usage_reads_total{job="over-divided",instance="q",method="GetUsageReport",result="cancelled"}'
+        values: '0x4 79x54'
+      - series: 'gateway_usage_reads_total{job="at",instance="a",method="GetUsageReport",result="iam_unavailable"}'
+        values: '0x4 20x54'
+      - series: 'gateway_usage_reads_total{job="at",instance="a",method="GetUsageReport",result="cancelled"}'
+        values: '0x4 80x54'
+      - series: 'gateway_usage_reads_total{job="at-sick",instance="a",method="GetUsageReport",result="iam_unavailable"}'
+        values: '0x4 20x54'
+      - series: 'gateway_usage_reads_total{job="at-sick",instance="a",method="GetUsageReport",result="cancelled"}'
+        values: '0x4 80x54'
+      - series: 'gateway_usage_reads_total{job="at-sick",instance="healthy",method="GetUsageReport",result="ok"}'
+        values: '0+1000x70'
+      - series: 'gateway_usage_reads_total{job="at-divided",instance="p0",method="GetUsageReport",result="iam_unavailable"}'
+        values: '0x4 4x54'
+      - series: 'gateway_usage_reads_total{job="at-divided",instance="q",method="GetUsageReport",result="iam_unavailable"}'
+        values: '0x4 16x54'
+      - series: 'gateway_usage_reads_total{job="at-divided",instance="q",method="GetUsageReport",result="cancelled"}'
+        values: '0x4 80x54'
+      - series: 'gateway_usage_reads_total{job="none",instance="a",method="GetUsageReport",result="cancelled"}'
+        values: '0x4 100x54'
+      - series: 'gateway_usage_reads_total{job="none-sick",instance="a",method="GetUsageReport",result="cancelled"}'
+        values: '0x4 100x54'
+      - series: 'gateway_usage_reads_total{job="none-sick",instance="healthy",method="GetUsageReport",result="ok"}'
+        values: '0+1000x70'
+      - series: 'gateway_usage_reads_total{job="none-divided",instance="q",method="GetUsageReport",result="cancelled"}'
+        values: '0x4 100x54'
+      - series: 'gateway_usage_reads_total{job="low",instance="a",method="GetUsageReport",result="iam_unavailable"}'
+        values: '0x4 4x54'
+      - series: 'gateway_usage_reads_total{job="low",instance="a",method="GetUsageReport",result="cancelled"}'
+        values: '0x4 4x54'
+      - series: 'gateway_usage_reads_total{job="low-sick",instance="a",method="GetUsageReport",result="iam_unavailable"}'
+        values: '0x4 4x54'
+      - series: 'gateway_usage_reads_total{job="low-sick",instance="a",method="GetUsageReport",result="cancelled"}'
+        values: '0x4 4x54'
+      - series: 'gateway_usage_reads_total{job="low-sick",instance="healthy",method="GetUsageReport",result="ok"}'
+        values: '0+1000x70'
+      - series: 'gateway_usage_reads_total{job="low-divided",instance="p0",method="GetUsageReport",result="iam_unavailable"}'
+        values: '0x4 4x54'
+      - series: 'gateway_usage_reads_total{job="low-divided",instance="q",method="GetUsageReport",result="iam_unavailable"}'
+        values: '0x59'
+      - series: 'gateway_usage_reads_total{job="low-divided",instance="q",method="GetUsageReport",result="cancelled"}'
+        values: '0x4 4x54'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: GatewayUsageReadsIamUnavailable
+        exp_alerts:
+          - exp_labels: { severity: warning, job: over }
+            exp_annotations: *usage_iam
+          - exp_labels: { severity: warning, job: over-sick }
+            exp_annotations: *usage_iam
+          - exp_labels: { severity: warning, job: over-divided }
+            exp_annotations: *usage_iam
+
+  # GatewayUsageReadsIamUnavailable: the results that a caller can cause are in neither part.
+  - interval: 1m
+    input_series:
+      - series: 'gateway_usage_reads_total{job="over",instance="a",method="GetUsageReport",result="iam_unavailable"}'
+        values: '0x4 21x54'
+      - series: 'gateway_usage_reads_total{job="over",instance="a",method="GetUsageReport",result="ok"}'
+        values: '0x4 79x54'
+      - series: 'gateway_usage_reads_total{job="over",instance="a",method="GetUsageReport",result="denied"}'
+        values: '0x4 100x54'
+      - series: 'gateway_usage_reads_total{job="over",instance="a",method="GetUsageReport",result="invalid"}'
+        values: '0x4 100x54'
+      - series: 'gateway_usage_reads_total{job="over",instance="a",method="GetUsageReport",result="limited"}'
+        values: '0x4 100x54'
+      - series: 'gateway_usage_reads_total{job="over-sick",instance="a",method="GetUsageReport",result="iam_unavailable"}'
+        values: '0x4 21x54'
+      - series: 'gateway_usage_reads_total{job="over-sick",instance="a",method="GetUsageReport",result="ok"}'
+        values: '0x4 79x54'
+      - series: 'gateway_usage_reads_total{job="over-sick",instance="a",method="GetUsageReport",result="denied"}'
+        values: '0x4 100x54'
+      - series: 'gateway_usage_reads_total{job="over-sick",instance="a",method="GetUsageReport",result="invalid"}'
+        values: '0x4 100x54'
+      - series: 'gateway_usage_reads_total{job="over-sick",instance="a",method="GetUsageReport",result="limited"}'
+        values: '0x4 100x54'
+      - series: 'gateway_usage_reads_total{job="over-sick",instance="healthy",method="GetUsageReport",result="ok"}'
+        values: '0+1000x70'
+      - series: 'gateway_usage_reads_total{job="over-divided",instance="p0",method="GetUsageReport",result="iam_unavailable"}'
+        values: '0x4 4x54'
+      - series: 'gateway_usage_reads_total{job="over-divided",instance="q",method="GetUsageReport",result="iam_unavailable"}'
+        values: '0x4 17x54'
+      - series: 'gateway_usage_reads_total{job="over-divided",instance="q",method="GetUsageReport",result="ok"}'
+        values: '0x4 79x54'
+      - series: 'gateway_usage_reads_total{job="over-divided",instance="q",method="GetUsageReport",result="denied"}'
+        values: '0x4 100x54'
+      - series: 'gateway_usage_reads_total{job="over-divided",instance="q",method="GetUsageReport",result="invalid"}'
+        values: '0x4 100x54'
+      - series: 'gateway_usage_reads_total{job="over-divided",instance="q",method="GetUsageReport",result="limited"}'
+        values: '0x4 100x54'
+      - series: 'gateway_usage_reads_total{job="at",instance="a",method="GetUsageReport",result="iam_unavailable"}'
+        values: '0x4 20x54'
+      - series: 'gateway_usage_reads_total{job="at",instance="a",method="GetUsageReport",result="ok"}'
+        values: '0x4 80x54'
+      - series: 'gateway_usage_reads_total{job="at",instance="a",method="GetUsageReport",result="denied"}'
+        values: '0x4 100x54'
+      - series: 'gateway_usage_reads_total{job="at",instance="a",method="GetUsageReport",result="invalid"}'
+        values: '0x4 100x54'
+      - series: 'gateway_usage_reads_total{job="at",instance="a",method="GetUsageReport",result="limited"}'
+        values: '0x4 100x54'
+      - series: 'gateway_usage_reads_total{job="at-sick",instance="a",method="GetUsageReport",result="iam_unavailable"}'
+        values: '0x4 20x54'
+      - series: 'gateway_usage_reads_total{job="at-sick",instance="a",method="GetUsageReport",result="ok"}'
+        values: '0x4 80x54'
+      - series: 'gateway_usage_reads_total{job="at-sick",instance="a",method="GetUsageReport",result="denied"}'
+        values: '0x4 100x54'
+      - series: 'gateway_usage_reads_total{job="at-sick",instance="a",method="GetUsageReport",result="invalid"}'
+        values: '0x4 100x54'
+      - series: 'gateway_usage_reads_total{job="at-sick",instance="a",method="GetUsageReport",result="limited"}'
+        values: '0x4 100x54'
+      - series: 'gateway_usage_reads_total{job="at-sick",instance="healthy",method="GetUsageReport",result="ok"}'
+        values: '0+1000x70'
+      - series: 'gateway_usage_reads_total{job="at-divided",instance="p0",method="GetUsageReport",result="iam_unavailable"}'
+        values: '0x4 4x54'
+      - series: 'gateway_usage_reads_total{job="at-divided",instance="q",method="GetUsageReport",result="iam_unavailable"}'
+        values: '0x4 16x54'
+      - series: 'gateway_usage_reads_total{job="at-divided",instance="q",method="GetUsageReport",result="ok"}'
+        values: '0x4 80x54'
+      - series: 'gateway_usage_reads_total{job="at-divided",instance="q",method="GetUsageReport",result="denied"}'
+        values: '0x4 100x54'
+      - series: 'gateway_usage_reads_total{job="at-divided",instance="q",method="GetUsageReport",result="invalid"}'
+        values: '0x4 100x54'
+      - series: 'gateway_usage_reads_total{job="at-divided",instance="q",method="GetUsageReport",result="limited"}'
+        values: '0x4 100x54'
+      - series: 'gateway_usage_reads_total{job="four",instance="a",method="GetUsageReport",result="iam_unavailable"}'
+        values: '0x4 4x54'
+      - series: 'gateway_usage_reads_total{job="four",instance="a",method="GetUsageReport",result="denied"}'
+        values: '0x4 100x54'
+      - series: 'gateway_usage_reads_total{job="four",instance="a",method="GetUsageReport",result="invalid"}'
+        values: '0x4 100x54'
+      - series: 'gateway_usage_reads_total{job="four",instance="a",method="GetUsageReport",result="limited"}'
+        values: '0x4 100x54'
+      - series: 'gateway_usage_reads_total{job="four-sick",instance="a",method="GetUsageReport",result="iam_unavailable"}'
+        values: '0x4 4x54'
+      - series: 'gateway_usage_reads_total{job="four-sick",instance="a",method="GetUsageReport",result="denied"}'
+        values: '0x4 100x54'
+      - series: 'gateway_usage_reads_total{job="four-sick",instance="a",method="GetUsageReport",result="invalid"}'
+        values: '0x4 100x54'
+      - series: 'gateway_usage_reads_total{job="four-sick",instance="a",method="GetUsageReport",result="limited"}'
+        values: '0x4 100x54'
+      - series: 'gateway_usage_reads_total{job="four-sick",instance="healthy",method="GetUsageReport",result="ok"}'
+        values: '0+1000x70'
+      - series: 'gateway_usage_reads_total{job="four-divided",instance="p0",method="GetUsageReport",result="iam_unavailable"}'
+        values: '0x4 4x54'
+      - series: 'gateway_usage_reads_total{job="four-divided",instance="q",method="GetUsageReport",result="iam_unavailable"}'
+        values: '0x59'
+      - series: 'gateway_usage_reads_total{job="four-divided",instance="q",method="GetUsageReport",result="denied"}'
+        values: '0x4 100x54'
+      - series: 'gateway_usage_reads_total{job="four-divided",instance="q",method="GetUsageReport",result="invalid"}'
+        values: '0x4 100x54'
+      - series: 'gateway_usage_reads_total{job="four-divided",instance="q",method="GetUsageReport",result="limited"}'
+        values: '0x4 100x54'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: GatewayUsageReadsIamUnavailable
+        exp_alerts:
+          - exp_labels: { severity: warning, job: over }
+            exp_annotations: *usage_iam
+          - exp_labels: { severity: warning, job: over-sick }
+            exp_annotations: *usage_iam
+          - exp_labels: { severity: warning, job: over-divided }
+            exp_annotations: *usage_iam
+
+  # GatewayUsageReadsIamUnavailable: the methods of one replica add up.
+  - interval: 1m
+    input_series:
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway",instance="a",method="GetUsageReport",result="iam_unavailable"}'
+        values: '0x4 3x54'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway",instance="a",method="ListUsageFacets",result="iam_unavailable"}'
+        values: '0x4 2x54'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-sick",instance="a",method="GetUsageReport",result="iam_unavailable"}'
+        values: '0x4 3x54'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-sick",instance="a",method="ListUsageFacets",result="iam_unavailable"}'
+        values: '0x4 2x54'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-sick",instance="healthy",method="GetUsageReport",result="ok"}'
+        values: '0+1000x70'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-divided",instance="p0",method="GetUsageReport",result="iam_unavailable"}'
+        values: '0x4 3x54'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-divided",instance="q",method="GetUsageReport",result="iam_unavailable"}'
+        values: '0x59'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-divided",instance="p1",method="ListUsageFacets",result="iam_unavailable"}'
+        values: '0x4 2x54'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-divided",instance="q",method="ListUsageFacets",result="iam_unavailable"}'
+        values: '0x59'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: GatewayUsageReadsIamUnavailable
+        exp_alerts:
+          - exp_labels: { severity: warning, job: paigasus-gateway }
+            exp_annotations: *usage_iam
+          - exp_labels: { severity: warning, job: paigasus-gateway-sick }
+            exp_annotations: *usage_iam
+          - exp_labels: { severity: warning, job: paigasus-gateway-divided }
+            exp_annotations: *usage_iam
+
+  # GatewayUsageReadsIamUnavailable: the 2m hold and the 30m window.
+  - interval: 1m
+    input_series:
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway",instance="a",method="GetUsageReport",result="iam_unavailable"}'
+        values: '0x4 5x54'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-sick",instance="a",method="GetUsageReport",result="iam_unavailable"}'
+        values: '0x4 5x54'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-sick",instance="healthy",method="GetUsageReport",result="ok"}'
+        values: '0+1000x70'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-divided",instance="p0",method="GetUsageReport",result="iam_unavailable"}'
+        values: '0x4 4x54'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-divided",instance="q",method="GetUsageReport",result="iam_unavailable"}'
+        values: '0x4 1x54'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: GatewayUsageReadsIamUnavailable
+        exp_alerts: []
+      - eval_time: 7m
+        alertname: GatewayUsageReadsIamUnavailable
+        exp_alerts:
+          - exp_labels: { severity: warning, job: paigasus-gateway }
+            exp_annotations: *usage_iam
+          - exp_labels: { severity: warning, job: paigasus-gateway-sick }
+            exp_annotations: *usage_iam
+          - exp_labels: { severity: warning, job: paigasus-gateway-divided }
+            exp_annotations: *usage_iam
+      - eval_time: 33m
+        alertname: GatewayUsageReadsIamUnavailable
+        exp_alerts:
+          - exp_labels: { severity: warning, job: paigasus-gateway }
+            exp_annotations: *usage_iam
+          - exp_labels: { severity: warning, job: paigasus-gateway-sick }
+            exp_annotations: *usage_iam
+          - exp_labels: { severity: warning, job: paigasus-gateway-divided }
+            exp_annotations: *usage_iam
+      - eval_time: 34m
+        alertname: GatewayUsageReadsIamUnavailable
+        exp_alerts: []
+
+  # GatewayUsageReadsIamUnavailable: the window of the minimum. 4 at 5m and 1 at 25m.
+  - interval: 1m
+    input_series:
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway",instance="a",method="GetUsageReport",result="iam_unavailable"}'
+        values: '0x4 4x19 5x34'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-sick",instance="a",method="GetUsageReport",result="iam_unavailable"}'
+        values: '0x4 4x19 5x34'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-sick",instance="healthy",method="GetUsageReport",result="ok"}'
+        values: '0+1000x70'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-divided",instance="p0",method="GetUsageReport",result="iam_unavailable"}'
+        values: '0x4 4x54'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-divided",instance="q",method="GetUsageReport",result="iam_unavailable"}'
+        values: '0x24 1x34'
+    alert_rule_test:
+      - eval_time: 33m
+        alertname: GatewayUsageReadsIamUnavailable
+        exp_alerts:
+          - exp_labels: { severity: warning, job: paigasus-gateway }
+            exp_annotations: *usage_iam
+          - exp_labels: { severity: warning, job: paigasus-gateway-sick }
+            exp_annotations: *usage_iam
+          - exp_labels: { severity: warning, job: paigasus-gateway-divided }
+            exp_annotations: *usage_iam
+      - eval_time: 34m
+        alertname: GatewayUsageReadsIamUnavailable
+        exp_alerts: []
+
+  # GatewayUsageReadsIamUnavailable: the window of the part of the ratio.
+  - interval: 1m
+    input_series:
+      - series: 'gateway_usage_reads_total{job="a",instance="a",method="GetUsageReport",result="iam_unavailable"}'
+        values: '0x4 30x19 35x34'
+      - series: 'gateway_usage_reads_total{job="a",instance="a",method="GetUsageReport",result="ok"}'
+        values: '0x24 95x34'
+      - series: 'gateway_usage_reads_total{job="a-sick",instance="a",method="GetUsageReport",result="iam_unavailable"}'
+        values: '0x4 30x19 35x34'
+      - series: 'gateway_usage_reads_total{job="a-sick",instance="a",method="GetUsageReport",result="ok"}'
+        values: '0x24 95x34'
+      - series: 'gateway_usage_reads_total{job="a-sick",instance="healthy",method="GetUsageReport",result="ok"}'
+        values: '0+1000x70'
+      - series: 'gateway_usage_reads_total{job="a-divided",instance="p0",method="GetUsageReport",result="iam_unavailable"}'
+        values: '0x4 4x54'
+      - series: 'gateway_usage_reads_total{job="a-divided",instance="q",method="GetUsageReport",result="iam_unavailable"}'
+        values: '0x4 26x19 31x34'
+      - series: 'gateway_usage_reads_total{job="a-divided",instance="q",method="GetUsageReport",result="ok"}'
+        values: '0x24 95x34'
+      - series: 'gateway_usage_reads_total{job="old",instance="a",method="GetUsageReport",result="iam_unavailable"}'
+        values: '0x4 21x54'
+      - series: 'gateway_usage_reads_total{job="old",instance="a",method="GetUsageReport",result="ok"}'
+        values: '0x24 79x34'
+      - series: 'gateway_usage_reads_total{job="old-sick",instance="a",method="GetUsageReport",result="iam_unavailable"}'
+        values: '0x4 21x54'
+      - series: 'gateway_usage_reads_total{job="old-sick",instance="a",method="GetUsageReport",result="ok"}'
+        values: '0x24 79x34'
+      - series: 'gateway_usage_reads_total{job="old-sick",instance="healthy",method="GetUsageReport",result="ok"}'
+        values: '0+1000x70'
+      - series: 'gateway_usage_reads_total{job="old-divided",instance="p0",method="GetUsageReport",result="iam_unavailable"}'
+        values: '0x4 4x54'
+      - series: 'gateway_usage_reads_total{job="old-divided",instance="q",method="GetUsageReport",result="iam_unavailable"}'
+        values: '0x4 17x54'
+      - series: 'gateway_usage_reads_total{job="old-divided",instance="q",method="GetUsageReport",result="ok"}'
+        values: '0x24 79x34'
+    alert_rule_test:
+      - eval_time: 34m
+        alertname: GatewayUsageReadsIamUnavailable
+        exp_alerts: []
+      - eval_time: 33m
+        alertname: GatewayUsageReadsIamUnavailable
+        exp_alerts:
+          - exp_labels: { severity: warning, job: a }
+            exp_annotations: *usage_iam
+          - exp_labels: { severity: warning, job: a-sick }
+            exp_annotations: *usage_iam
+          - exp_labels: { severity: warning, job: a-divided }
+            exp_annotations: *usage_iam
+          - exp_labels: { severity: warning, job: old }
+            exp_annotations: *usage_iam
+          - exp_labels: { severity: warning, job: old-sick }
+            exp_annotations: *usage_iam
+          - exp_labels: { severity: warning, job: old-divided }
+            exp_annotations: *usage_iam
+
+  # GatewayUsageReadsIamUnavailable: the window of the whole of the ratio.
+  - interval: 1m
+    input_series:
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway",instance="a",method="GetUsageReport",result="ok"}'
+        values: '0x4 80x54'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway",instance="a",method="GetUsageReport",result="iam_unavailable"}'
+        values: '0x24 20x34'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-sick",instance="a",method="GetUsageReport",result="ok"}'
+        values: '0x4 80x54'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-sick",instance="a",method="GetUsageReport",result="iam_unavailable"}'
+        values: '0x24 20x34'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-sick",instance="healthy",method="GetUsageReport",result="ok"}'
+        values: '0+1000x70'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-divided",instance="q",method="GetUsageReport",result="ok"}'
+        values: '0x4 80x54'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-divided",instance="p1",method="GetUsageReport",result="iam_unavailable"}'
+        values: '0x24 4x34'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway-divided",instance="q",method="GetUsageReport",result="iam_unavailable"}'
+        values: '0x24 16x34'
+    alert_rule_test:
+      - eval_time: 35m
+        alertname: GatewayUsageReadsIamUnavailable
+        exp_alerts: []
+      - eval_time: 36m
+        alertname: GatewayUsageReadsIamUnavailable
+        exp_alerts:
+          - exp_labels: { severity: warning, job: paigasus-gateway }
+            exp_annotations: *usage_iam
+          - exp_labels: { severity: warning, job: paigasus-gateway-sick }
+            exp_annotations: *usage_iam
+          - exp_labels: { severity: warning, job: paigasus-gateway-divided }
+            exp_annotations: *usage_iam
+
+  # GatewayUsageReadsIamUnavailable: the window of the whole of the ratio of the job. The replica part cannot fire.
+  - interval: 1m
+    input_series:
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway",instance="good",method="GetUsageReport",result="ok"}'
+        values: '0x4 80x54'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway",instance="p0",method="GetUsageReport",result="iam_unavailable"}'
+        values: '0x24 4x34'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway",instance="p1",method="GetUsageReport",result="iam_unavailable"}'
+        values: '0x24 4x34'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway",instance="p2",method="GetUsageReport",result="iam_unavailable"}'
+        values: '0x24 4x34'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway",instance="p3",method="GetUsageReport",result="iam_unavailable"}'
+        values: '0x24 4x34'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway",instance="p4",method="GetUsageReport",result="iam_unavailable"}'
+        values: '0x24 4x34'
+    alert_rule_test:
+      - eval_time: 35m
+        alertname: GatewayUsageReadsIamUnavailable
+        exp_alerts: []
+      - eval_time: 36m
+        alertname: GatewayUsageReadsIamUnavailable
+        exp_alerts:
+          - exp_labels: { severity: warning, job: paigasus-gateway }
+            exp_annotations: *usage_iam
+
+  # GatewayUsageReadsIamUnavailable: three replicas with 4 such reads each.
+  - interval: 1m
+    input_series:
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway",instance="a",method="GetUsageReport",result="iam_unavailable"}'
+        values: '0x4 2x4 4x49'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway",instance="b",method="GetUsageReport",result="iam_unavailable"}'
+        values: '0x14 2x4 4x39'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway",instance="c",method="GetUsageReport",result="iam_unavailable"}'
+        values: '0x24 2x4 4x29'
+    alert_rule_test:
+      - eval_time: 34m
+        alertname: GatewayUsageReadsIamUnavailable
+        exp_alerts:
+          - exp_labels: { severity: warning, job: paigasus-gateway }
+            exp_annotations: *usage_iam
+
+  # GatewayUsageReadsIamUnavailable: one sick replica of three, with many good reads on the others.
+  - interval: 1m
+    input_series:
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway",instance="a",method="GetUsageReport",result="iam_unavailable"}'
+        values: '0x4 6x54'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway",instance="b",method="GetUsageReport",result="ok"}'
+        values: '0x4 100x54'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway",instance="c",method="GetUsageReport",result="ok"}'
+        values: '0x4 100x54'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: GatewayUsageReadsIamUnavailable
+        exp_alerts:
+          - exp_labels: { severity: warning, job: paigasus-gateway }
+            exp_annotations: *usage_iam
+
+  # GatewayUsageReadsIamUnavailable: both parts are true, and the job gets one alert.
+  - interval: 1m
+    input_series:
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway",instance="a",method="GetUsageReport",result="iam_unavailable"}'
+        values: '0x4 12x54'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway",instance="b",method="GetUsageReport",result="ok"}'
+        values: '0x4 12x54'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway",instance="c",method="GetUsageReport",result="ok"}'
+        values: '0x4 12x54'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: GatewayUsageReadsIamUnavailable
+        exp_alerts:
+          - exp_labels: { severity: warning, job: paigasus-gateway }
+            exp_annotations: *usage_iam
+
+  # GatewayUsageReadsIamUnavailable: three healthy replicas.
+  - interval: 1m
+    input_series:
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway",instance="a",method="GetUsageReport",result="iam_unavailable"}'
+        values: '0x4 4x54'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway",instance="a",method="GetUsageReport",result="ok"}'
+        values: '0x4 96x54'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway",instance="b",method="GetUsageReport",result="iam_unavailable"}'
+        values: '0x4 4x54'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway",instance="b",method="GetUsageReport",result="ok"}'
+        values: '0x4 96x54'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway",instance="c",method="GetUsageReport",result="iam_unavailable"}'
+        values: '0x4 4x54'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway",instance="c",method="GetUsageReport",result="ok"}'
+        values: '0x4 96x54'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: GatewayUsageReadsIamUnavailable
+        exp_alerts: []
+
+  # GatewayUsageReadsIamUnavailable: two gateways do not add up.
+  - interval: 1m
+    input_series:
+      - series: 'gateway_usage_reads_total{job="one",instance="a",method="GetUsageReport",result="iam_unavailable"}'
+        values: '0x4 3x54'
+      - series: 'gateway_usage_reads_total{job="two",instance="a",method="GetUsageReport",result="iam_unavailable"}'
+        values: '0x4 3x54'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: GatewayUsageReadsIamUnavailable
+        exp_alerts: []
+
+  # GatewayUsageReadsIamUnavailable: the series are at their first zero.
+  - interval: 1m
+    input_series:
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway",instance="a",method="GetUsageReport",result="iam_unavailable"}'
+        values: '0x40'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway",instance="a",method="GetUsageReport",result="ok"}'
+        values: '0x40'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway",instance="a",method="GetUsageReport",result="store_unavailable"}'
+        values: '0x40'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway",instance="a",method="GetUsageReport",result="too_slow"}'
+        values: '0x40'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway",instance="a",method="GetUsageReport",result="error"}'
+        values: '0x40'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway",instance="a",method="GetUsageReport",result="cancelled"}'
+        values: '0x40'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: GatewayUsageReadsIamUnavailable
+        exp_alerts: []
+
+  # GatewayUsageReadsFailing: no series.
+  - interval: 1m
+    input_series: []
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: GatewayUsageReadsFailing
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: GatewayUsageReadsIamUnavailable
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: GatewayGrpcCertificateReloadFailing
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: GatewayGrpcCertificateExpiringSoon
+        exp_alerts: []
+
+  # GatewayGrpcCertificateReloadFailing: `a` fails on each attempt and fires after the 15m hold. `b` fails one time
+  # and must never fire: a window of 20m, not 3m, lets it fire from 20m to 24m. `control` never fails.
+  - interval: 1m
+    input_series:
+      - series: 'gateway_grpc_tls_reload_failures_total{job="paigasus-gateway",instance="a"}'
+        values: '0+1x40'
+      - series: 'gateway_grpc_tls_reload_failures_total{job="paigasus-gateway",instance="b"}'
+        values: '0x4 1x36'
+      - series: 'gateway_grpc_tls_reload_failures_total{job="paigasus-gateway",instance="control"}'
+        values: '0x40'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: GatewayGrpcCertificateReloadFailing
+        exp_alerts: []
+      - eval_time: 16m
+        alertname: GatewayGrpcCertificateReloadFailing
+        exp_alerts:
+          - exp_labels: { severity: warning, job: paigasus-gateway, instance: a }
+            exp_annotations:
+              summary: "Gateway cannot reload the certificate of the usage listener"
+              description: 'For 15m, reads of the [grpc_tls] files failed again and again. The gateway still serves the old certificate. See RUNBOOK-observability.md, section "GatewayGrpcCertificateReloadFailing".'
+              runbook_url: "docs/ops/RUNBOOK-observability.md#gatewaygrpccertificatereloadfailing--the-grpc-certificate-cannot-be-reloaded-warning"
+      - eval_time: 21m
+        alertname: GatewayGrpcCertificateReloadFailing
+        exp_alerts:
+          - exp_labels: { severity: warning, job: paigasus-gateway, instance: a }
+            exp_annotations:
+              summary: "Gateway cannot reload the certificate of the usage listener"
+              description: 'For 15m, reads of the [grpc_tls] files failed again and again. The gateway still serves the old certificate. See RUNBOOK-observability.md, section "GatewayGrpcCertificateReloadFailing".'
+              runbook_url: "docs/ops/RUNBOOK-observability.md#gatewaygrpccertificatereloadfailing--the-grpc-certificate-cannot-be-reloaded-warning"
+      - eval_time: 24m
+        alertname: GatewayGrpcCertificateReloadFailing
+        exp_alerts:
+          - exp_labels: { severity: warning, job: paigasus-gateway, instance: a }
+            exp_annotations:
+              summary: "Gateway cannot reload the certificate of the usage listener"
+              description: 'For 15m, reads of the [grpc_tls] files failed again and again. The gateway still serves the old certificate. See RUNBOOK-observability.md, section "GatewayGrpcCertificateReloadFailing".'
+              runbook_url: "docs/ops/RUNBOOK-observability.md#gatewaygrpccertificatereloadfailing--the-grpc-certificate-cannot-be-reloaded-warning"
+      - eval_time: 30m
+        alertname: GatewayGrpcCertificateReloadFailing
+        exp_alerts:
+          - exp_labels: { severity: warning, job: paigasus-gateway, instance: a }
+            exp_annotations:
+              summary: "Gateway cannot reload the certificate of the usage listener"
+              description: 'For 15m, reads of the [grpc_tls] files failed again and again. The gateway still serves the old certificate. See RUNBOOK-observability.md, section "GatewayGrpcCertificateReloadFailing".'
+              runbook_url: "docs/ops/RUNBOOK-observability.md#gatewaygrpccertificatereloadfailing--the-grpc-certificate-cannot-be-reloaded-warning"
+
+  # GatewayGrpcCertificateReloadFailing: the window. A failure on each second attempt fires. A failure on each
+  # third attempt does not: one of three windows of 3m has no failure.
+  - interval: 1m
+    input_series:
+      - series: 'gateway_grpc_tls_reload_failures_total{job="paigasus-gateway",instance="second"}'
+        values: '0 0 1 1 2 2 3 3 4 4 5 5 6 6 7 7 8 8 9 9 10 10 11 11 12 12 13 13 14 14 15 15 16 16 17 17 18 18 19 19 20 20'
+      - series: 'gateway_grpc_tls_reload_failures_total{job="paigasus-gateway",instance="third"}'
+        values: '0 0 0 1 1 1 2 2 2 3 3 3 4 4 4 5 5 5 6 6 6 7 7 7 8 8 8 9 9 9 10 10 10 11 11 11 12 12 12 13 13 13'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: GatewayGrpcCertificateReloadFailing
+        exp_alerts:
+          - exp_labels: { severity: warning, job: paigasus-gateway, instance: second }
+            exp_annotations:
+              summary: "Gateway cannot reload the certificate of the usage listener"
+              description: 'For 15m, reads of the [grpc_tls] files failed again and again. The gateway still serves the old certificate. See RUNBOOK-observability.md, section "GatewayGrpcCertificateReloadFailing".'
+              runbook_url: "docs/ops/RUNBOOK-observability.md#gatewaygrpccertificatereloadfailing--the-grpc-certificate-cannot-be-reloaded-warning"
+
+  # GatewayGrpcCertificateReloadFailing: any increase counts, and the series of one replica add up.
+  - interval: 1m
+    input_series:
+      - series: 'gateway_grpc_tls_reload_failures_total{job="paigasus-gateway",instance="small",source="a"}'
+        values: '0.0 0.0 0.01 0.01 0.02 0.02 0.03 0.03 0.04 0.04 0.05 0.05 0.06 0.06 0.07 0.07 0.08 0.08 0.09 0.09 0.1 0.1 0.11 0.11 0.12 0.12 0.13 0.13 0.14 0.14 0.15 0.15 0.16 0.16 0.17 0.17 0.18 0.18 0.19 0.19 0.2 0.2'
+      - series: 'gateway_grpc_tls_reload_failures_total{job="paigasus-gateway",instance="small",source="b"}'
+        values: '0x40'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: GatewayGrpcCertificateReloadFailing
+        exp_alerts:
+          - exp_labels: { severity: warning, job: paigasus-gateway, instance: small }
+            exp_annotations:
+              summary: "Gateway cannot reload the certificate of the usage listener"
+              description: 'For 15m, reads of the [grpc_tls] files failed again and again. The gateway still serves the old certificate. See RUNBOOK-observability.md, section "GatewayGrpcCertificateReloadFailing".'
+              runbook_url: "docs/ops/RUNBOOK-observability.md#gatewaygrpccertificatereloadfailing--the-grpc-certificate-cannot-be-reloaded-warning"
+
+  # GatewayGrpcCertificateExpiringSoon: `time()` is the eval time from 0, so the gauge value is the Unix time
+  # of the expiry in the test. `a` has 23 h left and fires after the 5m hold. `b` has 25 h left, so it goes
+  # below 24 h after 60m and fires at 66m. Without `- time()` in the rule, `b` never fires.
+  - interval: 1m
+    input_series:
+      - series: 'gateway_grpc_tls_certificate_expiry_timestamp_seconds{job="paigasus-gateway",instance="a"}'
+        values: '82800x70'
+      - series: 'gateway_grpc_tls_certificate_expiry_timestamp_seconds{job="paigasus-gateway",instance="b"}'
+        values: '90000x70'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: GatewayGrpcCertificateExpiringSoon
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: GatewayGrpcCertificateExpiringSoon
+        exp_alerts:
+          - exp_labels: { severity: warning, job: paigasus-gateway, instance: a }
+            exp_annotations:
+              summary: "Gateway certificate of the usage listener expires soon"
+              description: 'The certificate that new connections get expires in less than one day. See RUNBOOK-observability.md, section "GatewayGrpcCertificateExpiringSoon".'
+              runbook_url: "docs/ops/RUNBOOK-observability.md#gatewaygrpccertificateexpiringsoon--the-grpc-certificate-expires-soon-warning"
+      - eval_time: 30m
+        alertname: GatewayGrpcCertificateExpiringSoon
+        exp_alerts:
+          - exp_labels: { severity: warning, job: paigasus-gateway, instance: a }
+            exp_annotations:
+              summary: "Gateway certificate of the usage listener expires soon"
+              description: 'The certificate that new connections get expires in less than one day. See RUNBOOK-observability.md, section "GatewayGrpcCertificateExpiringSoon".'
+              runbook_url: "docs/ops/RUNBOOK-observability.md#gatewaygrpccertificateexpiringsoon--the-grpc-certificate-expires-soon-warning"
+      - eval_time: 65m
+        alertname: GatewayGrpcCertificateExpiringSoon
+        exp_alerts:
+          - exp_labels: { severity: warning, job: paigasus-gateway, instance: a }
+            exp_annotations:
+              summary: "Gateway certificate of the usage listener expires soon"
+              description: 'The certificate that new connections get expires in less than one day. See RUNBOOK-observability.md, section "GatewayGrpcCertificateExpiringSoon".'
+              runbook_url: "docs/ops/RUNBOOK-observability.md#gatewaygrpccertificateexpiringsoon--the-grpc-certificate-expires-soon-warning"
+      - eval_time: 66m
+        alertname: GatewayGrpcCertificateExpiringSoon
+        exp_alerts:
+          - exp_labels: { severity: warning, job: paigasus-gateway, instance: a }
+            exp_annotations:
+              summary: "Gateway certificate of the usage listener expires soon"
+              description: 'The certificate that new connections get expires in less than one day. See RUNBOOK-observability.md, section "GatewayGrpcCertificateExpiringSoon".'
+              runbook_url: "docs/ops/RUNBOOK-observability.md#gatewaygrpccertificateexpiringsoon--the-grpc-certificate-expires-soon-warning"
+          - exp_labels: { severity: warning, job: paigasus-gateway, instance: b }
+            exp_annotations:
+              summary: "Gateway certificate of the usage listener expires soon"
+              description: 'The certificate that new connections get expires in less than one day. See RUNBOOK-observability.md, section "GatewayGrpcCertificateExpiringSoon".'
+              runbook_url: "docs/ops/RUNBOOK-observability.md#gatewaygrpccertificateexpiringsoon--the-grpc-certificate-expires-soon-warning"
+
+  # GatewayGrpcCertificateExpiringSoon: the gauge of a real gateway is a Unix time. The test starts at
+  # 2027-01-01. `a` has 23 h left and `b` has 30 days left.
+  - interval: 1m
+    start_timestamp: 1798761600
+    input_series:
+      - series: 'gateway_grpc_tls_certificate_expiry_timestamp_seconds{job="paigasus-gateway",instance="a"}'
+        values: '1798844400x70'
+      - series: 'gateway_grpc_tls_certificate_expiry_timestamp_seconds{job="paigasus-gateway",instance="b"}'
+        values: '1801353600x70'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: GatewayGrpcCertificateExpiringSoon
+        exp_alerts:
+          - exp_labels: { severity: warning, job: paigasus-gateway, instance: a }
+            exp_annotations:
+              summary: "Gateway certificate of the usage listener expires soon"
+              description: 'The certificate that new connections get expires in less than one day. See RUNBOOK-observability.md, section "GatewayGrpcCertificateExpiringSoon".'
+              runbook_url: "docs/ops/RUNBOOK-observability.md#gatewaygrpccertificateexpiringsoon--the-grpc-certificate-expires-soon-warning"
+
+  # GatewayGrpcCertificateExpiringSoon: the threshold to one minute. The time left is 24 h at 5m, which is not
+  # below it. It is below it from 6m, so the alert fires at 11m.
+  - interval: 1m
+    input_series:
+      - series: 'gateway_grpc_tls_certificate_expiry_timestamp_seconds{job="paigasus-gateway",instance="edge"}'
+        values: '86700x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: GatewayGrpcCertificateExpiringSoon
+        exp_alerts: []
+      - eval_time: 11m
+        alertname: GatewayGrpcCertificateExpiringSoon
+        exp_alerts:
+          - exp_labels: { severity: warning, job: paigasus-gateway, instance: edge }
+            exp_annotations:
+              summary: "Gateway certificate of the usage listener expires soon"
+              description: 'The certificate that new connections get expires in less than one day. See RUNBOOK-observability.md, section "GatewayGrpcCertificateExpiringSoon".'
+              runbook_url: "docs/ops/RUNBOOK-observability.md#gatewaygrpccertificateexpiringsoon--the-grpc-certificate-expires-soon-warning"
+
+  # GatewayGrpcCertificateExpiringSoon: of two certificates of one replica, the one that expires first counts.
+  - interval: 1m
+    input_series:
+      - series: 'gateway_grpc_tls_certificate_expiry_timestamp_seconds{job="paigasus-gateway",instance="two",source="a"}'
+        values: '82800x20'
+      - series: 'gateway_grpc_tls_certificate_expiry_timestamp_seconds{job="paigasus-gateway",instance="two",source="b"}'
+        values: '900000x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: GatewayGrpcCertificateExpiringSoon
+        exp_alerts:
+          - exp_labels: { severity: warning, job: paigasus-gateway, instance: two }
+            exp_annotations:
+              summary: "Gateway certificate of the usage listener expires soon"
+              description: 'The certificate that new connections get expires in less than one day. See RUNBOOK-observability.md, section "GatewayGrpcCertificateExpiringSoon".'
+              runbook_url: "docs/ops/RUNBOOK-observability.md#gatewaygrpccertificateexpiringsoon--the-grpc-certificate-expires-soon-warning"

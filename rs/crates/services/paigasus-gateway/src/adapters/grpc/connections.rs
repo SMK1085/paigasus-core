@@ -12,8 +12,10 @@
 //!   an error such as "no free file descriptor", the listener accepts nothing for
 //!   [`ACCEPT_ERROR_PAUSE`].
 //! - A connection with no call in flight ends after [`ListenerLimits::idle`].
-//! - The server asks a client to close a connection at [`ListenerLimits::max_age`] (`GOAWAY`), and
-//!   closes it [`ListenerLimits::age_grace`] later. The client opens a new one.
+//! - The server asks a client to close a connection at [`ListenerLimits::max_age`] (`GOAWAY`, the
+//!   setting `max_connection_age` of the server). The calls in flight go on, and the client opens a
+//!   new connection for the next call. A connection that is still open
+//!   [`ListenerLimits::age_grace`] later is closed here.
 //!
 //! The peer address is the address of the connection. Behind a proxy, each client has one address,
 //! and then the bound of a peer does not separate them.
@@ -56,7 +58,8 @@ pub struct ListenerLimits {
     pub idle: Duration,
     /// The age at which the server asks the client to close the connection.
     pub max_age: Duration,
-    /// The time for the calls in flight after `max_age`.
+    /// The time for the calls in flight after `max_age`. Then the connection ends, also with a
+    /// call in flight.
     pub age_grace: Duration,
 }
 
@@ -182,25 +185,43 @@ pub struct Limited<T> {
     info: ConnectionInfo,
     limits: ListenerLimits,
     timer: Pin<Box<Sleep>>,
+    /// The end of the connection for its age, also with a call in flight.
+    end: Instant,
     ended: bool,
     _place: OwnedSemaphorePermit,
     _of_peer: PeerPlace,
 }
 
 impl<T> Limited<T> {
+    fn new(inner: T, info: ConnectionInfo, limits: ListenerLimits, place: OwnedSemaphorePermit, of_peer: PeerPlace) -> Self {
+        let now = Instant::now();
+        let end = now + limits.max_age + limits.age_grace;
+        Self {
+            inner,
+            info,
+            limits,
+            timer: Box::pin(tokio::time::sleep_until(end.min(now + limits.first_call))),
+            end,
+            ended: false,
+            _place: place,
+            _of_peer: of_peer,
+        }
+    }
+
     /// An error when the time of the connection is over. It also registers the task for the next
     /// look at the clock, so a silent connection ends too.
     fn check_time(&mut self, cx: &mut Context<'_>) -> io::Result<()> {
         while !self.ended && self.timer.as_mut().poll(cx).is_ready() {
             let now = Instant::now();
             match self.info.deadline(&self.limits) {
+                _ if now >= self.end => self.ended = true,
                 Some(deadline) if deadline <= now => self.ended = true,
-                Some(deadline) => self.timer.as_mut().reset(deadline),
-                None => self.timer.as_mut().reset(now + self.limits.idle),
+                Some(deadline) => self.timer.as_mut().reset(self.end.min(deadline)),
+                None => self.timer.as_mut().reset(self.end.min(now + self.limits.idle)),
             }
         }
         if self.ended {
-            return Err(io::Error::new(io::ErrorKind::TimedOut, "the connection had no call for too long"));
+            return Err(io::Error::new(io::ErrorKind::TimedOut, "the time of the connection is over"));
         }
         Ok(())
     }
@@ -246,17 +267,9 @@ where
     without_accept_errors(incoming).filter_map(move |inner| {
         let peer = inner.connect_info().peer_ip();
         // The drop of the connection closes it.
-        let _of_peer = PeerPlace::take(&peers, peer, limits.per_peer)?;
-        let _place = Arc::clone(&places).try_acquire_owned().ok()?;
-        Some(Ok(Limited {
-            inner,
-            info: ConnectionInfo::new(peer),
-            limits,
-            timer: Box::pin(tokio::time::sleep(limits.first_call)),
-            ended: false,
-            _place,
-            _of_peer,
-        }))
+        let of_peer = PeerPlace::take(&peers, peer, limits.per_peer)?;
+        let place = Arc::clone(&places).try_acquire_owned().ok()?;
+        Some(Ok(Limited::new(inner, ConnectionInfo::new(peer), limits, place, of_peer)))
     })
 }
 
@@ -321,15 +334,9 @@ mod tests {
         let (inner, client) = tokio::io::duplex(1024);
         let limits = limits();
         let places = Arc::new(Semaphore::new(1));
-        let limited = Limited {
-            inner,
-            info: ConnectionInfo::new(None),
-            limits,
-            timer: Box::pin(tokio::time::sleep(limits.first_call)),
-            ended: false,
-            _place: places.try_acquire_owned().expect("a place"),
-            _of_peer: PeerPlace::take(&Peers::default(), None, 1).expect("a place"),
-        };
+        let place = places.try_acquire_owned().expect("a place");
+        let of_peer = PeerPlace::take(&Peers::default(), None, 1).expect("a place");
+        let limited = Limited::new(inner, ConnectionInfo::new(None), limits, place, of_peer);
         (limited, client)
     }
 
@@ -430,5 +437,39 @@ mod tests {
         let _ = ended.await.unwrap();
         // The timer looks again at most one idle time later.
         assert!(started.elapsed() >= Duration::from_secs(60) && started.elapsed() <= Duration::from_secs(120), "{:?}", started.elapsed());
+    }
+
+    /// A call in flight keeps a connection until the grace time after the age limit ends, and
+    /// not longer.
+    #[tokio::test(start_paused = true)]
+    async fn a_connection_ends_after_the_grace_time_also_with_a_call() {
+        let (mut connection, mut client) = connection();
+        let _call = connection.connect_info().start_call();
+        let limits = limits();
+        assert_eq!(ends_after(&mut connection, &mut client).await, limits.max_age + limits.age_grace);
+    }
+
+    /// A call that ends near the age end does not move the end of the connection: the idle time
+    /// of that call is after it.
+    #[tokio::test(start_paused = true)]
+    async fn the_idle_time_of_a_late_call_does_not_pass_the_age_end() {
+        let (mut connection, mut client) = connection();
+        let call = connection.connect_info().start_call();
+        let limits = limits();
+        let end = limits.max_age + limits.age_grace;
+        let ended = tokio::spawn(async move { ends_after(&mut connection, &mut client).await });
+        tokio::time::sleep(limits.max_age).await;
+        drop(call);
+        assert_eq!(ended.await.unwrap(), end);
+    }
+
+    /// The default bounds of time.
+    #[test]
+    fn the_default_times_of_a_connection() {
+        let limits = ListenerLimits::default();
+        assert_eq!(
+            (limits.first_call, limits.idle, limits.max_age, limits.age_grace),
+            (Duration::from_secs(10), Duration::from_secs(300), Duration::from_secs(600), Duration::from_millis(15_500))
+        );
     }
 }
