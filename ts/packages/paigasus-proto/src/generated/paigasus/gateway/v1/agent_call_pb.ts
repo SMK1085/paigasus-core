@@ -20,7 +20,8 @@ export const file_paigasus_gateway_v1_agent_call: GenFile = /*@__PURE__*/
 
 /**
  * One call of a caller to an external agent, written once when the call ends (SMA-1044). It holds
- * no message text, tool argument, state, credential, agent URL, agent address or agent error text.
+ * no message text, tool argument, state, credential, agent URL, agent address, framework, agent
+ * error text, input rule text or client `threadId`.
  * The delivery is at-least-once, so a reader removes duplicates by `call_id`.
  *
  * An optional field is absent when the gateway does not know the value.
@@ -186,7 +187,7 @@ export type AgentCallEvent = Message<"paigasus.gateway.v1.AgentCallEvent"> & {
   streamEnd: AgentCallStreamEnd;
 
   /**
-   * from started_at to the answer headers of the agent
+   * from started_at to the answer headers of the agent; only when the stream started
    *
    * @generated from field: optional uint64 first_byte_ms = 26;
    */
@@ -224,14 +225,15 @@ export type AgentCallEvent = Message<"paigasus.gateway.v1.AgentCallEvent"> & {
   droppedEvents: bigint;
 
   /**
-   * the runId of the run input, with no control character
+   * The runId of the run input, with no control character. Empty when the body did not pass the
+   * input rules.
    *
    * @generated from field: string client_run_id = 32;
    */
   clientRunId: string;
 
   /**
-   * the value that the agent sees
+   * the value that the agent sees; empty when the call ended before the binding
    *
    * @generated from field: string bound_thread_id = 33;
    */

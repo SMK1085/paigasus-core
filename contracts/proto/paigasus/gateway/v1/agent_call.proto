@@ -7,7 +7,8 @@ import "google/protobuf/timestamp.proto";
 import "paigasus/common/v1/audit.proto";
 
 // One call of a caller to an external agent, written once when the call ends (SMA-1044). It holds
-// no message text, tool argument, state, credential, agent URL, agent address or agent error text.
+// no message text, tool argument, state, credential, agent URL, agent address, framework, agent
+// error text, input rule text or client `threadId`.
 // The delivery is at-least-once, so a reader removes duplicates by `call_id`.
 //
 // An optional field is absent when the gateway does not know the value.
@@ -39,14 +40,16 @@ message AgentCallEvent {
   AgentCallReason reason = 23; // why the call got no stream; UNSPECIFIED when the stream started
   bool stream = 24; // true when the answer stream started
   AgentCallStreamEnd stream_end = 25; // UNSPECIFIED when no stream started
-  optional uint64 first_byte_ms = 26; // from started_at to the answer headers of the agent
+  optional uint64 first_byte_ms = 26; // from started_at to the answer headers of the agent; only when the stream started
   uint64 duration_ms = 27; // from started_at to the end of the call
   optional uint64 request_bytes = 28; // the body bytes read; absent for no read or a too large body
   uint64 response_bytes = 29; // the bytes put into the answer stream; 0 for an error answer
   uint64 events = 30;
   uint64 dropped_events = 31;
-  string client_run_id = 32; // the runId of the run input, with no control character
-  string bound_thread_id = 33; // the value that the agent sees
+  // The runId of the run input, with no control character. Empty when the body did not pass the
+  // input rules.
+  string client_run_id = 32;
+  string bound_thread_id = 33; // the value that the agent sees; empty when the call ended before the binding
   string request_id = 34;
   string correlation_id = 35;
   string instance_id = 36; // a UUIDv7 of the call recorder, made at its start

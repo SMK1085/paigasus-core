@@ -1133,7 +1133,8 @@ default_message_pool.register_message(
 class AgentCallEvent(betterproto2.Message):
     """
     One call of a caller to an external agent, written once when the call ends (SMA-1044). It holds
-    no message text, tool argument, state, credential, agent URL, agent address or agent error text.
+    no message text, tool argument, state, credential, agent URL, agent address, framework, agent
+    error text, input rule text or client `threadId`.
     The delivery is at-least-once, so a reader removes duplicates by `call_id`.
 
     An optional field is absent when the gateway does not know the value.
@@ -1273,7 +1274,7 @@ class AgentCallEvent(betterproto2.Message):
         26, betterproto2.TYPE_UINT64, optional=True
     )
     """
-    from started_at to the answer headers of the agent
+    from started_at to the answer headers of the agent; only when the stream started
     """
 
     duration_ms: "int" = betterproto2.field(27, betterproto2.TYPE_UINT64)
@@ -1299,12 +1300,13 @@ class AgentCallEvent(betterproto2.Message):
 
     client_run_id: "str" = betterproto2.field(32, betterproto2.TYPE_STRING)
     """
-    the runId of the run input, with no control character
+    The runId of the run input, with no control character. Empty when the body did not pass the
+    input rules.
     """
 
     bound_thread_id: "str" = betterproto2.field(33, betterproto2.TYPE_STRING)
     """
-    the value that the agent sees
+    the value that the agent sees; empty when the call ended before the binding
     """
 
     request_id: "str" = betterproto2.field(34, betterproto2.TYPE_STRING)
