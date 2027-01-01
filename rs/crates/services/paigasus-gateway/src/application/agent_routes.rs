@@ -186,7 +186,7 @@ impl Inner {
                 let routes = Arc::new(routes);
                 let mut entries = lock(&self.entries);
                 let last_read = entries.get(&org).map_or(started, |e| e.last_read);
-                let changed = entries.get(&org).is_some_and(|e| e.routes != routes);
+                let changed = entries.get(&org).is_some_and(|e| !e.routes.same_for_streams(&routes));
                 let entry = Entry {
                     routes: Arc::clone(&routes),
                     loaded_at: started,
@@ -387,7 +387,7 @@ mod tests {
     use metrics_util::debugging::DebuggingRecorder;
 
     use super::*;
-    use crate::domain::agent_routes::{AgentProtocol, EntryPath};
+    use crate::domain::agent_routes::{AgentProtocol, CredentialResult, EntryPath};
     use crate::test_support::{counter as counter_value, gauge as gauge_value};
 
     const ORG: Uuid = Uuid::from_u128(0xa1);
@@ -409,6 +409,8 @@ mod tests {
         Fail(AgentSourceError),
         Hang,
         Panic,
+        /// Serve this one route.
+        One(Box<AgentRoute>),
     }
 
     struct FakeSource {
@@ -447,8 +449,14 @@ mod tests {
                             entry_paths: BTreeSet::from([EntryPath::Interactive]),
                             allow_system_messages: false,
                             sealed_credential: None,
+                            credential_result: CredentialResult::NotKnown,
                         }));
                     }
+                    Ok(routes)
+                }
+                Mode::One(route) => {
+                    let mut routes = OrgAgentRoutes::default();
+                    assert!(routes.insert(*route));
                     Ok(routes)
                 }
                 Mode::Fail(e) => Err(e),
@@ -508,6 +516,41 @@ mod tests {
             let _ = cache.org(Uuid::from_u128(1 << 64 | i as u128)).await;
         }
         assert!(lock(&cache.inner.failed).len() <= MAX_ORGS);
+    }
+
+    /// SMA-1047: a credential result is not a change of the route. The cache holds the new value, and no
+    /// open stream wakes.
+    #[tokio::test(start_paused = true)]
+    async fn a_new_credential_result_gives_no_change_signal() {
+        let bot = |generation, credential_result| {
+            Mode::One(Box::new(AgentRoute {
+                agent_id: Uuid::from_u128(1),
+                label: "bot".to_owned(),
+                description: String::new(),
+                url: "https://agent.example.test/".to_owned(),
+                protocol: AgentProtocol::AgUi,
+                protocol_version: String::new(),
+                generation,
+                entry_paths: BTreeSet::from([EntryPath::Interactive]),
+                allow_system_messages: false,
+                sealed_credential: None,
+                credential_result,
+            }))
+        };
+        let (cache, source) = setup();
+        source.set(bot(1, CredentialResult::NotKnown));
+        cache.route(ORG, "bot").await.expect("available").expect("a route");
+        let changes = cache.inner.changes.subscribe();
+
+        source.set(bot(1, CredentialResult::Refused));
+        cache.inner.refresh_pass().await;
+        assert!(!changes.has_changed().expect("open"), "a credential result wakes no stream");
+        let route = cache.route(ORG, "bot").await.expect("available").expect("a route");
+        assert_eq!(route.credential_result, CredentialResult::Refused, "the cache has the new value");
+
+        source.set(bot(2, CredentialResult::Refused));
+        cache.inner.refresh_pass().await;
+        assert!(changes.has_changed().expect("open"), "a new generation still wakes the streams");
     }
 
     /// An open stream is a read: its org stays in the cache, and the refresh shows a later change. The wait costs no

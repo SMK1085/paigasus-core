@@ -36,16 +36,16 @@ use tokio::time::Instant;
 use uuid::Uuid;
 
 use crate::adapters::agent_client::{AgentCallError, AgentClients, AgentStream};
-use crate::adapters::deny_list::DenyList;
 use crate::adapters::http::GatewayError;
 use crate::adapters::http::auth::authorize_agent_for;
 use crate::adapters::iam::{AgentAuthz, CallerCredential};
 use crate::application::agent_call::{AgentCallDraft, AgentCallRecorder, refuse};
 use crate::application::agent_credential::AgentCredentialOpener;
+use crate::application::agent_reports::CallReports;
 use crate::application::agent_routes::{AgentRouteCache, RouteEnd};
 use crate::application::mcp::streams::{StreamCounter, StreamGuard};
 use crate::domain::agent_call::{CallReason, StreamEnd};
-use crate::domain::agent_routes::{AgentProtocol, AgentRoute, EntryPath};
+use crate::domain::agent_routes::{AgentProtocol, AgentRoute, CredentialResult, EntryPath};
 use crate::domain::{CallerContext, Credential};
 
 /// Each value of the label `outcome`.
@@ -144,42 +144,55 @@ pub struct AgentRun {
     pub events: stream::BoxStream<'static, Bytes>,
 }
 
+/// The parts of [`AgentProxy`].
+pub struct AgentProxyParts {
+    pub routes: Arc<AgentRouteCache>,
+    pub clients: Arc<AgentClients>,
+    pub authz: Arc<dyn AgentAuthz>,
+    pub credentials: Arc<dyn AgentCredentialOpener>,
+    pub thread_key: ThreadKey,
+    pub settings: AgentRunSettings,
+    pub calls: Arc<AgentCallRecorder>,
+    /// Where the credential result of a call goes (SMA-1047).
+    pub reports: CallReports,
+}
+
 /// The external agents of the gateway.
 pub struct AgentProxy {
     routes: Arc<AgentRouteCache>,
-    clients: AgentClients,
-    denied: Arc<DenyList>,
+    clients: Arc<AgentClients>,
     authz: Arc<dyn AgentAuthz>,
     credentials: Arc<dyn AgentCredentialOpener>,
     thread_key: ThreadKey,
     streams: StreamCounter,
     settings: AgentRunSettings,
     calls: Arc<AgentCallRecorder>,
+    reports: CallReports,
 }
 
 impl AgentProxy {
     #[must_use]
-    #[allow(clippy::too_many_arguments)]
-    pub fn new(
-        routes: Arc<AgentRouteCache>,
-        clients: AgentClients,
-        denied: Arc<DenyList>,
-        authz: Arc<dyn AgentAuthz>,
-        credentials: Arc<dyn AgentCredentialOpener>,
-        thread_key: ThreadKey,
-        settings: AgentRunSettings,
-        calls: Arc<AgentCallRecorder>,
-    ) -> Self {
+    pub fn new(parts: AgentProxyParts) -> Self {
+        let AgentProxyParts {
+            routes,
+            clients,
+            authz,
+            credentials,
+            thread_key,
+            settings,
+            calls,
+            reports,
+        } = parts;
         Self {
             routes,
             clients,
-            denied,
             authz,
             credentials,
             thread_key,
             streams: StreamCounter::with_gauge(names::GATEWAY_AGENT_STREAMS_OPEN, settings.max_streams_per_org, settings.max_streams_per_principal),
             settings,
             calls,
+            reports,
         }
     }
 
@@ -202,7 +215,7 @@ impl AgentProxy {
     /// for each refusal, or the error of the question to IAM. Only `draft` and the log get the reason.
     pub async fn admit(&self, caller: &AgentCaller, org: Uuid, label: &str, mut draft: Option<&mut AgentCallDraft>) -> Result<Arc<AgentRoute>, GatewayError> {
         let call_id = draft.as_ref().map(|d| tracing::field::display(d.call_id()));
-        if !self.denied.ready() {
+        if !self.clients.ready() {
             refuse(&mut draft, CallReason::RegistryUnavailable);
             return Err(GatewayError::AgentRegistryUnavailable);
         }
@@ -323,6 +336,10 @@ impl AgentProxy {
         let started = self.clients.start(org, &route.url, bearer.as_ref(), input.to_body(&bound)).await;
         // The clear value does not live as long as the stream.
         drop(bearer);
+        // What the answer says about the credential goes to the agent host (SMA-1047). It never waits.
+        if let Some(value) = credential_result(&started) {
+            self.reports.observe(org, route, value);
+        }
         let upstream = match started {
             Ok(upstream) => upstream,
             Err(e) => {
@@ -351,6 +368,16 @@ impl AgentProxy {
             dropped_fields,
             events: relay.spawn(slot).boxed(),
         })
+    }
+}
+
+/// What the answer says about the credential: a 200 answer accepted it, also when it is no event stream. A
+/// failure that says nothing about the credential gives `None`.
+fn credential_result(started: &Result<AgentStream, AgentCallError>) -> Option<CredentialResult> {
+    match started {
+        Ok(_) | Err(AgentCallError::NotSse) => Some(CredentialResult::Accepted),
+        Err(AgentCallError::Credential) => Some(CredentialResult::Refused),
+        Err(AgentCallError::Address | AgentCallError::Connect | AgentCallError::Timeout | AgentCallError::Redirect | AgentCallError::Status) => None,
     }
 }
 
@@ -755,7 +782,7 @@ mod tests {
     use crate::application::agent_call::CallFacts;
     use crate::application::agent_routes::AgentRouteSettings;
     use crate::domain::agent_call::CredentialType;
-    use crate::domain::agent_routes::{AgentRouteSource, AgentSourceError, OrgAgentRoutes, SealedAgentCredential};
+    use crate::domain::agent_routes::{AgentRouteSource, AgentSourceError, CredentialResult, OrgAgentRoutes, SealedAgentCredential};
     use crate::domain::decision_log::OsEntropy;
     use crate::domain::limits::SystemClock;
     use crate::domain::model_routes::SealedSecret;
@@ -810,6 +837,7 @@ mod tests {
             entry_paths: BTreeSet::from([EntryPath::Interactive]),
             allow_system_messages: false,
             sealed_credential: None,
+            credential_result: CredentialResult::NotKnown,
         }
     }
 
@@ -1037,6 +1065,22 @@ mod tests {
         assert_eq!(cached.sealed_credential.as_ref().map(|s| s.generation), Some(2), "the cache has the new blob");
         tokio::time::sleep(Duration::from_secs(45)).await;
         run.registry(route(2, "new", 2));
+        let (_, _, secs, outcome) = run.finish().await;
+        assert_eq!((secs, outcome.as_str()), (210, "route_changed"), "the stream lived through the refreshes at 120, 150 and 180 s");
+    }
+
+    /// SMA-1047: the result of a call does not change the route generation, so the stream stays open.
+    #[tokio::test(start_paused = true)]
+    async fn a_new_credential_result_does_not_end_the_stream() {
+        let route = |generation, credential_result| Registry::Route(Box::new(AgentRoute { credential_result, ..bot(generation) }));
+        let run = Running::start_with(route(1, CredentialResult::NotKnown), std::iter::repeat((1, TEXT))).await;
+        tokio::time::sleep(Duration::from_secs(100)).await;
+        run.registry(route(1, CredentialResult::Refused));
+        tokio::time::sleep(Duration::from_secs(55)).await;
+        let cached = run.routes.route(ORG, "bot").await.expect("available").expect("a route");
+        assert_eq!(cached.credential_result, CredentialResult::Refused, "the cache has the new value");
+        tokio::time::sleep(Duration::from_secs(45)).await;
+        run.registry(route(2, CredentialResult::Refused));
         let (_, _, secs, outcome) = run.finish().await;
         assert_eq!((secs, outcome.as_str()), (210, "route_changed"), "the stream lived through the refreshes at 120, 150 and 180 s");
     }

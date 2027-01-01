@@ -32,6 +32,40 @@ pub struct AgentResealCall {
     pub authorization: Option<String>,
 }
 
+/// One call that reached `ClaimAgentProbes`.
+#[derive(Clone, Debug)]
+pub struct ClaimCall {
+    pub max: u32,
+    pub kinds: Vec<i32>,
+    pub authorization: Option<String>,
+}
+
+/// The probe work of the fake and what the gateway sent about it.
+struct Probes {
+    due: Vec<pb::AgentProbe>,
+    /// The answer of the two probe calls when it is set. At the start, the fake has no probe calls.
+    failure: Option<Status>,
+    /// `ReportAgentObservations` gives no answer.
+    hang_reports: bool,
+    /// The report calls that reached the fake, with the ones that got no answer.
+    report_calls: usize,
+    claims: Vec<ClaimCall>,
+    reports: Vec<pb::AgentObservationReport>,
+}
+
+impl Default for Probes {
+    fn default() -> Self {
+        Self {
+            due: Vec::new(),
+            failure: Some(Status::unimplemented("not part of this test")),
+            hang_reports: false,
+            report_calls: 0,
+            claims: Vec::new(),
+            reports: Vec::new(),
+        }
+    }
+}
+
 #[derive(Clone)]
 enum Answer {
     Routes(Vec<pb::AgentRoute>),
@@ -47,6 +81,7 @@ struct Fake {
     reseals: Arc<Script<pb::ResealExternalAgentCredentialResponse>>,
     reseal_list_calls: Arc<Mutex<Vec<ResealListCall>>>,
     reseal_calls: Arc<Mutex<Vec<AgentResealCall>>>,
+    probes: Arc<Mutex<Probes>>,
 }
 
 fn authorization_of<T>(request: &Request<T>) -> Option<String> {
@@ -71,12 +106,42 @@ impl AgentRouteService for Fake {
         }
     }
 
-    async fn claim_agent_probes(&self, _: Request<pb::ClaimAgentProbesRequest>) -> Result<Response<pb::ClaimAgentProbesResponse>, Status> {
-        Err(Status::unimplemented("not part of this test"))
+    async fn claim_agent_probes(&self, request: Request<pb::ClaimAgentProbesRequest>) -> Result<Response<pb::ClaimAgentProbesResponse>, Status> {
+        let authorization = authorization_of(&request);
+        let message = request.into_inner();
+        let mut probes = self.probes.lock().unwrap();
+        probes.claims.push(ClaimCall {
+            max: message.max,
+            kinds: message.kinds,
+            authorization,
+        });
+        if let Some(status) = &probes.failure {
+            return Err(status.clone());
+        }
+        let take = probes.due.len().min(message.max.min(50) as usize);
+        Ok(Response::new(pb::ClaimAgentProbesResponse {
+            probes: probes.due.drain(..take).collect(),
+            claim_secs: 90,
+        }))
     }
 
-    async fn report_agent_observations(&self, _: Request<pb::ReportAgentObservationsRequest>) -> Result<Response<pb::ReportAgentObservationsResponse>, Status> {
-        Err(Status::unimplemented("not part of this test"))
+    async fn report_agent_observations(&self, request: Request<pb::ReportAgentObservationsRequest>) -> Result<Response<pb::ReportAgentObservationsResponse>, Status> {
+        let reports = request.into_inner().reports;
+        let hang = {
+            let mut probes = self.probes.lock().unwrap();
+            probes.report_calls += 1;
+            probes.hang_reports
+        };
+        if hang {
+            std::future::pending::<()>().await;
+        }
+        let mut probes = self.probes.lock().unwrap();
+        if let Some(status) = &probes.failure {
+            return Err(status.clone());
+        }
+        let applied = reports.len() as u32;
+        probes.reports.extend(reports);
+        Ok(Response::new(pb::ReportAgentObservationsResponse { applied, ignored: 0 }))
     }
 }
 
@@ -168,6 +233,7 @@ impl FakeAgentHost {
             reseals: Arc::default(),
             reseal_list_calls: Arc::default(),
             reseal_calls: Arc::default(),
+            probes: Arc::default(),
         };
         let svc = AgentRouteServiceServer::new(fake.clone());
         let external = external_agents.then(|| ExternalAgentServiceServer::new(fake.clone()));
@@ -221,6 +287,38 @@ impl FakeAgentHost {
         self.fake.reseal_calls.lock().unwrap().clone()
     }
 
+    /// Serve the two probe calls. A claim takes `min(max, 50)` rows of `due`. A later call replaces the list.
+    pub fn serve_probes(&self, due: Vec<pb::AgentProbe>) {
+        let mut probes = self.fake.probes.lock().unwrap();
+        probes.due = due;
+        probes.failure = None;
+    }
+
+    /// Give no answer to `ReportAgentObservations`.
+    pub fn hang_reports(&self) {
+        self.fake.probes.lock().unwrap().hang_reports = true;
+    }
+
+    /// The `ReportAgentObservations` calls so far.
+    pub fn report_calls(&self) -> usize {
+        self.fake.probes.lock().unwrap().report_calls
+    }
+
+    /// Fail the two probe calls with `status`.
+    pub fn fail_probes(&self, status: Status) {
+        self.fake.probes.lock().unwrap().failure = Some(status);
+    }
+
+    /// The `ClaimAgentProbes` calls so far, oldest first.
+    pub fn claims(&self) -> Vec<ClaimCall> {
+        self.fake.probes.lock().unwrap().claims.clone()
+    }
+
+    /// The reports that the fake accepted, in the order of arrival.
+    pub fn reports(&self) -> Vec<pb::AgentObservationReport> {
+        self.fake.probes.lock().unwrap().reports.clone()
+    }
+
     pub async fn stop(self) {
         let _ = self.stop.send(());
         self.task.await.expect("a clean stop");
@@ -241,5 +339,20 @@ pub fn route(org: Uuid, label: &str) -> pb::AgentRoute {
         allow_system_messages: false,
         sealed_credential: None,
         credential_result: 0,
+    }
+}
+
+/// One due health probe of the agent `id` of `org`, with generation 1.
+pub fn probe_row(org: Uuid, id: u128, url: &str, health_path: &str) -> pb::AgentProbe {
+    pb::AgentProbe {
+        agent_prn: format!("prn:pgs:agents::{org}:agent/{}", Uuid::from_u128(id)),
+        org_prn: format!("prn:pgs:iam:::organization/{org}"),
+        kind: pb::AgentProbeKind::Health as i32,
+        url: url.to_owned(),
+        health_path: health_path.to_owned(),
+        protocol: pb::ExternalAgentProtocol::AgUi as i32,
+        protocol_version: String::new(),
+        route_generation: 1,
+        claim_id: format!("c-{id}"),
     }
 }

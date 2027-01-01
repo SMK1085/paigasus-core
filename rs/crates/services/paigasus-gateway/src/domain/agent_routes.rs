@@ -54,6 +54,17 @@ pub struct SealedAgentCredential {
     pub generation: i64,
 }
 
+/// What a real call showed about the credential of an agent (SMA-1047).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CredentialResult {
+    /// No call gave a result, or the agent host sent a value that this gateway does not know.
+    #[default]
+    NotKnown,
+    /// The agent accepted the call, with or without a credential.
+    Accepted,
+    Refused,
+}
+
 /// The route of one external agent. Its `Debug` output does not show the URL, because the path of a
 /// URL can say something about the deployment of the tenant. It does not show the credential.
 #[derive(Clone, PartialEq, Eq)]
@@ -73,6 +84,8 @@ pub struct AgentRoute {
     pub allow_system_messages: bool,
     /// `None` for an agent with no credential.
     pub sealed_credential: Option<SealedAgentCredential>,
+    /// The stored result of the last real call. A change of it does not change `generation`.
+    pub credential_result: CredentialResult,
 }
 
 impl AgentRoute {
@@ -81,6 +94,34 @@ impl AgentRoute {
     #[must_use]
     pub fn permits(&self, path: EntryPath) -> bool {
         self.protocol != AgentProtocol::Unknown && self.entry_paths.contains(&path)
+    }
+
+    /// Equal for an open stream: each field, but not the credential result. The pattern names each
+    /// field, so that a new field is a compile error here and its author decides.
+    fn same_for_streams(&self, other: &Self) -> bool {
+        let AgentRoute {
+            agent_id,
+            label,
+            description,
+            url,
+            protocol,
+            protocol_version,
+            generation,
+            entry_paths,
+            allow_system_messages,
+            sealed_credential,
+            credential_result: _,
+        } = self;
+        *agent_id == other.agent_id
+            && *label == other.label
+            && *description == other.description
+            && *url == other.url
+            && *protocol == other.protocol
+            && *protocol_version == other.protocol_version
+            && *generation == other.generation
+            && *entry_paths == other.entry_paths
+            && *allow_system_messages == other.allow_system_messages
+            && *sealed_credential == other.sealed_credential
     }
 }
 
@@ -120,6 +161,12 @@ impl OrgAgentRoutes {
     /// The routes in the order of the labels.
     pub fn iter(&self) -> impl Iterator<Item = &Arc<AgentRoute>> {
         self.0.values()
+    }
+
+    /// Equal for an open stream: the same labels, and each route equal but for the credential result.
+    #[must_use]
+    pub fn same_for_streams(&self, other: &Self) -> bool {
+        self.0.len() == other.0.len() && self.0.iter().zip(&other.0).all(|((a, x), (b, y))| a == b && x.same_for_streams(y))
     }
 }
 
@@ -162,6 +209,7 @@ mod tests {
             entry_paths: paths.iter().copied().collect(),
             allow_system_messages: false,
             sealed_credential: None,
+            credential_result: CredentialResult::NotKnown,
         }
     }
 

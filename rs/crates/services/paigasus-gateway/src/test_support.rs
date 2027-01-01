@@ -2,6 +2,7 @@
 
 //! Unit-test helpers shared by `application` and `adapters::limits` (cfg(test) only).
 
+mod fake_observations;
 mod memory_agent_call_log;
 
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -20,6 +21,7 @@ use crate::domain::usage_cost::CostStatus;
 use crate::domain::usage_read::{UsageScope, UsageView};
 use crate::domain::{CallerContext, Credential};
 
+pub(crate) use fake_observations::{Claim, FakeObservations, ReportAnswer};
 pub(crate) use memory_agent_call_log::MemoryAgentCallLog;
 
 pub(crate) const ORG_A: Uuid = Uuid::from_u128(0x0190a100_0000_7000_8000_0000000000a1);

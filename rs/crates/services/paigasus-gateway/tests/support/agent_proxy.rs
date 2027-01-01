@@ -10,7 +10,7 @@
 use std::collections::HashMap;
 use std::convert::Infallible;
 use std::net::{IpAddr, SocketAddr};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -28,7 +28,7 @@ use paigasus_gateway::application::agent_credential::SealedAgentOpener;
 use paigasus_gateway::application::limits::Limits;
 use paigasus_gateway::config::GatewayConfig;
 use paigasus_gateway::domain::agent_call::CallReason;
-use paigasus_gateway::runtime::{AgentRuntime, build_agents};
+use paigasus_gateway::runtime::{AgentRuntime, ObserverTimes, build_agents};
 use paigasus_gateway::service_info::Capabilities;
 use paigasus_model_seal::{AgentCredentialAad, RecipientPublicKey, seal_agent_credential};
 use paigasus_net_guard::Lookup;
@@ -36,7 +36,7 @@ use paigasus_proto::paigasus::agents::v1 as pb;
 use paigasus_proto::paigasus::iam::v1::{IntrospectApiKeyResponse, IntrospectResponse, RoleGrantRef};
 use serde_json::{Value, json};
 use tempfile::TempDir;
-use tokio::sync::watch;
+use tokio::sync::{Semaphore, watch};
 use tonic::Status;
 use tower::ServiceExt;
 use uuid::Uuid;
@@ -291,6 +291,80 @@ impl TestAgent {
     }
 }
 
+/// An agent that holds each request before the answer, until the test releases it. [`TestAgent`] cannot
+/// wait in its script.
+pub struct HoldingAgent {
+    pub addr: SocketAddr,
+    held: Arc<Held>,
+}
+
+struct Held {
+    open: AtomicUsize,
+    peak: AtomicUsize,
+    served: AtomicUsize,
+    released: Semaphore,
+}
+
+/// One open request. It counts as closed also when the caller goes away.
+struct Open(Arc<Held>);
+
+impl Drop for Open {
+    fn drop(&mut self) {
+        self.0.open.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+impl HoldingAgent {
+    pub async fn start() -> Self {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let held = Arc::new(Held {
+            open: AtomicUsize::new(0),
+            peak: AtomicUsize::new(0),
+            served: AtomicUsize::new(0),
+            released: Semaphore::new(0),
+        });
+        let state = Arc::clone(&held);
+        let app = Router::new().fallback(move || {
+            let held = Arc::clone(&state);
+            async move {
+                let open = held.open.fetch_add(1, Ordering::SeqCst) + 1;
+                held.peak.fetch_max(open, Ordering::SeqCst);
+                let guard = Open(held);
+                guard.0.released.acquire().await.unwrap().forget();
+                guard.0.served.fetch_add(1, Ordering::SeqCst);
+                axum::http::StatusCode::OK
+            }
+        });
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        Self { addr, held }
+    }
+
+    /// The requests that have no answer yet.
+    pub fn open(&self) -> usize {
+        self.held.open.load(Ordering::SeqCst)
+    }
+
+    /// The largest number of open requests.
+    pub fn peak(&self) -> usize {
+        self.held.peak.load(Ordering::SeqCst)
+    }
+
+    /// The requests that got an answer.
+    pub fn served(&self) -> usize {
+        self.held.served.load(Ordering::SeqCst)
+    }
+
+    /// Answer `n` more requests.
+    pub fn release(&self, n: usize) {
+        self.held.released.add_permits(n);
+    }
+
+    pub fn url(&self) -> String {
+        format!("http://{AGENT_NAME}:{}/run", self.addr.port())
+    }
+}
+
 pub fn sse(body: impl Into<Body>) -> Response {
     Response::builder().header("content-type", "text/event-stream").body(body.into()).unwrap()
 }
@@ -338,6 +412,10 @@ pub struct Setup {
     pub host: Option<String>,
     /// Where the call records go.
     pub calls: Calls,
+    /// `agents.host.call_timeout_ms`, when not the default.
+    pub host_call_timeout_ms: Option<u64>,
+    /// The times of the probe and of the report task (SMA-1047). `None` starts no task.
+    pub observe: Option<ObserverTimes>,
 }
 
 impl Default for Setup {
@@ -350,6 +428,8 @@ impl Default for Setup {
             ready: true,
             host: None,
             calls: Calls::default(),
+            host_call_timeout_ms: None,
+            observe: None,
         }
     }
 }
@@ -425,16 +505,27 @@ impl TestGateway {
 
     pub async fn start_with(setup: Setup, names: Arc<Names>) -> Self {
         let host = FakeAgentHost::start().await;
+        // A worker that gets "not supported" at its first claim pauses for a long time.
+        if setup.observe.is_some() {
+            host.serve_probes(Vec::new());
+        }
         let dir = TempDir::new().unwrap();
         let address = setup.host.clone().unwrap_or_else(|| format!("http://localhost:{}", host.addr.port()));
-        let config = agents_config(&dir, &address, &setup.agents, &setup.private);
+        let mut config = agents_config(&dir, &address, &setup.agents, &setup.private);
+        if let Some(ms) = setup.host_call_timeout_ms {
+            config.agents.host.as_mut().expect("a host").call_timeout_ms = ms;
+        }
         let lookup: Arc<dyn Lookup> = names.clone();
         let runtime = Arc::new(build_agents(&config, Arc::clone(&lookup)).await.unwrap().expect("the agents are on"));
         let iam = Arc::new(TestIam::default());
         let calls = Arc::new(MemoryAgentCallLog::default());
         let credentials = Arc::new(SealedAgentOpener::new(test_key_ring()));
-        let proxy = runtime.proxy(&config, lookup, iam.clone(), credentials, setup.calls.recorder(&calls)).unwrap();
         let (shutdown, rx) = watch::channel(());
+        let (reports, observer) = runtime.observer(&config.agents, setup.observe.unwrap_or_default());
+        if setup.observe.is_some() {
+            observer.spawn(&rx);
+        }
+        let proxy = runtime.proxy(&config, iam.clone(), credentials, setup.calls.recorder(&calls), reports).unwrap();
         let task = Arc::clone(&runtime);
         tokio::spawn(async move { task.run(rx).await });
         let app = router(AppState {
