@@ -206,6 +206,10 @@ MANIFEST = (
      "the gateway agent credential opener counts gateway_agent_credential_open_failures_total{reason} with "
      "OpenError::as_reason() (SMA-1045). Its tests read the \"internal\" METRIC LABEL, which collides "
      "with the registry's reason by spelling only. The file emits no API error code."),
+    ("rs/crates/services/paigasus-gateway/src/domain/agent_call.rs", "excluded", None,
+     "CallReason::as_str() gives the short name of the reason in an agent call record and in its "
+     "log line (SMA-1044). Its \"internal\" collides with the registry's reason by spelling only. "
+     "The file emits no API error code."),
     # No `/*.rs` tail: under fnmatch `**/` still needs a literal `/`, so a file emitted DIRECTLY
     # into `src/generated/` would miss this row and be reported as an offender needing a manifest
     # entry. `…/generated/**` covers both shapes and still contains `_GENERATED_SEGMENT`.
