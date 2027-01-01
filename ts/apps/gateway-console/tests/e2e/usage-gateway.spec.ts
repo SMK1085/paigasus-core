@@ -6,7 +6,7 @@ import type { Page } from '@playwright/test';
 import { probeUsageReport } from '@paigasus/console-core/testing';
 import { signIn } from './support/login';
 import { denialsOf, MODELS, PEOPLE } from './support/iam-setup';
-import { expect, test, type UsageStack } from './support/usage-gateway-harness';
+import { COMPLETION_TOKENS, expect, PROMPT_TOKENS, test, type UsageStack } from './support/usage-gateway-harness';
 
 const MEMBER_LINE = 'You see your own calls. Calls of API keys are not included.';
 const READ_ACTIONS = ['ReadUsage', 'ReadOwnUsage'];
@@ -44,10 +44,17 @@ test('R54: an organization administrator sees each call of the organization (SMA
     await expect(rows(page, 'By model').filter({ hasText: MODELS.cheap.name }).getByRole('cell').first()).toHaveText('4', { timeout: 1_000 });
     await expect(rows(page, 'By model')).toHaveCount(4, { timeout: 1_000 });
   });
+  // The token counts of the mock, for the 4 calls. The cells after the name: Requests, Failed,
+  // Refused, Input, Output.
+  const cheap = rows(page, 'By model').filter({ hasText: MODELS.cheap.name }).getByRole('cell');
+  await expect(cheap.nth(3)).toHaveText((4 * PROMPT_TOKENS).toLocaleString('en-US'));
+  await expect(cheap.nth(4)).toHaveText((4 * COMPLETION_TOKENS).toLocaleString('en-US'));
   await expect(page.getByRole('region', { name: 'By API key' }).getByText('ci-bot')).toBeVisible();
   await expect(page.getByText(MEMBER_LINE)).toHaveCount(0);
   await page.goto(stack.url(spendPath(stack.seed.orgA.id)));
   await expect(rows(page, 'By model').filter({ hasText: MODELS.unpriced.name }).getByRole('cell', { name: 'No price', exact: true })).toBeVisible();
+  // 1200 tokens at 100000 USD for each one million tokens.
+  await expect(rows(page, 'By model').filter({ hasText: MODELS.expensive.name }).getByRole('cell').first()).toHaveText('$120.00');
   await expect(page.getByText('1 request has no price')).toBeVisible();
   await expect(page.getByRole('region', { name: 'By user' }).getByText(PEOPLE.bob.email)).toBeVisible();
 });
