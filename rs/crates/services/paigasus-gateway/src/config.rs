@@ -1853,6 +1853,9 @@ impl AgentCallLogConfig {
         if self.key_prefix.trim().is_empty() {
             return Err("agents.call_log.key_prefix must not be empty".to_string());
         }
+        if self.key_prefix != self.key_prefix.trim() {
+            return Err("agents.call_log.key_prefix must not start or end with a space".to_string());
+        }
         if self.stream_max_len == 0 {
             return Err("agents.call_log.stream_max_len must be at least 1".to_string());
         }
@@ -6535,6 +6538,8 @@ mod call_log_tests {
             ("redis_url = \"  \"\n".to_owned(), NATS.to_owned(), "agents.call_log.redis_url"),
             (with("key_prefix = \"\""), NATS.to_owned(), "agents.call_log.key_prefix"),
             (with("key_prefix = \"  \""), NATS.to_owned(), "agents.call_log.key_prefix"),
+            (with("key_prefix = \" canary-secret\""), NATS.to_owned(), "agents.call_log.key_prefix"),
+            (with("key_prefix = \"canary-secret \""), NATS.to_owned(), "agents.call_log.key_prefix"),
             (with("stream_max_len = 0"), NATS.to_owned(), "agents.call_log.stream_max_len"),
             (with("queue_capacity = 0"), NATS.to_owned(), "agents.call_log.queue_capacity"),
             (REDIS.to_owned(), "url = \"\"\n".to_owned(), "agents.call_log.nats.url"),

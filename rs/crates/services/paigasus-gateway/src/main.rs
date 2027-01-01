@@ -204,6 +204,8 @@ async fn serve() -> anyhow::Result<()> {
     // SMA-755: one recorder for the decider, the request side and the report site (P-8). The decision log
     // never waits for Redis or NATS, so a broker that is down does not block the boot (spec § 5.6).
     let decision_log = runtime::build_decision_log(&config, Arc::new(SystemClock), Arc::new(OsEntropy)).await?;
+    // SMA-1044: the call records of the external agents. The lane never waits for its Redis or its NATS.
+    let agent_calls = runtime::build_agent_calls(&config, Arc::new(SystemClock), Arc::new(OsEntropy)).await?;
     let tool_policy_runtime = runtime::build_tool_policy(&config, decision_log.recorder, history.history)?;
     let tool_interception = runtime::tool_interception(&config, &tool_policy_runtime);
     // SMA-793: the screen route of the agent host, over the same pipeline, cache and limits.
@@ -465,7 +467,7 @@ async fn serve() -> anyhow::Result<()> {
 
     // Supervise: stop on the first of a shutdown signal or any task ending, broadcast graceful
     // shutdown to the rest, and surface the first error (SMA-463).
-    runtime::supervise(servers, shutdown_signal(), tx, limits.charge_tasks, history.tasks, decision_log.tasks, usage_tasks).await
+    runtime::supervise(servers, shutdown_signal(), tx, limits.charge_tasks, history.tasks, decision_log.tasks, agent_calls.tasks, usage_tasks).await
 }
 
 /// Registers `# HELP`/`# TYPE` exposition text for the 78 metric families listed below (SMA-755 counted

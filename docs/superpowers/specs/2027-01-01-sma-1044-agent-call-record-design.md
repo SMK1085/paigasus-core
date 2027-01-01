@@ -521,6 +521,7 @@ Start checks. Each error names its setting and never a value, because a URL can 
 - `agents.call_log.enabled` with `agents.enabled = false` is an error.
 - `enabled` with no `redis_url`, or with no block `[agents.call_log.nats]`, is an error.
 - A blank `redis_url`, an empty `nats.url`, and an empty or blank `key_prefix` are errors.
+  A `key_prefix` that starts or ends with a space is also an error, as for `[decision_log]`.
 - `stream_max_len = 0` or `queue_capacity = 0` is an error.
 - An empty `creds_file` or `ca_file` is an error.
 - A `ca_file` with a URL that is not `tls://` is an error. The shared check for a NATS block does
