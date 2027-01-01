@@ -61,6 +61,33 @@ describe('devUsageWorld', () => {
     expect(answer.totals?.noPriceRequests).toBe(answer.totals?.requests);
   });
 
+  // SMA-1172. A judge record has no principal and no model of the registry.
+  it('the system report has the judge model only', async () => {
+    const breakdowns = [UsageDimension.MODEL, UsageDimension.API_KEY, UsageDimension.PRINCIPAL];
+    const answer = await client().getUsageReport({ ...request, filter: { calls: UsageCalls.SYSTEM }, breakdowns });
+    const [model, keys, principals] = answer.breakdowns;
+    expect(model?.rows.map((row) => [row.id, row.name])).toEqual([['', 'judge-model']]);
+    expect(keys?.rows.length).toBeGreaterThan(0);
+    expect(keys?.rows.every((row) => row.id !== '' && row.name === '' && row.keyPrefix !== '')).toBe(true);
+    expect(principals?.rows.map((row) => row.id)).toEqual(['']);
+    expect(answer.breakdowns.map((breakdown) => breakdown.other)).toEqual([undefined, undefined, undefined]);
+    expect(answer.totals?.refused).toBe(0n);
+  });
+
+  it('the report of all calls has the user models and the judge model', async () => {
+    const answer = await client().getUsageReport({ ...request, filter: { calls: UsageCalls.ALL }, breakdowns: [UsageDimension.MODEL] });
+    const names = (answer.breakdowns[0]?.rows ?? []).map((row) => row.name);
+    expect(names).toContain('gpt-5.5');
+    expect(names).toContain('judge-model');
+  });
+
+  it('the filter lists of the system calls have the judge model and keys with no name', async () => {
+    const lists = await client().listUsageFacets({ ...request, calls: UsageCalls.SYSTEM });
+    expect(lists.models.map((model) => model.name)).toEqual(['judge-model']);
+    expect(lists.apiKeys.every((key) => key.name === '' && key.keyPrefix !== '')).toBe(true);
+    expect(lists.apiKeys.length).toBeGreaterThan(0);
+  });
+
   it('gives hour points for a range of one day', async () => {
     const answer = await client().getUsageReport({ ...request, since: at('2026-12-31T00:00:00Z') });
     expect(answer.series).toHaveLength(24);
@@ -134,7 +161,62 @@ describe('devUsageWorld records', () => {
     expect(persons.length).toBeGreaterThan(0);
     expect(persons.every((record) => record.teamId === '' && record.projectId === '')).toBe(true);
     const system = await all({ filter: { calls: UsageCalls.SYSTEM } });
-    expect(system.every((record) => record.kind === UsageKind.JUDGE && record.parentId !== '')).toBe(true);
+    expect(system.length).toBeGreaterThan(0);
+    expect(system.every((record) => record.kind === UsageKind.JUDGE)).toBe(true);
+  });
+
+  // SMA-1172. A system record has the shape that the gateway writes.
+  const system = (): Promise<readonly UsageRecord[]> => all({ filter: { calls: UsageCalls.SYSTEM } });
+
+  it('a system record has the shape of the writer', async () => {
+    for (const record of await system()) {
+      expect(record).toMatchObject({
+        principalPrn: '',
+        principalName: '',
+        modelId: '',
+        modelCredentialId: '',
+        errorCode: '',
+        provider: 'openai_compatible',
+        endpoint: 'chat_completions',
+        stream: false,
+        usageAsked: false,
+        modelName: 'judge-model',
+        vendorModel: 'judge-model',
+      });
+      expect([record.httpStatus, record.firstByteMs, record.credentialGeneration, record.costUsd, record.cacheWriteTokens]).toEqual([undefined, undefined, undefined, undefined, undefined]);
+      expect([record.priceInput, record.priceOutput, record.priceCacheRead, record.priceCacheWrite]).toEqual([undefined, undefined, undefined, undefined]);
+      expect(record.costStatus).toBe(record.usageSource === UsageSource.NONE ? CostStatus.NO_TOKENS : CostStatus.NO_PRICE);
+    }
+  });
+
+  it('a system record has the request of its parent', async () => {
+    const parents = new Map((await all()).map((record) => [record.id, record]));
+    const children = (await system()).filter((record) => record.parentId !== '');
+    expect(children.length).toBeGreaterThan(0);
+    for (const record of children) {
+      const parent = parents.get(record.parentId);
+      if (parent === undefined) throw new Error(`no parent ${record.parentId}`);
+      const of = (item: UsageRecord): readonly string[] => [item.requestId, item.correlationId, item.teamId, item.teamName, item.projectId, item.projectName, item.apiKeyId, item.keyPrefix];
+      expect(of(record)).toEqual(of(parent));
+      // The judge call is made while the request runs.
+      expect(time(record)).toBeGreaterThanOrEqual(time(parent));
+    }
+  });
+
+  it('system records have more than one result', async () => {
+    const records = await system();
+    expect(new Set(records.map((record) => record.outcome))).toEqual(new Set([UsageOutcome.SUCCEEDED, UsageOutcome.GATEWAY_ERROR, UsageOutcome.UPSTREAM_ERROR, UsageOutcome.CANCELLED]));
+    expect(records.filter((record) => record.outcome === UsageOutcome.SUCCEEDED).every((record) => (record.inputTokens ?? 0n) > 0n && (record.outputTokens ?? 0n) > 0n)).toBe(true);
+    expect(records.filter((record) => record.outcome === UsageOutcome.CANCELLED).every((record) => record.usageSource === UsageSource.ESTIMATED && record.outputTokens === 0n)).toBe(true);
+  });
+
+  it('one system record has no parent', async () => {
+    // The shape of the screen route of the agent host: a key, and no team and no project.
+    const screened = (await system()).filter((record) => record.parentId === '');
+    expect(screened).toHaveLength(1);
+    expect(screened[0]).toMatchObject({ teamId: '', teamName: '', projectId: '', projectName: '' });
+    expect(screened[0]?.apiKeyId).not.toBe('');
+    expect(screened[0]?.keyPrefix).not.toBe('');
   });
 
   it('applies the range, each filter and the scope', async () => {
@@ -172,7 +254,7 @@ describe('devUsageWorld records', () => {
 
   it('gives a record the fields of the record page, and a cost that agrees with its prices', async () => {
     const records = await all({ filter: { calls: UsageCalls.ALL } });
-    const sent = records.filter((record) => record.outcome === UsageOutcome.SUCCEEDED);
+    const sent = records.filter((record) => record.kind === UsageKind.MODEL && record.outcome === UsageOutcome.SUCCEEDED);
     expect(sent.every((record) => record.provider !== '' && record.vendorModel !== '' && record.modelId !== '' && record.modelCredentialId !== '' && record.firstByteMs !== undefined)).toBe(true);
     expect(records.every((record) => record.endpoint === 'chat_completions')).toBe(true);
     expect(records.some((record) => record.usageAsked && record.outcome === UsageOutcome.UPSTREAM_ERROR)).toBe(true);

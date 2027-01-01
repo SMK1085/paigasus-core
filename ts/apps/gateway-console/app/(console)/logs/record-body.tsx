@@ -58,7 +58,9 @@ export function RecordBody({ record }: { readonly record: RecordView }): ReactEl
     <>
       <Card title="Request" facts={record.request} />
       <Card title="Model" facts={record.model} />
-      <Card title="Caller" facts={record.caller} />
+      <Card title="Caller" facts={record.caller}>
+        {record.callerNote === null ? null : <p className="text-muted-foreground mt-2 text-sm">{record.callerNote}</p>}
+      </Card>
       <Card title="Tokens and cost" facts={record.cost}>
         {record.parts.length === 0 ? null : (
           <ul aria-label={LOGS_COPY.partsLabel} className="mt-4 text-sm">

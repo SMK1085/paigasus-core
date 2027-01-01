@@ -3,10 +3,10 @@
 //
 // The cards of one record (SMA-1163): a name of a tenant stays readable, and axe finds nothing.
 import type { ReactElement, ReactNode } from 'react';
-import { cleanup, render, screen } from '@testing-library/react';
+import { cleanup, render, screen, within } from '@testing-library/react';
 import { ZoneProvider } from '@paigasus/app-shell';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { UsageVisibility, UsageSource } from '@paigasus/sdk/usage/types';
+import { CostStatus, UsageKind, UsageSource, UsageVisibility } from '@paigasus/sdk/usage/types';
 import type { GetUsageRecordResponse } from '@paigasus/sdk/usage';
 import { RecordBody } from '../../app/(console)/logs/record-body';
 import { recordView } from '../../app/(console)/logs/record-view';
@@ -35,6 +35,15 @@ describe('RecordBody', () => {
     expect(screen.getAllByText('est.').length).toBeGreaterThan(0);
     expect(screen.getByRole('list', { name: 'Parts of the cost' }).children).toHaveLength(2);
     await expectNoAxeViolations();
+  });
+
+  it('shows the note of a system call in the card Caller, and no list of cost parts', () => {
+    const judge = { visibility: UsageVisibility.SCOPE, record: usageRecord({ kind: UsageKind.JUDGE, costStatus: CostStatus.NO_PRICE, costUsd: undefined }) } as unknown as GetUsageRecordResponse;
+    const view = recordView(judge, { kind: 'organization', orgId: 'o' }, new Map());
+    if (view === null) throw new Error('no record');
+    inZone(<RecordBody record={view} />);
+    expect(within(screen.getByRole('region', { name: 'Caller' })).getByText('The key, team and project are those of the call that the judge checked.')).toBeTruthy();
+    expect(screen.queryByRole('list', { name: 'Parts of the cost' })).toBeNull();
   });
 
   it('shows a time in the shared format, and the exact ISO text after it in the small secondary style', () => {

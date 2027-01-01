@@ -25,6 +25,8 @@ export type RecordView = {
   readonly request: readonly Fact[];
   readonly model: readonly Fact[];
   readonly caller: readonly Fact[];
+  /** Whose key, team and project the caller facts name. null for a user call. */
+  readonly callerNote: string | null;
   readonly cost: readonly Fact[];
   readonly references: readonly Fact[];
   /** One line for each part of the cost. */
@@ -63,8 +65,9 @@ function cost(record: UsageRecord): string {
   return record.costStatus === CostStatus.PRICED && record.costUsd !== undefined ? `$${record.costUsd}` : NONE;
 }
 
-/** A kind with no tokens has no line. */
+/** A kind with no tokens has no line. A system call has no price by design, so it has no lines. */
 function partsOf(record: UsageRecord): readonly string[] {
+  if (record.kind === UsageKind.JUDGE) return [];
   const kinds = [
     ['input', record.inputTokens, record.priceInput],
     ['cache read', record.cacheReadTokens, record.priceCacheRead],
@@ -94,7 +97,7 @@ export function recordView(answer: GetUsageRecordResponse, scope: UsageScope, em
   const estimated = record.usageSource === UsageSource.ESTIMATED;
   const tokens = (label: string, value: bigint | undefined): Fact => ({ ...fact(label, count(value)), ...(estimated && value !== undefined ? { estimated } : {}) });
   const notes = [
-    record.costStatus === CostStatus.NO_PRICE ? RECORD_NOTES.noPrice : null,
+    record.costStatus !== CostStatus.NO_PRICE ? null : record.kind === UsageKind.JUDGE ? RECORD_NOTES.systemNoPrice : RECORD_NOTES.noPrice,
     estimated ? RECORD_NOTES.estimated : null,
     record.usageAsked && record.outcome === UsageOutcome.UPSTREAM_ERROR ? RECORD_NOTES.asked : null,
   ].filter((note) => note !== null);
@@ -130,6 +133,7 @@ export function recordView(answer: GetUsageRecordResponse, scope: UsageScope, em
       fact('Project ID', record.projectId, 'id'),
       fact('Organization ID', record.orgId, 'id'),
     ],
+    callerNote: record.kind === UsageKind.JUDGE ? RECORD_NOTES.systemCaller : null,
     cost: [
       { ...fact('Cost', cost(record)), ...(estimated && record.costStatus === CostStatus.PRICED ? { estimated } : {}) },
       fact('Price status', STATUS.get(record.costStatus) ?? 'Unknown'),
