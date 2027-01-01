@@ -351,6 +351,10 @@ below are **starting points** — tune `for:` durations and numeric thresholds p
 | `GatewayDecisionLogGenerationCheckFailing` | `sum(increase(gateway_decision_log_generation_check_errors_total[15m])) > 0` for 15m | warning |
 | `GatewayDecisionLogRelayStalled` | `(max(gateway_decision_log_backlog) > 0 and sum(increase(gateway_decision_log_published_total[5m])) == 0) or max(gateway_decision_log_backlog) > 50000` for 5m | warning |
 | `GatewayDecisionLogRedisBreakerOpen` | `max by (job, role) (gateway_redis_breaker_state{role="decision_log"}) != 0` for 2m | warning |
+| `GatewayAgentCallLogDrops` | `sum(increase(gateway_agent_call_log_dropped_total{reason!="shutdown"}[15m])) > 0` | warning |
+| `GatewayAgentCallLogRelayStalled` | `(max(gateway_agent_call_log_backlog) > 0 and sum(increase(gateway_agent_call_log_published_total[5m])) == 0) or max(gateway_agent_call_log_backlog) > 50000` for 5m | warning |
+| `GatewayAgentCallLogRedisBreakerOpen` | `max by (job, role) (gateway_redis_breaker_state{role="agent_call_log"}) != 0` for 2m | warning |
+| `GatewayAgentCallLogTaskRestarts` | `sum(increase(gateway_agent_call_log_task_restarts_total[15m])) > 0` | warning |
 | `GatewayToolInterceptionMalformedRecords` | `sum(increase(gateway_tool_interception_records_dropped_total{reason="malformed"}[15m])) > 0` | warning |
 | `GatewayDecisionLogTaskRestarts` | `sum(increase(gateway_decision_log_task_restarts_total[15m])) > 0` | warning |
 | `GatewayJudgeFailing` | `sum(rate(gateway_tool_policy_judge_calls_total{outcome=~"timeout\|deadline\|transport\|overloaded\|status\|shape\|refused\|no_text\|not_configured\|too_large\|panicked"}[5m])) / sum(rate(gateway_tool_policy_judge_calls_total[5m])) > 0.2` for 10m | warning |
@@ -2576,6 +2580,86 @@ that uses the original value of `context.input` can then evaluate differently on
 give an evaluation error, and Cedar skips that policy. Other reads give a different result with no
 error. For a string input, `context.input == "blocked"` is `false` on `{}`. So a `forbid` policy can
 fail to block a call, and no diagnostic shows it.
+
+### Gateway agent call log
+
+The agent call log (SMA-1044) records one record for each call of an external agent. With
+`[agents.call_log] enabled = true`, the gateway writes the record to the Redis stream
+`<key_prefix>:agent_calls`. The relay publishes it to the JetStream stream `GATEWAY_AGENT_CALLS`. A
+failure of the call log never stops or changes a call. The cost is a gap in the audit trail. With the
+call log off (the default), these metrics do not exist, and the four alerts below do not fire.
+
+The record is not a guarantee. An absent record does not prove that no call occurred.
+
+**What no alert shows: records that `discard old` removed.** The stream removes its oldest records when
+it is at a size limit. No metric counts them, and the drop alert and the stall alert do not fire. The
+limit of 500000 messages for each subject decreases the harm that one org can do to the others. It does
+not isolate the orgs. With the default account disk the byte limit of the stream is 1 GiB. Three full
+subjects of typical records (0.8 KiB) are larger than that, and one org with records at the field limits
+(3.5 KiB) can fill the stream. `discard old` then removes the oldest records of all orgs. 1 GiB holds
+30 days only below about 0.5 calls for each second for all orgs. To check, compare the time of the first
+message in `nats stream info GATEWAY_AGENT_CALLS` with the maximum age of 30 days.
+
+#### `GatewayAgentCallLogDrops` (warning)
+
+**Meaning.** The gateway dropped call records in the last 15m. The alert does not count
+`reason="shutdown"`, because each deploy can drop the records that are still in the queue.
+
+**Confirm:** read `gateway_agent_call_log_dropped_total` by `reason`. `queue_full`: the writer is slower
+than the calls. `redis_unavailable`, `write_error` and `breaker_open`: Redis is down or slow.
+`backlog_full`: the Redis stream holds `agents.call_log.stream_max_len` entries, because the relay does
+not publish. `publish_rejected` and `redis_deleted`: see the relay logs.
+
+**An absent publish grant deletes the records.** If the NATS user `gateway-agent-call-publisher` has no
+publish grant for `gateway.agent_call.>`, the broker refuses each publish. The relay then deletes each
+record from Redis and counts `publish_rejected`. This alert fires, and the stall alert does not. The
+deleted records are lost. Repair the grant with `PUSH=1 ops/nats/provision-decisions.sh`.
+
+**Remediation:** make Redis healthy, or repair the relay (see `GatewayAgentCallLogRelayStalled`). Most
+dropped records are lost. The line `agent call started` in the gateway log is a second trace of a call.
+Some drops are uncertain write outcomes, not confirmed losses: after a `write_error` or a `shutdown`,
+Redis can have stored the record.
+
+#### `GatewayAgentCallLogRelayStalled` (warning)
+
+**Meaning.** The Redis stream holds a backlog (`gateway_agent_call_log_backlog` above 0) and the relay
+published none in a 5m window, and this lasts 5m. The second branch fires when the backlog is above
+50000, which is 50 percent of the default `stream_max_len`. If you change `stream_max_len`, change the
+threshold in `ops/observability/prometheus/rules/gateway.rules.yml` too.
+
+**Confirm:** check these causes.
+
+- The stream `GATEWAY_AGENT_CALLS` is absent. The gateway never makes it. Make it with
+  `PUSH=1 ops/nats/provision-decisions.sh`, or with the stream tool of the deployment.
+- The NATS user has no grant for `$JS.API.STREAM.INFO.GATEWAY_AGENT_CALLS`. The relay then waits,
+  although a publish can work.
+- NATS is not available, or the credentials of the lane are wrong.
+
+The decision log uses its own lane and goes on in each of these cases. With low traffic, this alert is
+the only early signal: the drop alert fires only when the Redis backlog is full.
+
+**Remediation:** repair the cause. The relay then publishes the backlog. The records wait in Redis while
+the backlog is below `stream_max_len`.
+
+#### `GatewayAgentCallLogRedisBreakerOpen` (warning)
+
+**Meaning.** The Redis circuit breaker of the call log
+(`gateway_redis_breaker_state{role="agent_call_log"}`) has been open or half-open for 2m. The gateway
+drops call records (`reason="breaker_open"`). The calls are not affected.
+
+**Confirm:** is the Redis of `agents.call_log.redis_url` up and reachable?
+
+**Remediation:** make Redis healthy. The breaker closes by itself.
+
+#### `GatewayAgentCallLogTaskRestarts` (warning)
+
+**Meaning.** A task of the call log (`task="writer"` or `task="relay"`) caught a panic in the last 15m
+and went on. This is a defect. Records can be lost.
+
+**Confirm:** find the panic in the gateway logs for the `task` label.
+
+**Remediation:** report the defect with the log lines. Do not restart the gateway as a fix. The task
+already restarted by itself.
 
 ### `GatewayMcpAddressRefusals` — the address check refuses MCP upstream requests (warning)
 
