@@ -459,9 +459,12 @@ async fn each_run_has_its_own_id_in_the_log_and_the_log_has_no_content() {
     let gateway = TestGateway::with_agent(setup, &agent).await;
     let mut body = input("canary-thread-41");
     body["canaryKey"] = json!("canary-value");
+    body["state"] = json!({"canaryState": "canary-state-19"});
     for _ in 0..2 {
         assert_eq!(run(&gateway, "key-a", &body).await.status, StatusCode::OK);
     }
+    // The state goes to the agent, so its absence in the log says something.
+    assert_eq!(agent.seen()[0].json()["state"]["canaryState"], "canary-state-19");
     let text = logs.text();
     let lines = run_lines(&text);
     assert_eq!(lines.len(), 2, "{text}");
@@ -478,9 +481,11 @@ async fn each_run_has_its_own_id_in_the_log_and_the_log_has_no_content() {
     let records: Vec<&str> = text.lines().filter(|l| is_record(l)).collect();
     assert_eq!(records.len(), 2, "{text}");
     assert!(records.iter().all(|l| l.contains("client-run")), "{records:?}");
+    // The check of the content below reads the lines of this crate only. The record lines must be in them.
+    assert!(records.iter().all(|l| l.contains("paigasus_gateway")), "{records:?}");
     // The lines of this crate only: at TRACE, the HTTP crates and the fakes log their own data.
     for line in text.lines().filter(|l| l.contains("paigasus_gateway")) {
-        for bad in ["canary-content-77", "canary-value", "canary-thread-41", AGENT_NAME, "Bearer key-a", "127.0.0.1"] {
+        for bad in ["canary-state-19", "canary-content-77", "canary-value", "canary-thread-41", AGENT_NAME, "Bearer key-a", "127.0.0.1"] {
             assert!(!line.contains(bad), "{bad}: {line}");
         }
         assert!(is_record(line) || !line.contains("client-run"), "{line}");
@@ -930,7 +935,9 @@ async fn an_answer_that_is_no_event_stream_gives_a_fixed_error() {
         let agent = TestAgent::start(move |_| answer(status, kind)).await;
         let gateway = TestGateway::with_agent(Setup::default(), &agent).await;
         let sent = run(&gateway, "key-a", &input("t")).await;
-        refused(&sent, 502, code);
+        // The log is in the message: one time, this call gave 503 under load, and the cause is not known.
+        let got = (sent.status.as_u16(), sent.json()["error"]["code"].as_str().map(str::to_owned));
+        assert_eq!(got, (502, Some(code.to_owned())), "{}\n{}", sent.text(), logs.text());
         if code == "agent-credential-refused" {
             assert_eq!(sent.json()["error"]["message"], "The agent refused the authentication of the gateway.", "{status}");
         }

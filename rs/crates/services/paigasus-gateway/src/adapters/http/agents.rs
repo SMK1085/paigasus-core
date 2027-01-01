@@ -184,6 +184,9 @@ async fn admit(
         if let Err(refusal) = admitted {
             let err = GatewayError::from(refusal);
             let limited = matches!(err, GatewayError::RateLimited { .. });
+            // `Internal` cannot occur here. `Unscoped` needs a scope with no org, which is `NoOrg` above.
+            // `BudgetExhausted` needs a budget, and the request-only check sets none. A store failure admits
+            // the call.
             refuse(&mut draft, if limited { CallReason::RateLimit } else { CallReason::Internal });
             return Err(err);
         }

@@ -226,6 +226,34 @@ async fn each_refusal_gives_one_record_with_its_reason() {
     }
 }
 
+/// A `PermissionDenied` of IAM with no reason that the gateway knows is a fault of the gateway.
+#[tokio::test]
+async fn a_refusal_of_iam_with_no_known_reason_is_internal() {
+    let agent = TestAgent::start(echo).await;
+    let gateway = TestGateway::with_agent(Setup::default(), &agent).await;
+    *gateway.iam.fail.lock().unwrap() = Some(Status::permission_denied("no reason"));
+    let sent = send(&gateway, call("key-a")).await;
+    assert_eq!(sent.status.as_u16(), 500, "{}", sent.text());
+    let r = one(&gateway);
+    assert_eq!((r.reason, r.status, r.stream), (Some(CallReason::Internal), 500, false));
+    assert!(agent.seen().is_empty());
+}
+
+/// A body over the limit has no size in its record. A refused body in the limit has its size.
+#[tokio::test]
+async fn only_a_body_in_the_limit_has_its_size_in_the_record() {
+    let agent = TestAgent::start(echo).await;
+    let setup = Setup {
+        agents: "max_request_bytes = 2000".to_owned(),
+        ..Setup::default()
+    };
+    let gateway = TestGateway::with_agent(setup, &agent).await;
+    for (body, reason, size) in [("x".repeat(3000), CallReason::BodyTooLarge, None), ("{not json".to_owned(), CallReason::InputRefused, Some(9))] {
+        let r = refused_body(&gateway, body).await;
+        assert_eq!((r.reason, r.request_bytes), (Some(reason), size));
+    }
+}
+
 // ---- No content of the call ------------------------------------------------------------------------
 
 const CANARY_MESSAGE: &str = "canary-message-31a";
@@ -235,6 +263,9 @@ const CANARY_THREAD: &str = "canary-thread-64d";
 const CANARY_EVENT: &str = "canary-event-75e";
 const CANARY_ERROR: &str = "canary-error-body-86f";
 const CANARY_CALLER: &str = "canary-caller-key-97a";
+const CANARY_STATE: &str = "canary-state-a8b";
+const CANARY_RESUME: &str = "canary-resume-b9c";
+const CANARY_RUN_ERROR: &str = "canary-run-error-cad";
 
 /// `haystack` holds the bytes of `needle`.
 fn search(haystack: &[u8], needle: &str) -> bool {
@@ -243,7 +274,21 @@ fn search(haystack: &[u8], needle: &str) -> bool {
 
 #[tokio::test]
 async fn no_canary_is_in_a_record_or_in_the_log() {
-    let canaries = [CANARY_MESSAGE, CANARY_ARGUMENT, CANARY_DROPPED, CANARY_THREAD, CANARY_EVENT, CANARY_ERROR, AGENT_SECRET, CANARY_CALLER];
+    let canaries = [
+        CANARY_MESSAGE,
+        CANARY_ARGUMENT,
+        CANARY_DROPPED,
+        CANARY_THREAD,
+        CANARY_EVENT,
+        CANARY_ERROR,
+        AGENT_SECRET,
+        CANARY_CALLER,
+        CANARY_STATE,
+        CANARY_RESUME,
+        CANARY_RUN_ERROR,
+        // The address of the agent.
+        AGENT_NAME,
+    ];
     for memory in [true, false] {
         let (logs, _guard) = paigasus_logging::test_support::capture_logs();
         let good = TestAgent::start(|seen| {
@@ -260,7 +305,12 @@ async fn no_canary_is_in_a_record_or_in_the_log() {
             calls: if memory { Calls::Memory } else { Calls::Tracing },
             ..Setup::default()
         };
-        let routes = vec![sealed_route("label-good", 1, &good.url()), sealed_route("label-bad", 2, &bad.url())];
+        let failing = TestAgent::start(|_| sse(format!("data: {}\n\n", json!({"type": "RUN_ERROR", "message": CANARY_RUN_ERROR})))).await;
+        let routes = vec![
+            sealed_route("label-good", 1, &good.url()),
+            sealed_route("label-bad", 2, &bad.url()),
+            sealed_route("label-error", 3, &failing.url()),
+        ];
         let gateway = gateway_with(setup, routes).await;
         gateway.iam.caller(CANARY_CALLER, Who::Key(10, "key-id-c", org_prn(ORG)));
         let mut body = input(CANARY_THREAD);
@@ -270,12 +320,28 @@ async fn no_canary_is_in_a_record_or_in_the_log() {
             {"id": "m3", "role": "tool", "toolCallId": "c1", "content": "done"},
         ]);
         body["canaryKey"] = json!(CANARY_DROPPED);
-        // A completed call, a refused call and a failed call.
-        for (label, want) in [("label-good", 200), ("label-none", 404), ("label-bad", 502)] {
+        body["state"] = json!({"canaryState": CANARY_STATE});
+        // A completed call, a refused call, a failed call, a run that the agent ends with an error, and a body that
+        // breaks an input rule.
+        let mut resumed = body.clone();
+        resumed["resume"] = json!([{"payload": CANARY_RESUME}]);
+        let calls = [
+            ("label-good", 200, &body),
+            ("label-none", 404, &body),
+            ("label-bad", 502, &body),
+            ("label-error", 200, &body),
+            ("label-good", 400, &resumed),
+        ];
+        for (label, want, body) in calls {
             let sent = send(&gateway, post(label, CANARY_CALLER, None, body.to_string())).await;
             assert_eq!(sent.status.as_u16(), want, "{label}: {}", sent.text());
+            // The gateway read the `RUN_ERROR` of the agent. It gives its own text in place of the message.
+            if label == "label-error" {
+                assert!(sent.text().contains("The agent reported an error."), "{}", sent.text());
+            }
         }
         // The canaries did go through the gateway.
+        assert_eq!(good.seen()[0].json()["state"]["canaryState"], CANARY_STATE);
         assert!(good.seen()[0].body.windows(CANARY_MESSAGE.len()).any(|w| w == CANARY_MESSAGE.as_bytes()));
         assert!(good.seen()[0].headers["authorization"].to_str().unwrap().contains(AGENT_SECRET));
 
@@ -283,15 +349,15 @@ async fn no_canary_is_in_a_record_or_in_the_log() {
         let lines: Vec<&str> = text.lines().filter(|l| l.contains("paigasus_gateway")).collect();
         let lines = lines.join("\n").into_bytes();
         let encoded: Vec<Vec<u8>> = if memory {
-            records(&gateway, 3).await.iter().map(|r| to_event(r).encode_to_vec()).collect()
+            records(&gateway, 5).await.iter().map(|r| to_event(r).encode_to_vec()).collect()
         } else {
             let found: Vec<Vec<u8>> = text.lines().filter(|l| l.contains("agent call record")).map(|l| l.as_bytes().to_vec()).collect();
-            assert_eq!(found.len(), 3, "{text}");
+            assert_eq!(found.len(), 5, "{text}");
             found
         };
-        assert_eq!(encoded.len(), 3);
+        assert_eq!(encoded.len(), 5);
         // The positive control: the search finds a permitted value in the same bytes.
-        for (bytes, label) in encoded.iter().zip(["label-good", "label-none", "label-bad"]) {
+        for (bytes, label) in encoded.iter().zip(calls.map(|(label, ..)| label)) {
             assert!(search(bytes, label), "{memory}: {label}");
         }
         assert!(search(&lines, "label-good") && search(&lines, "label-bad"), "{memory}: {text}");
@@ -349,6 +415,7 @@ async fn a_closed_client_gives_exactly_one_record() {
     assert_eq!((r.agent_id, r.label.as_str(), r.org_id), (Some(Uuid::from_u128(1)), "bot", Some(ORG)));
 
     // During the body read. The read fails before the server drops the request. Measured on macOS only.
+    // If Linux CI gives `CLIENT_CLOSED` with status 0, accept the two exact pairs and write the reason here.
     let gateway = TestGateway::with_agent(Setup::default(), &agent).await;
     let connection = client(&gateway, &body[..10], body.len()).await;
     until(|| !gateway.iam.asked().is_empty()).await;
@@ -379,12 +446,16 @@ async fn a_closed_client_gives_exactly_one_record() {
     let gateway = TestGateway::with_agent(Setup::default(), &streaming).await;
     let mut connection = client(&gateway, &body, body.len()).await;
     let mut got = Vec::new();
-    while !search(&got, "\"X\"") {
-        let mut chunk = [0; 1024];
-        let n = connection.read(&mut chunk).await.unwrap();
-        assert!(n > 0, "the answer ended");
-        got.extend_from_slice(&chunk[..n]);
-    }
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !search(&got, "\"X\"") {
+            let mut chunk = [0; 1024];
+            let n = connection.read(&mut chunk).await.unwrap();
+            assert!(n > 0, "the answer ended");
+            got.extend_from_slice(&chunk[..n]);
+        }
+    })
+    .await
+    .expect("the first event");
     assert!(got.starts_with(b"HTTP/1.1 200"));
     assert!(gateway.calls.records().is_empty());
     drop(connection);
@@ -412,8 +483,35 @@ async fn a_stranger_leaves_a_claim_and_no_record_of_the_org() {
     let seen: Vec<_> = got.iter().map(|r| (r.reason, r.status, r.org_id, r.claimed_org_id)).collect();
     let claim = |reason, status| (Some(reason), status, None, Some(ORG));
     assert_eq!(seen, [claim(CallReason::OrgRefused, 404), claim(CallReason::RateLimit, 429)]);
-    // The two records count for no org, so the count of the org does not move.
     assert_eq!(got.iter().map(|r| r.sequence).collect::<Vec<_>>(), [1, 2]);
+    // The two records count for no org, so the first record of the org is number 1.
+    let sent = send(&gateway, call("key-a")).await;
+    assert_eq!(sent.status, StatusCode::OK, "{}", sent.text());
+    let r = records(&gateway, 3).await.remove(2);
+    assert_eq!((r.org_id, r.sequence), (Some(ORG), 1));
+}
+
+/// Spec section 6.5: the known relation of a person to the org confirms the org. IAM gets no question.
+#[tokio::test]
+async fn a_known_person_is_confirmed_with_no_question_to_iam() {
+    let agent = TestAgent::start(echo).await;
+    let setup = Setup {
+        limits: Some(limits(rules(Some(1), None, None), Arc::new(MemoryLimitStore::new()))),
+        ..Setup::default()
+    };
+    let gateway = TestGateway::with_agent(setup, &agent).await;
+    gateway.iam.caller("member", Who::User(41, vec![org_prn(ORG)]));
+    gateway.iam.grant(41, &org_prn(ORG));
+    // The GET uses up the rate and gives no record.
+    let org = ORG.to_string();
+    let get = request("GET", "/agents/bot", "member", &[("paigasus-org", &org)], "");
+    assert_eq!(send(&gateway, get).await.status, StatusCode::OK);
+    let asked = gateway.iam.asked().len();
+    let sent = send(&gateway, post("bot", "member", Some(ORG), input("t").to_string())).await;
+    assert_eq!(sent.status.as_u16(), 429, "{}", sent.text());
+    assert_eq!(gateway.iam.asked().len(), asked);
+    let r = one(&gateway);
+    assert_eq!((r.reason, r.org_id, r.claimed_org_id), (Some(CallReason::RateLimit), Some(ORG), None));
 }
 
 #[tokio::test]
@@ -466,8 +564,9 @@ async fn a_resume_key_is_in_the_record() {
 async fn a_body_with_a_second_fault_can_hide_the_resume() {
     let agent = TestAgent::start(echo).await;
     let gateway = TestGateway::with_agent(Setup::default(), &agent).await;
-    for body in [r#"{"resume":[{}],"threadId":"t","threadId":"t"}"#, r#"{"resume":[{}],"#] {
+    for (count, body) in [(1, r#"{"resume":[{}],"threadId":"t","threadId":"t"}"#), (2, r#"{"resume":[{}],"#)] {
         let r = refused_body(&gateway, body.to_owned()).await;
+        assert_eq!(gateway.calls.records().len(), count, "{body}");
         assert_eq!((r.resume, r.reason, r.status), (false, Some(CallReason::InputRefused), 400), "{body}");
     }
 }
@@ -477,9 +576,10 @@ async fn a_label_outside_the_pattern_is_not_in_the_record() {
     let agent = TestAgent::start(echo).await;
     let gateway = TestGateway::with_agent(Setup::default(), &agent).await;
     let (longest, too_long) = ("a".repeat(64), "a".repeat(65));
-    for (path, want) in [("%FF", ""), (too_long.as_str(), ""), ("a%20b", ""), (longest.as_str(), longest.as_str())] {
+    for (count, (path, want)) in (1..).zip([("%FF", ""), (too_long.as_str(), ""), ("a%20b", ""), (longest.as_str(), longest.as_str())]) {
         let sent = send(&gateway, post(path, "key-a", None, input("t").to_string())).await;
         assert_eq!(sent.status, StatusCode::NOT_FOUND, "{path}: {}", sent.text());
+        assert_eq!(gateway.calls.records().len(), count, "{path}");
         let r = gateway.calls.records().pop().expect("a record");
         assert_eq!((r.label.as_str(), r.reason, r.agent_id), (want, Some(CallReason::NoRoute), None), "{path}");
     }

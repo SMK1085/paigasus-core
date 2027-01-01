@@ -1240,6 +1240,30 @@ mod tests {
         }
     }
 
+    /// The client goes away while a frame waits for its place in the channel. The gateway did not give this frame
+    /// to the answer stream, so it does not count its bytes. A run that the agent finished is `client_closed` too.
+    #[tokio::test(start_paused = true)]
+    async fn a_frame_that_waits_when_the_client_goes_away_is_not_in_the_bytes() {
+        for chunk in [
+            "data: {\"type\":\"A\"}\n\ndata: {\"type\":\"B\"}\n\ndata: {\"type\":\"C\"}\n\n",
+            "data: {\"type\":\"A\"}\n\ndata: {\"type\":\"B\"}\n\ndata: {\"type\":\"RUN_FINISHED\"}\n\n",
+        ] {
+            let mut run = Running::start([(0, chunk)]).await;
+            let first = run.frames.next().await.expect("the first event");
+            // The relay puts the second frame into the channel, and the third one waits.
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            assert!(run.calls.records().is_empty());
+            run.frames = stream::empty().boxed();
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            let records = run.calls.records();
+            assert_eq!(records.len(), 1, "{chunk}");
+            let r = &records[0];
+            assert_eq!((r.stream_end, r.events), (Some(StreamEnd::ClientClosed), 3), "{chunk}");
+            // The first two frames have the same length.
+            assert_eq!(r.response_bytes, 2 * first.len() as u64, "{chunk}");
+        }
+    }
+
     /// The comments and the final error frame of the gateway are bytes of the answer.
     #[tokio::test(start_paused = true)]
     async fn the_bytes_are_the_bytes_of_the_answer() {
