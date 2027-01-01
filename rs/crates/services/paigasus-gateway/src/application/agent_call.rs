@@ -91,11 +91,7 @@ pub struct AgentCallDraft {
 
 /// `text`, cut to at most `max` bytes at a character boundary.
 fn cut(mut text: String, max: usize) -> String {
-    let mut end = max.min(text.len());
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    text.truncate(end);
+    text.truncate(text.floor_char_boundary(max));
     text
 }
 

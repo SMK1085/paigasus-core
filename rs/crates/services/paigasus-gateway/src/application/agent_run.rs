@@ -275,8 +275,9 @@ impl AgentProxy {
     ///
     /// # Errors
     /// The body breaks a rule, the credential of the agent does not open, the caller or the org has too many open
-    /// streams, or the agent gave no event stream. Each of them sets its reason on `draft`: without one, the record
-    /// says that the client closed.
+    /// streams, or the agent gave no event stream. Each of them sets its reason on the record. A refusal with no reason
+    /// gives a wrong record: [`CallReason::Unclassified`] while `draft` still holds the draft, and
+    /// [`CallReason::ClientClosed`] after the draft moved into the `RunRecord`.
     pub async fn run(&self, caller: &AgentCaller, org: Uuid, route: &Arc<AgentRoute>, body: &[u8], draft: &mut Option<AgentCallDraft>) -> Result<AgentRun, RunRefusal> {
         let rules = InputRules {
             max_request_bytes: self.settings.max_request_bytes,

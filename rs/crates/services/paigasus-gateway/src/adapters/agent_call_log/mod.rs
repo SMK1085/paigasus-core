@@ -130,7 +130,8 @@ impl AgentCallLog for RedisAgentCallLog {
     }
 }
 
-fn rfc3339(time: SystemTime) -> String {
+/// RFC 3339 with exactly three digits for the milliseconds.
+fn rfc3339_millis(time: SystemTime) -> String {
     DateTime::<Utc>::from(time).to_rfc3339_opts(SecondsFormat::Millis, true)
 }
 
@@ -184,8 +185,8 @@ impl AgentCallLog for TracingAgentCallLog {
         // `tracing` leaves a field with `None` out of the line.
         tracing::info!(
             call_id = %call_id,
-            created_at = %rfc3339(ended_at),
-            started_at = %rfc3339(started_at),
+            created_at = %rfc3339_millis(ended_at),
+            started_at = %rfc3339_millis(started_at),
             org_id = id(org_id).as_deref(),
             claimed_org_id = id(claimed_org_id).as_deref(),
             principal = principal_prn.as_str(),
