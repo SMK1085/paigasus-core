@@ -190,6 +190,10 @@ A read keeps its place at the database until it ends, also when its caller went 
 5 minutes. At 10 minutes it asks the client to close the connection, and it closes it 20 s later.
 The console opens a new connection. This is usual traffic.
 
+**Accept errors.** An error such as "no free file descriptor" pauses the accept for 100 ms. With no
+TLS, the log has the warning `cannot accept a usage connection`, at most one each 60 s. Look at the
+open files of the process and at its limit.
+
 **Time.** The IAM calls of one read have 4 s together. Then the result is `iam_unavailable`. The
 wait for the database has 2 s, and the read has 8 s. So one call can take 14 s. A client of the
 usage reads must wait 15 s. The console waits 10 s today, so it does not see an answer that takes
@@ -209,11 +213,21 @@ node. The usage of a removed team or project is readable only at the organizatio
 or project filter. The log of the gateway has this line for a refused node read:
 `IAM allows ReadUsage, but does not give the team or the project to this caller`.
 
-**Denied questions in the IAM audit.** A page load of a member or of an administrator makes IAM deny
-no question. For a person with no `org_admin` or `platform_admin` grant, the gateway asks
-`ReadOwnUsage` first. So a custom policy that gives `ReadUsage` to such a person gives the own view,
-when they also have `ReadOwnUsage`. A read of a team or a project with no right makes one audit
-record.
+**Denied questions in the IAM audit.** IAM writes an audit record for each question that it denies.
+The gateway asks `ReadOwnUsage` first only for a person whose role grants all give no `ReadUsage`:
+`org_member`, `team_member`, `project_member`, `gateway_user`, `tool_policy_reader`,
+`agent_event_writer`, `agent_admin`, `agent_host`, `mcp_user`, `model_credential_resealer`,
+`external_agent_registrar`, `agent_gateway`, `agent_user` and `agent_credential_resealer`. So a page
+load of a plain member makes no record. Each other person gets the question `ReadUsage` first. A
+person with an `org_admin`, `team_admin` or `project_admin` grant that does not reach the
+organization makes one record for each usage read of that organization. A read of a team or a project
+with no right makes one record too.
+
+**A person sees only their own calls, but must see all calls.** Look for a static policy that gives
+this person `ReadUsage` with no role grant (`PutPolicy`). The gateway cannot see such a policy. The
+person gets the own view when all their role grants are in the list above, they have at least one
+grant, and they have `ReadOwnUsage`. To correct it, give the person a role with `ReadUsage` on the
+organization, for example `org_admin`.
 
 **The menu has the entry, but the page shows an error.** The capability follows the configuration,
 and not the database. Look at `gateway_usage_store_up` and at `gateway_usage_reads_total` by

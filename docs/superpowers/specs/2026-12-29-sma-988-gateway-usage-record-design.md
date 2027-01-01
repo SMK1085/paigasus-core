@@ -620,9 +620,9 @@ project. It has no field that selects the view. For each of the four calls:
 1. The gateway authenticates the caller. It takes the principal, and for a signed-in person the
    role grants, from the answer of IAM.
 2. IAM writes an audit record for each question that it denies. So for a signed-in person and an
-   organization scope, with no `platform_admin` grant and no `org_admin` grant of that organization,
-   the gateway asks `ReadOwnUsage` first. *Allow* gives `visibility = OWN`. On *deny*, it asks
-   `ReadUsage`, because a custom policy can give that right with no role.
+   organization scope, when the person has role grants and each one is of a built-in role with no
+   `ReadUsage`, the gateway asks `ReadOwnUsage` first. *Allow* gives `visibility = OWN`. On *deny*,
+   it asks `ReadUsage`, because a policy can give that right with no role.
 3. Each other caller gets the question `ReadUsage` on `scope_prn` first. *Allow* gives
    `visibility = SCOPE`. On *deny*, when the scope is an organization and the caller is a person, the
    gateway asks `ReadOwnUsage` on the same organization. *Allow* gives `visibility = OWN`.
@@ -634,8 +634,10 @@ project. It has no field that selects the view. For each of the four calls:
    node. The usage of a removed team or project is readable only through the organization scope
    with a filter. The gateway has no credential of its own for this read.
 
-A consequence of step 2: a person with a custom policy that gives `ReadUsage`, and with
-`ReadOwnUsage`, gets the own view.
+A consequence of step 2: a policy that gives `ReadUsage` with no role grant is not visible to the
+gateway. A person with such a policy, with role grants of roles with no `ReadUsage` only, and with
+`ReadOwnUsage`, gets the own view. An IAM answer that says "this caller has `ReadUsage` here", with no
+audit record for a no, would close this.
 
 The gateway makes one value from this result: the checked scope, and for `OWN` also the principal.
 `UsageReader` takes this value as a required argument, so no read can run without it. Each query adds
