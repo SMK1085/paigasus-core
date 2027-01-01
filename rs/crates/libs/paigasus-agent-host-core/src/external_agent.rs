@@ -347,6 +347,16 @@ pub struct HealthReport {
     pub result: HealthResult,
 }
 
+/// The report of what an agent did with its credential at a real call. `accepted` is a `bool`, so no
+/// caller can report "not known".
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CredentialReport {
+    pub agent: AgentId,
+    /// The value of the route that the call used.
+    pub route_generation: i64,
+    pub accepted: bool,
+}
+
 /// What the gateway observed. No admin writes it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Observation {

@@ -279,7 +279,7 @@ async fn the_claim_of_probes_does_not_take_a_hosted_agent() {
     assert_eq!(ids(external_agents::READ_CLAIMED_SQL, "id", keys).await, [external().uuid()]);
 }
 
-/// Each of the two statements of a health report runs alone on the two agents.
+/// Each of the three statements of the two reports runs alone on the two agents.
 #[tokio::test]
 async fn a_report_does_not_change_a_hosted_agent() {
     let Some((_node, db)) = hosted_with_side_rows().await else { return };
@@ -294,6 +294,9 @@ async fn a_report_does_not_change_a_hosted_agent() {
     assert_eq!(changed(external_agents::APPLY_HEALTH_SQL, &external(), apply()).await, 1);
     assert_eq!(changed(external_agents::REQUEUE_SQL, &hosted(), requeue()).await, 0);
     assert_eq!(changed(external_agents::REQUEUE_SQL, &external(), requeue()).await, 1);
+    let credential = || vec![1_i64.into(), "refused".into()];
+    assert_eq!(changed(external_agents::APPLY_CREDENTIAL_SQL, &hosted(), credential()).await, 0);
+    assert_eq!(changed(external_agents::APPLY_CREDENTIAL_SQL, &external(), credential()).await, 1);
 }
 
 #[tokio::test]

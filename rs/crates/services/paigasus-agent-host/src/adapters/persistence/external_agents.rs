@@ -20,8 +20,9 @@ use std::time::Duration;
 use async_trait::async_trait;
 use jiff::Timestamp;
 use paigasus_agent_host_core::external_agent::{
-    ChangeAction, ChangeAuthor, ChangeCredential, ChangeRecord, ClaimedProbe, CredentialChange, CredentialResult, EntryPath, ExternalAgentFields, ExternalAgentPatch, ExternalAgentProtocol,
-    ExternalAgentRecord, HealthReport, HealthResult, NewCredential, Observation, ProbeClaim, ProbeTiming, Reachability, ResealCandidate, ResealWrite, SealedBlob, UrlChange, UrlMark,
+    ChangeAction, ChangeAuthor, ChangeCredential, ChangeRecord, ClaimedProbe, CredentialChange, CredentialReport, CredentialResult, EntryPath, ExternalAgentFields, ExternalAgentPatch,
+    ExternalAgentProtocol, ExternalAgentRecord, HealthReport, HealthResult, NewCredential, Observation, ProbeClaim, ProbeTiming, Reachability, ResealCandidate, ResealWrite, SealedBlob, UrlChange,
+    UrlMark,
 };
 use paigasus_agent_host_core::ids::{AgentId, PrincipalId};
 use paigasus_agent_host_core::ports::ExternalAgentRegistry;
@@ -185,6 +186,13 @@ pub const REQUEUE_SQL: &str = concat!(
     "UPDATE agent_observation o SET health_claim_expires_at = NULL, health_due_at = now()",
     of_active_external!(),
     "AND x.route_generation <> $3 AND o.health_claim_seq = $4"
+);
+
+/// `$3` = generation, `$4` = result. This report has no claim, so the generation is its only fence.
+pub const APPLY_CREDENTIAL_SQL: &str = concat!(
+    "UPDATE agent_observation o SET credential_result = $4, credential_checked_at = now()",
+    of_active_external!(),
+    "AND x.route_generation = $3"
 );
 
 /// The registry of external agents on a Postgres pool.
@@ -724,6 +732,20 @@ impl ExternalAgentRegistry for PgExternalAgentRegistry {
         if !applied {
             tx.execute_raw(stmt(REQUEUE_SQL, fence())).await.map_err(store)?;
         }
+        tx.commit().await.map_err(store)?;
+        Ok(applied)
+    }
+
+    async fn report_credential(&self, report: &CredentialReport) -> Result<bool, RegistryError> {
+        let key = || vec![report.agent.org().into(), report.agent.uuid().into()];
+        let result = if report.accepted { CredentialResult::Accepted } else { CredentialResult::Refused };
+        let tx = self.db.begin().await.map_err(store)?;
+        if tx.query_one_raw(stmt(LOCK_OBSERVATION_SQL, key())).await.map_err(store)?.is_none() {
+            return Ok(false);
+        }
+        let mut values = key();
+        values.extend([report.route_generation.into(), result.as_str().into()]);
+        let applied = tx.execute_raw(stmt(APPLY_CREDENTIAL_SQL, values)).await.map_err(store)?.rows_affected() > 0;
         tx.commit().await.map_err(store)?;
         Ok(applied)
     }

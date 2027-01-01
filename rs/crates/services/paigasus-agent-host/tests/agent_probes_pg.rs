@@ -11,7 +11,8 @@ use std::time::Duration;
 
 use paigasus_agent_host::adapters::persistence::external_agents::PgExternalAgentRegistry;
 use paigasus_agent_host_core::external_agent::{
-    ClaimedProbe, CredentialChange, ExternalAgentPatch, ExternalAgentProtocol, HealthReport, HealthResult, NewCredential, Observation, ProbeClaim, ProbeFailure, ProbeTiming, Reachability,
+    ClaimedProbe, CredentialChange, CredentialReport, CredentialResult, ExternalAgentPatch, ExternalAgentProtocol, HealthReport, HealthResult, NewCredential, Observation, ProbeClaim, ProbeFailure,
+    ProbeTiming, Reachability,
 };
 use paigasus_agent_host_core::ids::AgentId;
 use paigasus_agent_host_core::ports::ExternalAgentRegistry;
@@ -61,6 +62,16 @@ fn health(agent: &AgentId, route_generation: i64, claim_seq: i64, result: Health
 /// Send a report. `false` means that the fence refused it.
 async fn report(db: &DatabaseConnection, report: HealthReport) -> bool {
     PgExternalAgentRegistry::new(db.clone()).report_health(&report).await.expect("report")
+}
+
+/// Send the credential result of a real call. `false` means that the fence refused it.
+async fn report_credential(db: &DatabaseConnection, agent: &AgentId, route_generation: i64, accepted: bool) -> bool {
+    let report = CredentialReport {
+        agent: agent.clone(),
+        route_generation,
+        accepted,
+    };
+    PgExternalAgentRegistry::new(db.clone()).report_credential(&report).await.expect("report")
 }
 
 /// The stored observation.
@@ -443,6 +454,104 @@ async fn a_health_report_that_waits_for_a_new_credential_is_not_stored() {
     assert_eq!(observation_state(&db, &id).await, "not_checked not_known false true false false 1");
 }
 
+/// Criterion 3: the two results are independent.
+#[tokio::test]
+async fn a_credential_result_is_stored_and_changes_only_itself() {
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    let id = agent(1);
+    register(&db, &id, "a").await;
+    claim(&db, 10).await;
+    set(
+        &db,
+        &id,
+        "reachability = 'reachable', last_check_at = now() - interval '1 minute', last_success_at = now() - interval '2 minutes'",
+    )
+    .await;
+    // Each column of the row, without the two columns of the credential result.
+    let others = async || {
+        let sql = format!(
+            "SELECT (to_jsonb(o) - 'credential_result' - 'credential_checked_at')::text AS v FROM agent_observation o WHERE agent_id = '{}'",
+            id.uuid()
+        );
+        let row = db.query_one_raw(Statement::from_string(DatabaseBackend::Postgres, sql)).await.expect("query").expect("the observation");
+        row.try_get::<String>("", "v").expect("a text")
+    };
+    let before = others().await;
+    assert_eq!(observation_state(&db, &id).await, "reachable not_known false false false true 1");
+
+    assert!(report_credential(&db, &id, 1, false).await);
+    let refused = observation(&db, &id).await;
+    assert_eq!(refused.credential_result, CredentialResult::Refused);
+    assert!(refused.credential_checked_at.is_some(), "the time of the call");
+    assert_eq!(others().await, before);
+
+    assert!(report_credential(&db, &id, 1, true).await);
+    let accepted = observation(&db, &id).await;
+    assert_eq!(accepted.credential_result, CredentialResult::Accepted);
+    assert!(accepted.credential_checked_at > refused.credential_checked_at, "{accepted:?}");
+    assert_eq!(others().await, before);
+}
+
+#[tokio::test]
+async fn a_credential_report_with_an_old_generation_changes_nothing() {
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    let id = agent(1);
+    register(&db, &id, "a").await;
+    let before = observation(&db, &id).await;
+    assert_eq!(before.credential_result, CredentialResult::NotKnown);
+    for generation in [0, 2] {
+        assert!(!report_credential(&db, &id, generation, false).await, "{generation}");
+        assert_eq!(observation(&db, &id).await, before, "{generation}");
+    }
+
+    let archived = PgExternalAgentRegistry::new(db.clone()).archive(&id, &key_author()).await.expect("archive");
+    assert_eq!(archived.route_generation, 1, "only the archive refuses the next report");
+    assert!(!report_credential(&db, &id, 1, false).await);
+    assert_eq!(observation(&db, &id).await, archived.observation);
+}
+
+/// The report has no claim. So it must read the generation after its wait.
+#[tokio::test]
+async fn a_refused_report_that_waits_for_a_new_credential_is_ignored() {
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    let id = agent(1);
+    let made = PgExternalAgentRegistry::new(db.clone())
+        .register(&id, "a", &external_fields(), Some(&blob(1)), 50, &key_author())
+        .await
+        .expect("register");
+    assert_eq!((made.version, made.route_generation), (1, 1));
+
+    let holder = db.begin().await.expect("begin");
+    holder.execute_unprepared("LOCK TABLE agent_change IN SHARE MODE").await.expect("lock the table");
+    // The write of the admin makes its changes. Then it waits at the insert into `agent_change`.
+    let write = tokio::spawn({
+        let (registry, id) = (PgExternalAgentRegistry::new(db.clone()), id.clone());
+        let credential = NewCredential {
+            blob: blob(2),
+            expected_generation: made.credential_generation,
+        };
+        async move { registry.set_credential(&id, 1, &credential, &key_author()).await }
+    });
+    wait_for_lock_waits(&db, 1).await;
+    // The old credential was refused. The report waits for the observation row of the write.
+    let late = tokio::spawn({
+        let registry = PgExternalAgentRegistry::new(db.clone());
+        let report = CredentialReport {
+            agent: id.clone(),
+            route_generation: 1,
+            accepted: false,
+        };
+        async move { registry.report_credential(&report).await }
+    });
+    wait_for_lock_waits(&db, 2).await;
+
+    holder.commit().await.expect("release");
+    assert_eq!(write.await.expect("the task").expect("the write").route_generation, 2);
+    assert_eq!(late.await.expect("the task"), Ok(false));
+    let after = observation(&db, &id).await;
+    assert_eq!((after.credential_result, after.credential_checked_at), (CredentialResult::NotKnown, None));
+}
+
 /// Criteria 4 and 13: the probe work changes no value of an admin, and it adds no change row.
 #[tokio::test]
 async fn a_report_changes_no_value_of_the_registry() {
@@ -464,5 +573,6 @@ async fn a_report_changes_no_value_of_the_registry() {
 
     assert_eq!(claim(&db, 10).await.probes.len(), 1);
     assert!(report(&db, health(&id, 1, 1, HealthResult::Reachable)).await);
+    assert!(report_credential(&db, &id, 1, false).await);
     assert_eq!(values().await, before);
 }
