@@ -133,6 +133,7 @@ async fn the_screen_route_answers_the_contract_request() {
         capabilities: Capabilities {
             chat_stream: true,
             decision_trace_export: false,
+            usage: false,
         },
         limits: None,
         dpop_enabled: false,

@@ -42,7 +42,7 @@ use crate::adapters::nats::PolicyEvents;
 use crate::adapters::policy_source::file::FilePolicySource;
 use crate::adapters::policy_source::iam::IamPolicySource;
 use crate::adapters::upstream::{ExtraCaError, build_extra_ca_client};
-use crate::adapters::usage_store::{PgUsageWriter, StoreHealth, StoreTaskTimes, UsageRetention, UsageStoreTask};
+use crate::adapters::usage_store::{PgUsageReader, PgUsageWriter, StoreHealth, StoreTaskTimes, UsageRetention, UsageStoreTask};
 use crate::application::agent_credential::{AgentCredentialOpener, prime_agent_credential_metrics};
 use crate::application::agent_routes::{AgentRouteCache, AgentRouteSettings};
 use crate::application::agent_run::{AgentProxy, AgentRunSettings, prime_agent_run_metrics};
@@ -69,6 +69,7 @@ use crate::domain::detectors::{WebhookEntry, WebhookRegistry};
 use crate::domain::limits::{ChargeDropReason, Clock, SystemClock};
 use crate::domain::tool_policy::PolicySource;
 use crate::domain::usage::UsageBackend;
+use crate::domain::usage_read::UsageReader;
 
 /// SMA-986: the model route source over the IAM channel. The channel is lazy, so an IAM that is down at boot
 /// does not stop the gateway. `GatewayConfig::validate` requires `iam.service_credential_file` at all times.
@@ -96,6 +97,9 @@ pub struct UsageRuntime {
     pub tasks: UsageTasks,
     /// The composition root spawns it: it waits for the database and migrates.
     pub store: UsageStoreTask,
+    /// The read side of the store, for `UsageService` (SMA-1158). It has its own pool and opens no
+    /// connection before the first read.
+    pub reader: Arc<dyn UsageReader>,
 }
 
 /// The usage capture, when `[usage] enabled = true`. It opens no connection, so a database that is down does
@@ -110,7 +114,7 @@ pub fn build_usage(config: &GatewayConfig, clock: Arc<dyn Clock>, entropy: Arc<d
     let store = config.usage.store.as_ref().context("usage.enabled = true requires [usage.store]")?;
     let health = StoreHealth::new();
     // A new backend is a new arm.
-    let (backend, task): (Arc<dyn UsageBackend>, UsageStoreTask) = match store {
+    let (backend, task, reader): (Arc<dyn UsageBackend>, UsageStoreTask, Arc<dyn UsageReader>) = match store {
         UsageStoreConfig::Postgres(postgres) => {
             let options = postgres.connect_options().map_err(anyhow::Error::msg)?;
             let retention = UsageRetention {
@@ -125,7 +129,8 @@ pub fn build_usage(config: &GatewayConfig, clock: Arc<dyn Clock>, entropy: Arc<d
                 "usage is on (SMA-1148)"
             );
             let writer = PgUsageWriter::new(options.clone(), Arc::clone(&health));
-            (Arc::new(writer), UsageStoreTask::new(options, retention, lock_wait, health, times))
+            let reader = PgUsageReader::new(options.clone(), Arc::clone(&health));
+            (Arc::new(writer), UsageStoreTask::new(options, retention, lock_wait, health, times), Arc::new(reader))
         }
     };
     let (sink, tasks) = UsageFanout::start(backend, queue);
@@ -133,6 +138,7 @@ pub fn build_usage(config: &GatewayConfig, clock: Arc<dyn Clock>, entropy: Arc<d
         capture: Arc::new(UsageCapture { sink, clock, entropy }),
         tasks,
         store: task,
+        reader,
     }))
 }
 

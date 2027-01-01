@@ -177,6 +177,7 @@ fn app_with(iam: &Arc<FakeIam>, read: Option<Read>, dpop: bool) -> Router {
         capabilities: paigasus_gateway::service_info::Capabilities {
             chat_stream: true,
             decision_trace_export: decision_trace.is_some(),
+            usage: false,
         },
         limits: None,
         dpop_enabled: dpop,

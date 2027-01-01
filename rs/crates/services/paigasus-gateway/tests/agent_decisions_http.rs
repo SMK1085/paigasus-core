@@ -186,6 +186,7 @@ fn app(iam: &Arc<FakeIam>) -> Router {
         capabilities: paigasus_gateway::service_info::Capabilities {
             chat_stream: true,
             decision_trace_export: true,
+            usage: false,
         },
         limits: None,
         dpop_enabled: false,

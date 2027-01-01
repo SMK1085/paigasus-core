@@ -219,6 +219,7 @@ fn app_full(fake: FakeIam, base_url: String, max_request_bytes: usize, stream_en
         capabilities: paigasus_gateway::service_info::Capabilities {
             chat_stream: stream_enabled,
             decision_trace_export: false,
+            usage: false,
         },
         limits: None,
         dpop_enabled: false,
@@ -781,6 +782,7 @@ async fn one_dpop_request_end_to_end() {
         capabilities: paigasus_gateway::service_info::Capabilities {
             chat_stream: true,
             decision_trace_export: false,
+            usage: false,
         },
         limits: None,
         dpop_enabled: true,
@@ -1045,6 +1047,7 @@ async fn two_orgs_with_the_same_model_name_reach_only_their_own_upstream_and_key
             capabilities: paigasus_gateway::service_info::Capabilities {
                 chat_stream: true,
                 decision_trace_export: false,
+                usage: false,
             },
             limits: None,
             dpop_enabled: false,

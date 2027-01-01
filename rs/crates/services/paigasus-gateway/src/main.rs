@@ -3,21 +3,27 @@
 //! paigasus-gateway composition root: load + validate config, init logging, construct the IAM +
 //! OpenAI clients, assemble the shared [`AppState`], serve `/healthz`+`/readyz` and the protected
 //! `/v1/chat/completions` proxy on one HTTP port, and shut down gracefully on SIGINT/SIGTERM. The
-//! gateway is simpler than `paigasus-iam`: one HTTP port and no gRPC server. It has a database only
-//! with `[usage] enabled = true`, and it boots and serves without that database (SMA-1148).
+//! gateway is simpler than `paigasus-iam`: one HTTP port. It has a database only with
+//! `[usage] enabled = true`, and it boots and serves without that database (SMA-1148). With usage on
+//! and `grpc_addr` set, it also serves the usage reads on a gRPC port (SMA-1158).
 
 use std::sync::Arc;
 use std::time::Duration;
 
+use anyhow::Context as _;
 use paigasus_gateway::adapters::deny_list::DenyRules;
+use paigasus_gateway::adapters::grpc::server::spawn_usage_server;
+use paigasus_gateway::adapters::grpc::tls::UsageGrpcTls;
+use paigasus_gateway::adapters::grpc::usage::{UsageGrpc, prime_usage_read_metrics};
 use paigasus_gateway::adapters::http::{AppState, MessagesSettings, ResponsesSettings, router};
-use paigasus_gateway::adapters::iam::IamClient;
+use paigasus_gateway::adapters::iam::{IamClient, TenancyNodes};
 use paigasus_gateway::adapters::limits::build_limits;
 use paigasus_gateway::adapters::usage_store::StoreTaskTimes;
 use paigasus_gateway::application::agent_credential::SealedAgentOpener;
 use paigasus_gateway::application::model_routes::{FanOut, ModelRouteObserver, SealedResolver, SecretResolver};
 use paigasus_gateway::application::tool_policy::Invalidate;
 use paigasus_gateway::application::usage_fanout::UsageQueueSettings;
+use paigasus_gateway::application::usage_read::limits::ReadLimits;
 use paigasus_gateway::config::GatewayConfig;
 use paigasus_gateway::domain::decision_log::OsEntropy;
 use paigasus_gateway::domain::limits::SystemClock;
@@ -230,7 +236,10 @@ async fn serve() -> anyhow::Result<()> {
         }
         None => None,
     };
+    // SMA-1158: the usage reads prove the organization of a team or a project with IAM.
+    let usage_nodes: Arc<dyn TenancyNodes> = Arc::new(iam.clone());
     let iam: Arc<dyn paigasus_gateway::adapters::iam::Iam> = Arc::new(iam);
+    let usage_iam = Arc::clone(&iam);
     let decision_trace = match &config.decision_log.export {
         Some(export) => {
             use paigasus_gateway::adapters::decision_log::export_source::{ExportConnection, NatsDecisionSource};
@@ -327,6 +336,25 @@ async fn serve() -> anyhow::Result<()> {
     // Main HTTP server. The listener is bound up-front so a bind failure aborts startup fast (a
     // gateway that can't bind its public port should fail immediately), then moved into the task.
     let http_listener = tokio::net::TcpListener::bind(config.http_addr).await?;
+
+    // SMA-1158: the gRPC listener of the usage reads, only with usage on and `grpc_addr` set. It is
+    // also bound before a task starts. The certificate loads after the metrics recorder.
+    let usage_grpc = match (&usage, config.grpc_addr) {
+        (Some(usage), Some(grpc_addr)) => {
+            let tls = config.grpc_tls.clone().map(UsageGrpcTls::boot).transpose()?;
+            let listener = tokio::net::TcpListener::bind(grpc_addr).await.context("cannot listen on grpc_addr")?;
+            let service = UsageGrpc::new(Arc::clone(&usage_iam), usage_nodes, Arc::clone(&usage.reader), ReadLimits::default());
+            Some((listener, tls, service))
+        }
+        _ => None,
+    };
+    if usage.is_some() {
+        prime_usage_read_metrics();
+    }
+    if let Some((listener, tls, service)) = usage_grpc {
+        tracing::info!(tls = tls.is_some(), "the usage service listens on grpc_addr");
+        spawn_usage_server(listener, tls, service, &rx, &mut servers);
+    }
     {
         let mut rx = rx.clone();
         servers.spawn(async move {
@@ -440,7 +468,7 @@ async fn serve() -> anyhow::Result<()> {
     runtime::supervise(servers, shutdown_signal(), tx, limits.charge_tasks, history.tasks, decision_log.tasks, usage_tasks).await
 }
 
-/// Registers `# HELP`/`# TYPE` exposition text for the 65 metric families listed below (SMA-755 counted
+/// Registers `# HELP`/`# TYPE` exposition text for the 68 metric families listed below (SMA-755 counted
 /// them; the number is a plain count, not a gate). `paigasus-gateway` emits them (spec §4.1 and later), via the `names::` consts so this can't drift from `names::ALL`. Mirrors
 /// the meanings documented in `docs/ops/RUNBOOK-observability.md` §2.3.
 fn describe_gateway_metrics() {
@@ -451,6 +479,16 @@ fn describe_gateway_metrics() {
         "Usage reads of the gRPC UsageService, labeled by method and result (ok, denied, invalid, limited, iam_unavailable, store_unavailable, too_slow, error)."
     );
     describe_histogram!(names::GATEWAY_USAGE_READ_DURATION_SECONDS, "Time of one usage read in seconds, labeled by method.");
+    // SMA-1158: `UsageGrpcTls::boot` makes these series, so only a gateway with `[grpc_tls]` has them.
+    describe_gauge!(
+        names::GATEWAY_GRPC_TLS_CERTIFICATE_EXPIRY_TIMESTAMP_SECONDS,
+        "Unix time at which the certificate of the gRPC listener expires."
+    );
+    describe_counter!(names::GATEWAY_GRPC_TLS_RELOAD_FAILURES_TOTAL, "Reloads of the gRPC certificate that kept the old one.");
+    describe_counter!(
+        names::GATEWAY_GRPC_TLS_HANDSHAKE_FAILURES_TOTAL,
+        "TLS handshakes on the gRPC listener that did not complete, labeled by reason (failed/timeout/evicted)."
+    );
     describe_counter!(
         names::GATEWAY_HTTP_REQUESTS_TOTAL,
         "HTTP requests handled by the gateway's HTTP router, labeled by route, method, and status_class."

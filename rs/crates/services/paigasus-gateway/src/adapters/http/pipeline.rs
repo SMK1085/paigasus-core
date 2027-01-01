@@ -894,6 +894,7 @@ mod tests {
             capabilities: crate::service_info::Capabilities {
                 chat_stream: true,
                 decision_trace_export: false,
+                usage: false,
             },
             limits: None,
             dpop_enabled: false,

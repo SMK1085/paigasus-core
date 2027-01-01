@@ -40,6 +40,7 @@ fn app_for(base_url: &str) -> Router {
         capabilities: Capabilities {
             chat_stream: true,
             decision_trace_export: false,
+            usage: false,
         },
         // One request per window: the second request is refused by a limit.
         limits: Some(limits(rules(Some(1), None, None), Arc::new(MemoryLimitStore::new()))),

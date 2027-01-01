@@ -98,6 +98,7 @@ fn app_with_policy(base_url: &str, limits: Option<Arc<Limits>>, ti: Option<Arc<T
         capabilities: Capabilities {
             chat_stream: true,
             decision_trace_export: false,
+            usage: false,
         },
         limits,
         dpop_enabled: false,

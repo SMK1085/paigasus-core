@@ -108,6 +108,7 @@ fn app(base_url: &str, o: Opts) -> Router {
         capabilities: Capabilities {
             chat_stream: o.chat_stream,
             decision_trace_export: false,
+            usage: false,
         },
         limits: o.limits,
         dpop_enabled: false,

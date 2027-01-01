@@ -211,6 +211,7 @@ fn app_for(scope: &str, base_url: &str, limits: Option<Arc<Limits>>, ti: Option<
         capabilities: Capabilities {
             chat_stream: true,
             decision_trace_export: false,
+            usage: false,
         },
         limits,
         dpop_enabled: false,
@@ -3120,6 +3121,7 @@ mod detectors {
                 capabilities: Capabilities {
                     chat_stream: true,
                     decision_trace_export: false,
+                    usage: false,
                 },
                 limits: None,
                 dpop_enabled: false,
@@ -3689,6 +3691,7 @@ async fn the_anthropic_route_applies_the_request_policy() {
         capabilities: Capabilities {
             chat_stream: true,
             decision_trace_export: false,
+            usage: false,
         },
         limits: None,
         dpop_enabled: false,
