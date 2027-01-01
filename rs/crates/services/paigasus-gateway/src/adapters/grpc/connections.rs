@@ -8,6 +8,9 @@
 //! - A connection that sends no call ends after [`ListenerLimits::first_call`]. A client that sends
 //!   nothing, that stops in the HTTP/2 preface, that only answers pings or that calls no method of
 //!   the service is such a client.
+//! - An accept error does not go to the server, because the loop of tonic asks again at once. After
+//!   an error such as "no free file descriptor", the listener accepts nothing for
+//!   [`ACCEPT_ERROR_PAUSE`].
 //! - A connection with no call in flight ends after [`ListenerLimits::idle`].
 //! - The server asks a client to close a connection at [`ListenerLimits::max_age`] (`GOAWAY`), and
 //!   closes it [`ListenerLimits::age_grace`] later. The client opens a new one.
@@ -31,6 +34,13 @@ use tokio_stream::{Stream, StreamExt};
 use tonic::transport::server::{Connected, TcpConnectInfo, TlsConnectInfo};
 
 use crate::application::usage_read::limits::CALL_LIMIT;
+
+/// The time with no accept after an error such as "no free file descriptor". The next accept
+/// fails in the same way, so a loop with no pause uses a whole CPU. The TLS listener of
+/// `paigasus-tls` has the same pause.
+const ACCEPT_ERROR_PAUSE: Duration = Duration::from_millis(100);
+/// The shortest time between two log lines about such an error.
+const ACCEPT_ERROR_LOG_INTERVAL: Duration = Duration::from_secs(60);
 
 /// The limits of the connections of the listener.
 #[derive(Debug, Clone, Copy)]
@@ -196,7 +206,36 @@ impl<T> Limited<T> {
     }
 }
 
-/// `incoming`, within `limits`.
+/// The connections of `incoming`, with no error. An error that a client can cause for one
+/// connection is dropped. Each other error pauses the accept.
+fn without_accept_errors<T>(incoming: impl Stream<Item = io::Result<T>>) -> impl Stream<Item = T> {
+    let mut logged: Option<Instant> = None;
+    incoming
+        .then(move |accepted| {
+            let pause = accepted.as_ref().err().is_some_and(|error| !is_about_one_connection(error));
+            if pause && logged.is_none_or(|at| at.elapsed() >= ACCEPT_ERROR_LOG_INTERVAL) {
+                logged = Some(Instant::now());
+                if let Err(error) = &accepted {
+                    tracing::warn!(%error, "cannot accept a usage connection; the listener waits and tries again");
+                }
+            }
+            async move {
+                if pause {
+                    tokio::time::sleep(ACCEPT_ERROR_PAUSE).await;
+                }
+                accepted.ok()
+            }
+        })
+        .filter_map(|connection| connection)
+}
+
+/// True for an accept error that a client can cause and that says nothing about the next accept.
+/// `paigasus-tls` and hyper use the same list.
+fn is_about_one_connection(error: &io::Error) -> bool {
+    matches!(error.kind(), io::ErrorKind::ConnectionRefused | io::ErrorKind::ConnectionAborted | io::ErrorKind::ConnectionReset)
+}
+
+/// `incoming`, within `limits`. The result holds no error: its type is for the server only.
 pub fn limit_connections<T>(incoming: impl Stream<Item = io::Result<T>>, limits: ListenerLimits) -> impl Stream<Item = io::Result<Limited<T>>>
 where
     T: Connected,
@@ -204,23 +243,20 @@ where
 {
     let places = Arc::new(Semaphore::new(limits.connections));
     let peers = Peers::default();
-    incoming.filter_map(move |connection| match connection {
-        Ok(inner) => {
-            let peer = inner.connect_info().peer_ip();
-            // The drop of the connection closes it.
-            let _of_peer = PeerPlace::take(&peers, peer, limits.per_peer)?;
-            let _place = Arc::clone(&places).try_acquire_owned().ok()?;
-            Some(Ok(Limited {
-                inner,
-                info: ConnectionInfo::new(peer),
-                limits,
-                timer: Box::pin(tokio::time::sleep(limits.first_call)),
-                ended: false,
-                _place,
-                _of_peer,
-            }))
-        }
-        Err(error) => Some(Err(error)),
+    without_accept_errors(incoming).filter_map(move |inner| {
+        let peer = inner.connect_info().peer_ip();
+        // The drop of the connection closes it.
+        let _of_peer = PeerPlace::take(&peers, peer, limits.per_peer)?;
+        let _place = Arc::clone(&places).try_acquire_owned().ok()?;
+        Some(Ok(Limited {
+            inner,
+            info: ConnectionInfo::new(peer),
+            limits,
+            timer: Box::pin(tokio::time::sleep(limits.first_call)),
+            ended: false,
+            _place,
+            _of_peer,
+        }))
     })
 }
 
@@ -266,6 +302,8 @@ impl<T: AsyncWrite + Unpin> AsyncWrite for Limited<T> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
     use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
 
     use super::*;
@@ -315,6 +353,61 @@ mod tests {
             }
             assert!(started.elapsed() < Duration::from_secs(3_600), "the connection did not end");
         }
+    }
+
+    /// A connection with no transport, for the stream of the listener.
+    #[derive(Debug)]
+    struct Accepted;
+
+    impl Connected for Accepted {
+        type ConnectInfo = TcpConnectInfo;
+
+        fn connect_info(&self) -> Self::ConnectInfo {
+            TcpConnectInfo { local_addr: None, remote_addr: None }
+        }
+    }
+
+    /// `n` times "no free file descriptor", then one good connection. The counter says how many
+    /// errors the listener took. The number is limited, so a loop with no pause fails the test
+    /// and does not hang it.
+    fn errors_then_a_connection(n: usize) -> (impl Stream<Item = io::Result<Accepted>>, Arc<AtomicUsize>) {
+        let taken = Arc::new(AtomicUsize::new(0));
+        let count = Arc::clone(&taken);
+        let errors = (0..n).map(move |_| {
+            count.fetch_add(1, Ordering::SeqCst);
+            Err(io::Error::from_raw_os_error(24))
+        });
+        (tokio_stream::iter(errors).chain(tokio_stream::iter([Ok(Accepted)])).chain(tokio_stream::pending()), taken)
+    }
+
+    /// The next good connection, as the accept loop of tonic reads the stream: it goes on after an
+    /// error at once.
+    async fn next_good<T>(incoming: &mut (impl Stream<Item = io::Result<T>> + Unpin)) -> T {
+        loop {
+            match incoming.next().await.expect("an open stream") {
+                Ok(connection) => return connection,
+                Err(_) => tokio::task::yield_now().await,
+            }
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_accept_error_that_stays_does_not_use_a_cpu() {
+        let (errors, taken) = errors_then_a_connection(1_000);
+        let mut incoming = std::pin::pin!(limit_connections(errors, limits()));
+        let waited = tokio::time::timeout(Duration::from_secs(1), next_good(&mut incoming)).await;
+        assert!(waited.is_err(), "the errors go on for longer than one second");
+        let taken = taken.load(Ordering::SeqCst);
+        assert!((2..=11).contains(&taken), "{taken} polls in one second");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_connection_after_accept_errors_is_served() {
+        let (errors, taken) = errors_then_a_connection(25);
+        let mut incoming = std::pin::pin!(limit_connections(errors, limits()));
+        let started = Instant::now();
+        let _connection = next_good(&mut incoming).await;
+        assert_eq!((taken.load(Ordering::SeqCst), started.elapsed()), (25, Duration::from_millis(2_500)));
     }
 
     #[tokio::test(start_paused = true)]
