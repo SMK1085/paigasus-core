@@ -2768,8 +2768,31 @@ that fails keeps the old certificate. The listener continues to serve it until i
 **Confirm.** Find `the gRPC certificate was not replaced` in the log of that replica. It names the
 file and the class of the fault. Look at the two files in the container.
 
-**Remediation.** Put a certificate and its key at the two paths. The next read takes them, and no
-restart is necessary.
+**Do not restart the gateway to repair this.** A gateway with `[grpc_tls]` does not start when it
+cannot read or parse a file, or when the key does not match the certificate. The whole gateway does
+not start, so chat stops too. The replicas that run continue to serve chat and the old certificate.
+A restart that you did not start, for example a node drain, has the same result. Repair the files
+soon.
+
+**Remediation.**
+
+1. Find the source of the two files, for example the Secret or the certificate issuer.
+2. Make sure that the certificate and the key are a pair. These two commands must print the same
+   public key: `openssl x509 -in tls.crt -noout -pubkey` and `openssl pkey -in tls.key -pubout`.
+3. Put the pair at the two paths. The next read takes it, and no restart is necessary.
+
+**Make sure that the running process took the pair.** Do these checks for each replica.
+
+- For a new certificate, the log has the INFO line `loaded a new gRPC certificate`. The line has the
+  new expiry time.
+- `gateway_grpc_tls_certificate_expiry_timestamp_seconds` shows the expiry time of that certificate.
+- `gateway_grpc_tls_reload_failures_total` does not increase for some minutes.
+
+If you put the old pair back, the gateway writes no line, because the pair did not change. Then use
+the counter.
+
+If a replica must start before you can repair the files, see "A bad `[grpc_tls]` file" in
+[RUNBOOK-gateway-usage.md](RUNBOOK-gateway-usage.md#read-usage).
 
 ### `GatewayGrpcCertificateExpiringSoon` — the gRPC certificate expires soon (warning)
 
@@ -2781,7 +2804,8 @@ After it expires, the console cannot connect, and the Usage and Spend pages show
 `gateway_grpc_tls_reload_failures_total`.
 
 **Remediation.** If the counter goes up, see `GatewayGrpcCertificateReloadFailing` above. If it is
-flat, the files did not change: issue a new certificate and put it at the two paths.
+flat, the files did not change: issue a new certificate and put it at the two paths. Do not restart
+the gateway to repair this. See the warning in the entry above.
 
 ### `GatewayUsageRetentionBlocked` — the usage retention deletes nothing (warning)
 

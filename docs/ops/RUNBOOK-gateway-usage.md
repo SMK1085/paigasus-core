@@ -165,6 +165,27 @@ The port carries access tokens. Set `[grpc_tls]` with `cert_path` and `key_path`
 in front of it. The two paths must be absolute. The gateway reads the files again every 60 s. Permit
 only the gateway console to reach this port.
 
+**A bad `[grpc_tls]` file stops the start of the whole gateway.** With usage on and `grpc_addr` set,
+the gateway reads the two files at the start. It exits when it cannot read or parse a file, or when
+the key does not match the certificate. Then it serves no chat, not only no reads. Its error output
+has `cannot use the certificate of grpc_tls` and the configuration key of the file. A certificate that is not
+valid now does not stop the start. The gateway logs an error, and clients refuse the certificate.
+
+A running gateway does not stop for a bad file. It keeps the old certificate, and the alert
+`GatewayGrpcCertificateReloadFailing` fires. Do not restart it to repair the files.
+
+The Helm chart does not deploy the gateway, so your own deployment controls a rollout. A new pod with
+a bad pair exits and does not become ready. The old pods stay only if the rollout strategy does not
+remove them before a new pod is ready. For a Kubernetes Deployment, `maxUnavailable: 0` does this.
+The strategy `Recreate` does not. An old pod that restarts reads the same bad files and does not
+start.
+
+In an emergency, remove `grpc_addr` and `[grpc_tls]`, and then start the gateway. Also remove
+`GATEWAY_GRPC_ADDR`, `GATEWAY_GRPC_TLS__CERT_PATH` and `GATEWAY_GRPC_TLS__KEY_PATH`. Remove both
+settings: `[grpc_tls]` without `grpc_addr` also stops the start. The gateway then serves chat and
+writes the usage records, but it serves no reads. Set the two settings again after you repair the
+files.
+
 Set `PAIGASUS_GATEWAY_GRPC_URL` in the gateway console. With a private CA, also set
 `PAIGASUS_GATEWAY_GRPC_CA_PATH`. This CA replaces the default roots for this connection.
 
