@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use chrono::{DateTime, Utc};
 use paigasus_gateway::adapters::usage_store::{TickReport, UsageRetention, tick, tick_at};
 use sea_orm::{ConnectionTrait, DatabaseConnection, TransactionTrait};
+use support::tcp_freeze::freeze_at;
 use support::usage_pg::{self, connect, execute, scalar_i64, scalar_text};
 
 const KEEP: UsageRetention = UsageRetention { record_months: 0, rollup_months: 0 };
@@ -220,4 +221,48 @@ async fn a_tick_with_a_near_clock_drops_the_expired_month() {
     assert!(!exists(&db, &format!("usage_record_{}", old.format("%Y_%m"))).await);
     assert!(exists(&db, &format!("usage_record_{}", now.format("%Y_%m"))).await);
     assert_eq!(count(&db, "usage_record").await, 0);
+}
+
+/// The sessions of this database that hold the partition lock.
+const PARTITION_LOCKS: &str = "SELECT count(*)::bigint AS n FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid \
+    WHERE a.datname = current_database() AND l.locktype = 'advisory' AND l.objid = 5581149 AND l.granted";
+
+/// SMA-1156: the network path drops with no reset inside a change of a tick. The server ends the
+/// session, so the partition lock and the table locks go, and the next tick makes each month.
+#[tokio::test]
+async fn a_maintainer_session_lost_in_a_change_ends_on_the_server() {
+    let Some((_pg, url, db)) = usage_pg::migrated_postgres().await else { return };
+    let (gate, frozen) = freeze_at(&url, "ATTACH PARTITION").await;
+    let lost = connect(&gate).await;
+    let tick = tokio::spawn(async move { tick_at(&lost, at("2026-12-05T00:00:00Z"), KEEP).await });
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while scalar_i64(&db, PARTITION_LOCKS).await != 1 || frozen.load(std::sync::atomic::Ordering::SeqCst) != 1 {
+        assert!(Instant::now() < deadline, "the tick holds the lock");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while scalar_i64(&db, PARTITION_LOCKS).await != 0 {
+        assert!(Instant::now() < deadline, "the server ends the lost session");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    tick.abort();
+    assert_eq!(tick_at(&db, at("2026-12-05T00:00:00Z"), KEEP).await, TickReport { created: 4, ..TickReport::default() });
+}
+
+/// SMA-1156: the idle limit counts idle time only. A statement of the month move that runs longer
+/// than the idle limit and the TCP user timeout is not ended.
+#[tokio::test]
+async fn a_long_statement_of_a_change_is_not_ended() {
+    let Some((_pg, _url, db)) = usage_pg::migrated_postgres().await else { return };
+    record_at(&db, "2026-12-05 00:00:00+00").await;
+    execute(&db, "CREATE FUNCTION slow() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_sleep(17); RETURN OLD; END $$").await;
+    execute(&db, "CREATE TRIGGER slow BEFORE DELETE ON usage_record_default FOR EACH ROW EXECUTE FUNCTION slow()").await;
+    assert_eq!(
+        tick_at(&db, at("2026-12-05T00:00:00Z"), KEEP).await,
+        TickReport {
+            created: 4,
+            moved: 1,
+            ..TickReport::default()
+        }
+    );
 }

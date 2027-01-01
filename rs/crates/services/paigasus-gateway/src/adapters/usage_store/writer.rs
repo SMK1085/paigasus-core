@@ -50,7 +50,14 @@ const CLOSE_LIMIT: Duration = Duration::from_secs(1);
 const WARN_WINDOW: Duration = Duration::from_secs(60);
 
 /// The server limits are shorter than [`WRITE_LIMIT`], so the server ends a statement first.
-const SESSION: &str = "SET TIME ZONE 'UTC'; SET statement_timeout = '25s'; SET lock_timeout = '10s'";
+///
+/// `idle_in_transaction_session_timeout`: between two statements of one write, the writer only sends
+/// the next one. A session whose network path dropped inside a write keeps its row locks, and the
+/// next try of the same batch waits for them. The server ends such a session after 10 s.
+const SESSION: &str = concat!(
+    "SET TIME ZONE 'UTC'; SET statement_timeout = '25s'; SET lock_timeout = '10s'; SET idle_in_transaction_session_timeout = '10s'; ",
+    tcp_checks!()
+);
 
 /// The batch as one JSON array. The rollup reads the inserted rows only (`ins`), and its rows are
 /// sorted, so that two replicas lock them in the same order.

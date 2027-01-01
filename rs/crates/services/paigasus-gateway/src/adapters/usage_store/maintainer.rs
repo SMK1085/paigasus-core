@@ -115,7 +115,13 @@ const ROLLUP: Table = Table { name: "usage_hourly", column: "hour" };
 const LOSS_BATCH_DAYS: u32 = 30;
 
 /// The statements that open each change.
-const SESSION: &str = "SET LOCAL TimeZone = 'UTC'; SET LOCAL lock_timeout = '5s'; SET LOCAL statement_timeout = '60s'";
+///
+/// `idle_in_transaction_session_timeout`: a change holds the partition lock and exclusive table
+/// locks. A session whose network path dropped would keep them, and then no record arrives and no
+/// tick makes a change. The server ends such a session after 10 s. The limit counts only the time
+/// between two statements, so a long month move is not ended.
+const SESSION: &str = "SET LOCAL TimeZone = 'UTC'; SET LOCAL lock_timeout = '5s'; SET LOCAL statement_timeout = '60s'; \
+    SET LOCAL idle_in_transaction_session_timeout = '10s'";
 
 async fn exists<C: ConnectionTrait>(db: &C, name: &str) -> Result<bool, DbErr> {
     let row = db

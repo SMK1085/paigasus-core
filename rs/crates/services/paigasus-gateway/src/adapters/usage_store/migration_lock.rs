@@ -25,6 +25,16 @@ pub const MIGRATION_LOCK_KEY: i64 = 5_581_148;
 /// The advisory lock of one partition change of the maintainer.
 pub const PARTITION_LOCK_KEY: i64 = 5_581_149;
 
+/// The server ends the session that holds the migration lock after this time between two of its
+/// statements, so that a replica whose network path dropped does not keep the lock.
+///
+/// This cannot let two replicas migrate at the same time. The lock and each statement of
+/// `Migrator::up` are in one transaction of one connection (the transaction of a migration is a
+/// savepoint in it), so the end of the session also rolls the whole migration back. A migration must
+/// not run a statement on another connection. A migration that computes for longer than this
+/// between two statements is ended and fails on each try.
+const LOCK_SESSION: &str = "SET LOCAL idle_in_transaction_session_timeout = '30s'";
+
 /// Fixed backoff between acquisition attempts. No jitter: every loser simply waits and then
 /// finds nothing to do, so staggering them buys nothing.
 pub const POLL_BACKOFF: Duration = Duration::from_secs(1);
@@ -132,13 +142,15 @@ pub async fn migrate_under_lock(db: &DatabaseConnection, wait: Duration) -> Resu
         // contended — turning a migration error into a panic in the composition root.
         // (sea-orm-migration drops its own inner savepoint transaction on error; that residual
         // is not ours.)
-        let acquired = match txn
-            .query_one_raw(Statement::from_string(
+        let lock = async {
+            txn.execute_unprepared(LOCK_SESSION).await?;
+            txn.query_one_raw(Statement::from_string(
                 DatabaseBackend::Postgres,
                 format!("SELECT pg_try_advisory_xact_lock({MIGRATION_LOCK_KEY}) AS locked"),
             ))
             .await
-        {
+        };
+        let acquired = match lock.await {
             Ok(row) => row.and_then(|r| r.try_get::<bool>("", "locked").ok()).unwrap_or(false),
             Err(e) => {
                 let _ = txn.rollback().await;

@@ -26,9 +26,15 @@ pub async fn own_empty_postgres() -> Option<(TestPostgres, String)> {
     Some((TestPostgres::own(node, url.clone()), url))
 }
 
+/// Keeps the database of a test.
+pub type Guard = TestPostgres;
+
+/// The server guard, the URL and a pool of one test database.
+pub type TestDb = (TestPostgres, String, DatabaseConnection);
+
 /// A migrated database for this test and a pool on it. `None` when Docker is missing and the
 /// policy allows a skip.
-pub async fn migrated_postgres() -> Option<(TestPostgres, String, DatabaseConnection)> {
+pub async fn migrated_postgres() -> Option<TestDb> {
     match SHARED_POSTGRES.connected().await {
         Some(shared) => shared.map(|(pg, db)| {
             let url = pg.url().to_owned();

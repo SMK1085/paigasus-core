@@ -17,6 +17,7 @@ use paigasus_gateway::domain::usage_cost::{CostStatus, cost_of};
 use paigasus_iam_core::model_registry::{Prices, parse_price};
 use sea_orm::sqlx::postgres::PgConnectOptions;
 use sea_orm::{ConnectionTrait as _, DatabaseConnection, TransactionTrait as _};
+use support::tcp_freeze::freeze_at;
 use support::tcp_gate::{GateMode, TcpGate};
 use support::usage_pg::{self, execute, scalar_i64, scalar_text};
 use uuid::Uuid;
@@ -937,4 +938,54 @@ async fn a_check_violation_is_a_refused_record() {
         ..record(1)
     };
     assert_eq!(write(&writer, &[bad]).await, Err(UsageBackendError::Rejected));
+}
+
+const IN_TRANSACTION: &str = "SELECT count(*)::bigint AS n FROM pg_stat_activity WHERE datname = current_database() AND application_name = 'usage-writer' AND state = 'idle in transaction'";
+
+/// SMA-1156: the network path drops with no reset inside a write. The server ends the session, so
+/// its row locks go, and the batch arrives on the next try.
+#[tokio::test]
+async fn a_writer_session_lost_in_a_transaction_ends_on_the_server() {
+    let Some((_pg, url, db)) = usage_pg::migrated_postgres().await else { return };
+    let (gate, frozen) = freeze_at(&url, "INSERT INTO usage_label").await;
+    let health = StoreHealth::new();
+    health.set_migrated();
+    health.set_ping(true);
+    let writer = PgUsageWriter::with_limit(options(&gate).application_name("usage-writer"), Arc::clone(&health), Duration::from_secs(3));
+    let batch = [UsageRecord {
+        team_id: Some(Uuid::from_u128(5)),
+        team_name: Some("a team".to_owned()),
+        ..record(1)
+    }];
+    assert_eq!(write(&writer, &batch).await, Err(UsageBackendError::Retry));
+    assert_eq!(frozen.load(Ordering::SeqCst), 1);
+    assert_eq!(scalar_i64(&db, IN_TRANSACTION).await, 1, "the session is in its transaction");
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    while scalar_i64(&db, IN_TRANSACTION).await != 0 {
+        assert!(std::time::Instant::now() < deadline, "the server ends the lost session");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(write(&writer, &batch).await, Ok(()));
+    assert!(health.up(), "the store stays up");
+    assert_eq!((count(&db, "usage_record").await, requests(&db).await), (1, 1));
+}
+
+/// SMA-1156: each session of the writer has the checks of its TCP path and the idle limit. A
+/// trigger reads them in the session of the writer.
+#[tokio::test]
+async fn a_writer_session_has_the_checks_of_a_lost_path() {
+    let Some((_pg, url, db)) = usage_pg::migrated_postgres().await else { return };
+    execute(&db, "CREATE TABLE seen (v text)").await;
+    execute(
+        &db,
+        "CREATE FUNCTION see() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN \
+         INSERT INTO seen VALUES (concat_ws(' ', current_setting('idle_in_transaction_session_timeout'), current_setting('tcp_keepalives_idle'), \
+         current_setting('tcp_keepalives_interval'), current_setting('tcp_keepalives_count'), current_setting('tcp_user_timeout'))); \
+         RETURN NEW; END $$",
+    )
+    .await;
+    execute(&db, "CREATE TRIGGER see BEFORE INSERT ON usage_record FOR EACH ROW EXECUTE FUNCTION see()").await;
+    let (writer, _health) = writer(&url);
+    assert_eq!(write(&writer, &[record(1)]).await, Ok(()));
+    assert_eq!(text(&db, "SELECT v FROM seen").await, "10s 30 10 3 15000");
 }

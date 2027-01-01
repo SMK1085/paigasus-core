@@ -22,6 +22,7 @@ use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, DbErr, SqlxP
 use tokio::sync::watch;
 use tokio::time::{Instant, sleep, sleep_until, timeout};
 
+use super::TCP_CHECKS;
 use super::health::StoreHealth;
 use super::maintainer::{UsageRetention, tick};
 use super::migration_lock::{MigrationLockError, migrate_under_lock};
@@ -230,7 +231,11 @@ impl UsageStoreTask {
 
     /// A pool of one connection, which opens at its first use.
     fn one_connection(&self) -> DatabaseConnection {
-        let pool = PgPoolOptions::new().max_connections(1).acquire_timeout(self.times.ping_limit).connect_lazy_with(self.options.clone());
+        let pool = PgPoolOptions::new()
+            .max_connections(1)
+            .acquire_timeout(self.times.ping_limit)
+            .after_connect(|connection, _| Box::pin(check_path(connection)))
+            .connect_lazy_with(self.options.clone());
         SqlxPostgresConnector::from_sqlx_postgres_pool(pool)
     }
 
@@ -277,12 +282,22 @@ impl UsageStoreTask {
             return true;
         }
         let Ok(mut connection) = PgConnection::connect_with(&self.options).await else { return false };
-        if connection.ping().await.is_err() {
+        if check_path(&mut connection).await.is_err() || connection.ping().await.is_err() {
             return false;
         }
         *slot = Some(connection);
         true
     }
+}
+
+/// Sets the checks of the TCP path on a session of the ping or of the migration and the ticks.
+async fn check_path(connection: &mut PgConnection) -> Result<(), sea_orm::sqlx::Error> {
+    // sqlx logs an error of `after_connect`. So it must not hold a message of the server.
+    sea_orm::sqlx::raw_sql(TCP_CHECKS)
+        .execute(connection)
+        .await
+        .map(drop)
+        .map_err(|_| sea_orm::sqlx::Error::Protocol("the session of the store connection was not set".to_owned()))
 }
 
 /// Each table of the migrations exists.

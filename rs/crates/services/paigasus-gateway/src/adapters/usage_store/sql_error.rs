@@ -129,6 +129,7 @@ mod tests {
             ("53300", UsageBackendError::Retry),
             ("42P01", UsageBackendError::Retry),
             ("25006", UsageBackendError::Retry),
+            ("25P03", UsageBackendError::Retry),
             ("XX000", UsageBackendError::Retry),
         ] {
             assert_eq!(classify(&Error::Database(Box::new(Coded(code)))), want, "{code}");

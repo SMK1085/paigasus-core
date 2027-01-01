@@ -387,9 +387,17 @@ wait $server || [ $ready = 0 ] || sleep {CRASH_LOG_SECS}"#
         .with_host_config_modifier(|host| host.auto_remove = Some(true))
 }
 
+/// The tag of the Postgres image of the tests.
+pub const POSTGRES_TAG: &str = "16-alpine";
+
+/// The environment variable that gives another tag for one run, for example `18-alpine`, to run a
+/// suite against the version of a deployment. CI does not set it.
+const POSTGRES_TAG_VAR: &str = "PAIGASUS_TEST_POSTGRES_TAG";
+
 /// The Postgres image of the tests.
 pub fn postgres_image() -> ContainerRequest<Postgres> {
-    Postgres::default().with_tag("16-alpine")
+    let tag = std::env::var(POSTGRES_TAG_VAR).ok().filter(|tag| !tag.is_empty());
+    Postgres::default().with_tag(tag.as_deref().unwrap_or(POSTGRES_TAG))
 }
 
 /// Starts a Postgres container of `image` and connects with the options that `options` makes from

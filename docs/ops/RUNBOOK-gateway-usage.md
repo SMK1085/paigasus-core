@@ -46,7 +46,8 @@ stop the boot.
 - A role that owns the tables. The gateway makes and drops tables.
 - A direct connection, or a pooler in session mode. The gateway uses session settings and advisory
   locks, so a pooler in transaction mode does not work.
-- Plan for at most 6 connections for each replica.
+- Plan for at most 6 connections for each replica: 2 for the writes and the maintenance, and 4 for
+  the reads.
 
 A database that an earlier build of this change made (before the release) does not have all tables
 and indexes. The gateway does not report a missing index. Drop the usage tables and
@@ -103,6 +104,55 @@ gateway. The hourly sums have their own key, `usage.store.rollup_retention_month
 shorter than the record retention. The gateway then drops the old months when it starts, and you
 cannot get them back. See "Retention".
 
+### Read times
+
+The reader of the usage data uses its own pool of at most 4 connections for each replica
+(SMA-1156). The server stops a statement after 5 seconds. Nothing calls the reader yet.
+
+A test on 2026-12-31 measured the reads on PostgreSQL 16.15 (arm64) in Docker (8 CPUs, 8 GB, 1 GB
+of shared memory, default server settings) on an Apple M5 Max. The data was 3 000 000 records over 3
+months and 20 organizations, and 11 900 000 hourly rows over 12 months (about one for each record).
+One organization had 150 000 records in the 3 months and 600 000 hourly rows in the year. Each time
+is the median of 5 reads with a warm cache.
+
+| Read | Organization | Team or project | Own calls |
+|---|---|---|---|
+| Report of 30 days, 5 breakdowns | 102 ms | 20 ms | 10 ms |
+| Report of 366 days, 5 breakdowns | 1486 ms | 779 to 793 ms | 110 ms |
+| First page of the record list | 6 ms | 3 to 4 ms | 3 ms |
+
+The filter lists of an organization took 27 ms for 30 days and 509 ms for 366 days. One record took
+1 ms. A record list with a model filter that matches nothing took 69 ms for 1 month and 134 ms for
+3 months (360 ms at the first read).
+
+The time of a report grows with the number of hourly rows of the organization in the range. From
+these numbers, a report of about 2 000 000 hourly rows takes 5 seconds, and the read then fails as
+too slow. This is an estimate, not a measurement. A record list with a filter on
+the model, the outcome, "no price" or "estimated" has no index of its own. It reads along the index
+of the scope, and it can also pass 5 seconds when very many records match nothing. A shorter range
+helps in both cases.
+
+Time limits of one read:
+
+- A read waits at most 2 seconds for a connection. It then fails as not available.
+- All statements of one read together have 5 seconds. The server stops a statement at the end of
+  that time, and the read fails as too slow.
+- A read that gets no answer at all ends 1 second later and fails as not available. The gateway
+  closes its connection. The log line is `a read of the usage store got no answer in time`.
+- Two checks have a limit of 1 second, and the read goes on when they pass it. A team or a project
+  view then shows no "records are missing" note. A report with a model filter that no hourly sum
+  matches then answers 0. Without the limit it says that it cannot filter by that name. This
+  happens in an organization with very many rows.
+
+Sessions of the reader on the server:
+
+- The server ends a session that stays 10 seconds in a transaction, and a session that is idle for
+  120 seconds.
+- The server probes a silent TCP path after 30 seconds, then each 10 seconds, and ends the session
+  after 3 lost probes. It also ends a connection whose data is not acknowledged in 15 seconds.
+- A session whose network path drops during a statement ends at the statement limit, and then as a
+  session that stays in a transaction.
+
 ## When the database is down
 
 Requests are not affected, except as in "The store address is a refused address" above. The gateway
@@ -132,6 +182,33 @@ connection is lost, the gateway opens a new one and tries the write one time mor
 `COMMIT` only. The log says `the kept connection to the usage store was lost`. This is not a fault
 of the store. A proxy or a server limit that ends idle connections in less than 60 s is also
 permitted.
+
+## Lost sessions
+
+A network path can drop with no reset. The server then does not know that the gateway is gone, and
+it keeps the session with its locks. With the Linux defaults, this can continue for more than 2
+hours. So the gateway sets these limits on its sessions. The server applies them.
+
+| Session | Limit between two statements of a transaction | What a lost session holds until then |
+|---|---|---|
+| Writes | 10 s | Row locks of one batch. The next try of that batch waits for them. |
+| Maintenance, one change | 10 s | The partition lock and exclusive table locks. Writes and ticks wait. |
+| Migration | 30 s | The migration lock and the locks of the tables that the migration changes. |
+| Reads | 10 s | A snapshot and read locks. No partition can be dropped. |
+
+Each limit counts only idle time. It does not end a long statement, for example a month move.
+
+The writes, the maintenance, the migration, the ping and the reads also set the TCP checks:
+`tcp_keepalives_idle = 30`, `tcp_keepalives_interval = 10`, `tcp_keepalives_count = 3` and
+`tcp_user_timeout = 15s`. The first three find a dead peer on a silent connection, in about 60
+seconds or less. `tcp_user_timeout` limits the time for which sent data stays with no
+acknowledgement. It does not count the time of a statement. A server on a Unix socket ignores these
+four settings. Between the gateway and a proxy, these settings apply to the path from the server to
+the proxy only. Then only the idle limits protect against a lost path behind the proxy.
+
+When the server ends a write session, the gateway tries the batch again. When it ends a maintenance
+session, the next tick makes the change. When it ends the migration session, the migration rolls
+back completely, and the gateway starts it again.
 
 ## Retention
 

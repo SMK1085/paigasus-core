@@ -12,6 +12,7 @@ use paigasus_gateway::domain::usage::{UsageKind, UsageOutcome, UsageSource};
 use paigasus_gateway::domain::usage_cost::CostStatus;
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, DbErr, RuntimeErr, SqlxError, Statement};
 use sea_orm_migration::MigratorTrait;
+use support::tcp_freeze::freeze_at;
 use support::usage_pg::{self, connect, execute, scalar_i64, scalar_text};
 
 #[tokio::test]
@@ -188,4 +189,25 @@ async fn a_team_list_uses_the_team_index() {
     let plan = plan.join("\n");
     assert!(plan.contains("usage_record_2026_12_org_id_team_id_occurred_at_id_idx"), "{plan}");
     assert!(!plan.contains("usage_record_default") && !plan.contains("usage_record_2027_01"), "{plan}");
+}
+
+/// SMA-1156: the network path of the replica that holds the migration lock drops with no reset. The
+/// server ends that session, and the next replica gets the lock and migrates.
+#[tokio::test]
+async fn the_migration_lock_of_a_lost_session_goes_free() {
+    let Some((_pg, url)) = usage_pg::empty_postgres().await else { return };
+    let (gate, frozen) = freeze_at(&url, "to_regclass").await;
+    let lost = connect(&gate).await;
+    let first = tokio::spawn(async move { migrate_under_lock(&lost, Duration::from_secs(5)).await.is_ok() });
+    while frozen.load(std::sync::atomic::Ordering::SeqCst) == 0 {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let db = connect(&url).await;
+    let outcome = tokio::time::timeout(Duration::from_secs(90), migrate_under_lock(&db, Duration::from_secs(60)))
+        .await
+        .expect("no hang")
+        .expect("the lock goes free");
+    assert_eq!(outcome.migrations_applied, Migrator::migrations().len() as u64);
+    assert!(outcome.polls > 0, "the lost session held the lock");
+    first.abort();
 }

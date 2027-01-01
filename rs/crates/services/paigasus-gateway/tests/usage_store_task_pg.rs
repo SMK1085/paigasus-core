@@ -313,3 +313,39 @@ async fn a_silently_dropped_ping_connection_is_no_fault_of_the_store() {
     }
     stop_within(task, stop).await;
 }
+
+/// SMA-1156: the sessions of the ping and of the maintainer have the checks of their TCP path, and
+/// a change of the maintainer has the idle limit. A trigger reads them in the session of the first
+/// tick, which moves the record out of the default partition.
+#[tokio::test]
+async fn the_sessions_of_the_task_have_the_checks_of_a_lost_path() {
+    let Some((_pg, url, db)) = usage_pg::migrated_postgres().await else { return };
+    execute(&db, "CREATE TABLE seen (v text)").await;
+    execute(
+        &db,
+        "CREATE FUNCTION see() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN \
+         INSERT INTO seen VALUES (concat_ws(' ', current_setting('idle_in_transaction_session_timeout'), current_setting('tcp_keepalives_idle'), \
+         current_setting('tcp_keepalives_interval'), current_setting('tcp_keepalives_count'), current_setting('tcp_user_timeout'))); \
+         RETURN OLD; END $$",
+    )
+    .await;
+    execute(&db, "CREATE TRIGGER see BEFORE DELETE ON usage_record_default FOR EACH ROW EXECUTE FUNCTION see()").await;
+    execute(
+        &db,
+        "INSERT INTO usage_record (id, occurred_at, kind, org_id, endpoint, stream, model_name, outcome, usage_source, usage_asked, cost_status, duration_ms) \
+         VALUES (gen_random_uuid(), now(), 'model', '00000000-0000-0000-0000-000000000001', 'chat_completions', false, 'm', 'succeeded', 'none', false, 'no_tokens', 1)",
+    )
+    .await;
+    let (task, health, stop) = spawn(&url);
+    until("up", || health.up()).await;
+    let deadline = Instant::now() + Duration::from_secs(30);
+    // The last statement of the ping session: a ping sends no statement of its own.
+    let ping = "SELECT count(*)::bigint AS n FROM pg_stat_activity WHERE datname = current_database() AND state = 'idle' \
+                AND query LIKE 'SET tcp_keepalives_idle%'";
+    while scalar_i64(&db, "SELECT count(*)::bigint AS n FROM seen").await == 0 || scalar_i64(&db, ping).await == 0 {
+        assert!(Instant::now() < deadline, "a move and a ping");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(usage_pg::scalar_text(&db, "SELECT v FROM seen").await.as_deref(), Some("10s 30 10 3 15000"));
+    stop_within(task, stop).await;
+}
