@@ -27,7 +27,9 @@ pub struct ReadLimits {
 }
 
 /// One place of the replica. The drop gives it back.
-pub struct CallPermit(OwnedSemaphorePermit);
+pub struct CallPermit {
+    _place: OwnedSemaphorePermit,
+}
 
 /// One place of a principal. The drop gives it back.
 pub struct PrincipalPermit {
@@ -48,7 +50,7 @@ impl ReadLimits {
     /// Before the authentication. `None`: the replica is full.
     #[must_use]
     pub fn enter(self: &Arc<Self>) -> Option<CallPermit> {
-        Arc::clone(&self.calls).try_acquire_owned().ok().map(CallPermit)
+        Arc::clone(&self.calls).try_acquire_owned().ok().map(|_place| CallPermit { _place })
     }
 
     /// After the authentication. `None`: this principal has each of its places.
