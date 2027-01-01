@@ -751,7 +751,7 @@ test reads Redis only through `redis-cli` (the gate `repo:redis-connect-single-s
     harm to other orgs. **It does not isolate the orgs with the decided numbers.** 1 GiB divided by
     500000 is 2147 bytes for each message. With records of 0.8 KiB, three full subjects are larger
     than 1 GiB. `_none` is one subject, and each signed-in person can fill it. A record at its
-    field limits is about 3.5 KiB (M3: 3626 bytes), and then one org can fill the stream. With a smaller
+    field limits is about 3.5 KiB (M3: 3626 bytes in the first measurement, 3623 bytes in the size test of the adapter), and then one org can fill the stream. With a smaller
     account disk the limit has less effect. `discard old` then removes the oldest records of all
     orgs. The owner accepted this limit (section 19, N1).
 11. A caller with no confirmed org leaves its record on `_none`, and a tenant does not see it (6.5).
