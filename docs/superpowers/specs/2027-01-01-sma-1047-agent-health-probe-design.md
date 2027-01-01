@@ -8,10 +8,11 @@
   the agent client of SMA-1040
 - **State of the code:** read at `94e01e4de`
 - **Delivery:** two pull requests. Section 11 has the boundary.
+- **Approved:** by the owner on 2027-01-01, with the seven decisions that have the mark [Sven]
 
 Marks: **[ADR]** is decided in ADR-0034 or part 1. **[Read]** is a fact read in the source; nobody
-ran the code. **[Call]** is a decision of this document, open for correction. **[Assumed]** is a
-choice of the owner that this document made without the owner, with a recommendation.
+ran the code. **[Call]** is a decision of this document, open for correction. **[Sven]** is a
+decision of the owner of 2027-01-01.
 
 ## 1. Problem and intent
 
@@ -80,17 +81,18 @@ A2A (it comes with SMA-1056), a queue for reports, a history of the status.
 | 2 | Stored state | Two fields: reachability (a probe writes it) and the credential result (a real call writes it) | [ADR] |
 | 3 | Fence | A claim id and the `route_generation`. A report with an old value changes nothing | [ADR] |
 | 4 | Periods | The agent host owns them: health 60 s with 10 % jitter, claim 60 s. The gateway asks each 15 s for at most 50 rows | [ADR] |
-| 4a | Start of the period | The claim sets the next due time, not the report. Part 1, 10.2 says the report (section 5.4) | [Call] |
+| 4a | Start of the period | The claim sets the next due time, not the report. Part 1, 10.2 says the report (section 5.4) | [Sven] |
 | 5 | Disabled agents | Probed. Archived agents are not probed | [ADR] |
 | 6 | Probe target | With a health path: `GET` origin and path, 2xx is "reachable". With none: `GET /` on the origin, each HTTP answer is "reachable". No credential | [ADR] |
-| 7 | The size of a claim | The gateway claims only as many rows as it has free probe places, at most 50. A claim that returns as many rows as it asked for is followed by a new claim when a place is free (section 7.2) | [Assumed] |
+| 7 | The size of a claim | The gateway claims only as many rows as it has free probe places, at most 50. A claim that returns as many rows as it asked for is followed by a new claim when a place is free (section 7.2) | [Sven] |
 | 8 | Reason of a failed probe | A closed list in the contract. The agent host makes the stored code (section 5.4) | [Call] |
-| 9 | A change of the credential | A set and a removal of the credential set the credential result back to "not known" (section 5.5) | [Call] |
+| 9 | A change of the credential | A set and a removal of the credential set the credential result back to "not known" (section 5.5) | [Sven] |
 | 10 | A change of the health path | It ends the open claim, so that a late result does not apply (section 5.5) | [Call] |
 | 11 | Report of a call result | Through a bounded channel and one background task. The call does not wait (section 7.4) | [Call] |
-| 12 | The status that the console shows | One status from the two fields. "Not reachable" wins when no HTTP answer came. "Not authorized" wins when an HTTP answer came (section 8) | [Assumed] |
-| 13 | A status that is old | The console shows the time of the last check and no separate "old" state (section 8) | [Assumed] |
-| 14 | A2A | No A2A probe in this part. The registry accepts only `ag_ui` today | [Call] |
+| 12 | The status that the console shows | One status from the two fields. "Not reachable" wins when no HTTP answer came. "Not authorized" wins when an HTTP answer came (section 8) | [Sven] |
+| 13 | A status that is old | The console shows the time of the last check and no separate "old" state (section 8) | [Sven] |
+| 14 | A2A | No A2A probe in this part. It moves to SMA-1056. The registry accepts only `ag_ui` today | [Sven] |
+| 15 | The `user-agent` of a probe | `paigasus-gateway-probe` (section 6.1) | [Sven] |
 
 ## 5. The agent host (pull request 1)
 
@@ -210,7 +212,7 @@ a lock (`:135-138`), a second check under the lock (`:204-216`) and the claim (`
 
 `claim_id` holds the new `health_claim_seq`.
 
-**The claim sets the next due time [Call].** Part 1, 10.2 says "a good result sets the next due
+**The claim sets the next due time [Sven].** Part 1, 10.2 says "a good result sets the next due
 time". This document moves it to the claim. Reason: with the due time at the report, the period of
 an agent grows by the time that its probe and its report need. One slow group of agents then moves
 each healthy agent past the two periods of acceptance criteria 1 and 2. With the due time at the
@@ -265,7 +267,7 @@ change `version`, `updated_at` or `route_generation`, and it makes no row in `ag
   not a route field **[Read]** (`paigasus-agent-host-core/src/external_agent.rs:134-150`), so its
   change does not increase `route_generation`. Without the new sequence value, a late result for the
   old path would apply to the new path.
-- **[Call]** A set and a removal of the credential set only the credential result back to "not
+- **[Sven]** A set and a removal of the credential set only the credential result back to "not
   known". Reason: after an admin corrects a credential, "not authorized" would stay until the next
   real call. The set increases `route_generation` **[Read]**, so a late "refused" report for the old
   credential is ignored. A reseal does not reset: it does not change the value of the credential.
@@ -301,7 +303,7 @@ The names go into `paigasus-observability/src/names.rs`. No label holds an org o
 - The target is the origin of the claimed URL, with the health path as its path, or `/` when the
   claim has no health path. The gateway sets the path on the parsed URL, so the path cannot change
   the host **[ADR]**. A query and a fragment are never set.
-- The headers are `user-agent: paigasus-gateway-probe` and `accept: */*` **[Call]**. A separate
+- The headers are `user-agent: paigasus-gateway-probe` and `accept: */*` **[Sven]**. A separate
   `user-agent` lets the developer of an agent tell a probe from a call in the log. No credential, no
   cookie, no header of a caller.
 - The gateway does not read the body.
@@ -396,7 +398,7 @@ The loop, one task for each gateway replica:
 5. A claim is full when it returns as many rows as it asked for. After a full claim, go to step 1
    with no wait for the tick. Else wait for the tick.
 
-- **Acceptance criterion 11 [Assumed].** The issue says "a claim that returns 50 rows is followed at
+- **Acceptance criterion 11 [Sven].** The issue says "a claim that returns 50 rows is followed at
   once by a new claim". In approach B, a claim has 50 rows only when `max_parallel` is 50 or more.
   This document reads the criterion as: a full claim is followed by a new claim as soon as a probe
   place is free, with no wait for the tick. The test uses `max_parallel = 50` for the literal case,
@@ -494,7 +496,7 @@ code, and never a URL or a path.
 
 ## 8. The console (pull request 2)
 
-**One status from the two fields [Assumed].** The rule, first match:
+**One status from the two fields [Sven].** The rule, first match:
 
 1. Reachability "not reachable" with a reason that says that no HTTP answer came (`address-refused`,
    `dns-failed`, `connect-failed`, `tls-failed`, `timeout`): **Not reachable**.
@@ -523,7 +525,7 @@ Reasons:
 - The reason sentences are in `external-copy.ts`: one for each code of 5.4, and one for an unknown
   code. "Not authorized" has two texts: "The agent refused the credential of the gateway at the last
   call", and, when no credential is set, "The agent asks for a credential, and none is set".
-- **No "old" state [Assumed].** When no gateway probes, the last status stays. The time of the last
+- **No "old" state [Sven].** When no gateway probes, the last status stays. The time of the last
   check is next to the status in the list and on the detail page. A rule such as "older than 5
   minutes is old" needs the period of the agent host in the console, and it is not in this part.
 - Each value of an agent shows as plain text. The reason code is a code of Paigasus, not text of the
