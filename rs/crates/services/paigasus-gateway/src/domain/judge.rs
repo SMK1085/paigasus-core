@@ -112,11 +112,32 @@ pub struct TokenUsage {
     pub prompt: u64,
     pub completion: u64,
     pub total: u64,
+    /// The part of `prompt` that the vendor read from its cache, when the vendor says it.
+    pub cached: Option<u64>,
 }
 
 impl TokenUsage {
     /// No tokens.
-    pub const ZERO: TokenUsage = TokenUsage { prompt: 0, completion: 0, total: 0 };
+    pub const ZERO: TokenUsage = TokenUsage {
+        prompt: 0,
+        completion: 0,
+        total: 0,
+        cached: None,
+    };
+}
+
+/// What a failed judge call used at the vendor (SMA-1171). It does not change the token charge:
+/// a failed call charges nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JudgeUsed {
+    /// Not sent, a connect failure, or a status that is not 200.
+    Nothing,
+    /// Sent, and no complete answer arrived.
+    Prompt,
+    /// A 200 answer with no usage numbers that the adapter can read.
+    Answer,
+    /// A 200 answer with usage numbers.
+    Reported(TokenUsage),
 }
 
 /// The verdict of the judge model.
@@ -179,7 +200,17 @@ impl JudgeFailure {
 
 /// The error of a judge call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct JudgeError(pub JudgeFailure);
+pub struct JudgeError {
+    pub failure: JudgeFailure,
+    pub used: JudgeUsed,
+}
+
+impl From<JudgeFailure> for JudgeError {
+    /// A failure of a call that used nothing.
+    fn from(failure: JudgeFailure) -> Self {
+        JudgeError { failure, used: JudgeUsed::Nothing }
+    }
+}
 
 /// The outcome names of the judge metric (D18): four verdict outcomes, the ten failures and
 /// `panicked`.
@@ -257,7 +288,15 @@ mod tests {
 
     #[test]
     fn zero_usage_is_all_zero() {
-        assert_eq!(TokenUsage::ZERO, TokenUsage { prompt: 0, completion: 0, total: 0 });
+        assert_eq!(
+            TokenUsage::ZERO,
+            TokenUsage {
+                prompt: 0,
+                completion: 0,
+                total: 0,
+                cached: None
+            }
+        );
     }
 
     #[test]

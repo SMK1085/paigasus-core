@@ -18,10 +18,11 @@ use tokio::sync::Semaphore;
 use tokio::time::{Instant, timeout_at};
 
 use super::prompt::{SYSTEM_PROMPT, answer_schema, user_message};
+use crate::adapters::http::usage::cached_prompt_tokens;
 use crate::adapters::upstream::{ExtraCaError, build_extra_ca_client};
 use crate::application::bearer::bearer_header;
 use crate::config::JudgeConfig;
-use crate::domain::judge::{Category, JudgeError, JudgeFailure, JudgeInput, JudgeModel, TokenUsage, Verdict};
+use crate::domain::judge::{Category, JudgeError, JudgeFailure, JudgeInput, JudgeModel, JudgeUsed, TokenUsage, Verdict};
 
 /// The call returns this long before the deadline of the caller.
 const DEADLINE_MARGIN: Duration = Duration::from_millis(10);
@@ -207,7 +208,7 @@ impl OpenAiJudge {
     }
 
     /// Send the request, read the body with its cap, then parse the answer.
-    async fn exchange(&self, body: Vec<u8>) -> Result<Verdict, JudgeFailure> {
+    async fn exchange(&self, body: Vec<u8>) -> Result<Verdict, JudgeError> {
         let mut response = self
             .client
             .post(self.url.clone())
@@ -218,17 +219,28 @@ impl OpenAiJudge {
             .send()
             .await
             // Never print the error: its `Display` holds the URL.
-            .map_err(|e| if e.is_timeout() { JudgeFailure::Timeout } else { JudgeFailure::Transport })?;
+            // A connect failure sent nothing. Any other failure can come after the request left.
+            .map_err(|e| JudgeError {
+                failure: transfer_failure(&e),
+                used: if e.is_connect() { JudgeUsed::Nothing } else { JudgeUsed::Prompt },
+            })?;
         // Every status except 200 is `status`. This is stricter than spec D7 ("non-2xx") on
         // purpose: a chat completion answers 200, so a 201 or a 204 is not a known answer. A
         // redirect is not followed, so it is a status too.
         if response.status() != reqwest::StatusCode::OK {
-            return Err(JudgeFailure::Status);
+            return Err(JudgeFailure::Status.into());
         }
         let mut buf: Vec<u8> = Vec::new();
-        while let Some(chunk) = response.chunk().await.map_err(|e| if e.is_timeout() { JudgeFailure::Timeout } else { JudgeFailure::Transport })? {
+        while let Some(chunk) = response.chunk().await.map_err(|e| JudgeError {
+            failure: transfer_failure(&e),
+            used: JudgeUsed::Prompt,
+        })? {
             if buf.len() + chunk.len() > MAX_RESPONSE_BYTES {
-                return Err(JudgeFailure::Shape);
+                // The rest is not read, so the usage numbers are not known.
+                return Err(JudgeError {
+                    failure: JudgeFailure::Shape,
+                    used: JudgeUsed::Answer,
+                });
             }
             buf.extend_from_slice(&chunk);
         }
@@ -238,9 +250,30 @@ impl OpenAiJudge {
 
 /// Read the chat-completions envelope and check the answer against § 6.4. The envelope and the
 /// answer go through the strict parser, so a duplicate key at any depth is `shape`. A non-null
-/// `refusal` is `refused`. The `reason` is checked, then dropped (D1).
-fn parse_answer(body: &[u8]) -> Result<Verdict, JudgeFailure> {
-    let envelope = parse_value_strict(body).map_err(|_| JudgeFailure::Shape)?;
+/// `refusal` is `refused`. The `reason` is checked, then dropped (D1). The usage of the envelope
+/// is read before the answer is checked, because the vendor bills an answer that is no verdict.
+fn parse_answer(body: &[u8]) -> Result<Verdict, JudgeError> {
+    let envelope = parse_value_strict(body).map_err(|_| JudgeError {
+        failure: JudgeFailure::Shape,
+        used: JudgeUsed::Answer,
+    })?;
+    let usage = usage_of(envelope.get("usage"));
+    match verdict_of(&envelope) {
+        Ok((block, score, category)) => Ok(Verdict { block, score, category, usage }),
+        Err(failure) => Err(JudgeError {
+            failure,
+            used: usage.map_or(JudgeUsed::Answer, JudgeUsed::Reported),
+        }),
+    }
+}
+
+/// The class of a failed send or body read. Never print the error: its `Display` holds the URL.
+fn transfer_failure(e: &reqwest::Error) -> JudgeFailure {
+    if e.is_timeout() { JudgeFailure::Timeout } else { JudgeFailure::Transport }
+}
+
+/// The verdict of a parsed envelope.
+fn verdict_of(envelope: &Value) -> Result<(bool, f64, Category), JudgeFailure> {
     let message = envelope
         .get("choices")
         .and_then(Value::as_array)
@@ -253,13 +286,7 @@ fn parse_answer(body: &[u8]) -> Result<Verdict, JudgeFailure> {
     }
     let content = message.get("content").and_then(Value::as_str).ok_or(JudgeFailure::Shape)?;
     let answer = parse_value_strict(content.as_bytes()).map_err(|_| JudgeFailure::Shape)?;
-    let (block, score, category) = check_answer(&answer).ok_or(JudgeFailure::Shape)?;
-    Ok(Verdict {
-        block,
-        score,
-        category,
-        usage: usage_of(envelope.get("usage")),
-    })
+    check_answer(&answer).ok_or(JudgeFailure::Shape)
 }
 
 /// The § 6.4 check by hand: exactly the four keys, and each value of its exact type.
@@ -287,7 +314,8 @@ fn check_answer(answer: &Value) -> Option<(bool, f64, Category)> {
 /// detector then charges the D10 estimate, not a partial count. `total_tokens` is optional, and
 /// the total is never below `prompt + completion`.
 fn usage_of(usage: Option<&Value>) -> Option<TokenUsage> {
-    let u = usage?.as_object()?;
+    let usage = usage?;
+    let u = usage.as_object()?;
     let get = |k: &str| u.get(k).and_then(Value::as_u64);
     let prompt = get("prompt_tokens")?;
     let completion = get("completion_tokens")?;
@@ -296,6 +324,7 @@ fn usage_of(usage: Option<&Value>) -> Option<TokenUsage> {
         prompt,
         completion,
         total: t.unwrap_or(0).max(prompt.saturating_add(completion)),
+        cached: cached_prompt_tokens(usage),
     })
 }
 
@@ -315,12 +344,15 @@ impl JudgeModel for OpenAiJudge {
     async fn judge(&self, input: &JudgeInput, deadline: Instant) -> Result<Verdict, JudgeError> {
         // Less than the margin left: send nothing. `checked_sub` cannot panic on an early instant.
         let now = Instant::now();
-        let bound = deadline.checked_sub(DEADLINE_MARGIN).filter(|b| *b > now).ok_or(JudgeError(JudgeFailure::Timeout))?;
+        let bound = deadline.checked_sub(DEADLINE_MARGIN).filter(|b| *b > now).ok_or(JudgeError::from(JudgeFailure::Timeout))?;
         // D15: a full `max_in_flight` fails at once. It never waits for a permit.
-        let _permit = self.in_flight.try_acquire().map_err(|_| JudgeError(JudgeFailure::Overloaded))?;
+        let _permit = self.in_flight.try_acquire().map_err(|_| JudgeError::from(JudgeFailure::Overloaded))?;
         let body = self.request_body(input);
         // The bound covers the send and the body read.
-        timeout_at(bound, self.exchange(body)).await.map_err(|_| JudgeError(JudgeFailure::Timeout))?.map_err(JudgeError)
+        timeout_at(bound, self.exchange(body)).await.map_err(|_| JudgeError {
+            failure: JudgeFailure::Timeout,
+            used: JudgeUsed::Prompt,
+        })?
     }
 }
 
@@ -339,7 +371,7 @@ mod tests {
     use tokio::sync::{Barrier, Notify};
 
     use super::*;
-    use crate::domain::judge::JudgeFinding;
+    use crate::domain::judge::{JudgeFinding, JudgeUsed};
 
     const KEY: &str = "sk-judge-CANARYKEY-0001";
     const MODEL: &str = "openai/gpt-oss-safeguard-20b:groq";
@@ -463,10 +495,27 @@ mod tests {
         prompt: 100,
         completion: 20,
         total: 120,
+        cached: None,
     });
 
+    fn failed(failure: JudgeFailure, used: JudgeUsed) -> JudgeError {
+        JudgeError { failure, used }
+    }
+
+    /// The usage that [`envelope`] holds, on an answer that is no verdict.
+    const BILLED: JudgeUsed = JudgeUsed::Reported(TokenUsage {
+        prompt: 100,
+        completion: 20,
+        total: 120,
+        cached: None,
+    });
+
+    fn parsed(body: &[u8]) -> Result<Verdict, JudgeFailure> {
+        parse_answer(body).map_err(|e| e.failure)
+    }
+
     fn shape_of(content: &str) -> Result<Verdict, JudgeFailure> {
-        parse_answer(envelope(content).as_bytes())
+        parsed(envelope(content).as_bytes())
     }
 
     #[tokio::test]
@@ -503,7 +552,15 @@ mod tests {
         assert_eq!(parse_answer(null_usage.as_bytes()).unwrap().usage, None);
         // No total: the total is prompt + completion. A total below that is raised to it.
         let no_total = json!({"choices": [{"message": {"content": ALLOW}}], "usage": {"prompt_tokens": 7, "completion_tokens": 3}}).to_string();
-        assert_eq!(parse_answer(no_total.as_bytes()).unwrap().usage, Some(TokenUsage { prompt: 7, completion: 3, total: 10 }));
+        assert_eq!(
+            parse_answer(no_total.as_bytes()).unwrap().usage,
+            Some(TokenUsage {
+                prompt: 7,
+                completion: 3,
+                total: 10,
+                cached: None
+            })
+        );
         // A missing or non-integer prompt or completion count gives `None` (the D10 estimate),
         // never a partial count. The verdict itself is still good.
         for usage in [
@@ -523,7 +580,155 @@ mod tests {
             assert!(!v.block);
         }
         let low = json!({"choices": [{"message": {"content": ALLOW}}], "usage": {"prompt_tokens": 7, "completion_tokens": 3, "total_tokens": 1}}).to_string();
-        assert_eq!(parse_answer(low.as_bytes()).unwrap().usage, Some(TokenUsage { prompt: 7, completion: 3, total: 10 }));
+        assert_eq!(
+            parse_answer(low.as_bytes()).unwrap().usage,
+            Some(TokenUsage {
+                prompt: 7,
+                completion: 3,
+                total: 10,
+                cached: None
+            })
+        );
+    }
+
+    /// An envelope with the usage 1000 + 50, of which 400 are cached.
+    fn cached_envelope(message: Value) -> String {
+        json!({
+            "choices": [{"message": message}],
+            "usage": {"prompt_tokens": 1000, "completion_tokens": 50, "total_tokens": 1050, "prompt_tokens_details": {"cached_tokens": 400}}
+        })
+        .to_string()
+    }
+
+    const CACHED_USAGE: TokenUsage = TokenUsage {
+        prompt: 1000,
+        completion: 50,
+        total: 1050,
+        cached: Some(400),
+    };
+
+    #[test]
+    fn cached_tokens_are_read() {
+        let v = parse_answer(cached_envelope(json!({"content": ALLOW})).as_bytes()).unwrap();
+        assert_eq!(v.usage, Some(CACHED_USAGE));
+        // Cached tokens that are no number do not remove the other numbers.
+        let odd = json!({"choices": [{"message": {"content": ALLOW}}], "usage": {"prompt_tokens": 7, "completion_tokens": 3, "prompt_tokens_details": {"cached_tokens": "4"}}}).to_string();
+        assert_eq!(
+            parse_answer(odd.as_bytes()).unwrap().usage,
+            Some(TokenUsage {
+                prompt: 7,
+                completion: 3,
+                total: 10,
+                cached: None
+            })
+        );
+    }
+
+    #[test]
+    fn an_answer_that_is_no_verdict_keeps_its_usage() {
+        for message in [json!({"content": "x"}), json!({"content": null}), json!({"content": r#"{"block":true}"#})] {
+            let body = cached_envelope(message.clone());
+            assert_eq!(parse_answer(body.as_bytes()), Err(failed(JudgeFailure::Shape, JudgeUsed::Reported(CACHED_USAGE))), "{message}");
+        }
+        // No choice and no message are also answers that the vendor can bill.
+        let body = json!({"choices": [], "usage": {"prompt_tokens": 7, "completion_tokens": 3}}).to_string();
+        let used = JudgeUsed::Reported(TokenUsage {
+            prompt: 7,
+            completion: 3,
+            total: 10,
+            cached: None,
+        });
+        assert_eq!(parse_answer(body.as_bytes()), Err(failed(JudgeFailure::Shape, used)));
+    }
+
+    #[test]
+    fn a_refusal_keeps_its_usage() {
+        let body = cached_envelope(json!({"content": null, "refusal": "no"}));
+        assert_eq!(parse_answer(body.as_bytes()), Err(failed(JudgeFailure::Refused, JudgeUsed::Reported(CACHED_USAGE))));
+    }
+
+    #[tokio::test]
+    async fn a_bad_answer_without_usage_says_answer() {
+        for body in [
+            json!({"choices": [{"message": {"content": "x"}}]}).to_string(),
+            json!({"choices": [{"message": {"content": "x"}}], "usage": {"total_tokens": 9}}).to_string(),
+            "<html>".to_owned(),
+            format!("{}{}", envelope(BLOCK), " ".repeat(MAX_RESPONSE_BYTES)),
+        ] {
+            let len = body.len();
+            let m = mock_reply(200, body).await;
+            assert_eq!(judge_at(&m).judge(&input(), far()).await, Err(failed(JudgeFailure::Shape, JudgeUsed::Answer)), "{len} bytes");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_status_used_nothing() {
+        let m = mock_reply(429, envelope(BLOCK)).await;
+        assert_eq!(judge_at(&m).judge(&input(), far()).await, Err(failed(JudgeFailure::Status, JudgeUsed::Nothing)));
+    }
+
+    #[tokio::test]
+    async fn a_closed_port_used_nothing() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        drop(listener);
+        let closed = judge_with(&format!("http://{addr}/v1"), settings(), 64);
+        assert_eq!(closed.judge(&input(), far()).await, Err(failed(JudgeFailure::Transport, JudgeUsed::Nothing)));
+    }
+
+    #[tokio::test]
+    async fn a_late_answer_used_the_prompt() {
+        // No headers before the bound.
+        let m = mock(|_, _| async {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            reply(200, envelope(BLOCK))
+        })
+        .await;
+        let deadline = Instant::now() + Duration::from_millis(300);
+        assert_eq!(judge_at(&m).judge(&input(), deadline).await, Err(failed(JudgeFailure::Timeout, JudgeUsed::Prompt)));
+        // The headers arrive, and the body does not end before the bound.
+        let m = mock(|_, _| {
+            let body = Body::from_stream(futures::stream::once(async {
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                Ok::<_, std::io::Error>(Bytes::from_static(b"{}"))
+            }));
+            std::future::ready(reply(200, body))
+        })
+        .await;
+        let deadline = Instant::now() + Duration::from_millis(300);
+        assert_eq!(judge_at(&m).judge(&input(), deadline).await, Err(failed(JudgeFailure::Timeout, JudgeUsed::Prompt)));
+        // The connection closes in the body.
+        let m = mock(|_, _| {
+            let body = Body::from_stream(futures::stream::iter([
+                Ok::<_, std::io::Error>(Bytes::from_static(b"{\"choices\":")),
+                Err(std::io::Error::other("cut")),
+            ]));
+            std::future::ready(reply(200, body))
+        })
+        .await;
+        assert_eq!(judge_at(&m).judge(&input(), far()).await, Err(failed(JudgeFailure::Transport, JudgeUsed::Prompt)));
+        // The connection closes before an answer, after the request went out.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let mut first = [0u8; 1];
+                let _ = tokio::io::AsyncReadExt::read(&mut sock, &mut first).await;
+                drop(sock);
+            }
+        });
+        let cut = judge_with(&format!("http://{addr}/v1"), settings(), 64);
+        assert_eq!(cut.judge(&input(), far()).await, Err(failed(JudgeFailure::Transport, JudgeUsed::Prompt)));
+    }
+
+    #[tokio::test]
+    async fn no_time_and_no_slot_used_nothing() {
+        let m = mock_reply(200, envelope(BLOCK)).await;
+        let late = judge_at(&m).judge(&input(), Instant::now() + Duration::from_millis(5)).await;
+        assert_eq!(late, Err(failed(JudgeFailure::Timeout, JudgeUsed::Nothing)));
+        let full = judge_with(&m.base, settings(), 0).judge(&input(), far()).await;
+        assert_eq!(full, Err(failed(JudgeFailure::Overloaded, JudgeUsed::Nothing)));
+        assert_eq!(m.hits(), 0);
     }
 
     #[test]
@@ -561,7 +766,7 @@ mod tests {
                 format!(r#"{{"choices":[{{"message":{{"content":{c},"content":{c}}}}}]}}"#, c = serde_json::to_string(BLOCK).unwrap()),
             ),
         ] {
-            assert_eq!(parse_answer(body.as_bytes()), Err(JudgeFailure::Shape), "{name}");
+            assert_eq!(parsed(body.as_bytes()), Err(JudgeFailure::Shape), "{name}");
         }
         // A reason of 512 two-byte characters (1024 bytes) passes: `maxLength` counts characters.
         let wide = format!(r#"{{"block":false,"score":0,"category":"legit","reason":"{}"}}"#, "é".repeat(512));
@@ -590,38 +795,38 @@ mod tests {
         }
         // Through the adapter: a near miss is the `shape` error, never a block.
         let m = mock_reply(200, envelope(r#"{"block":"true","score":"0.9","category":"eval_gaming","reason":"r"}"#)).await;
-        assert_eq!(judge_at(&m).judge(&input(), far()).await, Err(JudgeError(JudgeFailure::Shape)));
+        assert_eq!(judge_at(&m).judge(&input(), far()).await, Err(failed(JudgeFailure::Shape, BILLED)));
     }
 
     #[tokio::test]
     async fn a_refusal_is_refused() {
         let body = json!({"choices": [{"message": {"role": "assistant", "content": null, "refusal": "no"}}]}).to_string();
-        assert_eq!(parse_answer(body.as_bytes()), Err(JudgeFailure::Refused));
+        assert_eq!(parsed(body.as_bytes()), Err(JudgeFailure::Refused));
         // A refusal wins over a good content.
         let both = json!({"choices": [{"message": {"content": BLOCK, "refusal": "no"}}]}).to_string();
-        assert_eq!(parse_answer(both.as_bytes()), Err(JudgeFailure::Refused));
+        assert_eq!(parsed(both.as_bytes()), Err(JudgeFailure::Refused));
         let m = mock_reply(200, body).await;
-        assert_eq!(judge_at(&m).judge(&input(), far()).await, Err(JudgeError(JudgeFailure::Refused)));
+        assert_eq!(judge_at(&m).judge(&input(), far()).await, Err(failed(JudgeFailure::Refused, JudgeUsed::Answer)));
     }
 
     #[tokio::test]
     async fn statuses_and_transport() {
         for status in [429, 500, 401, 201] {
             let m = mock_reply(status, envelope(BLOCK)).await;
-            assert_eq!(judge_at(&m).judge(&input(), far()).await, Err(JudgeError(JudgeFailure::Status)), "{status}");
+            assert_eq!(judge_at(&m).judge(&input(), far()).await, Err(failed(JudgeFailure::Status, JudgeUsed::Nothing)), "{status}");
         }
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         drop(listener);
         let closed = judge_with(&format!("http://{addr}/v1"), settings(), 64);
-        assert_eq!(closed.judge(&input(), far()).await, Err(JudgeError(JudgeFailure::Transport)));
+        assert_eq!(closed.judge(&input(), far()).await, Err(failed(JudgeFailure::Transport, JudgeUsed::Nothing)));
     }
 
     #[tokio::test]
     async fn a_body_over_the_cap_is_shape() {
         let pad = " ".repeat(MAX_RESPONSE_BYTES);
         let m = mock_reply(200, format!("{}{pad}", envelope(BLOCK))).await;
-        assert_eq!(judge_at(&m).judge(&input(), far()).await, Err(JudgeError(JudgeFailure::Shape)));
+        assert_eq!(judge_at(&m).judge(&input(), far()).await, Err(failed(JudgeFailure::Shape, JudgeUsed::Answer)));
         // At the cap exactly, the body is read.
         let body = envelope(BLOCK);
         let fill = " ".repeat(MAX_RESPONSE_BYTES - body.len());
@@ -640,7 +845,7 @@ mod tests {
         let start = Instant::now();
         let got = judge.judge(&input(), start + Duration::from_millis(300)).await;
         let took = start.elapsed();
-        assert_eq!(got, Err(JudgeError(JudgeFailure::Timeout)));
+        assert_eq!(got, Err(failed(JudgeFailure::Timeout, JudgeUsed::Prompt)));
         assert!(took < Duration::from_millis(300), "{took:?}");
         assert!(took >= Duration::from_millis(280), "{took:?}");
     }
@@ -652,7 +857,7 @@ mod tests {
         let now = Instant::now();
         let past = now.checked_sub(Duration::from_secs(1)).unwrap_or(now);
         for deadline in [now + Duration::from_millis(5), now + DEADLINE_MARGIN, now, past] {
-            assert_eq!(judge.judge(&input(), deadline).await, Err(JudgeError(JudgeFailure::Timeout)));
+            assert_eq!(judge.judge(&input(), deadline).await, Err(failed(JudgeFailure::Timeout, JudgeUsed::Nothing)));
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
         assert_eq!(m.hits(), 0, "no request is sent");
@@ -678,7 +883,7 @@ mod tests {
         for _ in 0..20 {
             let now = Instant::now();
             for deadline in [now + Duration::from_millis(5), now + DEADLINE_MARGIN, now] {
-                assert_eq!(judge.judge(&input(), deadline).await, Err(JudgeError(JudgeFailure::Timeout)));
+                assert_eq!(judge.judge(&input(), deadline).await, Err(failed(JudgeFailure::Timeout, JudgeUsed::Nothing)));
             }
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
@@ -711,7 +916,7 @@ mod tests {
         tokio::time::timeout(limit, gate.wait()).await.expect("the first request reaches the mock and holds the permit");
         let start = Instant::now();
         let second = tokio::time::timeout(limit, judge.judge(&input(), far())).await.expect("an overloaded call returns at once");
-        assert_eq!(second, Err(JudgeError(JudgeFailure::Overloaded)));
+        assert_eq!(second, Err(failed(JudgeFailure::Overloaded, JudgeUsed::Nothing)));
         assert!(start.elapsed() < Duration::from_millis(100), "at once");
         release.notify_one();
         assert!(tokio::time::timeout(limit, first).await.expect("the first call ends").unwrap().is_ok());
@@ -846,7 +1051,7 @@ mod tests {
     #[tokio::test]
     async fn redirects_are_not_followed() {
         let m = mock(|_, _| std::future::ready(Response::builder().status(302).header("location", "/v1/other").body(Body::from(envelope(BLOCK))).unwrap())).await;
-        assert_eq!(judge_at(&m).judge(&input(), far()).await, Err(JudgeError(JudgeFailure::Status)));
+        assert_eq!(judge_at(&m).judge(&input(), far()).await, Err(failed(JudgeFailure::Status, JudgeUsed::Nothing)));
         assert_eq!(m.hits(), 1);
     }
 }

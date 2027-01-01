@@ -123,9 +123,15 @@ pub fn prime_cache_metrics() {
     }
 }
 
-/// The cached prompt tokens of a chat usage object: `prompt_tokens_details.cached_tokens`.
+/// `prompt_tokens_details.cached_tokens` of a chat usage object. The judge adapter reads the same
+/// field (SMA-1171).
+pub(crate) fn cached_prompt_tokens(usage: &Value) -> Option<u64> {
+    usage.pointer("/prompt_tokens_details/cached_tokens").and_then(Value::as_u64)
+}
+
+/// The cached prompt tokens of a chat body or stream record.
 fn chat_cache_read(value: &Value) -> Option<u64> {
-    value.pointer("/usage/prompt_tokens_details/cached_tokens").and_then(Value::as_u64)
+    value.get("usage").and_then(cached_prompt_tokens)
 }
 
 /// What a non-stream chat `2xx` body says about cached tokens. Only `read` exists on this route.

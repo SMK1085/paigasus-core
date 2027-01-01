@@ -516,7 +516,7 @@ async fn judge_row(judge: &OpenAiJudge, row: &Row) -> (Result<Verdict, JudgeFail
     let input = judge_input(row);
     let start = Instant::now();
     let deadline = start + Duration::from_millis(JUDGE_TIMEOUT_MS);
-    let result = judge.judge(&input, deadline).await.map_err(|e| e.0);
+    let result = judge.judge(&input, deadline).await.map_err(|e| e.failure);
     (result, start.elapsed().as_secs_f64() * 1000.0)
 }
 
