@@ -139,7 +139,7 @@ and the image does not need to change to support it. The image itself ships neit
 | Service | HTTP | gRPC |
 | --- | --- | --- |
 | `paigasus-iam` | `8080` | `9090` |
-| `paigasus-gateway` | `8088` | — |
+| `paigasus-gateway` | `8088` | `8089`, only with `grpc_addr` set and usage on (SMA-1158) |
 
 Both probes below ride the HTTP port. These are config defaults, not fixed values —
 `IAM_HTTP_ADDR`, `IAM_GRPC_ADDR`, and `GATEWAY_HTTP_ADDR` each override the **full** `host:port`,

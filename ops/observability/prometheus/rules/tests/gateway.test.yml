@@ -881,3 +881,153 @@ tests:
       - eval_time: 3h45m
         alertname: GatewayUsageRetentionBlocked
         exp_alerts: []
+
+  # GatewayUsageReadsFailing: half of the reads fail.
+  - interval: 1m
+    input_series:
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway",instance="a",method="GetUsageReport",result="store_unavailable"}'
+        values: '0+1x40'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway",instance="a",method="GetUsageReport",result="ok"}'
+        values: '0+1x40'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: GatewayUsageReadsFailing
+        exp_alerts:
+          - exp_labels: { severity: warning, job: paigasus-gateway, instance: a }
+            exp_annotations:
+              summary: "Gateway usage reads fail"
+              description: 'For 10m more than 20 % of the usage reads of a replica failed. The Usage and Spend pages show an error for these reads. Chat requests are not affected. See RUNBOOK-observability.md, section "GatewayUsageReadsFailing".'
+              runbook_url: "docs/ops/RUNBOOK-observability.md#gatewayusagereadsfailing--usage-reads-fail-warning"
+
+  # GatewayUsageReadsFailing: one read of ten fails.
+  - interval: 1m
+    input_series:
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway",instance="a",method="GetUsageReport",result="store_unavailable"}'
+        values: '0+1x40'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway",instance="a",method="GetUsageReport",result="ok"}'
+        values: '0+9x40'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: GatewayUsageReadsFailing
+        exp_alerts: []
+
+  # GatewayUsageReadsFailing: each read fails, but fewer than 5 in 10m.
+  - interval: 1m
+    input_series:
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway",instance="a",method="GetUsageReport",result="store_unavailable"}'
+        values: '0+0.3x40'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway",instance="a",method="GetUsageReport",result="ok"}'
+        values: '0x40'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: GatewayUsageReadsFailing
+        exp_alerts: []
+
+  # GatewayUsageReadsFailing: the result too_slow counts.
+  - interval: 1m
+    input_series:
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway",instance="a",method="GetUsageReport",result="too_slow"}'
+        values: '0+1x40'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway",instance="a",method="GetUsageReport",result="ok"}'
+        values: '0+1x40'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: GatewayUsageReadsFailing
+        exp_alerts:
+          - exp_labels: { severity: warning, job: paigasus-gateway, instance: a }
+            exp_annotations:
+              summary: "Gateway usage reads fail"
+              description: 'For 10m more than 20 % of the usage reads of a replica failed. The Usage and Spend pages show an error for these reads. Chat requests are not affected. See RUNBOOK-observability.md, section "GatewayUsageReadsFailing".'
+              runbook_url: "docs/ops/RUNBOOK-observability.md#gatewayusagereadsfailing--usage-reads-fail-warning"
+
+  # GatewayUsageReadsFailing: the result error counts.
+  - interval: 1m
+    input_series:
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway",instance="a",method="GetUsageReport",result="error"}'
+        values: '0+1x40'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway",instance="a",method="GetUsageReport",result="ok"}'
+        values: '0+1x40'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: GatewayUsageReadsFailing
+        exp_alerts:
+          - exp_labels: { severity: warning, job: paigasus-gateway, instance: a }
+            exp_annotations:
+              summary: "Gateway usage reads fail"
+              description: 'For 10m more than 20 % of the usage reads of a replica failed. The Usage and Spend pages show an error for these reads. Chat requests are not affected. See RUNBOOK-observability.md, section "GatewayUsageReadsFailing".'
+              runbook_url: "docs/ops/RUNBOOK-observability.md#gatewayusagereadsfailing--usage-reads-fail-warning"
+
+  # GatewayUsageReadsFailing: a denied read and an IAM outage do not count.
+  - interval: 1m
+    input_series:
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway",instance="a",method="GetUsageReport",result="denied"}'
+        values: '0+1x40'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway",instance="a",method="GetUsageReport",result="ok"}'
+        values: '0+1x40'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: GatewayUsageReadsFailing
+        exp_alerts: []
+
+  # GatewayUsageReadsFailing: an IAM outage does not count.
+  - interval: 1m
+    input_series:
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway",instance="a",method="GetUsageReport",result="iam_unavailable"}'
+        values: '0+1x40'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway",instance="a",method="GetUsageReport",result="ok"}'
+        values: '0+1x40'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: GatewayUsageReadsFailing
+        exp_alerts: []
+
+  # GatewayUsageReadsFailing: no series.
+  - interval: 1m
+    input_series: []
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: GatewayUsageReadsFailing
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: GatewayGrpcCertificateReloadFailing
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: GatewayGrpcCertificateExpiringSoon
+        exp_alerts: []
+
+  # GatewayGrpcCertificateReloadFailing: a reload fails each minute.
+  - interval: 1m
+    input_series:
+      - series: 'gateway_grpc_tls_reload_failures_total{job="paigasus-gateway",instance="a"}'
+        values: '0+1x40'
+      - series: 'gateway_grpc_tls_reload_failures_total{job="paigasus-gateway",instance="b"}'
+        values: '0x40'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: GatewayGrpcCertificateReloadFailing
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: GatewayGrpcCertificateReloadFailing
+        exp_alerts:
+          - exp_labels: { severity: warning, job: paigasus-gateway, instance: a }
+            exp_annotations:
+              summary: "Gateway cannot reload the certificate of the usage listener"
+              description: 'For 15m each read of the [grpc_tls] files failed. The gateway still serves the old certificate. See RUNBOOK-observability.md, section "GatewayGrpcCertificateReloadFailing".'
+              runbook_url: "docs/ops/RUNBOOK-observability.md#gatewaygrpccertificatereloadfailing--the-grpc-certificate-cannot-be-reloaded-warning"
+
+  # GatewayGrpcCertificateExpiringSoon: replica a expires in less than a day, replica b in three days.
+  - interval: 1m
+    input_series:
+      - series: 'gateway_grpc_tls_certificate_expiry_timestamp_seconds{job="paigasus-gateway",instance="a"}'
+        values: '3600x40'
+      - series: 'gateway_grpc_tls_certificate_expiry_timestamp_seconds{job="paigasus-gateway",instance="b"}'
+        values: '259200x40'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: GatewayGrpcCertificateExpiringSoon
+        exp_alerts:
+          - exp_labels: { severity: warning, job: paigasus-gateway, instance: a }
+            exp_annotations:
+              summary: "Gateway certificate of the usage listener expires soon"
+              description: 'The certificate that new connections get expires in less than one day. See RUNBOOK-observability.md, section "GatewayGrpcCertificateExpiringSoon".'
+              runbook_url: "docs/ops/RUNBOOK-observability.md#gatewaygrpccertificateexpiringsoon--the-grpc-certificate-expires-soon-warning"

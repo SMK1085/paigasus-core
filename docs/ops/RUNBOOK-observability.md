@@ -360,6 +360,9 @@ below are **starting points** — tune `for:` durations and numeric thresholds p
 | `GatewayUsageStoreDrops` | `sum by (job, reason) (increase(gateway_usage_dropped_total{sink="store",reason!="shutdown"}[15m])) > 0` | warning |
 | `GatewayUsageStoreDown` | `min by (job) (gateway_usage_store_up) == 0` for 5m | warning |
 | `GatewayUsageRetentionBlocked` | `sum by (job) (increase(gateway_usage_retention_blocked_total[150m])) > 0` for 3h | warning |
+| `GatewayUsageReadsFailing` | more than 20 % of the usage reads of a replica in 10m have the result `store_unavailable`, `too_slow` or `error`, and at least 5 reads failed, for 10m | warning |
+| `GatewayGrpcCertificateReloadFailing` | `sum by (job, instance) (increase(gateway_grpc_tls_reload_failures_total[3m])) > 0` for 15m | warning |
+| `GatewayGrpcCertificateExpiringSoon` | `min by (job, instance) (gateway_grpc_tls_certificate_expiry_timestamp_seconds) - time() < 86400` for 5m | warning |
 | `TargetDown` | `up == 0` for 2m | critical |
 
 ### `IamDenialAuditDrops` — denial-audit rows being dropped
@@ -2718,6 +2721,49 @@ the gateway.
 **Remediation.** Repair the database or the network path. The gateway connects again by itself, and
 no restart is necessary. For the start causes (version, permissions, lock, rows in a default
 partition), see [`RUNBOOK-gateway-usage.md`](./RUNBOOK-gateway-usage.md).
+
+### `GatewayUsageReadsFailing` — usage reads fail (warning)
+
+**Meaning.** For 10 minutes more than 20 % of the usage reads of one replica failed, and at least 5
+reads failed. The Usage and Spend pages show an error for these reads. Chat requests are not
+affected. A denied read and an IAM outage do not count.
+
+**Confirm.** Look at `gateway_usage_reads_total` by `result` for that `instance`, and at
+`gateway_usage_store_up`.
+
+**Remediation.**
+
+- `store_unavailable`: the database does not answer, or it is too busy. See
+  `GatewayUsageStoreDown`.
+- `too_slow`: a statement of a read stopped after 5 s. A long time range or a large scope reads many
+  rows. Look at the load of the database, and see "Read times" in
+  [`RUNBOOK-gateway-usage.md`](./RUNBOOK-gateway-usage.md).
+- `error`: find the `usage read` lines with the result `error` in the gateway log. The warnings of
+  the reader near them name the cause. This is a defect or stored data that the gateway cannot read.
+
+### `GatewayGrpcCertificateReloadFailing` — the gRPC certificate cannot be reloaded (warning)
+
+**Meaning.** `increase(gateway_grpc_tls_reload_failures_total[3m]) > 0` for 15 minutes on one
+replica. The gateway reads `grpc_tls.cert_path` and `grpc_tls.key_path` every 60 s. Each attempt
+that fails keeps the old certificate. The listener continues to serve it until it expires.
+
+**Confirm.** Find `the gRPC certificate was not replaced` in the log of that replica. It names the
+file and the class of the fault. Look at the two files in the container.
+
+**Remediation.** Put a certificate and its key at the two paths. The next read takes them, and no
+restart is necessary.
+
+### `GatewayGrpcCertificateExpiringSoon` — the gRPC certificate expires soon (warning)
+
+**Meaning.** The certificate that new connections of the usage listener get expires in less than one
+day: `min by (job, instance) (gateway_grpc_tls_certificate_expiry_timestamp_seconds) - time() < 86400`.
+After it expires, the console cannot connect, and the Usage and Spend pages show an error.
+
+**Confirm.** Read the gauge for each `instance`. Then look at
+`gateway_grpc_tls_reload_failures_total`.
+
+**Remediation.** If the counter goes up, see `GatewayGrpcCertificateReloadFailing` above. If it is
+flat, the files did not change: issue a new certificate and put it at the two paths.
 
 ### `GatewayUsageRetentionBlocked` — the usage retention deletes nothing (warning)
 

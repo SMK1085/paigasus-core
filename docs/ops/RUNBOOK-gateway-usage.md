@@ -153,6 +153,44 @@ Sessions of the reader on the server:
 - A session whose network path drops during a statement ends at the statement limit, and then as a
   session that stays in a transaction.
 
+## Read usage
+
+The gateway serves the usage reads with `UsageService`, on a gRPC port of its own. Set
+`grpc_addr = "0.0.0.0:8089"` (`GATEWAY_GRPC_ADDR`). Without it, the gateway starts with a warning.
+It writes the usage records, but it serves no reads, and the console shows no usage pages. You can
+set it later. The records of the time before are then visible.
+
+The port carries access tokens. Set `[grpc_tls]` with `cert_path` and `key_path`, or put a TLS proxy
+in front of it. The two paths must be absolute. The gateway reads the files again every 60 s. Permit
+only the gateway console to reach this port.
+
+Set `PAIGASUS_GATEWAY_GRPC_URL` in the gateway console. With a private CA, also set
+`PAIGASUS_GATEWAY_GRPC_CA_PATH`. This CA replaces the default roots for this connection.
+
+The reads use at most four connections for each replica, and the writer uses at most two. A
+statement stops after 5 s. One replica serves at most 32 reads at the same time, and 4 for one
+person or API key. A read above these limits gets `rate-limited`.
+
+**Who sees what.** `ReadUsage` on a scope gives all records of that scope. `ReadOwnUsage` on an
+organization gives a person the records of their own calls only. An API key reads only inside the
+scope of the key. For a team or a project, the gateway asks IAM for its organization with the
+credential of the caller. So a custom policy that gives `ReadUsage` but no right to read the team or
+the project gives no usage of that team or project.
+
+**The menu has the entry, but the page shows an error.** The capability follows the configuration,
+and not the database. Look at `gateway_usage_store_up` and at `gateway_usage_reads_total` by
+`result`. `store_unavailable`: see "When the database is down". `too_slow`: the time range or the
+filter reads too many rows. `iam_unavailable`: the gateway cannot reach IAM.
+
+**The menu has no entry.** Usage is off, `grpc_addr` is not set (look for the warning at the start of
+the gateway), `PAIGASUS_GATEWAY_GRPC_URL` is not set, or the console did not read the service info
+again.
+
+**A person sees only their own calls.** They have no `ReadUsage` on that scope. The roles
+`org_admin`, `team_admin` and `project_admin` have it.
+
+A month that the retention removed shows zero, and not an error.
+
 ## When the database is down
 
 Requests are not affected, except as in "The store address is a refused address" above. The gateway
