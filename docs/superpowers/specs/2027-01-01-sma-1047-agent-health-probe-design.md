@@ -404,11 +404,12 @@ The loop, one task for each gateway replica:
   place is free, with no wait for the tick. The test uses `max_parallel = 50` for the literal case,
   and a smaller value for the general case.
 - **The time until a status changes.** An agent is due again at most 66 s after its last claim. The
-  next claim comes at most 15 s later, the probe needs at most `timeout_ms` (5 s), and the report
-  task sends the result at most 1 s + 3 s later (7.4). So the limit is 66 + 15 + 5 + 1 + 3 = 90 s, below two
-  periods (120 s), while the replicas have free probe places. The sum has no time for the claim
-  call. The tick counts from the start of a claim, so only the claim that gives the agent adds its
-  time, at most `agents.host.call_timeout_ms` (3 s by default). With the default values, one replica
+  next claim starts at most 15 s later, and its call needs at most `agents.host.call_timeout_ms`
+  (3 s). The tick counts from the start of a claim, so only this one claim call adds time. The probe
+  needs at most `timeout_ms` (5 s), and the report task sends the result at most 1 s + 3 s later
+  (7.4). So the limit is 66 + 15 + 3 + 5 + 1 + 3 = 93 s (owner decision, 2027-01-01), below two
+  periods (120 s), while the replicas have free probe places and the report task is not behind.
+  With the default values, one replica
   completes at least 192 probes in a minute when each agent times out. Above that load, the rows
   wait in the agent host, in the order of their due time, and the lag metric of 5.8 shows it.
 - The answer holds `claim_secs`. When `claim_secs` is not larger than the time limit of a probe plus
@@ -631,7 +632,7 @@ one in earlier work. Check the state of SMA-1047 after pull request 1 is merged.
 
 | AC | Test | Place |
 |---|---|---|
-| 1, 2 | The test agent stops: the next claimed probe reports "not reachable", and the stored state changes. It starts again: "reachable". The limit is the formula of 7.2 (90 s). One gateway test with a paused clock has 50 agents, 49 of them time out, and one stops and starts again: the report of that one leaves the gateway at most `timeout_ms` + 1 s after its claim. One agent host test proves that the next due time counts from the claim and is at most 66 s later. | Gateway test with the fake agent host; agent host test |
+| 1, 2 | The test agent stops: the next claimed probe reports "not reachable", and the stored state changes. It starts again: "reachable". The limit is the formula of 7.2 (93 s). One gateway test with a paused clock has 50 agents, 49 of them time out, and one stops and starts again: the report of that one leaves the gateway at most `timeout_ms` + 1 s after its claim. One agent host test proves that the next due time counts from the claim and is at most 66 s later. | Gateway test with the fake agent host; agent host test |
 | 3 | A call with a 401 answer stores "refused", and the reachability does not change. A later probe result "reachable" keeps "refused". | Gateway, agent host |
 | 4, 13 | A report of each kind changes no `version`, `updated_at`, `route_generation` and no row of `agent_change`. A refresh that shows only a new credential result sends no "route changed" signal and ends no stream. | Agent host, gateway |
 | 5 | A key without the action gets `PERMISSION_DENIED` on the two RPCs. A key with only `agent_gateway` cannot update or disable an agent. | Agent host, `paigasus-iam/tests/agent_gateway_authz.rs` |

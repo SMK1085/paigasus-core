@@ -255,12 +255,12 @@ and the stored status of the agent does not change.
 
 ### The time until a status changes
 
-With the default values, a status changes at most 90 s after the agent changed: at most 66 s until the agent
-host gives the agent again, 15 s until the next claim, 5 s for the probe, and 1 s plus 3 s until the report
-arrives. This is true while the replicas have free places and the report task is not behind. The report
-calls run one after the other, with at most 100 entries each. When many results and call reports wait, or a
-report call is slow, a result waits for each call before its own, so the time is longer. The sum also has no
-time for the claim call. A slow claim call adds its time, at most `agents.host.call_timeout_ms`.
+With the default values, a status changes at most 93 s after the agent changed: at most 66 s until the agent
+host gives the agent again, 15 s until the next claim, 3 s for the claim call (`agents.host.call_timeout_ms`),
+5 s for the probe, and 1 s plus 3 s until the report arrives. This is true while the replicas have free places
+and the report task is not behind. The report calls run one after the other, with at most 100 entries each.
+When many results and call reports wait, or a report call is slow, a result waits for each call before its
+own, so the time is longer.
 
 **An old probe result stays.** When no gateway probes, or a report fails, the console shows the last probe
 result. It has no state for an old result. Read the time of the last check. A real call can still change the
