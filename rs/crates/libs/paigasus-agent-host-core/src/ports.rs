@@ -16,7 +16,7 @@ use uuid::Uuid;
 use crate::claim::{Claim, ClaimConfig};
 use crate::external_agent::{
     ChangeAuthor, ChangeRecord, CredentialChange, CredentialReport, ExternalAgentFields, ExternalAgentPatch, ExternalAgentRecord, HealthReport, NewCredential, ProbeClaim, ProbeTiming,
-    ResealCandidate, ResealWrite, SealedBlob,
+    ResealCandidate, ResealWrite, RouteChanges, RouteCursor, RouteSnapshot, RouteStamp, SealedBlob,
 };
 pub use crate::fault::FaultPoint;
 use crate::ids::{AgentId, EventId, InboxId, PrincipalId, ThreadId, TimerId};
@@ -289,7 +289,8 @@ pub trait AgentRegistry: Send + Sync {
 ///
 /// Every method sees external agents only. A hosted agent is [`RegistryError::NotFound`] or `None`.
 /// Each write that changes a value adds one row to the change record, in the transaction of the
-/// write. A write that changes no value writes nothing and returns the stored agent.
+/// write. It also gives the write the next change number, and the answer has it as the
+/// `route_stamp`. A write that changes no value writes nothing and returns the stored agent.
 ///
 /// A write that can change the credential checks in this order: archived, version, credential.
 #[async_trait]
@@ -333,8 +334,13 @@ pub trait ExternalAgentRegistry: Send + Sync {
     async fn archive(&self, id: &AgentId, author: &ChangeAuthor) -> Result<ExternalAgentRecord, RegistryError>;
     /// List the change record of an agent, newest first. The caller of the port checks the agent.
     async fn changes(&self, id: &AgentId, page: PageRequest) -> Result<Page<ChangeRecord>, RegistryError>;
-    /// The active and enabled agents of an organization, in order of the label.
-    async fn routes(&self, org: Uuid) -> Result<Vec<ExternalAgentRecord>, RegistryError>;
+    /// The active and enabled agents of an organization, in order of the label, with the last change
+    /// number of the same snapshot.
+    async fn routes(&self, org: Uuid) -> Result<RouteSnapshot, RegistryError>;
+    /// The organizations of all changes after `cursor`, in order of their last number. It gives at most
+    /// `limit` rows, and each organization one time. No cursor, a cursor of another epoch and a cursor
+    /// above the last number give a reset.
+    async fn route_changes(&self, cursor: Option<RouteCursor>, limit: u32) -> Result<RouteChanges, RegistryError>;
     /// The stored blobs of all organizations whose first 9 bytes are not `header`, in order of the
     /// agent id, after the agent `after`. `header` is the version byte and the current key id. `None`
     /// selects each blob. It gives at most `limit` rows.
@@ -342,10 +348,11 @@ pub trait ExternalAgentRegistry: Send + Sync {
     /// An operator removes the old key when this list is empty. So a row that cannot be read is an
     /// error, and never a row that the list leaves out.
     async fn reseal_candidates(&self, header: Option<[u8; 9]>, after: Option<Uuid>, limit: u32) -> Result<Vec<ResealCandidate>, RegistryError>;
-    /// Replace the stored blob, and return the new generation. It changes no version, no route
+    /// Replace the stored blob, and return the new generation and the change numbers. `route_seq` of
+    /// the organization stays. It changes no version, no route
     /// generation and no time of the agent. An unknown agent, no stored blob, and a stored generation
     /// or key id that is not the expected one are all [`RegistryError::AgentCredentialChanged`].
-    async fn reseal_credential(&self, write: &ResealWrite, author: &ChangeAuthor) -> Result<i64, RegistryError>;
+    async fn reseal_credential(&self, write: &ResealWrite, author: &ChangeAuthor) -> Result<(i64, RouteStamp), RegistryError>;
     /// Claim at most `max` active agents of all organizations whose health probe is due, the oldest
     /// due time first. A disabled agent is included. The probes of the answer have no order. The
     /// claim sets the next due time. It never waits for another claim or for a write of an admin: it

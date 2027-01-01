@@ -17,7 +17,7 @@ use paigasus_agent_host_core::external_agent::{
 use paigasus_agent_host_core::ids::AgentId;
 use paigasus_agent_host_core::ports::ExternalAgentRegistry;
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, Statement, TransactionTrait};
-use support::external::{URL, blob, external_fields, key_author, observation_state, register};
+use support::external::{URL, blob, external_fields, key_author, observation_state, register, wait_for_lock_waits};
 use support::inbox::{migrated_postgres, own_migrated_postgres};
 use support::scalar_i64;
 use uuid::Uuid;
@@ -103,19 +103,6 @@ async fn due_us(db: &DatabaseConnection, agent: &AgentId) -> i64 {
 /// The clock of the database in epoch microseconds.
 async fn clock_us(db: &DatabaseConnection) -> i64 {
     scalar_i64(db, "SELECT (EXTRACT(EPOCH FROM clock_timestamp()) * 1000000)::bigint AS n").await
-}
-
-/// Wait until `n` sessions of this database wait for a lock. It panics after 10 s.
-async fn wait_for_lock_waits(db: &DatabaseConnection, n: i64) {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-    loop {
-        let waiting = scalar_i64(db, "SELECT count(*)::bigint AS n FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND datname = current_database()").await;
-        if waiting == n {
-            return;
-        }
-        assert!(tokio::time::Instant::now() < deadline, "{waiting} sessions wait for a lock, not {n}");
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
 }
 
 #[tokio::test]

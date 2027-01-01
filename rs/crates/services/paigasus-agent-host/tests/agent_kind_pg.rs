@@ -246,7 +246,7 @@ async fn list_external_agents_does_not_show_a_hosted_agent() {
 #[tokio::test]
 async fn the_routes_do_not_hold_a_hosted_agent() {
     let Some((_node, db)) = hosted_with_side_rows().await else { return };
-    let routes = PgExternalAgentRegistry::new(db).routes(org()).await.expect("routes");
+    let routes = PgExternalAgentRegistry::new(db).routes(org()).await.expect("routes").routes;
     assert_eq!(routes.iter().map(|a| a.id.clone()).collect::<Vec<_>>(), [external()]);
 }
 

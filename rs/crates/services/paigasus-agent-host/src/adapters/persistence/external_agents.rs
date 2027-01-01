@@ -3,8 +3,14 @@
 //! The Postgres adapter of `ExternalAgentRegistry` (SMA-1039 spec 5.2, 5.5 and 5.6).
 //!
 //! **A write.** Lock the `agent` row, read the stored values with a second statement, write, add one
-//! change row, commit. The lock and the read are two statements on purpose. One statement that joins
-//! the side table and waits on the lock reads the side table as it was before the wait.
+//! change row, take the next change number, commit. The lock and the read are two statements on
+//! purpose. One statement that joins the side table and waits on the lock reads the side table as it
+//! was before the wait.
+//!
+//! **The change number (SMA-1175 spec 5.2).** Each write that adds a change row locks the one row of
+//! `agent_route_head` as its last step, and keeps the lock until the commit. So the order of the
+//! numbers is the order of the commits, and a reader that sees a number sees each change before it.
+//! Each writer locks its `agent` row first and the head row last, so no deadlock occurs.
 //!
 //! **A registration** takes an advisory lock of the org before it counts, so two registrations at
 //! the limit cannot both pass.
@@ -21,8 +27,8 @@ use async_trait::async_trait;
 use jiff::Timestamp;
 use paigasus_agent_host_core::external_agent::{
     ChangeAction, ChangeAuthor, ChangeCredential, ChangeRecord, ClaimedProbe, CredentialChange, CredentialReport, CredentialResult, EntryPath, ExternalAgentFields, ExternalAgentPatch,
-    ExternalAgentProtocol, ExternalAgentRecord, HealthReport, HealthResult, NewCredential, Observation, ProbeClaim, ProbeTiming, Reachability, ResealCandidate, ResealWrite, SealedBlob, UrlChange,
-    UrlMark,
+    ExternalAgentProtocol, ExternalAgentRecord, HealthReport, HealthResult, NewCredential, Observation, OrgRouteChange, ProbeClaim, ProbeTiming, Reachability, ResealCandidate, ResealWrite,
+    RouteChanges, RouteCursor, RouteSnapshot, RouteStamp, SealedBlob, UrlChange, UrlMark,
 };
 use paigasus_agent_host_core::ids::{AgentId, PrincipalId};
 use paigasus_agent_host_core::ports::ExternalAgentRegistry;
@@ -78,7 +84,29 @@ const LIST_SQL: &str = concat!(
     "AND a.org_id = $1 AND ($2 OR a.archived_at IS NULL) AND ($3::uuid IS NULL OR a.id > $3) ORDER BY a.id LIMIT $4"
 );
 
-const ROUTES_SQL: &str = concat!(external_select!(), "AND a.org_id = $1 AND a.archived_at IS NULL AND x.enabled ORDER BY lower(a.name)");
+/// The head row and the routes come from one statement, so from one snapshot. An org with no route
+/// gives one row, with a NULL `id`.
+const ROUTES_SQL: &str = concat!(
+    "SELECT h.epoch AS head_epoch, h.seq AS head_seq, r.* FROM agent_route_head h LEFT JOIN (",
+    external_select!(),
+    "AND a.org_id = $1 AND a.archived_at IS NULL AND x.enabled) r ON true ORDER BY lower(r.name)"
+);
+
+/// The head row and the changed orgs, in one statement. `$1` and `$2` = the cursor, or NULL. `$3` =
+/// limit. With no cursor, or with a cursor that is not valid, it gives one row with a NULL `org_id`.
+const ROUTE_CHANGES_SQL: &str = "SELECT h.epoch AS head_epoch, h.seq AS head_seq, c.org_id, c.seq, c.route_seq FROM agent_route_head h \
+     LEFT JOIN LATERAL (SELECT o.org_id, o.seq, o.route_seq FROM agent_route_org o WHERE h.epoch = $1::uuid AND h.seq >= $2::bigint AND o.seq > $2::bigint ORDER BY o.seq LIMIT $3) c ON true \
+     ORDER BY c.seq";
+
+/// The wait of a writer for the head row. A wait that ends with this timeout is a `Store` error.
+const LOCK_TIMEOUT_SQL: &str = "SET LOCAL lock_timeout = '5s'";
+
+const BUMP_HEAD_SQL: &str = "UPDATE agent_route_head SET seq = seq + 1 RETURNING epoch, seq";
+
+/// `$1` = org, `$2` = the new number, `$3` = true when the change is not only a reseal. The first
+/// change of an org can be a reseal. Then `route_seq` is 0.
+const BUMP_ORG_SQL: &str = "INSERT INTO agent_route_org AS o (org_id, seq, route_seq) VALUES ($1, $2, CASE WHEN $3 THEN $2 ELSE 0 END) \
+     ON CONFLICT (org_id) DO UPDATE SET seq = excluded.seq, route_seq = CASE WHEN $3 THEN excluded.seq ELSE o.route_seq END RETURNING route_seq";
 
 /// `$1` = org, `$2` = agent.
 pub const LOCK_SQL: &str = "SELECT 1 AS locked FROM agent WHERE org_id = $1 AND id = $2 AND kind = 'external' FOR UPDATE";
@@ -283,6 +311,7 @@ fn row_to_record(row: &QueryResult) -> Result<ExternalAgentRecord, RowError> {
             credential_result: word(row, "credential_result", CredentialResult::parse)?,
             credential_checked_at: opt_time(row.try_get("", "credential_checked_us").map_err(store)?)?,
         },
+        route_stamp: None,
     })
 }
 
@@ -296,6 +325,16 @@ fn row_to_probe(row: &QueryResult) -> Result<ClaimedProbe, RowError> {
         route_generation: counter(row, "route_generation")?,
         claim_seq: row.try_get("", "health_claim_seq").map_err(store)?,
     })
+}
+
+/// The epoch and the number of the head row, from the first row of an answer.
+fn head_of(rows: &[QueryResult]) -> Result<(Uuid, i64), RegistryError> {
+    let row = rows.first().ok_or_else(no_head_row)?;
+    Ok((row.try_get("", "head_epoch").map_err(store)?, row.try_get("", "head_seq").map_err(store)?))
+}
+
+fn no_head_row() -> RegistryError {
+    RegistryError::Store("agent_route_head has no row".to_owned())
 }
 
 fn row_to_change(row: &QueryResult) -> Result<ChangeRecord, RegistryError> {
@@ -399,14 +438,15 @@ async fn change_credential(tx: &DatabaseTransaction, id: &AgentId, blob: Option<
     tx.execute_raw(stmt(BUMP_VERSION_SQL, vec![id.org().into(), id.uuid().into()])).await.map_err(store)?;
     write_credential(tx, id, blob, RouteStep::Count).await?;
     tx.execute_raw(stmt(RESET_CREDENTIAL_RESULT_SQL, vec![id.org().into(), id.uuid().into()])).await.map_err(store)?;
-    let record = read_locked(tx, id).await?;
+    let mut record = read_locked(tx, id).await?;
     let action = if blob.is_some() { ChangeAction::SetCredential } else { ChangeAction::ClearCredential };
-    record_change(tx, id, record.version, action, &[], None, author).await?;
+    record.route_stamp = Some(record_change(tx, id, record.version, action, &[], None, author).await?);
     Ok(record)
 }
 
-/// Add one row to the change record, in the transaction of the change. `version` is the version of
-/// the agent after the change.
+/// Add one row to the change record, in the transaction of the change, and take the next change
+/// number. `version` is the version of the agent after the change. The commit must follow at once,
+/// because the transaction now holds the lock that each writer of each org needs.
 async fn record_change(
     tx: &DatabaseTransaction,
     id: &AgentId,
@@ -415,7 +455,7 @@ async fn record_change(
     changed: &[&'static str],
     url: Option<UrlChange>,
     author: &ChangeAuthor,
-) -> Result<(), RegistryError> {
+) -> Result<RouteStamp, RegistryError> {
     let (credential_type, key_id) = match &author.credential {
         ChangeCredential::ApiKey { key_id } => ("api_key", Some(key_id.clone())),
         ChangeCredential::Oidc => ("oidc", None),
@@ -438,7 +478,26 @@ async fn record_change(
         new_sha256.into(),
     ];
     tx.execute_raw(stmt(INSERT_CHANGE_SQL, values)).await.map_err(store)?;
-    Ok(())
+    bump_route_numbers(tx, id, action).await
+}
+
+/// Take the next change number for the org of an agent. Only [`record_change`] calls it.
+async fn bump_route_numbers(tx: &DatabaseTransaction, id: &AgentId, action: ChangeAction) -> Result<RouteStamp, RegistryError> {
+    tx.execute_unprepared(LOCK_TIMEOUT_SQL).await.map_err(store)?;
+    let head = tx.query_one_raw(stmt(BUMP_HEAD_SQL, Vec::new())).await.map_err(store)?.ok_or_else(no_head_row)?;
+    let seq: i64 = head.try_get("", "seq").map_err(store)?;
+    let values = vec![id.org().into(), seq.into(), (action != ChangeAction::ResealCredential).into()];
+    let row = tx
+        .query_one_raw(stmt(BUMP_ORG_SQL, values))
+        .await
+        .map_err(store)?
+        .ok_or_else(|| RegistryError::Store("the write of agent_route_org gave no row".to_owned()))?;
+    Ok(RouteStamp {
+        org: id.org(),
+        epoch: head.try_get("", "epoch").map_err(store)?,
+        seq,
+        route_seq: row.try_get("", "route_seq").map_err(store)?,
+    })
 }
 
 impl PgExternalAgentRegistry {
@@ -493,13 +552,13 @@ impl ExternalAgentRegistry for PgExternalAgentRegistry {
         ];
         tx.execute_raw(stmt(INSERT_EXTERNAL_SQL, values)).await.map_err(store)?;
         tx.execute_raw(stmt(INSERT_OBSERVATION_SQL, vec![org.into(), agent.into()])).await.map_err(store)?;
-        let record = read_locked(&tx, id).await?;
+        let mut record = read_locked(&tx, id).await?;
         let url = UrlChange {
             old: None,
             new: url_mark(&fields.url),
         };
         let changed: &[_] = if credential.is_some() { &["credential"] } else { &[] };
-        record_change(&tx, id, record.version, ChangeAction::Register, changed, Some(url), author).await?;
+        record.route_stamp = Some(record_change(&tx, id, record.version, ChangeAction::Register, changed, Some(url), author).await?);
         tx.commit().await.map_err(store)?;
         Ok(record)
     }
@@ -571,13 +630,13 @@ impl ExternalAgentRegistry for PgExternalAgentRegistry {
         if url_changes || new_blob.is_some() {
             tx.execute_raw(stmt(RESET_CREDENTIAL_RESULT_SQL, key())).await.map_err(store)?;
         }
-        let record = read_locked(&tx, id).await?;
+        let mut record = read_locked(&tx, id).await?;
         let action = match (changed.as_slice(), new.enabled) {
             (["enabled"], true) => ChangeAction::Enable,
             (["enabled"], false) => ChangeAction::Disable,
             _ => ChangeAction::Update,
         };
-        record_change(&tx, id, record.version, action, &changed, url, author).await?;
+        record.route_stamp = Some(record_change(&tx, id, record.version, action, &changed, url, author).await?);
         tx.commit().await.map_err(store)?;
         Ok(record)
     }
@@ -611,8 +670,8 @@ impl ExternalAgentRegistry for PgExternalAgentRegistry {
         tx.execute_raw(stmt(ARCHIVE_SQL, vec![id.org().into(), id.uuid().into()])).await.map_err(store)?;
         write_credential(&tx, id, None, RouteStep::Keep).await?;
         tx.execute_raw(stmt(STOP_PROBES_SQL, vec![id.org().into(), id.uuid().into()])).await.map_err(store)?;
-        let record = read_locked(&tx, id).await?;
-        record_change(&tx, id, record.version, ChangeAction::Archive, &[], None, author).await?;
+        let mut record = read_locked(&tx, id).await?;
+        record.route_stamp = Some(record_change(&tx, id, record.version, ChangeAction::Archive, &[], None, author).await?);
         tx.commit().await.map_err(store)?;
         Ok(record)
     }
@@ -625,10 +684,14 @@ impl ExternalAgentRegistry for PgExternalAgentRegistry {
         Ok(finish_page(items, size, |c| c.id))
     }
 
-    async fn routes(&self, org: Uuid) -> Result<Vec<ExternalAgentRecord>, RegistryError> {
+    async fn routes(&self, org: Uuid) -> Result<RouteSnapshot, RegistryError> {
         let rows = self.db.query_all_raw(stmt(ROUTES_SQL, vec![org.into()])).await.map_err(store)?;
+        let (epoch, as_of_seq) = head_of(&rows)?;
         let mut routes = Vec::with_capacity(rows.len());
         for row in &rows {
+            if row.try_get::<Option<Uuid>>("", "id").map_err(store)?.is_none() {
+                continue;
+            }
             match row_to_record(row) {
                 Ok(record) => routes.push(record),
                 // One such row must not stop the routes of the whole org.
@@ -640,7 +703,43 @@ impl ExternalAgentRegistry for PgExternalAgentRegistry {
                 Err(RowError::Registry(e)) => return Err(e),
             }
         }
-        Ok(routes)
+        Ok(RouteSnapshot { routes, epoch, as_of_seq })
+    }
+
+    async fn route_changes(&self, cursor: Option<RouteCursor>, limit: u32) -> Result<RouteChanges, RegistryError> {
+        // One row more than the page shows if more changes follow.
+        let values = vec![cursor.map(|c| c.epoch).into(), cursor.map(|c| c.after_seq).into(), (i64::from(limit) + 1).into()];
+        let rows = self.db.query_all_raw(stmt(ROUTE_CHANGES_SQL, values)).await.map_err(store)?;
+        let (epoch, head) = head_of(&rows)?;
+        let Some(cursor) = cursor.filter(|c| c.epoch == epoch && c.after_seq <= head) else {
+            return Ok(RouteChanges {
+                epoch,
+                next_seq: head,
+                changes: Vec::new(),
+                complete: true,
+                reset: true,
+            });
+        };
+        let mut changes = Vec::with_capacity(rows.len());
+        for row in &rows {
+            if let Some(org) = row.try_get::<Option<Uuid>>("", "org_id").map_err(store)? {
+                changes.push(OrgRouteChange {
+                    org,
+                    seq: row.try_get("", "seq").map_err(store)?,
+                    route_seq: row.try_get("", "route_seq").map_err(store)?,
+                });
+            }
+        }
+        let complete = changes.len() <= limit as usize;
+        changes.truncate(limit as usize);
+        let next_seq = if complete { head } else { changes.last().map_or(cursor.after_seq, |c| c.seq) };
+        Ok(RouteChanges {
+            epoch,
+            next_seq,
+            changes,
+            complete,
+            reset: false,
+        })
     }
 
     async fn reseal_candidates(&self, header: Option<[u8; 9]>, after: Option<Uuid>, limit: u32) -> Result<Vec<ResealCandidate>, RegistryError> {
@@ -659,7 +758,7 @@ impl ExternalAgentRegistry for PgExternalAgentRegistry {
             .collect()
     }
 
-    async fn reseal_credential(&self, write: &ResealWrite, author: &ChangeAuthor) -> Result<i64, RegistryError> {
+    async fn reseal_credential(&self, write: &ResealWrite, author: &ChangeAuthor) -> Result<(i64, RouteStamp), RegistryError> {
         let id = &write.agent;
         let tx = self.db.begin().await.map_err(store)?;
         // The lock first. The comparison must see each earlier write of an admin.
@@ -678,9 +777,9 @@ impl ExternalAgentRegistry for PgExternalAgentRegistry {
             return Err(RegistryError::AgentCredentialChanged);
         }
         write_credential(&tx, id, Some(&write.blob), RouteStep::Keep).await?;
-        record_change(&tx, id, counter(&row, "version")?, ChangeAction::ResealCredential, &[], None, author).await?;
+        let stamp = record_change(&tx, id, counter(&row, "version")?, ChangeAction::ResealCredential, &[], None, author).await?;
         tx.commit().await.map_err(store)?;
-        Ok(generation + 1)
+        Ok((generation + 1, stamp))
     }
 
     async fn claim_health_probes(&self, max: u32, timing: ProbeTiming) -> Result<ProbeClaim, RegistryError> {

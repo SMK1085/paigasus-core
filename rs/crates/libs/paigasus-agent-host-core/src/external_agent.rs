@@ -386,6 +386,62 @@ pub struct ExternalAgentRecord {
     pub updated_at: Timestamp,
     pub archived_at: Option<Timestamp>,
     pub observation: Observation,
+    /// The change numbers of this write. `Some` only in the answer of a write that wrote a change row.
+    pub route_stamp: Option<RouteStamp>,
+}
+
+/// The most rows of one page of [`RouteChanges`].
+pub const ROUTE_CHANGES_PAGE: u32 = 5000;
+
+/// The change numbers of an organization after a write (SMA-1175 spec 5.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RouteStamp {
+    pub org: Uuid,
+    /// The life of the counter. Numbers of two epochs have no order.
+    pub epoch: Uuid,
+    /// The number of this write.
+    pub seq: i64,
+    /// The number of the last change of the organization that is not only a reseal. 0 when this epoch
+    /// has no such change.
+    pub route_seq: i64,
+}
+
+/// The routes of an organization and the last change number, from one snapshot. The routes hold each
+/// change with a number up to `as_of_seq`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RouteSnapshot {
+    pub routes: Vec<ExternalAgentRecord>,
+    pub epoch: Uuid,
+    pub as_of_seq: i64,
+}
+
+/// The place of a reader in the changes: it knows each change of `epoch` up to `after_seq`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RouteCursor {
+    pub epoch: Uuid,
+    pub after_seq: i64,
+}
+
+/// An organization that changed, with its last numbers. See [`RouteStamp`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OrgRouteChange {
+    pub org: Uuid,
+    pub seq: i64,
+    pub route_seq: i64,
+}
+
+/// One page of the organizations that changed after a cursor, in order of `seq`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RouteChanges {
+    pub epoch: Uuid,
+    /// The `after_seq` of the next call. On a complete page it is the last change number.
+    pub next_seq: i64,
+    pub changes: Vec<OrgRouteChange>,
+    /// `false` when more changes follow.
+    pub complete: bool,
+    /// There was no cursor, or the cursor is not valid. The answer then has no changes: the reader
+    /// does not know what changed before `next_seq`.
+    pub reset: bool,
 }
 
 /// The credential that made a change.

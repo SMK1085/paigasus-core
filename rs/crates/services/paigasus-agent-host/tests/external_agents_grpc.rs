@@ -18,7 +18,7 @@ use paigasus_agent_host::application::external_agents::sealer::{AgentCredentialS
 use paigasus_agent_host::application::external_agents::{AgentRoutes, ExternalAgentAdmin};
 use paigasus_agent_host_core::external_agent::{
     ChangeAction, ChangeAuthor, ChangeCredential, ChangeRecord, CredentialChange, CredentialReport, CredentialResult, ExternalAgentFields, ExternalAgentPatch, ExternalAgentRecord, HealthReport,
-    NewCredential, ProbeClaim, ProbeTiming, ResealCandidate, ResealWrite, SealedBlob,
+    NewCredential, ProbeClaim, ProbeTiming, ResealCandidate, ResealWrite, RouteChanges, RouteCursor, RouteSnapshot, RouteStamp, SealedBlob,
 };
 use paigasus_agent_host_core::ids::AgentId;
 use paigasus_agent_host_core::ports::{ExternalAgentRegistry, IdSource};
@@ -33,7 +33,7 @@ use paigasus_proto::paigasus::agents::v1::external_agent_service_server::Externa
 use paigasus_proto::paigasus::agents::v1::update_external_agent_request::CredentialChange::{self as WireChange, NewCredential as New, RemoveCredential as Remove};
 use paigasus_proto::paigasus::common::v1::ErrorReason;
 use sea_orm::{ConnectionTrait, DatabaseConnection};
-use support::external::{blob, external_fields, key_author, observation_state, register as register_external};
+use support::external::{as_stored, blob, external_fields, key_author, observation_state, register as register_external};
 use support::inbox::{insert_agent, migrated_postgres, own_migrated_postgres};
 use support::stub_iam::{ROOT_PRN, StubIam, TOKEN, org_prn, principal_prn};
 use tonic::metadata::MetadataValue;
@@ -891,15 +891,19 @@ impl ExternalAgentRegistry for SpyRegistry {
         self.inner.changes(id, page).await
     }
 
-    async fn routes(&self, org: Uuid) -> Result<Vec<ExternalAgentRecord>, RegistryError> {
+    async fn routes(&self, org: Uuid) -> Result<RouteSnapshot, RegistryError> {
         self.inner.routes(org).await
+    }
+
+    async fn route_changes(&self, cursor: Option<RouteCursor>, limit: u32) -> Result<RouteChanges, RegistryError> {
+        self.inner.route_changes(cursor, limit).await
     }
 
     async fn reseal_candidates(&self, header: Option<[u8; 9]>, after: Option<Uuid>, limit: u32) -> Result<Vec<ResealCandidate>, RegistryError> {
         self.inner.reseal_candidates(header, after, limit).await
     }
 
-    async fn reseal_credential(&self, write: &ResealWrite, author: &ChangeAuthor) -> Result<i64, RegistryError> {
+    async fn reseal_credential(&self, write: &ResealWrite, author: &ChangeAuthor) -> Result<(i64, RouteStamp), RegistryError> {
         self.inner.reseal_credential(write, author).await
     }
 
@@ -1601,7 +1605,7 @@ async fn the_reseal_asks_only_at_root() {
 async fn the_reseal_needs_its_own_right() {
     let Some((_node, _url, db)) = migrated_postgres().await else { return };
     let id = AgentId::new(org(), u(1));
-    let before = with_old_blob(&db, &id).await;
+    let before = as_stored(with_old_blob(&db, &id).await);
     let new = sealed_to(0, &id, 2, "value");
     let model = StubIam::api_key(u(0x20)).granting_at_root(&["ResealModelCredentials"]);
     for iam in [key(MANAGE), key(RESEAL_ACTION), model] {
@@ -1638,7 +1642,7 @@ async fn an_iam_that_does_not_know_the_action_stops_only_the_reseal() {
 async fn a_marked_reseal_call_is_refused_before_iam() {
     let Some((_node, _url, db)) = migrated_postgres().await else { return };
     let id = AgentId::new(org(), u(1));
-    let before = with_old_blob(&db, &id).await;
+    let before = as_stored(with_old_blob(&db, &id).await);
     let mut c = serve_with(&db, operator(), Arc::new(PublicSealer::new(&db))).await;
     let list = pb::ListExternalAgentCredentialsToResealRequest::default();
     let write = reseal_request(&prn_of(&id), 1, old_key(), &sealed_to(0, &id, 2, "value"));
@@ -2016,7 +2020,7 @@ async fn the_probe_calls_need_their_own_right() {
 async fn a_gateway_key_cannot_change_an_agent() {
     let Some((_node, _url, db)) = migrated_postgres().await else { return };
     let id = AgentId::new(org(), u(1));
-    let before = register_external(&db, &id, "support").await;
+    let before = as_stored(register_external(&db, &id, "support").await);
     let mut c = serve(&db, gateway()).await;
     let change = url_request(&prn_of(&id), 1, Some(OTHER_URL), None);
     let disable = pb::SetExternalAgentEnabledRequest {

@@ -94,7 +94,7 @@ impl ExternalAgentAdmin {
     pub async fn reseal_credential(&self, caller: &Caller, write: ResealWrite) -> Result<i64, AdminError> {
         authorize_root(self.iam.as_ref(), caller, RESEAL_AGENT_CREDENTIALS_ACTION).await?;
         check_blob(&write.blob, self.sealer.recipient_key_id().await?)?;
-        let generation = self.registry.reseal_credential(&write, &author(caller)).await?;
+        let (generation, _) = self.registry.reseal_credential(&write, &author(caller)).await?;
         tracing::info!(
             action = "ResealExternalAgentCredential",
             principal = %caller.principal.as_prn().canonical(),

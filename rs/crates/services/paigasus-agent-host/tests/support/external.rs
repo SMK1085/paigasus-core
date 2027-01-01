@@ -64,3 +64,23 @@ pub async fn observation_state(db: &DatabaseConnection, agent: &AgentId) -> Stri
         .try_get("", "v")
         .expect("a text column named v")
 }
+
+/// Wait until `n` sessions of this database wait for a lock. It panics after 10 s.
+#[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]
+pub async fn wait_for_lock_waits(db: &DatabaseConnection, n: i64) {
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let waiting = super::scalar_i64(db, "SELECT count(*)::bigint AS n FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND datname = current_database()").await;
+        if waiting == n {
+            return;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "{waiting} sessions wait for a lock, not {n}");
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+}
+
+/// The answer of a write as a later read gives it: only the write itself has the change numbers.
+#[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]
+pub fn as_stored(record: ExternalAgentRecord) -> ExternalAgentRecord {
+    ExternalAgentRecord { route_stamp: None, ..record }
+}

@@ -309,7 +309,7 @@ impl AgentRoutes {
     /// [`authorize_org`].
     pub async fn list(&self, caller: &Caller, org: Uuid, accepts_sealed: bool) -> Result<Vec<ExternalAgentRecord>, AdminError> {
         self_query(self.iam.as_ref(), caller, org, READ_AGENT_ROUTES_ACTION).await?;
-        let mut routes = self.registry.routes(org).await?;
+        let mut routes = self.registry.routes(org).await?.routes;
         if !accepts_sealed {
             routes.retain(|record| {
                 let sealed = record.credential_blob.is_some();
@@ -391,6 +391,7 @@ mod tests {
                         credential_result: CredentialResult::NotKnown,
                         credential_checked_at: None,
                     },
+                    route_stamp: None,
                 };
                 let view = ExternalAgentView::new(record, access);
                 assert_eq!((view.credential_set, view.record.credential_blob), (blob.is_some(), None), "{access:?}");
