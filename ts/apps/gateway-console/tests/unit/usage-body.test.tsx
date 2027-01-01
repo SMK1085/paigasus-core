@@ -359,6 +359,12 @@ describe('the links to the requests', () => {
     const name = within(region('By model')).getByText(LONG);
     expect(name.getAttribute('title')).toBe(LONG);
     expect(name.className).toContain('truncate');
+    // On a narrow window the name column is narrow and the headers wrap, so the table scrolls less.
+    expect(name.closest('th')?.className).toContain('min-w-14 sm:min-w-32');
+    for (const header of within(region('By model')).getAllByRole('columnheader').slice(1)) {
+      expect(header.className.split(' ')).toContain('sm:whitespace-nowrap');
+      expect(header.className.split(' ')).not.toContain('whitespace-nowrap');
+    }
     // The numbers stay on one line and are never cut.
     for (const cell of within(region('By model')).getAllByRole('cell')) {
       expect(cell.className).toContain('whitespace-nowrap');

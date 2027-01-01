@@ -21,7 +21,7 @@ const name = (col: ColumnHelper<Row, Context>, header: string) =>
   col.accessor('name', {
     header,
     rowHeader: true,
-    nowrap: true,
+    nowrap: 'cells',
     cellProps: nameCell,
     cell: ({ row, context }) => <Name text={row.original.name} mark={row.original.mark} href={context.links[row.original.rowId]} />,
   });
@@ -35,9 +35,9 @@ const spend = (row: Row): ReactElement => (
 );
 
 const numbers = (col: ColumnHelper<Row, Context>) => [
-  col.accessor((row) => row.totals.costUsd, { id: 'spend', header: 'Spend', align: 'end', nowrap: true, cell: ({ row }) => spend(row.original) }),
-  col.accessor((row) => row.totals.requests, { id: 'requests', header: 'Requests', align: 'end', nowrap: true, cell: ({ row }) => formatCount(row.original.totals.requests) }),
-  col.accessor((row) => row.totals.noPrice, { id: 'noPrice', header: 'No price', align: 'end', nowrap: true, cell: ({ row }) => formatCount(row.original.totals.noPrice) }),
+  col.accessor((row) => row.totals.costUsd, { id: 'spend', header: 'Spend', align: 'end', nowrap: 'cells', cell: ({ row }) => spend(row.original) }),
+  col.accessor((row) => row.totals.requests, { id: 'requests', header: 'Requests', align: 'end', nowrap: 'cells', cell: ({ row }) => formatCount(row.original.totals.requests) }),
+  col.accessor((row) => row.totals.noPrice, { id: 'noPrice', header: 'No price', align: 'end', nowrap: 'cells', cell: ({ row }) => formatCount(row.original.totals.noPrice) }),
 ];
 
 const modelTable = defineDataTable<Row, Context>({ rowId, columns: (col) => [name(col, 'Model'), ...numbers(col)] });
@@ -46,7 +46,7 @@ const keyTable = defineDataTable<Row, Context>({
   rowId,
   columns: (col) => [
     name(col, 'Service account'),
-    col.accessor('keyPrefix', { header: 'Key prefix', nowrap: true, cell: ({ row }) => <bdi>{visibleName(row.original.keyPrefix)}</bdi> }),
+    col.accessor('keyPrefix', { header: 'Key prefix', nowrap: 'cells', cell: ({ row }) => <bdi>{visibleName(row.original.keyPrefix)}</bdi> }),
     ...numbers(col),
   ],
 });

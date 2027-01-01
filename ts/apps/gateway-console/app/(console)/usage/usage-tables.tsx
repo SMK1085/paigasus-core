@@ -22,16 +22,16 @@ const nameColumn = (col: ColumnHelper<Row, Context>, header: string) =>
   col.accessor('name', {
     header,
     rowHeader: true,
-    nowrap: true,
+    nowrap: 'cells',
     cellProps: nameCell,
     cell: ({ row, context }) => <Name text={row.original.name} mark={row.original.mark} href={context.links[row.original.rowId]} />,
   });
 
 /** A number column: one line, at the right, and never cut. */
 const numberColumn = (col: ColumnHelper<Row, Context>, id: string, header: string, value: (row: Row) => number, cell: (row: Row) => ReactNode = (row) => formatCount(value(row))) =>
-  col.accessor(value, { id, header, align: 'end', nowrap: true, cell: ({ row }) => cell(row.original) });
+  col.accessor(value, { id, header, align: 'end', nowrap: 'cells', cell: ({ row }) => cell(row.original) });
 
-const keyPrefixColumn = (col: ColumnHelper<Row, Context>) => col.accessor('keyPrefix', { header: 'Key prefix', nowrap: true, cell: ({ row }) => <bdi>{visibleName(row.original.keyPrefix)}</bdi> });
+const keyPrefixColumn = (col: ColumnHelper<Row, Context>) => col.accessor('keyPrefix', { header: 'Key prefix', nowrap: 'cells', cell: ({ row }) => <bdi>{visibleName(row.original.keyPrefix)}</bdi> });
 
 const tokens = (row: Row): ReactElement => (
   <>

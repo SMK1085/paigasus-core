@@ -10,7 +10,7 @@ import { USAGE_COPY } from './copy';
 import { visibleName } from './names';
 
 /** The name column takes a part of the free width, and a long name does not make the table wider. */
-export const nameCell = (): CellAttributes => ({ className: 'max-w-0 w-2/5 min-w-32' });
+export const nameCell = (): CellAttributes => ({ className: 'max-w-0 w-2/5 min-w-14 sm:min-w-32' });
 
 /**
  * A name of a tenant: isolated for bidi text, hidden characters visible, and cut to one line with the
