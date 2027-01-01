@@ -138,6 +138,8 @@ mod tests {
         fn cfg(stream_enabled: bool) -> GatewayConfig {
             GatewayConfig {
                 http_addr: "127.0.0.1:0".parse().expect("valid addr"),
+                grpc_addr: None,
+                grpc_tls: None,
                 connect_timeout_secs: 10,
                 first_byte_timeout_secs: 30,
                 stream_idle_timeout_secs: 300,

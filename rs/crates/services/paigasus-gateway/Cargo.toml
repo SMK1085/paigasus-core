@@ -83,8 +83,12 @@ bytes = { workspace = true }
 futures = { workspace = true }
 # `service_info` — the shared ServiceInfo builder + HTTP DTO (SMA-505).
 paigasus-service-info = { workspace = true }
-# `main.rs` logs `describe()` at boot (SMA-912).
-paigasus-tls = { workspace = true }
+# `main.rs` logs `describe()` at boot (SMA-912). The `listener` feature is the TLS of the gRPC
+# listener of `UsageService` (SMA-1158): TLS 1.3 only, ALPN `h2`, reload of the certificate.
+paigasus-tls = { workspace = true, features = ["listener"] }
+# `adapters::grpc::tls` (SMA-1158) names `rustls::ServerConfig` and the accept stream of `paigasus-tls`.
+rustls = { workspace = true }
+tokio-stream = { workspace = true, features = ["net"] }
 # `domain::resolve_org` (SMA-635) parses and builds org PRNs with the kernel `Prn` API. The
 # `tool-policy` feature (SMA-752) brings Cedar into the gateway ON PURPOSE (ADR-0027 (e)): the tool
 # policy evaluates Cedar here, also through gateway-core. SMA-986: the gateway now links paigasus-iam-core for
@@ -160,9 +164,6 @@ sqlx = { version = "0.9", default-features = false, features = ["tls-rustls-aws-
 # dev-dependency — it's unified into test builds only, never the shipped binary.
 
 [dev-dependencies]
-# SMA-775: the in-process fake `ToolPolicyService` server of `tests/tool_policy_iam_source.rs`
-# wraps a `TcpListener` into the `Stream` that `serve_with_incoming` takes (as paigasus-iam does).
-tokio-stream = { workspace = true, features = ["net"] }
 # SMA-752 Task 13: `#[tokio::test(start_paused = true)]` for the policy-cache refresh, stale and timeout tests.
 tokio = { workspace = true, features = ["test-util"] }
 # SMA-677: the blackhole listener and the lazy / open-breaker handles for the fail-open tests.
