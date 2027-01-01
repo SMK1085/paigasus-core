@@ -3,7 +3,7 @@
 - **Date:** 2027-01-01
 - **Issue:** SMA-1175. It replaces the fix of SMA-1106.
 - **Revises:** decision 14 of `2026-12-28-sma-1038-external-agents-design.md` ("part 1", section 7.3)
-  and the matching text of ADR-0034. The ADR draft is `2027-01-01-sma-1175-adr-0037-draft.md`.
+  and the matching text of ADR-0034. The ADR draft is `2027-01-01-sma-1175-adr-0040-draft.md`.
 - **Pattern:** the policy event subscription of the gateway (SMA-752) and of the agent host (SMA-793).
 - **State of the code:** read at `573aa72b`.
 - **Reviews:** a builder check and an adversarial challenge, both on 2027-01-01. Section 16 records
@@ -541,7 +541,7 @@ A test against a deployed agent host is not part of this issue **[Call]**.
 - Part 1, section 7.3 and the row of decision 14: a note "revised by SMA-1175", with a link. The
   text of that date stays.
 - The comments in the proto that say "at most 30 s".
-- ADR-0037 in Notion, before code.
+- ADR-0040 in Notion, before code.
 
 ## 14. The calls of this document
 
