@@ -26,7 +26,7 @@ use tonic_types::StatusExt;
 
 use crate::adapters::grpc::status::{from_gateway_error, from_read_error, invalid_field, usage_status};
 use crate::adapters::grpc::usage::request::InvalidField;
-use crate::adapters::http::auth::{UsageCaller, authenticate_usage_caller};
+use crate::adapters::http::auth::{UsageCaller, authenticate_usage_caller, usage_token};
 use crate::adapters::http::error::GatewayError;
 use crate::adapters::iam::{Iam, TenancyNodes};
 use crate::application::usage_read::access::authorize_usage_read;
@@ -104,20 +104,30 @@ fn limited() -> Status {
 struct Call {
     caller: UsageCaller,
     deadline: Instant,
-    _places: (CallPermit, PrincipalPermit),
+    _places: (PrincipalPermit, CallPermit),
 }
 
 impl UsageGrpc {
-    /// A place of the replica, the authentication, then a place of the principal.
+    /// The checks with no IAM call, the authentication in its own bound, then the places of the
+    /// read. So a call with no valid credential never takes a place of a read.
     async fn admit(&self, metadata: MetadataMap) -> Result<Call, Status> {
-        let call = self.limits.enter().ok_or_else(limited)?;
+        let headers = metadata.into_headers();
+        usage_token(&headers).map_err(|error| from_gateway_error(&error))?;
         let deadline = Instant::now() + CALL_LIMIT;
-        let caller = self.within_iam(deadline, authenticate_usage_caller(self.iam.as_ref(), &metadata.into_headers())).await?;
+        let caller = {
+            let (_place, ended) = self.limits.authentication();
+            tokio::select! {
+                biased;
+                caller = self.within_iam(deadline, authenticate_usage_caller(self.iam.as_ref(), &headers)) => caller?,
+                _ = ended => return Err(limited()),
+            }
+        };
         let principal = self.limits.principal(&caller.principal_prn).ok_or_else(limited)?;
+        let call = self.limits.enter().ok_or_else(limited)?;
         Ok(Call {
             caller,
             deadline,
-            _places: (call, principal),
+            _places: (principal, call),
         })
     }
 

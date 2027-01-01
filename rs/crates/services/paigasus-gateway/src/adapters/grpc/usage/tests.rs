@@ -15,7 +15,7 @@ use uuid::Uuid;
 use super::*;
 use crate::adapters::iam::client::CredentialSummary;
 use crate::adapters::iam::{CallerCredential, DpopContext, IamError, IamHealth, NodeKind, StoredNode};
-use crate::application::usage_read::limits::{CALL_LIMIT, MAX_CALLS, MAX_CALLS_PER_PRINCIPAL};
+use crate::application::usage_read::limits::{CALL_LIMIT, MAX_AUTHENTICATIONS, MAX_CALLS, MAX_CALLS_PER_PRINCIPAL};
 use crate::domain::usage::{UsageKind, UsageOutcome, UsageSource};
 use crate::domain::usage_cost::CostStatus;
 use crate::domain::usage_read::*;
@@ -31,6 +31,10 @@ fn person() -> String {
     "prn:pgs:iam:::principal/0190a100-0000-7000-8000-0000000000e5".to_owned()
 }
 
+fn second_person() -> String {
+    "prn:pgs:iam:::principal/0190a100-0000-7000-8000-0000000000f6".to_owned()
+}
+
 /// What IAM allows. Each token is a person.
 #[derive(Default)]
 struct FakeIam {
@@ -39,6 +43,24 @@ struct FakeIam {
     /// The authentication does not answer.
     hang: bool,
     calls: AtomicUsize,
+    /// The authentications of a token that starts with `bad` which wait now.
+    pending: Arc<AtomicUsize>,
+}
+
+/// Counts one waiting authentication until the drop.
+struct Waiting(Arc<AtomicUsize>);
+
+impl Waiting {
+    fn new(count: &Arc<AtomicUsize>) -> Self {
+        count.fetch_add(1, Ordering::SeqCst);
+        Self(count.clone())
+    }
+}
+
+impl Drop for Waiting {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 #[async_trait]
@@ -46,16 +68,20 @@ impl Iam for FakeIam {
     async fn health(&self) -> Result<IamHealth, IamError> {
         unreachable!("no readiness here")
     }
-    async fn introspect_api_key(&self, _: &str) -> Result<IntrospectApiKeyResponse, IamError> {
+    async fn introspect_api_key(&self, token: &str) -> Result<IntrospectApiKeyResponse, IamError> {
         self.calls.fetch_add(1, Ordering::SeqCst);
+        if token.starts_with("bad") {
+            let _waiting = Waiting::new(&self.pending);
+            std::future::pending::<()>().await;
+        }
         if self.hang {
             std::future::pending::<()>().await;
         }
         Ok(IntrospectApiKeyResponse::default())
     }
-    async fn introspect_token(&self, _: &str, _: Option<DpopContext>) -> Result<IntrospectResponse, IamError> {
+    async fn introspect_token(&self, token: &str, _: Option<DpopContext>) -> Result<IntrospectResponse, IamError> {
         Ok(IntrospectResponse {
-            principal_prn: person(),
+            principal_prn: if token == "second" { second_person() } else { person() },
             status: "active".to_owned(),
             ..Default::default()
         })
@@ -91,12 +117,14 @@ struct FakeReader {
     records: Mutex<Vec<RecordsQuery>>,
     error: Option<UsageReadError>,
     hang: bool,
+    /// An own view of this principal waits in the reader.
+    hang_for: Option<String>,
 }
 
 impl FakeReader {
     async fn seen(&self, view: &UsageView) -> Result<(), UsageReadError> {
         self.views.lock().unwrap().push(view.clone());
-        if self.hang {
+        if self.hang || self.hang_for.as_deref().is_some_and(|p| view.own_principal() == Some(p)) {
             std::future::pending::<()>().await;
         }
         self.error.map_or(Ok(()), Err)
@@ -388,6 +416,81 @@ async fn a_call_with_no_credential_asks_nothing() {
     assert!(service.reader.views.lock().unwrap().is_empty());
 }
 
+fn with_token<T>(token: &str, message: T) -> Request<T> {
+    let mut request = Request::new(message);
+    request.metadata_mut().insert("authorization", format!("Bearer {token}").parse().unwrap());
+    request
+}
+
+/// A client with no valid credential must not use the places of the reads.
+#[tokio::test]
+async fn a_flood_of_bad_tokens_does_not_stop_a_valid_read() {
+    let service = service();
+    let grpc = Arc::new(service.grpc);
+    let flood: Vec<_> = (0..64)
+        .map(|n| {
+            let grpc = grpc.clone();
+            tokio::spawn(async move { grpc.get_usage_report(with_token(&format!("bad-{n}"), report_request())).await.map(drop) })
+        })
+        .collect();
+    for _ in 0..1_000 {
+        tokio::task::yield_now().await;
+    }
+    // IAM has at most the calls of the authentication bound. Each other call is refused.
+    assert_eq!(service.iam.pending.load(Ordering::SeqCst), MAX_AUTHENTICATIONS);
+    let refused = flood.iter().filter(|task| task.is_finished()).count();
+    assert_eq!(refused, 64 - MAX_AUTHENTICATIONS);
+    // A call with no credential asks nothing and ends no waiting authentication.
+    let status = grpc.get_usage_report(Request::new(report_request())).await.unwrap_err();
+    assert_eq!(status.code(), Code::Unauthenticated);
+    assert_eq!(service.iam.pending.load(Ordering::SeqCst), MAX_AUTHENTICATIONS);
+    let read = tokio::time::timeout(Duration::from_secs(1), grpc.get_usage_report(request(report_request()))).await;
+    assert!(matches!(&read, Ok(Ok(_))), "{:?}", read.map(|r| r.map(drop)));
+    assert_eq!(service.reader.views.lock().unwrap().len(), 1);
+    for task in flood {
+        task.abort();
+        let _ = task.await;
+    }
+}
+
+#[tokio::test]
+async fn one_caller_with_many_calls_does_not_stop_a_second_caller() {
+    let service = service_with(
+        FakeIam { read_own: true, ..FakeIam::default() },
+        FakeReader {
+            hang_for: Some(person()),
+            ..FakeReader::default()
+        },
+    );
+    let grpc = Arc::new(service.grpc);
+    let held = waiting_calls(&grpc, &service.reader, MAX_CALLS_PER_PRINCIPAL).await;
+    let more: Vec<_> = (0..60)
+        .map(|_| {
+            let grpc = grpc.clone();
+            tokio::spawn(async move { grpc.get_usage_report(request(report_request())).await.map(drop) })
+        })
+        .collect();
+    for task in more {
+        assert_eq!(task.await.unwrap().unwrap_err().code(), Code::ResourceExhausted);
+    }
+    grpc.get_usage_report(with_token("second", report_request())).await.expect("the second caller reads");
+    for task in held {
+        task.abort();
+        let _ = task.await;
+    }
+}
+
+#[tokio::test]
+async fn a_token_over_the_size_limit_asks_nothing() {
+    let service = service();
+    let token = "a".repeat(32 * 1024 + 1);
+    let status = service.grpc.get_usage_report(with_token(&token, report_request())).await.unwrap_err();
+    assert_eq!((status.code(), reason(&status).as_str()), (Code::Unauthenticated, "invalid-api-key"), "{status:?}");
+    assert_eq!(service.iam.calls.load(Ordering::SeqCst), 0);
+    // The control: a token at the limit asks IAM.
+    service.grpc.get_usage_report(with_token(&token[1..], report_request())).await.expect("a token at the limit");
+}
+
 #[tokio::test]
 async fn an_invalid_request_does_not_reach_the_reader() {
     let service = service();
@@ -628,19 +731,14 @@ async fn the_fifth_call_of_a_principal_is_refused_and_a_cancelled_call_gives_its
 }
 
 #[tokio::test]
-async fn a_full_replica_refuses_before_the_authentication() {
-    let service = service_with(FakeIam { hang: true, ..FakeIam::default() }, FakeReader::default());
-    let grpc = Arc::new(service.grpc);
-    for _ in 0..MAX_CALLS {
-        let grpc = grpc.clone();
-        tokio::spawn(async move {
-            let _ = grpc.get_usage_report(request(report_request())).await;
-        });
-    }
-    until(|| service.iam.calls.load(Ordering::SeqCst) >= MAX_CALLS).await;
-    let status = grpc.get_usage_report(request(report_request())).await.unwrap_err();
+async fn a_full_replica_refuses_an_authenticated_caller_before_the_read() {
+    let service = service();
+    let held: Vec<_> = (0..MAX_CALLS).map(|_| service.grpc.limits.enter().expect("a place")).collect();
+    let status = service.grpc.get_usage_report(request(report_request())).await.unwrap_err();
     assert_eq!((status.code(), reason(&status).as_str()), (Code::ResourceExhausted, "rate-limited"));
-    assert_eq!(service.iam.calls.load(Ordering::SeqCst), MAX_CALLS);
+    assert!(service.reader.views.lock().unwrap().is_empty());
+    drop(held);
+    service.grpc.get_usage_report(request(report_request())).await.expect("a read");
 }
 
 #[tokio::test(start_paused = true)]

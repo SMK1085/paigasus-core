@@ -519,6 +519,26 @@ impl std::fmt::Debug for UsageCaller {
     }
 }
 
+/// The longest token of a usage read. The default limit of a token in IAM is 16 KiB
+/// (`authn.max_token_bytes`), and the header list of the listener is 64 KiB.
+pub const MAX_USAGE_TOKEN_BYTES: usize = 32 * 1024;
+
+/// The Bearer token of a usage read, with each check that needs no IAM call.
+///
+/// # Errors
+///
+/// [`GatewayError::MissingBearer`] for no or a malformed credential,
+/// [`GatewayError::UsageDpopUnsupported`] for the DPoP scheme and
+/// [`GatewayError::InvalidCredential`] for a token over [`MAX_USAGE_TOKEN_BYTES`].
+pub fn usage_token(headers: &HeaderMap) -> Result<String, GatewayError> {
+    match credentials(headers, true, false) {
+        None => Err(GatewayError::MissingBearer),
+        Some(Credentials::Dpop { .. }) => Err(GatewayError::UsageDpopUnsupported),
+        Some(Credentials::Bearer(token)) if token.len() > MAX_USAGE_TOKEN_BYTES => Err(GatewayError::InvalidCredential),
+        Some(Credentials::Bearer(token)) => Ok(token),
+    }
+}
+
 /// Authenticate the caller of a usage read: the credential legs of [`require_iam_auth`] with a
 /// Bearer credential only, and no authorization. The DPoP scheme is refused with no IAM call, also
 /// with gateway DPoP off. `x-api-key` is not read.
@@ -527,11 +547,7 @@ impl std::fmt::Debug for UsageCaller {
 ///
 /// The [`GatewayError`] of the first failed step.
 pub async fn authenticate_usage_caller(iam: &dyn Iam, headers: &HeaderMap) -> Result<UsageCaller, GatewayError> {
-    let token = match credentials(headers, true, false) {
-        None => return Err(GatewayError::MissingBearer),
-        Some(Credentials::Dpop { .. }) => return Err(GatewayError::UsageDpopUnsupported),
-        Some(Credentials::Bearer(token)) => token,
-    };
+    let token = usage_token(headers)?;
     let (key, api_key_inconclusive) = key_leg(iam, &token).await;
     let (principal_prn, key_scope, credential) = match key {
         Some(resp) => {
