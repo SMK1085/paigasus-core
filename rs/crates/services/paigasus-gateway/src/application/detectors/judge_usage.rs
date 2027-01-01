@@ -193,7 +193,7 @@ mod tests {
 
     use async_trait::async_trait;
     use axum::Router;
-    use metrics_util::debugging::{DebugValue, DebuggingRecorder};
+    use metrics_util::debugging::{DebugValue, DebuggingRecorder, Snapshotter};
     use paigasus_gateway_core::{MessageText, TokenCharger};
     use paigasus_iam_core::model_registry::Prices;
     use paigasus_kernel::detect::{Declared, Finding, Severity, ToolInput};
@@ -729,61 +729,136 @@ mod tests {
         }
     }
 
-    /// The real queue, full, with a store that is down. The clock is paused: any wait of the
-    /// verdict moves it.
-    #[tokio::test(start_paused = true)]
-    async fn a_full_queue_and_a_down_store_do_not_change_the_verdict_or_its_time() {
-        let recorder = DebuggingRecorder::new();
-        let snapshotter = recorder.snapshotter();
-        let _local = metrics::set_default_local_recorder(&recorder);
-        let (sink, tasks) = UsageFanout::start(
-            Arc::new(DownStore),
-            UsageQueueSettings {
-                capacity: 4,
-                ..UsageQueueSettings::default()
-            },
-        );
-        let filler = {
-            let memory = Arc::new(MemorySink::default());
-            detect(&detector(FakeModel::new(vec![verdict(None)]), &memory), one_call()).await;
-            UsageRecord {
-                kind: UsageKind::Model,
-                ..memory.only()
-            }
-        };
-        // Fill the queue, let the worker take what it can and hang, and fill it again.
-        for _ in 0..3 {
-            for _ in 0..20 {
-                sink.record(filler.clone());
-            }
-            tokio::time::sleep(Duration::from_secs(5)).await;
+    /// Runs `test` on a thread of its own, on a runtime with a paused clock. The paused clock sees
+    /// each wait of an `await`, but not a wait that blocks the thread. The bound of wall time is
+    /// only for that case: a blocked emit fails the test and does not hang it.
+    fn not_blocked<F: std::future::Future<Output = ()>>(test: impl FnOnce() -> F + Send + 'static) {
+        let (done, ended) = std::sync::mpsc::channel();
+        let thread = std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread().enable_all().start_paused(true).build().expect("a runtime");
+            runtime.block_on(test());
+            done.send(()).expect("the test waits");
+        });
+        if ended.recv_timeout(Duration::from_secs(30)) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+            panic!("the judge call did not return: the emit of its record blocks");
         }
-        for _ in 0..20 {
-            sink.record(filler.clone());
+        if let Err(panic) = thread.join() {
+            std::panic::resume_unwind(panic);
         }
-        let dropped = |reason: &str| {
-            snapshotter
-                .snapshot()
-                .into_vec()
-                .into_iter()
-                .filter_map(|(key, _, _, value)| match value {
-                    DebugValue::Counter(n) if key.key().name() == names::GATEWAY_USAGE_DROPPED_TOTAL && key.key().labels().any(|l| l.value() == reason) => Some(n),
-                    _ => None,
-                })
-                .sum::<u64>()
-        };
-        assert!(dropped("queue_full") > 0, "the queue is full");
+    }
 
+    /// The sum of the counter series of `name` that have the label value `label`.
+    fn counted(snapshotter: &Snapshotter, name: &str, label: &str) -> u64 {
+        snapshotter
+            .snapshot()
+            .into_vec()
+            .into_iter()
+            .filter_map(|(key, _, _, value)| match value {
+                DebugValue::Counter(n) if key.key().name() == name && key.key().labels().any(|l| l.value() == label) => Some(n),
+                _ => None,
+            })
+            .sum()
+    }
+
+    /// The same judge call with no usage and with `sink`: the same verdict in the same time.
+    async fn the_same_with(sink: Arc<dyn UsageSink>) {
         let slow = || TimedModel::new(Duration::from_millis(10), Some(Duration::from_millis(100)));
         let plain = detector_of(slow(), JudgeBilling::Tenant, None);
         let started = Instant::now();
         let want = detect(&plain, one_call()).await;
         let plain_time = started.elapsed();
-        let d = detector_of(slow(), JudgeBilling::Tenant, Some(capture(sink.clone())));
+        let d = detector_of(slow(), JudgeBilling::Tenant, Some(capture(sink)));
         let started = Instant::now();
         let got = detect(&d, one_call()).await;
         assert_eq!((got, started.elapsed()), (want, plain_time));
-        assert_eq!(dropped("system_shed"), 1, "the judge record is lost, with its own reason");
+    }
+
+    /// The real queue, full, with a store that is down. The judge record is shed and counted, and
+    /// the verdict and its time do not change.
+    #[test]
+    fn a_full_queue_and_a_down_store_do_not_change_the_verdict_or_its_time() {
+        not_blocked(|| async {
+            let recorder = DebuggingRecorder::new();
+            let snapshotter = recorder.snapshotter();
+            let _local = metrics::set_default_local_recorder(&recorder);
+            let (sink, tasks) = UsageFanout::start(
+                Arc::new(DownStore),
+                UsageQueueSettings {
+                    capacity: 4,
+                    ..UsageQueueSettings::default()
+                },
+            );
+            let filler = {
+                let memory = Arc::new(MemorySink::default());
+                detect(&detector(FakeModel::new(vec![verdict(None)]), &memory), one_call()).await;
+                UsageRecord {
+                    kind: UsageKind::Model,
+                    ..memory.only()
+                }
+            };
+            // Fill the queue, let the worker take what it can and hang, and fill it again.
+            for _ in 0..3 {
+                for _ in 0..20 {
+                    sink.record(filler.clone());
+                }
+                tokio::time::sleep(Duration::from_secs(5)).await;
+            }
+            for _ in 0..20 {
+                sink.record(filler.clone());
+            }
+            assert!(counted(&snapshotter, names::GATEWAY_USAGE_DROPPED_TOTAL, "queue_full") > 0, "the queue is full");
+            the_same_with(sink.clone()).await;
+            assert_eq!(
+                counted(&snapshotter, names::GATEWAY_USAGE_DROPPED_TOTAL, "system_shed"),
+                1,
+                "the judge record is lost, with its own reason"
+            );
+            drop(tasks);
+        });
+    }
+
+    /// The queue has space and the store never answers. The judge call returns, and its record
+    /// waits in the queue.
+    #[test]
+    fn a_store_that_never_answers_does_not_hold_the_verdict() {
+        not_blocked(|| async {
+            let recorder = DebuggingRecorder::new();
+            let snapshotter = recorder.snapshotter();
+            let _local = metrics::set_default_local_recorder(&recorder);
+            let (sink, tasks) = UsageFanout::start(Arc::new(DownStore), UsageQueueSettings::default());
+            the_same_with(sink.clone()).await;
+            // The worker takes the record to the store and stays there.
+            tokio::time::sleep(Duration::from_secs(60)).await;
+            assert_eq!(counted(&snapshotter, names::GATEWAY_USAGE_RECORDS_TOTAL, "judge"), 1, "the record went to the queue");
+            assert_eq!(counted(&snapshotter, names::GATEWAY_USAGE_WRITTEN_TOTAL, "store"), 0, "the store did not answer");
+            assert_eq!(counted(&snapshotter, names::GATEWAY_USAGE_DROPPED_TOTAL, "store"), 0);
+            drop(tasks);
+        });
+    }
+
+    /// A shutdown of the runtime drops a judge call that waits for its answer. The drop hands its
+    /// record to the queue, whose worker can be gone, and it does not panic.
+    #[test]
+    fn a_drop_at_a_runtime_shutdown_does_not_panic() {
+        let recorder = DebuggingRecorder::new();
+        let snapshotter = recorder.snapshotter();
+        let _local = metrics::set_default_local_recorder(&recorder);
+        let (logs, _guard) = capture_logs();
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().start_paused(true).build().expect("a runtime");
+        let model = TimedModel::new(Duration::ZERO, None);
+        let tasks = runtime.block_on(async {
+            let (sink, tasks) = UsageFanout::start(Arc::new(DownStore), UsageQueueSettings::default());
+            let d = detector_of(model.clone(), JudgeBilling::Tenant, Some(capture(sink)));
+            tokio::spawn(async move { detect(&d, one_call()).await });
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            tasks
+        });
+        assert_eq!(model.calls.load(Ordering::SeqCst), 1, "the judge was asked");
+        assert_eq!(counted(&snapshotter, names::GATEWAY_USAGE_RECORDS_TOTAL, "judge"), 0, "the call still runs");
+        drop(runtime);
+        assert_eq!(counted(&snapshotter, names::GATEWAY_USAGE_RECORDS_TOTAL, "judge"), 1);
+        // The drop catches a panic of the sink and logs it.
+        assert!(!logs.text().contains("panicked"), "{}", logs.text());
         drop(tasks);
     }
 
