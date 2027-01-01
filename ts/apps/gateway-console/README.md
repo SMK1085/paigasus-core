@@ -110,7 +110,7 @@ See `.env.local.example` for a working set of values for `next dev`.
 | `/orgs/<org>/projects/<project>/usage`      | `GetProject`, `GetTeam`, `GetOrganization` 1 | the same two                        | none                 |
 | Head refused or missing, or no usage at all | as above, or less                            | none                                | none                 |
 
-The layout makes its own calls (the organization switcher and the principal). Two cases change the usage calls of the table:
+The layout makes its own calls (the organization switcher and the principal). The console waits 15 s for a usage call, because the worst case of the gateway is 14 s. Two cases change the usage calls of the table:
 
 - A filter that the console refuses: the `ListUsageFacets` call only. A refused date range has the lists of the last 90 days.
 - A team or a project in the query of an organization page, when the caller has only the own view of the organization: a second `ListUsageFacets` call for that team or project.
@@ -119,7 +119,10 @@ The layout makes its own calls (the organization switcher and the principal). Tw
 
 ### Rules
 
-- The gateway selects the view. A member sees their own calls only. The pages ask no `mayI()`, and the tab asks none either: a member of a team sees the tab and gets the 403 view there. When no answer tells the view, the page shows the filter bar of the own view, without the line of a member.
+- The gateway selects the view. A member sees their own calls only, on the organization pages. The pages and the tab ask no `mayI()`, because IAM writes an audit record for each question that it denies.
+- The tab "Usage" of a team or a project is for an administrator. The console reads the role grants of the caller, which the shell lists already. It shows the tab for `platform_admin`, `org_admin` of the organization, `team_admin` of the team, and `project_admin` of the project. When the console cannot list the grants, it shows the tab, and the gateway decides. A policy that gives `ReadUsage` with no role grant gives no tab; the direct URL still works. A member who opens the direct URL gets the 403 view.
+- The Spend page asks for the rows with the highest cost. The other pages ask for the rows with the most requests.
+- A failed report says why: too many requests at the same time, no answer of the permission check, a query that took too long (use a shorter time range), or no answer in time. When no answer tells the view, the page shows the filter bar of the own view, without the line of a member.
 - A missing price is never $0. A value is a sum of priced requests only. When no request of the period has a price, no bucket of the chart has a value, as the card "Spend" has none: the chart then says "No price", or "No data" when no request used tokens. Else a bucket with no sum has no value when a request in it has no price, and is $0 when nothing in it has a cost. A spend cell gets "est." only when the part of it from estimated requests is above 0.
 - The tab has no table by user, and a project has no table by project: a call of a signed-in person has no team and no project.
 - The Spend page has no ranking chart of the models: the table "By model" shows the same numbers.

@@ -180,6 +180,25 @@ describe('loadMyScopes', () => {
     expect(calls('tenancy.getOrganization')).toHaveLength(1);
   });
 
+  it('gives the role and the scope of each own grant, the root included', async () => {
+    iam.setHandlers({ ...tenancyTable({ [ORG_A]: 'Acme' }), ...grants(ROOT_PRN, ORG_A) });
+
+    const result = await loadMyScopes({ ...ports(), principal: principal(), cedarCapability: true });
+
+    expect(result.grants).toEqual([
+      { roleKey: 'viewer', scopePrn: ROOT_PRN },
+      { roleKey: 'viewer', scopePrn: ORG_A },
+    ]);
+  });
+
+  it('gives no grants when they are not listed', async () => {
+    iam.setHandlers({ ...tenancyTable({ [ORG_A]: 'Acme' }), ...grants(ORG_A) });
+
+    const result = await loadMyScopes({ ...ports(), principal: principal(ORG_A), cedarCapability: false });
+
+    expect([result.grantsListed, result.grants]).toEqual([false, []]);
+  });
+
   it('skips a grant whose scope is not a tenancy node, such as the root', async () => {
     iam.setHandlers({ ...tenancyTable({ [ORG_A]: 'Acme' }), ...grants(ROOT_PRN, ORG_A) });
 

@@ -12,7 +12,7 @@ import { startFakeUsage, type FakeIamHandlers, type FakeUsage } from '@paigasus/
 import { disposeTransports } from '@paigasus/sdk/usage';
 import { ToastProvider } from '@paigasus/ui';
 import { NodeStatus } from '@paigasus/sdk/iam/types';
-import { UsageDimension } from '@paigasus/sdk/usage/types';
+import { UsageBreakdownOrder, UsageDimension } from '@paigasus/sdk/usage/types';
 import { usageAnswers } from '../support/usage-handlers';
 import { IDS, installSession, startIntegrationEnv, stopIntegrationEnv, type IntegrationEnv } from './support';
 
@@ -56,6 +56,8 @@ const world: FakeIamHandlers = {
   'tenancy.getOrganization': () => ({ organization: { prn: ORG_A, slug: 'acme', name: 'Acme Corp', ...ACTIVE } }),
   'tenancy.getTeam': () => ({ team: { prn: TEAM_A1, orgPrn: ORG_A, slug: 'platform', name: 'Platform Team', ...ACTIVE } }),
   'tenancy.getProject': () => ({ project: { prn: PROJECT_A1, teamPrn: TEAM_A1, orgPrn: ORG_A, slug: 'gw', name: 'Inference', ...ACTIVE } }),
+  // An administrator of the organization: the tab "Usage" is for an administrator (SMA-1159).
+  'authz.listRoleGrants': () => ({ grants: [{ id: 'g0', principalPrn: 'prn:pgs:iam:::principal/u', roleKey: 'org_admin', scopePrn: ORG_A }] }),
 };
 
 beforeEach(async () => {
@@ -98,6 +100,7 @@ describe('the tab Usage of a team', () => {
     expect(html).toContain('Calculated from the prices in Models. It is not an invoice.');
     expect(usage.calls.find((call) => call.method === 'GetUsageReport')?.request).toMatchObject({
       breakdowns: [UsageDimension.MODEL, UsageDimension.API_KEY, UsageDimension.PROJECT],
+      breakdownOrder: UsageBreakdownOrder.REQUESTS,
     });
   });
 
@@ -134,6 +137,35 @@ describe('the tab Usage of a project', () => {
     const html = render(await projectPage());
     expect(regionNames(html)).toEqual(['Requests', 'Tokens', 'Usage by model', 'Usage by API key', 'Spend', 'Spend by model', 'Spend by API key']);
     expect(usage.calls.map((call) => call.request.scopePrn)).toEqual([PROJECT_A1, PROJECT_A1]);
+  });
+});
+
+describe('the tab Usage for a caller whose grants the console knows', () => {
+  const team = { org: IDS.orgA, team: IDS.teamA1 };
+  const project = { org: IDS.orgA, project: IDS.projectA1 };
+  const PAGES = [
+    ['the Overview tab of a team', () => TeamPage({ params: Promise.resolve(team) })],
+    ['the Models tab of a team', () => TeamModelsPage({ params: Promise.resolve(team) })],
+    ['the Overview tab of a project', () => ProjectPage({ params: Promise.resolve(project), searchParams: Promise.resolve({}) })],
+    ['the Models tab of a project', () => ProjectModelsPage({ params: Promise.resolve(project) })],
+  ] as const;
+
+  const withGrant = (roleKey: string, scopePrn: string): void => {
+    env.iam.setServiceInfo({ service: 'iam', version: '1', capabilities: ['iam.authz.cedar'] });
+    env.iam.setHandlers({ ...world, 'authz.listRoleGrants': () => ({ grants: [{ id: 'g', principalPrn: 'prn:x', roleKey, scopePrn }] }) });
+  };
+
+  it.each(PAGES)('%s does not have it for a member, and asks no usage', async (_name, open) => {
+    withGrant('org_member', ORG_A);
+    const html = render(await open());
+    expect(html).toContain('>Models</a>');
+    expect(html).not.toContain('>Usage</a>');
+    expect(usage.calls).toEqual([]);
+  });
+
+  it.each(PAGES)('%s has it for an administrator of the team', async (_name, open) => {
+    withGrant('team_admin', TEAM_A1);
+    expect(render(await open())).toContain('>Usage</a>');
   });
 });
 

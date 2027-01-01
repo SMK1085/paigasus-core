@@ -22,6 +22,7 @@ const TEAM_ENTRY: ScopeEntry = { kind: 'team', prn: `prn:pgs:iam::${ORG_A}:team/
 
 const SCOPES: MyScopes = {
   grantsListed: true,
+  grants: [],
   hiddenCount: 0,
   entries: [
     { kind: 'organization', prn: `prn:pgs:iam:::organization/${ORG_A}`, orgId: ORG_A, label: 'Acme', lifecycle: null, denied: false },
@@ -48,6 +49,7 @@ describe('switcherOrgs', () => {
     const archived = { status: NodeStatus.ARCHIVED, effectiveStatus: NodeStatus.ARCHIVED };
     const value: MyScopes = {
       grantsListed: true,
+      grants: [],
       hiddenCount: 0,
       entries: [
         { kind: 'organization', prn: `prn:pgs:iam:::organization/${ORG_A}`, orgId: ORG_A, label: 'Acme', lifecycle: active, denied: false },

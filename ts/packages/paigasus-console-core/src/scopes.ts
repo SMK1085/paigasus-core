@@ -23,7 +23,11 @@ export type ScopeEntry =
   | { kind: 'team'; prn: string; orgId: string; teamId: string; label: string | null; lifecycle: ScopeLifecycle | null; denied: boolean }
   | { kind: 'project'; prn: string; orgId: string; teamId: string | null; projectId: string; label: string | null; lifecycle: ScopeLifecycle | null; denied: boolean };
 
-export type MyScopes = { entries: ScopeEntry[]; hiddenCount: number; grantsListed: boolean };
+/** One own role grant. The scope can be the platform root, which is not in `entries`. */
+export type OwnGrant = { readonly roleKey: string; readonly scopePrn: string };
+
+/** `grants` is empty when `grantsListed` is false. */
+export type MyScopes = { entries: ScopeEntry[]; hiddenCount: number; grantsListed: boolean; grants: readonly OwnGrant[] };
 
 /** The page shows at most this many scopes and states how many more exist (spec § 5.1 step 2). */
 export const SCOPE_CAP = 50;
@@ -41,15 +45,15 @@ function compare(a: string, b: string): number {
 }
 
 /** Null when any page fails: the page then says "memberships only" (spec § 5.1 step 1). */
-async function listOwnGrantScopes(authz: Pick<IamClients['authz'], 'listRoleGrants'>, principalPrn: string): Promise<string[] | null> {
-  const scopes: string[] = [];
+async function listOwnGrants(authz: Pick<IamClients['authz'], 'listRoleGrants'>, principalPrn: string): Promise<OwnGrant[] | null> {
+  const grants: OwnGrant[] = [];
   for (let page = 0; page < GRANT_MAX_PAGES; page += 1) {
     const result = await callIam(() => authz.listRoleGrants({ principalPrn, limit: GRANT_PAGE_SIZE, offset: BigInt(page * GRANT_PAGE_SIZE) }));
     if (!result.ok) return null;
-    for (const grant of result.value.grants) scopes.push(grant.scopePrn);
+    for (const grant of result.value.grants) grants.push({ roleKey: grant.roleKey, scopePrn: grant.scopePrn });
     if (result.value.grants.length < GRANT_PAGE_SIZE) break;
   }
-  return scopes;
+  return grants;
 }
 
 /** Parse, drop non-tenancy PRNs (the root, a service account), deduplicate, group by organization. */
@@ -113,11 +117,11 @@ export async function loadMyScopes(deps: {
   // InvalidArgument, costing a round trip to reach the same "memberships only" page (review,
   // defect 1). The memberships IAM did send are still listed.
   const prn = deps.principal.prn;
-  const grantScopes = deps.cedarCapability && prn !== null ? await listOwnGrantScopes(deps.authz, prn) : null;
-  const scopes = collectScopes([...deps.principal.memberships.map((membership) => membership.nodePrn), ...(grantScopes ?? [])]);
+  const grants = deps.cedarCapability && prn !== null ? await listOwnGrants(deps.authz, prn) : null;
+  const scopes = collectScopes([...deps.principal.memberships.map((membership) => membership.nodePrn), ...(grants ?? []).map((grant) => grant.scopePrn)]);
   const shown = scopes.slice(0, SCOPE_CAP);
   const entries = await Promise.all(shown.map((scope) => describeScope(deps.tenancy, scope)));
-  return { entries, hiddenCount: scopes.length - shown.length, grantsListed: grantScopes !== null };
+  return { entries, hiddenCount: scopes.length - shown.length, grantsListed: grants !== null, grants: grants ?? [] };
 }
 
 /**
