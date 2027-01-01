@@ -18,7 +18,7 @@ use paigasus_agent_host_core::ids::AgentId;
 use paigasus_agent_host_core::ports::ExternalAgentRegistry;
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, Statement, TransactionTrait};
 use support::external::{URL, blob, external_fields, key_author, observation_state, register};
-use support::inbox::migrated_postgres;
+use support::inbox::{migrated_postgres, own_migrated_postgres};
 use support::scalar_i64;
 use uuid::Uuid;
 
@@ -120,7 +120,8 @@ async fn wait_for_lock_waits(db: &DatabaseConnection, n: i64) {
 
 #[tokio::test]
 async fn a_claim_returns_the_values_of_the_agent() {
-    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    // The test measures time, so it has its own server.
+    let Some((_node, _url, db)) = own_migrated_postgres().await else { return };
     let first = agent(1);
     let second = AgentId::new(Uuid::from_u128(0x600), Uuid::from_u128(2));
     let mut fields = external_fields();
@@ -191,7 +192,8 @@ async fn a_disabled_agent_is_claimed_and_an_archived_one_is_not() {
 /// ends after 30 s.
 #[tokio::test]
 async fn the_next_due_time_counts_from_the_claim() {
-    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    // The test measures time, so it has its own server.
+    let Some((_node, _url, db)) = own_migrated_postgres().await else { return };
     for n in 1..=20 {
         register(&db, &agent(n), &format!("a{n}")).await;
     }

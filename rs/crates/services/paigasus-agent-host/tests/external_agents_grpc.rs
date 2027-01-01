@@ -34,7 +34,7 @@ use paigasus_proto::paigasus::agents::v1::update_external_agent_request::Credent
 use paigasus_proto::paigasus::common::v1::ErrorReason;
 use sea_orm::{ConnectionTrait, DatabaseConnection};
 use support::external::{blob, external_fields, key_author, observation_state, register as register_external};
-use support::inbox::{insert_agent, migrated_postgres};
+use support::inbox::{insert_agent, migrated_postgres, own_migrated_postgres};
 use support::stub_iam::{ROOT_PRN, StubIam, TOKEN, org_prn, principal_prn};
 use tonic::metadata::MetadataValue;
 use tonic::transport::Channel;
@@ -2198,7 +2198,8 @@ async fn a_report_has_at_most_100_entries() {
 async fn the_reports_and_the_lag_have_metrics() {
     use paigasus_observability::names::{AGENT_HOST_AGENT_OBSERVATION_REPORTS_TOTAL, AGENT_HOST_AGENT_PROBE_LAG_SECONDS};
 
-    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    // The test measures time, so it has its own server.
+    let Some((_node, _url, db)) = own_migrated_postgres().await else { return };
     let ids = [AgentId::new(org(), u(1)), AgentId::new(org(), u(2))];
     for (id, (label, age)) in ids.iter().zip([("older", 90), ("newer", 5)]) {
         register_external(&db, id, label).await;
