@@ -224,6 +224,8 @@ pub const GATEWAY_USAGE_RETENTION_BLOCKED_TOTAL: &str = "gateway_usage_retention
 pub const GATEWAY_USAGE_READS_TOTAL: &str = "gateway_usage_reads_total";
 /// SMA-1158: the time of one usage read, labeled `method`.
 pub const GATEWAY_USAGE_READ_DURATION_SECONDS: &str = "gateway_usage_read_duration_seconds";
+/// Reads of the usage store whose call was gone when they ended (SMA-1158).
+pub const GATEWAY_USAGE_ABANDONED_READS_TOTAL: &str = "gateway_usage_abandoned_reads_total";
 /// SMA-1158: the TLS of the gRPC listener of the gateway. The families exist only with `[grpc_tls]`.
 pub const GATEWAY_GRPC_TLS_CERTIFICATE_EXPIRY_TIMESTAMP_SECONDS: &str = "gateway_grpc_tls_certificate_expiry_timestamp_seconds";
 pub const GATEWAY_GRPC_TLS_RELOAD_FAILURES_TOTAL: &str = "gateway_grpc_tls_reload_failures_total";
@@ -1199,6 +1201,7 @@ pub const ALL: &[&str] = &[
     GATEWAY_USAGE_RETENTION_BLOCKED_TOTAL,
     GATEWAY_USAGE_READS_TOTAL,
     GATEWAY_USAGE_READ_DURATION_SECONDS,
+    GATEWAY_USAGE_ABANDONED_READS_TOTAL,
     GATEWAY_GRPC_TLS_CERTIFICATE_EXPIRY_TIMESTAMP_SECONDS,
     GATEWAY_GRPC_TLS_RELOAD_FAILURES_TOTAL,
     GATEWAY_GRPC_TLS_HANDSHAKE_FAILURES_TOTAL,

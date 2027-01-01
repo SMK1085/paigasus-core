@@ -921,6 +921,34 @@ async fn the_fifth_call_of_a_principal_is_refused_and_a_cancelled_call_gives_its
     drop(free);
 }
 
+/// The places of the authentication and of the replica, and a wait for the store, also end with a
+/// cancelled call.
+#[tokio::test(start_paused = true)]
+async fn a_cancelled_call_gives_back_its_authentication_and_replica_places() {
+    // In the authentication.
+    let iam = service_with(FakeIam { hang: true, ..FakeIam::default() }, FakeReader::default());
+    let call = iam.grpc.get_usage_report(request(report_request()));
+    assert!(tokio::time::timeout(Duration::from_secs(1), call).await.is_err());
+    let free: Vec<_> = (0..MAX_AUTHENTICATIONS_PER_PEER).map(|_| iam.grpc.limits.authentication(None)).collect();
+    assert!(free.iter().all(Option::is_some));
+    // In the wait for a place at the store.
+    let waiting = service();
+    let held = [waiting.grpc.limits.store("a").await, waiting.grpc.limits.store("a").await, waiting.grpc.limits.store("b").await];
+    let call = waiting.grpc.get_usage_report(request(report_request()));
+    assert!(tokio::time::timeout(Duration::from_secs(1), call).await.is_err());
+    let free: Vec<_> = (0..MAX_CALLS).map(|_| waiting.grpc.limits.enter()).collect();
+    assert!(free.iter().all(Option::is_some));
+    assert!(waiting.reader.views.lock().unwrap().is_empty());
+    drop(held);
+    // The cancelled wait holds no place at the store.
+    let all = [
+        waiting.grpc.limits.store(&person()).await,
+        waiting.grpc.limits.store(&person()).await,
+        waiting.grpc.limits.store("b").await,
+    ];
+    assert!(all.iter().all(Option::is_some));
+}
+
 /// A read that gets no place at the store in time is refused, and it can be tried again.
 #[tokio::test(start_paused = true)]
 async fn a_read_with_no_place_at_the_store_in_time_is_refused() {
@@ -976,7 +1004,7 @@ async fn a_call_over_the_limit_has_a_typed_answer() {
 }
 
 const METHODS: [&str; 4] = ["GetUsageReport", "ListUsageFacets", "ListUsageRecords", "GetUsageRecord"];
-const RESULTS: [&str; 8] = ["ok", "denied", "invalid", "limited", "iam_unavailable", "store_unavailable", "too_slow", "error"];
+const RESULTS: [&str; 9] = ["ok", "denied", "invalid", "limited", "iam_unavailable", "store_unavailable", "too_slow", "error", "cancelled"];
 
 /// The name, the labels and the value of one series.
 type Series = (String, Vec<(String, String)>, DebugValue);
@@ -998,7 +1026,16 @@ fn the_series_of_the_metrics_start_at_zero() {
     let snapshotter = recorder.snapshotter();
     metrics::with_local_recorder(&recorder, prime_usage_read_metrics);
     let series = series(snapshotter.snapshot());
-    assert_eq!(series.len(), METHODS.len() * RESULTS.len());
+    assert_eq!(series.len(), METHODS.len() * (RESULTS.len() + ABANDONED.len()));
+    for method in METHODS {
+        for result in ABANDONED {
+            let want = vec![("method".to_owned(), method.to_owned()), ("result".to_owned(), result.to_owned())];
+            let found = series
+                .iter()
+                .any(|(name, labels, value)| name == "gateway_usage_abandoned_reads_total" && *labels == want && *value == DebugValue::Counter(0));
+            assert!(found, "abandoned {method} {result}");
+        }
+    }
     for method in METHODS {
         for result in RESULTS {
             let want = vec![("method".to_owned(), method.to_owned()), ("result".to_owned(), result.to_owned())];
@@ -1061,6 +1098,9 @@ fn no_tenant_value_is_in_a_metric_or_a_log() {
             let held: Vec<_> = (0..MAX_CALLS).map(|_| limits.limits.enter()).collect();
             let _ = limits.get_usage_report(request(filtered)).await;
             drop(held);
+            let slow = service_with(allowed(), FakeReader { hang: true, ..FakeReader::default() });
+            let call = slow.grpc.get_usage_report(request(report_request()));
+            assert!(tokio::time::timeout(Duration::from_secs(1), call).await.is_err());
         });
     });
     let series = series(snapshotter.snapshot());
@@ -1082,5 +1122,122 @@ fn no_tenant_value_is_in_a_metric_or_a_log() {
         for (_, labels, _) in &series {
             assert!(!labels.iter().any(|(_, v)| v.contains(value)), "{value}: {labels:?}");
         }
+    }
+}
+
+/// The values of the counter `name`, as `(result, value)`, with no zero.
+fn counted(series: &[Series], name: &str) -> Vec<(String, u64)> {
+    let mut all: Vec<(String, u64)> = series
+        .iter()
+        .filter(|(found, ..)| found == name)
+        .filter_map(|(_, labels, value)| match value {
+            DebugValue::Counter(value) if *value > 0 => Some((labels.iter().find(|(k, _)| k == "result")?.1.clone(), *value)),
+            _ => None,
+        })
+        .collect();
+    all.sort();
+    all
+}
+
+fn durations(series: &[Series]) -> usize {
+    series
+        .iter()
+        .filter(|(name, ..)| name == "gateway_usage_read_duration_seconds")
+        .map(|(_, _, value)| match value {
+            DebugValue::Histogram(values) => values.len(),
+            _ => 0,
+        })
+        .sum()
+}
+
+/// Runs `calls` with a local recorder. The clock of the runtime is paused when `paused`.
+fn recorded(paused: bool, calls: impl Future<Output = ()>) -> (Vec<Series>, String) {
+    let (logs, _capture) = paigasus_logging::test_support::capture_logs();
+    let recorder = DebuggingRecorder::new();
+    let snapshotter = recorder.snapshotter();
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().start_paused(paused).build().unwrap();
+    metrics::with_local_recorder(&recorder, || runtime.block_on(calls));
+    (series(snapshotter.snapshot()), logs.text())
+}
+
+fn allowed_service(reader: FakeReader) -> Service {
+    service_with(
+        FakeIam {
+            read_usage: true,
+            ..FakeIam::default()
+        },
+        reader,
+    )
+}
+
+fn one(result: &str) -> Vec<(String, u64)> {
+    vec![(result.to_owned(), 1)]
+}
+
+#[test]
+fn a_normal_read_gives_exactly_one_sample() {
+    let (series, logs) = recorded(true, async {
+        allowed_service(FakeReader::default()).grpc.get_usage_report(request(report_request())).await.unwrap();
+        // The tasks of the read end before the snapshot.
+        tokio::time::sleep(Duration::from_secs(20)).await;
+    });
+    assert_eq!(counted(&series, "gateway_usage_reads_total"), one("ok"));
+    assert_eq!(durations(&series), 1);
+    assert!(counted(&series, "gateway_usage_abandoned_reads_total").is_empty());
+    assert_eq!(logs.matches("usage read").count(), 1, "{logs}");
+}
+
+/// A caller that gives up drops the future of the call. The call still counts, and the read that
+/// goes on in its own task counts when it ends.
+#[test]
+fn a_cancelled_call_counts_and_its_read_counts_when_it_ends() {
+    let (series, logs) = recorded(true, async {
+        let slow = allowed_service(FakeReader { hang: true, ..FakeReader::default() });
+        let call = slow.grpc.get_usage_report(request(report_request()));
+        assert!(tokio::time::timeout(Duration::from_secs(3), call).await.is_err());
+        tokio::time::sleep(Duration::from_secs(20)).await;
+    });
+    assert_eq!(counted(&series, "gateway_usage_reads_total"), one("cancelled"));
+    assert_eq!(durations(&series), 1);
+    assert_eq!(counted(&series, "gateway_usage_abandoned_reads_total"), one("too_slow"));
+    assert!(logs.contains("cancelled"), "{logs}");
+    assert!(!logs.contains("prn:") && !logs.contains("0190a100"), "{logs}");
+}
+
+/// The same over a real server: the client cancels, and then the time limit of tonic ends a call.
+/// In both cases tonic drops the future of the call.
+#[test]
+fn a_client_cancel_and_the_time_limit_of_the_server_count() {
+    use paigasus_proto::paigasus::gateway::v1::usage_service_client::UsageServiceClient;
+    use paigasus_proto::paigasus::gateway::v1::usage_service_server::UsageServiceServer;
+    use tonic::transport::server::TcpIncoming;
+
+    for server_limit in [None, Some(Duration::from_millis(300))] {
+        let (series, _) = recorded(false, async {
+            let service = allowed_service(FakeReader {
+                delay: Duration::from_secs(2),
+                error: Some(UsageReadError::TooSlow),
+                ..FakeReader::default()
+            });
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+            let address = listener.local_addr().expect("an address");
+            let mut server = tonic::transport::Server::builder();
+            if let Some(limit) = server_limit {
+                server = server.timeout(limit);
+            }
+            let serving = server.add_service(UsageServiceServer::new(service.grpc)).serve_with_incoming(TcpIncoming::from(listener));
+            let serving = tokio::spawn(serving);
+            let mut client = UsageServiceClient::connect(format!("http://{address}")).await.expect("connect");
+            let call = client.get_usage_report(request(report_request()));
+            match server_limit {
+                None => assert!(tokio::time::timeout(Duration::from_millis(500), call).await.is_err()),
+                Some(_) => assert_eq!(call.await.unwrap_err().code(), Code::Cancelled),
+            }
+            tokio::time::sleep(Duration::from_millis(2_500)).await;
+            serving.abort();
+        });
+        assert_eq!(counted(&series, "gateway_usage_reads_total"), one("cancelled"), "{server_limit:?}");
+        assert_eq!(durations(&series), 1, "{server_limit:?}");
+        assert_eq!(counted(&series, "gateway_usage_abandoned_reads_total"), one("too_slow"), "{server_limit:?}");
     }
 }
