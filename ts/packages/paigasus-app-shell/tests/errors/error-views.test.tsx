@@ -108,6 +108,13 @@ describe('ForbiddenView', () => {
 });
 
 describe('NotFoundView', () => {
+  it('shows the title and the body that a page gives it', () => {
+    render(inZone(<NotFoundView back={BACK} title="Request not found" body="This request does not exist." />));
+    expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('Request not found');
+    expect(screen.getByText('This request does not exist.')).toBeTruthy();
+    expect(screen.queryByText('Page not found')).toBeNull();
+  });
+
   it('shows the 404 view with a way back', async () => {
     render(inZone(<NotFoundView back={BACK} />));
     expect(screen.getByRole('heading', { level: 1, name: 'Page not found' })).toBeInTheDocument();
