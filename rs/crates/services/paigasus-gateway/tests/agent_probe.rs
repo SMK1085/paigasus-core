@@ -227,7 +227,12 @@ async fn a_call_does_not_wait_for_a_report() {
         _ => answer(401),
     })
     .await;
-    let gateway = TestGateway::with_agent(observed(), &agent).await;
+    // The report call must not end in this test: its end makes places in the queue.
+    let setup = Setup {
+        host_call_timeout_ms: Some(30_000),
+        ..observed()
+    };
+    let gateway = TestGateway::with_agent(setup, &agent).await;
     gateway.host.hang_reports();
 
     assert_eq!(call(&gateway, "bot").await, 200);

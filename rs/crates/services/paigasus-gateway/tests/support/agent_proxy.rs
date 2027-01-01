@@ -412,6 +412,8 @@ pub struct Setup {
     pub host: Option<String>,
     /// Where the call records go.
     pub calls: Calls,
+    /// `agents.host.call_timeout_ms`, when not the default.
+    pub host_call_timeout_ms: Option<u64>,
     /// The times of the probe and of the report task (SMA-1047). `None` starts no task.
     pub observe: Option<ObserverTimes>,
 }
@@ -426,6 +428,7 @@ impl Default for Setup {
             ready: true,
             host: None,
             calls: Calls::default(),
+            host_call_timeout_ms: None,
             observe: None,
         }
     }
@@ -508,7 +511,10 @@ impl TestGateway {
         }
         let dir = TempDir::new().unwrap();
         let address = setup.host.clone().unwrap_or_else(|| format!("http://localhost:{}", host.addr.port()));
-        let config = agents_config(&dir, &address, &setup.agents, &setup.private);
+        let mut config = agents_config(&dir, &address, &setup.agents, &setup.private);
+        if let Some(ms) = setup.host_call_timeout_ms {
+            config.agents.host.as_mut().expect("a host").call_timeout_ms = ms;
+        }
         let lookup: Arc<dyn Lookup> = names.clone();
         let runtime = Arc::new(build_agents(&config, Arc::clone(&lookup)).await.unwrap().expect("the agents are on"));
         let iam = Arc::new(TestIam::default());
