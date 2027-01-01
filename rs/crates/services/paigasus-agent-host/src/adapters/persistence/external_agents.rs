@@ -8,12 +8,17 @@
 //!
 //! **A registration** takes an advisory lock of the org before it counts, so two registrations at
 //! the limit cannot both pass.
+//!
+//! **A claim of health probes** locks only rows of `agent_observation`, and it never waits for a
+//! row lock (SMA-1047). It reads the values of the agents in a new statement after the lock.
+
+use std::time::Duration;
 
 use async_trait::async_trait;
 use jiff::Timestamp;
 use paigasus_agent_host_core::external_agent::{
-    ChangeAction, ChangeAuthor, ChangeCredential, ChangeRecord, CredentialChange, CredentialResult, EntryPath, ExternalAgentFields, ExternalAgentPatch, ExternalAgentProtocol, ExternalAgentRecord,
-    NewCredential, Observation, Reachability, ResealCandidate, ResealWrite, SealedBlob, UrlChange, UrlMark,
+    ChangeAction, ChangeAuthor, ChangeCredential, ChangeRecord, ClaimedProbe, CredentialChange, CredentialResult, EntryPath, ExternalAgentFields, ExternalAgentPatch, ExternalAgentProtocol,
+    ExternalAgentRecord, NewCredential, Observation, ProbeClaim, ProbeTiming, Reachability, ResealCandidate, ResealWrite, SealedBlob, UrlChange, UrlMark,
 };
 use paigasus_agent_host_core::ids::{AgentId, PrincipalId};
 use paigasus_agent_host_core::ports::ExternalAgentRegistry;
@@ -130,6 +135,28 @@ const RESEAL_CANDIDATES_SQL: &str = "SELECT x.org_id, x.agent_id, x.url, x.crede
 pub const RESEAL_READ_SQL: &str = "SELECT a.version, x.credential_blob, x.credential_generation \
      FROM agent a JOIN agent_external x ON x.org_id = a.org_id AND x.agent_id = a.id WHERE a.org_id = $1 AND a.id = $2 AND a.kind = 'external'";
 
+/// `$1` = limit. It locks only `agent_observation`, and it never waits. The filter on `archived_at`
+/// is for a row that an older replica archived: that replica does not stop the probes.
+pub const LOCK_DUE_SQL: &str = "SELECT o.org_id, o.agent_id, EXTRACT(EPOCH FROM (now() - o.health_due_at))::float8 AS due_age \
+     FROM agent_observation o JOIN agent a ON a.org_id = o.org_id AND a.id = o.agent_id \
+     WHERE a.kind = 'external' AND a.archived_at IS NULL AND o.health_due_at <= now() \
+     AND (o.health_claim_expires_at IS NULL OR o.health_claim_expires_at <= now()) \
+     ORDER BY o.health_due_at, o.agent_id LIMIT $1 FOR UPDATE OF o SKIP LOCKED";
+
+/// `$1` = orgs, `$2` = agents, `$3` = claim in seconds, `$4` = period in seconds. `random()` runs
+/// for each row. The claim sets the next due time, so a slow probe does not make the period longer.
+const CLAIM_SQL: &str = "UPDATE agent_observation o SET health_claim_expires_at = clock_timestamp() + make_interval(secs => $3), \
+     health_claim_seq = o.health_claim_seq + 1, health_due_at = now() + make_interval(secs => $4 * (0.9 + 0.2 * random())) \
+     FROM unnest($1::uuid[], $2::uuid[]) AS k(org_id, agent_id) WHERE o.org_id = k.org_id AND o.agent_id = k.agent_id";
+
+/// `$1` = orgs, `$2` = agents. A new statement on purpose: it sees each admin write that committed
+/// before the lock. An admin write that commits later waits for the lock and then ends this claim.
+pub const READ_CLAIMED_SQL: &str = "SELECT a.org_id, a.id, o.health_claim_seq, x.url, x.health_path, x.protocol, x.protocol_version, x.route_generation \
+     FROM unnest($1::uuid[], $2::uuid[]) AS k(org_id, agent_id) \
+     JOIN agent_observation o ON o.org_id = k.org_id AND o.agent_id = k.agent_id \
+     JOIN agent_external x ON x.org_id = k.org_id AND x.agent_id = k.agent_id \
+     JOIN agent a ON a.org_id = k.org_id AND a.id = k.agent_id WHERE a.kind = 'external' AND a.archived_at IS NULL";
+
 /// The registry of external agents on a Postgres pool.
 #[derive(Debug, Clone)]
 pub struct PgExternalAgentRegistry {
@@ -160,7 +187,7 @@ impl From<RegistryError> for RowError {
     }
 }
 
-/// An unknown word is a store error for each caller but `routes`.
+/// An unknown word is a store error for each caller but `routes` and `claim_health_probes`.
 impl From<RowError> for RegistryError {
     fn from(e: RowError) -> Self {
         match e {
@@ -215,6 +242,18 @@ fn row_to_record(row: &QueryResult) -> Result<ExternalAgentRecord, RowError> {
             credential_result: word(row, "credential_result", CredentialResult::parse)?,
             credential_checked_at: opt_time(row.try_get("", "credential_checked_us").map_err(store)?)?,
         },
+    })
+}
+
+fn row_to_probe(row: &QueryResult) -> Result<ClaimedProbe, RowError> {
+    Ok(ClaimedProbe {
+        agent: AgentId::new(row.try_get("", "org_id").map_err(store)?, row.try_get("", "id").map_err(store)?),
+        url: row.try_get("", "url").map_err(store)?,
+        health_path: row.try_get("", "health_path").map_err(store)?,
+        protocol: word(row, "protocol", ExternalAgentProtocol::parse)?,
+        protocol_version: row.try_get("", "protocol_version").map_err(store)?,
+        route_generation: counter(row, "route_generation")?,
+        claim_seq: row.try_get("", "health_claim_seq").map_err(store)?,
     })
 }
 
@@ -601,5 +640,40 @@ impl ExternalAgentRegistry for PgExternalAgentRegistry {
         record_change(&tx, id, counter(&row, "version")?, ChangeAction::ResealCredential, &[], None, author).await?;
         tx.commit().await.map_err(store)?;
         Ok(generation + 1)
+    }
+
+    async fn claim_health_probes(&self, max: u32, timing: ProbeTiming) -> Result<ProbeClaim, RegistryError> {
+        let tx = self.db.begin().await.map_err(store)?;
+        let due = tx.query_all_raw(stmt(LOCK_DUE_SQL, vec![i64::from(max).into()])).await.map_err(store)?;
+        // The rows are in order of the due time, so the first one is the oldest.
+        let Some(oldest) = due.first() else {
+            return Ok(ProbeClaim {
+                probes: Vec::new(),
+                oldest_due_age: None,
+            });
+        };
+        let oldest_due_age = Duration::try_from_secs_f64(oldest.try_get("", "due_age").map_err(store)?).map_err(store)?;
+        let column = |name: &'static str| due.iter().map(|row| row.try_get("", name)).collect::<Result<Vec<Uuid>, _>>().map_err(store);
+        let (orgs, agents) = (column("org_id")?, column("agent_id")?);
+        let values = vec![orgs.clone().into(), agents.clone().into(), timing.claim.as_secs_f64().into(), timing.period.as_secs_f64().into()];
+        tx.execute_raw(stmt(CLAIM_SQL, values)).await.map_err(store)?;
+        let rows = tx.query_all_raw(stmt(READ_CLAIMED_SQL, vec![orgs.into(), agents.into()])).await.map_err(store)?;
+        let mut probes = Vec::with_capacity(rows.len());
+        for row in &rows {
+            match row_to_probe(row) {
+                Ok(probe) => probes.push(probe),
+                // One such row must not stop the probes of the other agents.
+                Err(RowError::UnknownWord(what)) => {
+                    let agent: Uuid = row.try_get("", "id").map_err(store)?;
+                    tracing::warn!(%agent, what, "the claim of health probes leaves out an external agent, because this binary does not know a stored word");
+                }
+                Err(RowError::Registry(e)) => return Err(e),
+            }
+        }
+        tx.commit().await.map_err(store)?;
+        Ok(ProbeClaim {
+            probes,
+            oldest_due_age: Some(oldest_due_age),
+        })
     }
 }

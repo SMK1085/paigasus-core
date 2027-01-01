@@ -274,6 +274,27 @@ pub struct ProbeTiming {
     pub claim: Duration,
 }
 
+/// An agent whose health probe the caller must make now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClaimedProbe {
+    pub agent: AgentId,
+    pub url: String,
+    pub health_path: Option<String>,
+    pub protocol: ExternalAgentProtocol,
+    pub protocol_version: String,
+    pub route_generation: u64,
+    /// The claim. A report must name it.
+    pub claim_seq: i64,
+}
+
+/// The result of one claim.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProbeClaim {
+    pub probes: Vec<ClaimedProbe>,
+    /// The age of the oldest due time of the locked rows. `None` when no row was due.
+    pub oldest_due_age: Option<Duration>,
+}
+
 /// What the gateway observed. No admin writes it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Observation {

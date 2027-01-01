@@ -14,7 +14,9 @@ use jiff::Timestamp;
 use uuid::Uuid;
 
 use crate::claim::{Claim, ClaimConfig};
-use crate::external_agent::{ChangeAuthor, ChangeRecord, CredentialChange, ExternalAgentFields, ExternalAgentPatch, ExternalAgentRecord, NewCredential, ResealCandidate, ResealWrite, SealedBlob};
+use crate::external_agent::{
+    ChangeAuthor, ChangeRecord, CredentialChange, ExternalAgentFields, ExternalAgentPatch, ExternalAgentRecord, NewCredential, ProbeClaim, ProbeTiming, ResealCandidate, ResealWrite, SealedBlob,
+};
 pub use crate::fault::FaultPoint;
 use crate::ids::{AgentId, EventId, InboxId, PrincipalId, ThreadId, TimerId};
 use crate::inbox::{Inbox, NewInboxEvent};
@@ -340,6 +342,12 @@ pub trait ExternalAgentRegistry: Send + Sync {
     /// generation and no time of the agent. An unknown agent, no stored blob, and a stored generation
     /// or key id that is not the expected one are all [`RegistryError::AgentCredentialChanged`].
     async fn reseal_credential(&self, write: &ResealWrite, author: &ChangeAuthor) -> Result<i64, RegistryError>;
+    /// Claim at most `max` active agents of all organizations whose health probe is due, the oldest
+    /// due time first. A disabled agent is included. The probes of the answer have no order. The
+    /// claim sets the next due time. It never waits for another claim or for a write of an admin: it
+    /// leaves out an agent that one of them holds. An agent with a stored word that this binary does
+    /// not know is claimed, but the answer leaves it out.
+    async fn claim_health_probes(&self, max: u32, timing: ProbeTiming) -> Result<ProbeClaim, RegistryError>;
 }
 
 /// What this host can run. The registry checks the model and the tools of an agent against it.

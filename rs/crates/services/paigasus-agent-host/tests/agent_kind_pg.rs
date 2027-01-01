@@ -266,6 +266,19 @@ async fn the_reseal_does_not_read_a_hosted_agent() {
     assert_eq!(rows(&db, external_agents::RESEAL_READ_SQL, key(&external())).await, 1);
 }
 
+/// Each of the two statements runs alone, because the filter of one hides the filter of the other.
+#[tokio::test]
+async fn the_claim_of_probes_does_not_take_a_hosted_agent() {
+    let Some((_node, db)) = hosted_with_side_rows().await else { return };
+    let ids = async |sql: &str, column: &str, values: Vec<Value>| {
+        let rows = db.query_all_raw(stmt(sql, values)).await.expect("the statement runs");
+        rows.iter().map(|row| row.try_get::<Uuid>("", column).expect("an agent id")).collect::<Vec<_>>()
+    };
+    assert_eq!(ids(external_agents::LOCK_DUE_SQL, "agent_id", vec![100_i64.into()]).await, [external().uuid()]);
+    let keys = vec![vec![org(), org()].into(), vec![hosted().uuid(), external().uuid()].into()];
+    assert_eq!(ids(external_agents::READ_CLAIMED_SQL, "id", keys).await, [external().uuid()]);
+}
+
 #[tokio::test]
 async fn the_row_lock_of_an_external_write_does_not_take_a_hosted_agent() {
     let Some((_node, db)) = two_kinds().await else { return };
