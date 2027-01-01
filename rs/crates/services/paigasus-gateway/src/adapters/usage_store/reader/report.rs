@@ -264,7 +264,7 @@ pub(super) async fn read(connection: &mut PgConnection, deadline: Deadline, view
         }
     }
     // After the names, so that a test can hold the report between two statements.
-    let losses = losses(connection, deadline, view, query.range.rounded()).await?;
+    let losses = losses(connection, deadline, view, query.filter.calls, query.range.rounded()).await?;
 
     Ok(UsageReport {
         included_kinds: kinds(view, query.filter.calls),
