@@ -1,0 +1,15 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// The words of the logs pages (SMA-1162). CLIENT-SAFE: no import. Words that the usage pages have too
+// are in usage/copy.ts.
+
+export const LOGS_COPY = {
+  subtitle: 'Single requests, newest first.',
+  userCalls: 'User calls.',
+  systemNotIncluded: 'System calls are not included.',
+  retention: 'The gateway keeps single requests for a limited time. Older ones can be missing here.',
+  badPage: 'This page link is not valid any more.',
+  newest: 'Newest',
+  older: 'Older',
+  judge: 'Tool policy judge',
+} as const;
