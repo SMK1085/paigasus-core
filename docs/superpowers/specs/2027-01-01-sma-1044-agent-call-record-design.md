@@ -751,7 +751,7 @@ test reads Redis only through `redis-cli` (the gate `repo:redis-connect-single-s
     than 1 GiB. `_none` is one subject, and each signed-in person can fill it. A record near its
     field limits is about 2 KiB (estimated), and then one org can fill the stream. With a smaller
     account disk the limit has less effect. `discard old` then removes the oldest records of all
-    orgs. Section 19 asks the owner about this.
+    orgs. The owner accepted this limit (section 19, N1).
 11. A caller with no confirmed org leaves its record on `_none`, and a tenant does not see it (6.5).
 12. **With the record path off, the log grows with each request** (7.3), and it holds text that a
     caller selects.
@@ -922,15 +922,13 @@ Changed after it:
 - Smaller points: more start checks, the limits of the loss counter and of `sequence`, the exact
   rule for a control character, more documents, two more tests.
 
-## 19. Open after the second challenge
+## 19. Decisions of the owner after the second challenge
 
-Two points can need a new decision of the owner. The document assumes the first option of each.
+The owner decided these points on 2027-01-01 and approved this document on the same day. This
+section gives no reason for a decision, because the owner gave none.
 
-| # | Question | Assumed | Other option |
-|---|---|---|---|
-| N1 | The limit for each subject does not isolate the orgs with the numbers of O4 (12, point 10). | Keep the numbers of O4 and state the limit. | Calculate the limit for each subject from `max_bytes`, or select a smaller number. A smaller number keeps fewer records for a busy org. |
-| N2 | With the default (off), each refused request writes one line `agent call record`, also over the rate limit (7.3). | No limit on these lines. The runbook states the volume. | A count in place of a line for `RATE_LIMIT`. Or no line `agent call record` until an operator sets a switch. |
-
-A third point needs a decision only if the owner wants a different behaviour: an absent publish
-grant deletes the records of the call lane, as on the decision lane (9). The other option keeps
-them in Redis and needs a change of the shared relay code.
+| # | Question | Decided by the owner, 2027-01-01 |
+|---|---|---|
+| N1 | The limit for each subject does not isolate the orgs with the numbers of O4 (12, point 10). | Keep the numbers of O4. The document and the runbook state that the limit for each subject decreases the harm and does not isolate the orgs. The runbook names this case, because the drop alert and the alert for a stalled relay do not show it. |
+| N2 | With the default (off), each refused request writes one line `agent call record`, also over the rate limit (7.3). | No limit on these lines. The release note and the runbook state the new log volume and the text that a caller selects. |
+| N3 | An absent publish grant deletes the records of the call lane (9). | No change. The behaviour is that of the decision lane. |
