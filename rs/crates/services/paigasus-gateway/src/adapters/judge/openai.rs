@@ -708,16 +708,24 @@ mod tests {
             judge_at(&m).judge(&input(), deadline, &SendMark::default()).await,
             Err(failed(JudgeFailure::Timeout, JudgeUsed::Prompt))
         );
-        // The connection closes in the body.
-        let m = mock(|_, _| {
-            let body = Body::from_stream(futures::stream::iter([
-                Ok::<_, std::io::Error>(Bytes::from_static(b"{\"choices\":")),
-                Err(std::io::Error::other("cut")),
-            ]));
-            std::future::ready(reply(200, body))
-        })
-        .await;
-        assert_eq!(judge_at(&m).judge(&input(), far(), &SendMark::default()).await, Err(failed(JudgeFailure::Transport, JudgeUsed::Prompt)));
+        // The headers arrive, and the connection closes in the body. A raw socket does this, so
+        // that the failure is in the body read and not in the send.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let mut request = [0u8; 65_536];
+                let _ = sock.read(&mut request).await;
+                let _ = sock.write_all(b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 100\r\n\r\n{\"choices\":").await;
+                let _ = sock.flush().await;
+                // The client reads the headers before the close.
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                drop(sock);
+            }
+        });
+        let cut = judge_with(&format!("http://{addr}/v1"), settings(), 64);
+        assert_eq!(cut.judge(&input(), far(), &SendMark::default()).await, Err(failed(JudgeFailure::Transport, JudgeUsed::Prompt)));
         // The connection closes before an answer, after the request went out.
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();

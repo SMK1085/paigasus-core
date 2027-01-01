@@ -135,7 +135,7 @@ impl JudgeDetector {
             let outcome = if hit.block { "cache_block" } else { "cache_allow" };
             return (verdict_finding(&hit).into_iter().collect(), Some(outcome));
         }
-        // The mark of the send. Nothing reads it yet: the usage record of the judge does.
+        // Nothing reads the mark yet. The usage record of the judge will read it.
         let sent = SendMark::default();
         match self.model.judge(&input, batch.deadline, &sent).await {
             Ok(v) => {
