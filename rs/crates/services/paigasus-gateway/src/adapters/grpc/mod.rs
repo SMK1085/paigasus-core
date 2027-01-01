@@ -2,7 +2,7 @@
 
 //! The inbound gRPC surface of the gateway (SMA-1158): `paigasus.gateway.v1.UsageService`.
 
-mod connections;
+pub mod connections;
 pub mod server;
 pub mod status;
 pub mod tls;

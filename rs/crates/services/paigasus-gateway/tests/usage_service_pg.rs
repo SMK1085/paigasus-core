@@ -4,6 +4,7 @@
 
 mod support;
 
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use axum::http::StatusCode;
@@ -320,6 +321,61 @@ async fn no_parameter_shows_another_person() {
     assert_eq!(status.code(), Code::PermissionDenied);
 }
 
+/// One page of the console for a member: the report and the lists, at one time. IAM denies no
+/// question, so it writes no audit record.
+#[tokio::test]
+async fn a_page_load_of_a_member_causes_no_denied_question() {
+    let Some((_pg, url)) = usage_pg::empty_postgres().await else { return };
+    let (iam, upstream) = (fake_iam().await, upstream().await);
+    let mut service = spawn_serving(&url, &iam, &upstream.base_url).await;
+    service.wait_store().await;
+    seed(&url).await;
+    let (mut report, mut facets) = (service.client().await, service.client().await);
+    let (since, until) = december();
+    let lists = pb::ListUsageFacetsRequest {
+        scope_prn: org_prn(ORG),
+        since,
+        until,
+        calls: 0,
+    };
+    let (report, facets) = tokio::join!(report.get_usage_report(bearer(MEMBER, by_model(org_prn(ORG)))), facets.list_usage_facets(bearer(MEMBER, lists)));
+    assert_eq!(report.expect("a report").into_inner().visibility, pb::UsageVisibility::Own as i32);
+    facets.expect("the lists");
+    assert_eq!(DENIED.load(Ordering::SeqCst), 0);
+    // The control: a real refusal is counted.
+    let mut client = service.client().await;
+    client.get_usage_report(bearer(MEMBER, by_model(team_prn(ORG, TEAM)))).await.unwrap_err();
+    assert_eq!(DENIED.load(Ordering::SeqCst), 1);
+}
+
+/// A removed team has no node in IAM. Its usage is not readable at the team scope, and it is
+/// readable through the organization scope with the team filter.
+#[tokio::test]
+async fn the_usage_of_a_removed_team_is_readable_through_the_organization_only() {
+    let Some((_pg, url)) = usage_pg::empty_postgres().await else { return };
+    let (iam, upstream) = (fake_iam().await, upstream().await);
+    let mut service = spawn_serving(&url, &iam, &upstream.base_url).await;
+    service.wait_store().await;
+    seed(&url).await;
+    let removed = Uuid::from_u128(0x0190a100_0000_7000_8000_0000000000e9);
+    let mut record = seeded(ORG, 9, &admin_principal(), "of-the-removed-team", 1_000, "1");
+    record.team_id = Some(removed);
+    record.project_id = None;
+    write(&url, &[record]).await;
+    let mut client = service.client().await;
+    let status = client.get_usage_report(bearer(ADMIN, by_model(team_prn(ORG, removed)))).await.unwrap_err();
+    assert_eq!((status.code(), reason(&status).as_str()), (Code::PermissionDenied, "insufficient-permissions"));
+    let request = pb::GetUsageReportRequest {
+        filter: Some(pb::UsageFilter {
+            team_id: removed.to_string(),
+            ..Default::default()
+        }),
+        ..by_model(org_prn(ORG))
+    };
+    let report = client.get_usage_report(bearer(ADMIN, request)).await.expect("a report").into_inner();
+    assert_eq!((report.totals.as_ref().expect("totals").requests, models(&report)), (1, vec!["of-the-removed-team".to_owned()]));
+}
+
 #[tokio::test]
 async fn the_order_by_cost_works_over_the_wire() {
     let Some((_pg, url)) = usage_pg::empty_postgres().await else { return };
@@ -455,12 +511,20 @@ async fn a_blocked_read_does_not_stop_the_writer_and_ends_with_a_typed_answer() 
     assert_eq!((status.code(), reason(&status).as_str()), (Code::ResourceExhausted, "rate-limited"));
     assert_eq!(service.gateway.chat().await, StatusCode::OK);
     service.until_metric("gateway_usage_written_total{sink=\"store\"} 1").await;
+    // One person has 2 places at the store: 2 reads end with the limit of the store, and 2 got no
+    // place in time.
+    let mut ends = Vec::new();
     for read in reads {
         let status = read.await.expect("a task").unwrap_err();
-        assert_eq!((status.code(), reason(&status).as_str()), (Code::Unavailable, "store-unavailable"), "{status:?}");
-        assert_eq!(status.get_details_error_info().expect("info").metadata["retryable"], "false");
+        let retryable = status.get_details_error_info().expect("info").metadata["retryable"].clone();
+        ends.push((reason(&status), retryable));
     }
+    ends.sort();
+    let end = |reason: &str, retryable: &str| (reason.to_owned(), retryable.to_owned());
+    let slow = end("store-unavailable", "false");
+    assert_eq!(ends, [end("rate-limited", "true"), end("rate-limited", "true"), slow.clone(), slow]);
     lock.rollback().await.expect("rollback");
+    client.get_usage_report(bearer(KEY, report_of(org_prn(ORG), today()))).await.expect("a report");
 }
 
 #[tokio::test]

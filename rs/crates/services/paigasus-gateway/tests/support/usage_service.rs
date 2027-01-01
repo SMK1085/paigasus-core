@@ -7,6 +7,7 @@
 #![allow(dead_code)]
 
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use axum::body::Bytes;
@@ -90,6 +91,10 @@ fn stored(asked: &str, id: Uuid, stored: String) -> Result<(String, String), i32
     }
 }
 
+/// The questions that the fake IAM denied. IAM writes one audit record for each. nextest runs each
+/// test in its own process, so the count is the count of one test.
+pub static DENIED: AtomicUsize = AtomicUsize::new(0);
+
 /// IAM for the gateway: `/readyz`, the chat calls of the key of [`ORG`] and the usage reads.
 pub async fn fake_iam() -> FakeModelIam {
     let (_reporter, health) = tonic_health::server::health_reporter();
@@ -112,9 +117,18 @@ pub async fn fake_iam() -> FakeModelIam {
             MEMBER => member_principal(),
             _ => return Err(UNAUTHENTICATED),
         };
+        let role_grants = if principal_prn == admin_principal() {
+            vec![iam_pb::RoleGrantRef {
+                scope_prn: org_prn(ORG),
+                role_key: "org_admin".to_owned(),
+            }]
+        } else {
+            Vec::new()
+        };
         Ok(iam_pb::IntrospectResponse {
             principal_prn,
             status: "active".to_owned(),
+            role_grants,
             ..Default::default()
         })
     });
@@ -126,6 +140,9 @@ pub async fn fake_iam() -> FakeModelIam {
             ref p if *p == admin_principal() => true,
             ref p => *p == key_principal(),
         };
+        if !allowed {
+            DENIED.fetch_add(1, Ordering::SeqCst);
+        }
         Ok(iam_pb::IsAuthorizedResponse { allowed, ..Default::default() })
     });
     routes = unary(routes, "/paigasus.iam.v1.TenancyService/GetTeam", |request: iam_pb::GetTeamRequest| {

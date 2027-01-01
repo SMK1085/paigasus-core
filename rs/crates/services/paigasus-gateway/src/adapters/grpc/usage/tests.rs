@@ -13,9 +13,10 @@ use tonic_types::StatusExt;
 use uuid::Uuid;
 
 use super::*;
+use crate::adapters::grpc::connections::ConnectionInfo;
 use crate::adapters::iam::client::CredentialSummary;
 use crate::adapters::iam::{CallerCredential, DpopContext, IamError, IamHealth, NodeKind, StoredNode};
-use crate::application::usage_read::limits::{CALL_LIMIT, MAX_AUTHENTICATIONS, MAX_CALLS, MAX_CALLS_PER_PRINCIPAL};
+use crate::application::usage_read::limits::{CALL_LIMIT, IAM_LIMIT, MAX_AUTHENTICATIONS_PER_PEER, MAX_CALLS, MAX_CALLS_PER_PRINCIPAL, READ_LIMIT, STORE_READS_PER_PRINCIPAL};
 use crate::domain::usage::{UsageKind, UsageOutcome, UsageSource};
 use crate::domain::usage_cost::CostStatus;
 use crate::domain::usage_read::*;
@@ -42,6 +43,8 @@ struct FakeIam {
     read_own: bool,
     /// The authentication does not answer.
     hang: bool,
+    /// Each call of IAM takes this time.
+    delay: Duration,
     calls: AtomicUsize,
     /// The authentications of a token that starts with `bad` which wait now.
     pending: Arc<AtomicUsize>,
@@ -70,6 +73,7 @@ impl Iam for FakeIam {
     }
     async fn introspect_api_key(&self, token: &str) -> Result<IntrospectApiKeyResponse, IamError> {
         self.calls.fetch_add(1, Ordering::SeqCst);
+        tokio::time::sleep(self.delay).await;
         if token.starts_with("bad") {
             let _waiting = Waiting::new(&self.pending);
             std::future::pending::<()>().await;
@@ -80,6 +84,7 @@ impl Iam for FakeIam {
         Ok(IntrospectApiKeyResponse::default())
     }
     async fn introspect_token(&self, token: &str, _: Option<DpopContext>) -> Result<IntrospectResponse, IamError> {
+        tokio::time::sleep(self.delay).await;
         Ok(IntrospectResponse {
             principal_prn: if token == "second" { second_person() } else { person() },
             status: "active".to_owned(),
@@ -87,6 +92,7 @@ impl Iam for FakeIam {
         })
     }
     async fn is_authorized_self(&self, _: &CallerCredential, _: &str, action: &str, _: &str) -> Result<bool, IamError> {
+        tokio::time::sleep(self.delay).await;
         Ok(match action {
             "ReadUsage" => self.read_usage,
             _ => self.read_own,
@@ -103,6 +109,7 @@ impl Iam for FakeIam {
 #[async_trait]
 impl TenancyNodes for FakeIam {
     async fn stored_node(&self, _: &CallerCredential, _: NodeKind, prn: &str) -> Result<StoredNode, IamError> {
+        tokio::time::sleep(self.delay).await;
         Ok(StoredNode {
             prn: prn.to_owned(),
             org_prn: org_prn(),
@@ -119,11 +126,14 @@ struct FakeReader {
     hang: bool,
     /// An own view of this principal waits in the reader.
     hang_for: Option<String>,
+    /// Each read takes this time.
+    delay: Duration,
 }
 
 impl FakeReader {
     async fn seen(&self, view: &UsageView) -> Result<(), UsageReadError> {
         self.views.lock().unwrap().push(view.clone());
+        tokio::time::sleep(self.delay).await;
         if self.hang || self.hang_for.as_deref().is_some_and(|p| view.own_principal() == Some(p)) {
             std::future::pending::<()>().await;
         }
@@ -327,13 +337,28 @@ fn own_service() -> Service {
     service_with(FakeIam { read_own: true, ..FakeIam::default() }, FakeReader::default())
 }
 
-fn request<T>(message: T) -> Request<T> {
+/// A service that allows each read, and answers it after `read_time`.
+pub(crate) fn service_for_listener(read_time: Duration) -> UsageGrpc {
+    service_with(
+        FakeIam {
+            read_usage: true,
+            ..FakeIam::default()
+        },
+        FakeReader {
+            delay: read_time,
+            ..FakeReader::default()
+        },
+    )
+    .grpc
+}
+
+pub(crate) fn request<T>(message: T) -> Request<T> {
     let mut request = Request::new(message);
     request.metadata_mut().insert("authorization", "Bearer the-token".parse().unwrap());
     request
 }
 
-fn report_request() -> pb::GetUsageReportRequest {
+pub(crate) fn report_request() -> pb::GetUsageReportRequest {
     pb::GetUsageReportRequest {
         scope_prn: org_prn(),
         since: at(SINCE),
@@ -422,7 +447,14 @@ fn with_token<T>(token: &str, message: T) -> Request<T> {
     request
 }
 
-/// A client with no valid credential must not use the places of the reads.
+/// `request`, as from the connection of the peer `10.0.0.<n>`.
+fn from_peer<T>(n: u8, mut request: Request<T>) -> Request<T> {
+    let address = std::net::IpAddr::V4(std::net::Ipv4Addr::new(10, 0, 0, n));
+    request.extensions_mut().insert(ConnectionInfo::new(Some(address)));
+    request
+}
+
+/// A client with no valid credential must not use the places of another client.
 #[tokio::test]
 async fn a_flood_of_bad_tokens_does_not_stop_a_valid_read() {
     let service = service();
@@ -430,26 +462,27 @@ async fn a_flood_of_bad_tokens_does_not_stop_a_valid_read() {
     let flood: Vec<_> = (0..64)
         .map(|n| {
             let grpc = grpc.clone();
-            tokio::spawn(async move { grpc.get_usage_report(with_token(&format!("bad-{n}"), report_request())).await.map(drop) })
+            tokio::spawn(async move { grpc.get_usage_report(from_peer(1, with_token(&format!("bad-{n}"), report_request()))).await.map(drop) })
         })
         .collect();
     for _ in 0..1_000 {
         tokio::task::yield_now().await;
     }
-    // IAM has at most the calls of the authentication bound. Each other call is refused.
-    assert_eq!(service.iam.pending.load(Ordering::SeqCst), MAX_AUTHENTICATIONS);
+    // IAM has at most the calls of one peer. Each other call of that peer is refused.
+    assert_eq!(service.iam.pending.load(Ordering::SeqCst), MAX_AUTHENTICATIONS_PER_PEER);
     let refused = flood.iter().filter(|task| task.is_finished()).count();
-    assert_eq!(refused, 64 - MAX_AUTHENTICATIONS);
+    assert_eq!(refused, 64 - MAX_AUTHENTICATIONS_PER_PEER);
     // The flood holds no place of a read.
     let places: Vec<_> = (0..MAX_CALLS).map(|_| grpc.limits.enter().expect("each place of a read is free")).collect();
     drop(places);
-    // A call with no credential asks nothing and ends no waiting authentication.
-    let status = grpc.get_usage_report(Request::new(report_request())).await.unwrap_err();
+    // A call with no credential asks nothing.
+    let status = grpc.get_usage_report(from_peer(1, Request::new(report_request()))).await.unwrap_err();
     assert_eq!(status.code(), Code::Unauthenticated);
-    assert_eq!(service.iam.pending.load(Ordering::SeqCst), MAX_AUTHENTICATIONS);
-    let read = tokio::time::timeout(Duration::from_secs(1), grpc.get_usage_report(request(report_request()))).await;
+    let read = tokio::time::timeout(Duration::from_secs(1), grpc.get_usage_report(from_peer(2, request(report_request())))).await;
     assert!(matches!(&read, Ok(Ok(_))), "{:?}", read.map(|r| r.map(drop)));
     assert_eq!(service.reader.views.lock().unwrap().len(), 1);
+    // The other peer ended no authentication of the flood.
+    assert_eq!(service.iam.pending.load(Ordering::SeqCst), MAX_AUTHENTICATIONS_PER_PEER);
     for task in flood {
         task.abort();
         let _ = task.await;
@@ -466,7 +499,7 @@ async fn one_caller_with_many_calls_does_not_stop_a_second_caller() {
         },
     );
     let grpc = Arc::new(service.grpc);
-    let held = waiting_calls(&grpc, &service.reader, MAX_CALLS_PER_PRINCIPAL).await;
+    let held = waiting_calls(&grpc, &service.reader, STORE_READS_PER_PRINCIPAL).await;
     let more: Vec<_> = (0..60)
         .map(|_| {
             let grpc = grpc.clone();
@@ -482,6 +515,131 @@ async fn one_caller_with_many_calls_does_not_stop_a_second_caller() {
         task.abort();
         let _ = task.await;
     }
+}
+
+/// A continuous flood must not end the authentication of another call.
+#[tokio::test]
+async fn a_new_call_ends_no_running_authentication() {
+    let service = service();
+    let grpc = Arc::new(service.grpc);
+    let mut held = Vec::new();
+    let bad = |n: usize| {
+        let grpc = grpc.clone();
+        tokio::spawn(async move { grpc.get_usage_report(with_token(&format!("bad-{n}"), report_request())).await.map(drop) })
+    };
+    // Fill the authentication bound.
+    for n in 0..256 {
+        let task = bad(n);
+        for _ in 0..50 {
+            tokio::task::yield_now().await;
+        }
+        if task.is_finished() {
+            let status = task.await.unwrap().unwrap_err();
+            assert_eq!((status.code(), reason(&status).as_str()), (Code::ResourceExhausted, "rate-limited"));
+            assert_eq!(status.get_details_error_info().unwrap().metadata["retryable"], "true");
+            break;
+        }
+        held.push(task);
+    }
+    assert!(!held.is_empty() && held.len() < 256);
+    assert!(held.iter().all(|task| !task.is_finished()), "a running authentication was ended");
+    for task in held {
+        task.abort();
+        let _ = task.await;
+    }
+}
+
+/// The store has few connections. One caller with slow reads must leave one for another caller.
+#[tokio::test(start_paused = true)]
+async fn one_caller_with_slow_reads_leaves_a_store_read_for_a_second_caller() {
+    let service = service_with(
+        FakeIam { read_own: true, ..FakeIam::default() },
+        FakeReader {
+            hang_for: Some(person()),
+            ..FakeReader::default()
+        },
+    );
+    let grpc = Arc::new(service.grpc);
+    let tasks: Vec<_> = (0..4)
+        .map(|_| {
+            let grpc = grpc.clone();
+            tokio::spawn(async move { grpc.get_usage_report(request(report_request())).await.map(drop) })
+        })
+        .collect();
+    for _ in 0..1_000 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(service.reader.views.lock().unwrap().len(), 2, "one principal holds at most half of the pool");
+    let started = tokio::time::Instant::now();
+    grpc.get_usage_report(with_token("second", report_request())).await.expect("the second caller reads");
+    assert_eq!(started.elapsed(), Duration::ZERO, "the second caller does not wait");
+    for task in tasks {
+        task.abort();
+        let _ = task.await;
+    }
+}
+
+/// A caller that cancels and sends again must not get more reads at the store: a cancelled read
+/// keeps its connection until the store ends it.
+#[tokio::test(start_paused = true)]
+async fn cancel_and_resend_does_not_pass_the_store_bound() {
+    let service = service_with(
+        FakeIam { read_own: true, ..FakeIam::default() },
+        FakeReader {
+            hang_for: Some(person()),
+            ..FakeReader::default()
+        },
+    );
+    let grpc = Arc::new(service.grpc);
+    for _ in 0..3 {
+        let tasks: Vec<_> = (0..4)
+            .map(|_| {
+                let grpc = grpc.clone();
+                tokio::spawn(async move { grpc.get_usage_report(request(report_request())).await.map(drop) })
+            })
+            .collect();
+        for _ in 0..1_000 {
+            tokio::task::yield_now().await;
+        }
+        for task in tasks {
+            task.abort();
+            let _ = task.await;
+        }
+    }
+    assert_eq!(service.reader.views.lock().unwrap().len(), 2);
+    // The second caller still reads.
+    grpc.get_usage_report(with_token("second", report_request())).await.expect("the second caller reads");
+    // The store ends the abandoned reads at its own limit, and then the caller reads again.
+    tokio::time::sleep(Duration::from_secs(9)).await;
+    let status = grpc.get_usage_report(request(report_request())).await.unwrap_err();
+    assert_eq!((status.code(), reason(&status).as_str()), (Code::Unavailable, "store-unavailable"));
+    assert_eq!(service.reader.views.lock().unwrap().len(), 4);
+}
+
+/// IAM answers each call just below its own limit of 2 seconds. A team read makes four calls. The
+/// store then still has its own full time, and its answer is the answer of the store.
+#[tokio::test(start_paused = true)]
+async fn slow_iam_does_not_take_the_time_of_the_store() {
+    let slow = || FakeIam {
+        read_usage: true,
+        delay: Duration::from_millis(1_900),
+        ..FakeIam::default()
+    };
+    let team = || pb::GetUsageReportRequest {
+        scope_prn: UsageScope::Team { org: ORG, team: ORG }.prn(),
+        ..report_request()
+    };
+    let fast_store = service_with(slow(), FakeReader::default());
+    let started = tokio::time::Instant::now();
+    fast_store.grpc.get_usage_report(request(team())).await.expect("a slow IAM is not a slow store");
+    assert_eq!(started.elapsed().as_millis(), 7_600);
+
+    let slow_store = service_with(slow(), FakeReader { hang: true, ..FakeReader::default() });
+    let started = tokio::time::Instant::now();
+    let status = slow_store.grpc.get_usage_report(request(team())).await.unwrap_err();
+    assert_eq!((status.code(), reason(&status).as_str()), (Code::Unavailable, "store-unavailable"));
+    assert_eq!(status.get_details_error_info().unwrap().metadata["retryable"], "false");
+    assert_eq!(started.elapsed().as_millis(), 7_600 + 8_000);
 }
 
 #[tokio::test]
@@ -712,7 +870,7 @@ async fn waiting_calls(grpc: &Arc<UsageGrpc>, reader: &FakeReader, n: usize) -> 
     tasks
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn the_fifth_call_of_a_principal_is_refused_and_a_cancelled_call_gives_its_place_back() {
     let service = service_with(
         FakeIam {
@@ -722,16 +880,41 @@ async fn the_fifth_call_of_a_principal_is_refused_and_a_cancelled_call_gives_its
         FakeReader { hang: true, ..FakeReader::default() },
     );
     let grpc = Arc::new(service.grpc);
-    let tasks = waiting_calls(&grpc, &service.reader, MAX_CALLS_PER_PRINCIPAL).await;
+    let tasks: Vec<_> = (0..MAX_CALLS_PER_PRINCIPAL)
+        .map(|_| {
+            let grpc = grpc.clone();
+            tokio::spawn(async move { grpc.get_usage_report(request(report_request())).await.map(drop) })
+        })
+        .collect();
+    for _ in 0..1_000 {
+        tokio::task::yield_now().await;
+    }
     let status = grpc.get_usage_report(request(report_request())).await.unwrap_err();
     assert_eq!((status.code(), reason(&status).as_str()), (Code::ResourceExhausted, "rate-limited"));
-    assert_eq!(service.reader.views.lock().unwrap().len(), MAX_CALLS_PER_PRINCIPAL);
+    assert_eq!(service.reader.views.lock().unwrap().len(), STORE_READS_PER_PRINCIPAL);
 
     for task in tasks {
         task.abort();
         let _ = task.await;
     }
-    waiting_calls(&grpc, &service.reader, MAX_CALLS_PER_PRINCIPAL).await;
+    let free: Vec<_> = (0..MAX_CALLS_PER_PRINCIPAL).map(|_| grpc.limits.principal(&person()).expect("the place is free")).collect();
+    drop(free);
+}
+
+/// A read that gets no place at the store in time is refused, and it can be tried again.
+#[tokio::test(start_paused = true)]
+async fn a_read_with_no_place_at_the_store_in_time_is_refused() {
+    let service = service();
+    let held = [service.grpc.limits.store("a").await, service.grpc.limits.store("a").await, service.grpc.limits.store("b").await];
+    assert!(held.iter().all(Option::is_some));
+    let started = tokio::time::Instant::now();
+    let status = service.grpc.get_usage_report(request(report_request())).await.unwrap_err();
+    assert_eq!((status.code(), reason(&status).as_str()), (Code::ResourceExhausted, "rate-limited"));
+    assert_eq!(status.get_details_error_info().unwrap().metadata["retryable"], "true");
+    assert_eq!(started.elapsed(), Duration::from_secs(2));
+    assert!(service.reader.views.lock().unwrap().is_empty());
+    drop(held);
+    service.grpc.get_usage_report(request(report_request())).await.expect("a read");
 }
 
 #[tokio::test]
@@ -752,7 +935,8 @@ async fn a_call_over_the_limit_has_a_typed_answer() {
     let started = tokio::time::Instant::now();
     let status = iam.grpc.get_usage_report(request(report_request())).await.unwrap_err();
     assert_eq!((status.code(), reason(&status).as_str()), (Code::Unavailable, "iam-unavailable"));
-    assert_eq!(started.elapsed().as_secs(), CALL_LIMIT.as_secs());
+    assert_eq!(started.elapsed(), IAM_LIMIT);
+    assert_eq!(status.get_details_error_info().unwrap().metadata["retryable"], "true");
 
     // In the read: the query took too long, and a retry does not help.
     let read = service_with(
@@ -766,9 +950,9 @@ async fn a_call_over_the_limit_has_a_typed_answer() {
     let status = read.grpc.get_usage_report(request(report_request())).await.unwrap_err();
     assert_eq!((status.code(), reason(&status).as_str()), (Code::Unavailable, "store-unavailable"));
     assert_eq!(status.get_details_error_info().unwrap().metadata["retryable"], "false");
-    assert_eq!(started.elapsed().as_secs(), CALL_LIMIT.as_secs());
-    // A read takes at most 8 s, and the console waits 10 s.
-    assert!(CALL_LIMIT > Duration::from_secs(8) && CALL_LIMIT < Duration::from_secs(10));
+    assert_eq!(started.elapsed(), READ_LIMIT);
+    // The IAM steps, the wait for the store and the read.
+    assert_eq!(CALL_LIMIT, Duration::from_millis(18_500));
 }
 
 const METHODS: [&str; 4] = ["GetUsageReport", "ListUsageFacets", "ListUsageRecords", "GetUsageRecord"];

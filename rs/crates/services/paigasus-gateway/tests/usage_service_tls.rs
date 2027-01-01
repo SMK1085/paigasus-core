@@ -127,8 +127,8 @@ async fn a_key_of_another_certificate_stops_the_boot() {
     assert!(!log.contains(&dir) && !log.contains("BEGIN"), "no path and no file content: {log}");
 }
 
-/// The listener keeps this number of connections.
-const CONNECTIONS: usize = 256;
+/// The listener keeps this number of connections of one peer address. The test has one address.
+const CONNECTIONS: usize = 64;
 
 /// `true`: the server keeps the connection. It sends its HTTP/2 settings first, and a connection
 /// above the limit gets its end.
@@ -138,7 +138,7 @@ async fn kept(stream: &mut tokio::net::TcpStream) -> bool {
 }
 
 #[tokio::test]
-async fn the_listener_holds_at_most_256_connections() {
+async fn the_listener_holds_at_most_64_connections_of_one_peer() {
     let (iam, upstream) = (fake_iam().await, upstream().await);
     let url = format!("postgres://usage:u@{}/usage", closed_addr().await);
     let mut service = spawn("grpc_addr = \"{grpc}\"", &usage_tables(&url), &iam, &upstream.base_url).await;
@@ -166,7 +166,7 @@ async fn the_listener_holds_at_most_256_connections() {
 
 /// The same limit with TLS: a connection counts after its handshake.
 #[tokio::test]
-async fn the_listener_holds_at_most_256_tls_connections() {
+async fn the_listener_holds_at_most_64_tls_connections_of_one_peer() {
     let (iam, upstream) = (fake_iam().await, upstream().await);
     let server = pair();
     let tls = Tls::new(&server.cert, &server.key);

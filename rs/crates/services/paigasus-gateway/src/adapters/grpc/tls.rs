@@ -17,7 +17,7 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::watch;
 use tokio::task::JoinSet;
 use tokio_stream::Stream;
-use tonic::transport::server::{Connected, TcpIncoming};
+use tonic::transport::server::{Connected, TcpConnectInfo, TcpIncoming, TlsConnectInfo};
 
 /// The metric names of the listener.
 pub struct GatewayGrpcTlsMetrics;
@@ -63,7 +63,7 @@ impl UsageGrpcTls {
         incoming: TcpIncoming,
         shutdown: &watch::Receiver<()>,
         servers: &mut JoinSet<anyhow::Result<()>>,
-    ) -> impl Stream<Item = io::Result<impl AsyncRead + AsyncWrite + Connected + Unpin + Send + 'static>> + Send + 'static {
+    ) -> impl Stream<Item = io::Result<impl AsyncRead + AsyncWrite + Connected<ConnectInfo = TlsConnectInfo<TcpConnectInfo>> + Unpin + Send + 'static>> + Send + 'static {
         let (connections, driver) = tls_incoming::<GatewayGrpcTlsMetrics>(incoming, self.config, AcceptLimits::default(), shutdown.clone());
         let reload = self.cert.run(self.reload_interval, shutdown.clone());
         servers.spawn(async move {

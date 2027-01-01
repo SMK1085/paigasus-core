@@ -12,34 +12,39 @@ use tokio::task::JoinSet;
 use tonic::transport::Server;
 use tonic::transport::server::TcpIncoming;
 
-use super::connections::limit_connections;
+use super::connections::{ListenerLimits, limit_connections};
 use super::tls::UsageGrpcTls;
 use super::usage::UsageGrpc;
+use crate::application::usage_read::limits::CALL_LIMIT;
 
-/// Stops a call that the time limit of the service did not stop. It is above `CALL_LIMIT`, so the
+/// Stops a call that the time limits of the service did not stop. It is above `CALL_LIMIT`, so the
 /// service gives its typed answer first.
-const CALL_BACKSTOP: Duration = Duration::from_millis(9_500);
+const CALL_BACKSTOP: Duration = CALL_LIMIT.saturating_add(Duration::from_millis(500));
 /// The longest wait for the calls in flight at a shutdown. A client that stays connected must not
-/// stop the drain of the usage records, which starts after the servers end.
-const DRAIN: Duration = Duration::from_secs(9);
+/// stop the drain of the usage records, which starts after the servers end. With the drains after
+/// it, the shutdown stays below the 30 seconds that Kubernetes gives a Pod.
+const DRAIN: Duration = CALL_LIMIT;
 /// The headers of one call. An access token can be several kibibytes.
 const MAX_HEADER_LIST: u32 = 64 * 1024;
 /// A usage request holds some short texts only.
 const MAX_REQUEST: usize = 64 * 1024;
-const MAX_STREAMS_PER_CONNECTION: u32 = 100;
+/// The calls in flight of one connection. The replica admits 32 reads at one time.
+const MAX_STREAMS_PER_CONNECTION: u32 = 32;
 /// An HTTP/2 ping at this interval, and the end of a connection with no answer in
 /// [`KEEPALIVE_TIMEOUT`].
 const KEEPALIVE: Duration = Duration::from_secs(30);
 const KEEPALIVE_TIMEOUT: Duration = Duration::from_secs(20);
-/// The connections of the listener at one time. The only client is the gateway console, and one
-/// process of it holds a few connections.
-const MAX_CONNECTIONS: usize = 256;
-
 /// Serves `service` on `listener`, with TLS when `tls` is there. The tasks go on `servers` and end
 /// on `shutdown`.
 pub fn spawn_usage_server(listener: TcpListener, tls: Option<UsageGrpcTls>, service: UsageGrpc, shutdown: &watch::Receiver<()>, servers: &mut JoinSet<anyhow::Result<()>>) {
+    spawn_with_limits(listener, tls, service, ListenerLimits::default(), shutdown, servers);
+}
+
+fn spawn_with_limits(listener: TcpListener, tls: Option<UsageGrpcTls>, service: UsageGrpc, limits: ListenerLimits, shutdown: &watch::Receiver<()>, servers: &mut JoinSet<anyhow::Result<()>>) {
     let router = Server::builder()
         .layer(paigasus_observability::CorrelationLayer)
+        .max_connection_age(limits.max_age)
+        .max_connection_age_grace(limits.age_grace)
         .timeout(CALL_BACKSTOP)
         .http2_max_header_list_size(MAX_HEADER_LIST)
         .max_concurrent_streams(MAX_STREAMS_PER_CONNECTION)
@@ -51,15 +56,15 @@ pub fn spawn_usage_server(listener: TcpListener, tls: Option<UsageGrpcTls>, serv
     let stop = async move {
         let _ = signal.changed().await;
     };
-    let limit = shutdown.clone();
+    let drained = shutdown.clone();
     match tls {
         Some(tls) => {
-            let connections = limit_connections(tls.incoming(incoming, shutdown, servers), MAX_CONNECTIONS);
-            servers.spawn(bounded_drain(router.serve_with_incoming_shutdown(connections, stop), limit));
+            let connections = limit_connections(tls.incoming(incoming, shutdown, servers), limits);
+            servers.spawn(bounded_drain(router.serve_with_incoming_shutdown(connections, stop), drained));
         }
         None => {
-            let connections = limit_connections(incoming, MAX_CONNECTIONS);
-            servers.spawn(bounded_drain(router.serve_with_incoming_shutdown(connections, stop), limit));
+            let connections = limit_connections(incoming, limits);
+            servers.spawn(bounded_drain(router.serve_with_incoming_shutdown(connections, stop), drained));
         }
     }
 }
@@ -76,5 +81,148 @@ async fn bounded_drain(serve: impl Future<Output = Result<(), tonic::transport::
             tracing::warn!("shutdown: usage reads still ran after the drain limit of the gRPC listener");
             Ok(())
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::SocketAddr;
+
+    use paigasus_proto::paigasus::gateway::v1::usage_service_client::UsageServiceClient;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpStream;
+    use tokio::time::Instant;
+    use tonic::transport::{Channel, Endpoint};
+
+    use super::*;
+    use crate::adapters::grpc::usage::tests::{report_request, request, service_for_listener};
+
+    struct Listener {
+        addr: SocketAddr,
+        _stop: watch::Sender<()>,
+        _servers: JoinSet<anyhow::Result<()>>,
+    }
+
+    /// A plaintext listener with a service that answers each read after `read_time`.
+    async fn listen(limits: ListenerLimits, read_time: Duration) -> Listener {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("an address");
+        let (stop, stopped) = watch::channel(());
+        let mut servers = JoinSet::new();
+        spawn_with_limits(listener, None, service_for_listener(read_time), limits, &stopped, &mut servers);
+        Listener { addr, _stop: stop, _servers: servers }
+    }
+
+    async fn client(addr: SocketAddr) -> UsageServiceClient<Channel> {
+        let channel = Endpoint::from_shared(format!("http://{addr}")).expect("an endpoint").connect().await.expect("connect");
+        UsageServiceClient::new(channel)
+    }
+
+    /// `true`: the server closed the connection within `within`.
+    async fn closed(stream: &mut TcpStream, within: Duration) -> bool {
+        let mut buffer = [0u8; 1024];
+        tokio::time::timeout(within, async { while matches!(stream.read(&mut buffer).await, Ok(n) if n > 0) {} }).await.is_ok()
+    }
+
+    /// `true`: the server keeps the new connection. It sends its HTTP/2 settings first.
+    async fn kept(stream: &mut TcpStream) -> bool {
+        let mut first = [0u8; 9];
+        matches!(tokio::time::timeout(Duration::from_secs(5), stream.read_exact(&mut first)).await, Ok(Ok(_)))
+    }
+
+    /// A client with no credential holds each place, with no byte. It loses them.
+    #[tokio::test]
+    async fn silent_connections_lose_their_places_and_a_new_call_works() {
+        let limits = ListenerLimits {
+            per_peer: 1_000,
+            first_call: Duration::from_secs(2),
+            ..ListenerLimits::default()
+        };
+        let listener = listen(limits, Duration::ZERO).await;
+        let mut held = Vec::new();
+        for n in 0..256 {
+            let mut stream = TcpStream::connect(listener.addr).await.expect("connect");
+            assert!(kept(&mut stream).await, "connection {n}");
+            held.push(stream);
+        }
+        let mut over = TcpStream::connect(listener.addr).await.expect("connect");
+        assert!(!kept(&mut over).await, "a connection above the limit");
+        for stream in &mut held {
+            assert!(closed(stream, Duration::from_secs(10)).await);
+        }
+        client(listener.addr).await.get_usage_report(request(report_request())).await.expect("a read");
+    }
+
+    #[tokio::test]
+    async fn one_peer_has_a_limit_below_the_limit_of_the_listener() {
+        let limits = ListenerLimits {
+            per_peer: 2,
+            ..ListenerLimits::default()
+        };
+        let listener = listen(limits, Duration::ZERO).await;
+        let mut held = Vec::new();
+        for _ in 0..2 {
+            let mut stream = TcpStream::connect(listener.addr).await.expect("connect");
+            assert!(kept(&mut stream).await);
+            held.push(stream);
+        }
+        let mut over = TcpStream::connect(listener.addr).await.expect("connect");
+        assert!(!kept(&mut over).await, "a third connection of one peer");
+        assert_eq!(ListenerLimits::default().per_peer, 64);
+        assert_eq!(ListenerLimits::default().connections, 256);
+    }
+
+    /// The HTTP/2 preface and pings are no call.
+    #[tokio::test]
+    async fn a_connection_that_only_pings_is_closed() {
+        let limits = ListenerLimits {
+            first_call: Duration::from_secs(1),
+            ..ListenerLimits::default()
+        };
+        let listener = listen(limits, Duration::ZERO).await;
+        let stream = TcpStream::connect(listener.addr).await.expect("connect");
+        let (mut from_server, mut to_server) = stream.into_split();
+        // The preface and an empty SETTINGS frame.
+        to_server.write_all(b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n\0\0\0\x04\0\0\0\0\0").await.expect("the preface");
+        let pings = tokio::spawn(async move {
+            let ping = [0, 0, 8, 6, 0, 0, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8];
+            while to_server.write_all(&ping).await.is_ok() {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+        });
+        let started = Instant::now();
+        let mut buffer = [0u8; 1024];
+        let ended = tokio::time::timeout(Duration::from_secs(10), async { while matches!(from_server.read(&mut buffer).await, Ok(n) if n > 0) {} }).await;
+        assert!(ended.is_ok(), "the connection stayed open");
+        assert!(started.elapsed() >= Duration::from_millis(900), "{:?}", started.elapsed());
+        pings.abort();
+    }
+
+    /// A read that is in flight at the age limit ends well, and the next one uses a new
+    /// connection.
+    #[tokio::test]
+    async fn a_read_across_the_age_limit_ends_well_and_the_client_connects_again() {
+        let limits = ListenerLimits {
+            per_peer: 2,
+            max_age: Duration::from_secs(1),
+            age_grace: Duration::from_secs(10),
+            ..ListenerLimits::default()
+        };
+        let listener = listen(limits, Duration::from_secs(2)).await;
+        let mut client = client(listener.addr).await;
+        let started = Instant::now();
+        client.get_usage_report(request(report_request())).await.expect("a read across the age limit");
+        assert!(started.elapsed() >= Duration::from_secs(2));
+        for _ in 0..3 {
+            client.get_usage_report(request(report_request())).await.expect("a read on a new connection");
+        }
+    }
+
+    /// A call that outlives the grace time is cut. The grace time of the listener is above the time
+    /// limit of a call.
+    #[test]
+    fn the_grace_time_is_above_the_time_of_a_call() {
+        assert!(ListenerLimits::default().age_grace > CALL_BACKSTOP);
+        assert!(CALL_BACKSTOP > CALL_LIMIT);
     }
 }
