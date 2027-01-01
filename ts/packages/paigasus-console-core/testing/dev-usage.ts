@@ -54,7 +54,8 @@ function totals(requests: bigint, noPrice: bigint = requests / 8n, price: bigint
   };
 }
 
-const LONG_MODEL = `a-very-long-model-name-of-a-local-server/${'quantised-and-fine-tuned-'.repeat(6)}v7`;
+// At most 128 characters, as the gateway allows (SMA-1162).
+const LONG_MODEL = `a-very-long-model-name-of-a-local-server/${'quantised-and-fine-tuned-'.repeat(3)}v7`;
 
 type Row = { id: string; name: string; keyPrefix?: string; share: bigint; priced?: boolean; price?: bigint };
 
