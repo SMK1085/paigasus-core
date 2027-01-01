@@ -1516,12 +1516,20 @@ async fn the_call_publisher_has_no_other_right() {
         "gateway.decision.00000000-0000-0000-0000-000000000007",
         "$KV.GATEWAY_DECISIONS_GEN.x",
         "$JS.API.DIRECT.GET.KV_GATEWAY_DECISIONS_GEN.x",
+        "$JS.API.DIRECT.GET.GATEWAY_AGENT_CALLS",
+        "$JS.API.CONSUMER.CREATE.GATEWAY_DECISIONS",
+        "$JS.API.CONSUMER.CREATE.GATEWAY_DECISIONS.x",
+        "$JS.API.STREAM.MSG.GET.GATEWAY_DECISIONS",
+        "$JS.API.DIRECT.GET.GATEWAY_DECISIONS",
+        "$JS.API.STREAM.CREATE.GATEWAY_DECISIONS",
     ] {
         expect_publish_denied(&client, &mut events, subject).await;
     }
-    let _sub = client.subscribe("gateway.agent_call.>").await.expect("accepted locally, then refused");
-    client.flush().await.expect("flush");
-    expect_permissions_violation(&mut events, "gateway.agent_call.>").await;
+    for subject in ["gateway.agent_call.>", "gateway.decision.>"] {
+        let _sub = client.subscribe(subject).await.expect("accepted locally, then refused");
+        client.flush().await.expect("flush");
+        expect_permissions_violation(&mut events, subject).await;
+    }
 }
 
 #[tokio::test]

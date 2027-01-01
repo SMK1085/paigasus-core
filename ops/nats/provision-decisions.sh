@@ -160,8 +160,13 @@ check_stream_shape() {
   if [ -n "$expected_bytes" ]; then
     limits="$(printf '%s' "$info" | jq -r '"\(.config.max_bytes) \(.config.max_msgs_per_subject)"')"
     if [ "$limits" != "$expected_bytes $expected_per_subject" ]; then
+      local remedy_bytes
+      remedy_bytes="$(cli_bytes "$expected_bytes")"
       echo "REFUSED: the existing stream $name has max_bytes and max_msgs_per_subject '$limits'," \
-           "not '$expected_bytes $expected_per_subject'. This script changes no live stream." >&2
+           "not '$expected_bytes $expected_per_subject'. This script changes no live stream." \
+           "To change it, run 'nats stream edit $name --max-bytes $remedy_bytes" \
+           "--max-msgs-per-subject $expected_per_subject' with the provisioner creds, then run this script again." \
+           "A smaller limit removes the oldest records." >&2
       return 1
     fi
   fi
