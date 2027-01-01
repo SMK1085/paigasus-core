@@ -15,6 +15,9 @@ import { formatDuration, type LogRowView } from './view';
 
 type Context = { readonly own: boolean };
 
+/** The text takes the width of its column, and no more. */
+const FILL = 'block max-w-full';
+
 const TONES: Readonly<Record<LogRowView['result'], BadgeTone>> = {
   succeeded: 'neutral',
   'upstream-error': 'warning',
@@ -34,75 +37,82 @@ function Result({ row }: { readonly row: LogRowView }): ReactElement {
   );
 }
 
-function Tokens({ value, estimated }: { readonly value: number | null; readonly estimated: boolean }): ReactElement {
-  if (value === null) return <>–</>;
+/** A value and its mark `est.`. The mark goes below the value in a narrow window. */
+function Value({ text, estimated }: { readonly text: string; readonly estimated: boolean }): ReactElement {
   return (
     <>
-      {formatCount(value)}
-      {estimated ? <Estimated /> : null}
+      <span className="whitespace-nowrap">{text}</span>
+      {estimated ? (
+        <span className="max-2xl:block">
+          <Estimated />
+        </span>
+      ) : null}
     </>
   );
+}
+
+function Tokens({ value, estimated }: { readonly value: number | null; readonly estimated: boolean }): ReactElement {
+  if (value === null) return <>–</>;
+  return <Value text={formatCount(value)} estimated={estimated} />;
 }
 
 function Caller({ caller }: { readonly caller: LogRowView['caller'] }): ReactElement | null {
   if (caller === null) return null;
   return (
     <>
-      <TruncatedText text={visibleName(caller.name)} className="max-w-48" />
-      {caller.keyPrefix === null ? null : <bdi className="text-muted-foreground ml-2 text-xs">{visibleName(caller.keyPrefix)}</bdi>}
+      <TruncatedText text={visibleName(caller.name)} className={FILL} />
+      {caller.keyPrefix === null ? null : <bdi className="text-muted-foreground block text-xs">{visibleName(caller.keyPrefix)}</bdi>}
     </>
   );
 }
 
-// Each column is one line, so one request is one row. The names are cut, and a narrow window scrolls
-// the table to the side.
+// A name column shares the free width: `max-w-0` keeps a long name out of the width of the table, and
+// the name is then cut. Each value stays on one line. Below 1536 px the mark `est.` goes below its value.
+// So the table fits a window of about 1150 px, and a narrower window scrolls it to the side. The cell of
+// the time is never cut, and it identifies the row.
+const shared = (width: string) => (): { readonly className: string } => ({ className: `max-w-0 ${width}` });
+
 const table = defineDataTable<LogRowView, Context>({
   rowId: (row) => row.id,
   columns: (col) => [
-    col.accessor('at', { header: 'Time', nowrap: true, rowHeader: true, cell: ({ row }) => <DateTime value={row.original.at} seconds /> }),
+    col.accessor('at', { header: 'Time (UTC)', nowrap: true, rowHeader: true, cell: ({ row }) => <DateTime value={row.original.at} seconds zone={false} /> }),
     col.accessor('result', { header: 'Result', nowrap: true, cell: ({ row }) => <Result row={row.original} /> }),
     col.accessor('model', {
       header: 'Model',
       nowrap: true,
+      cellProps: shared('w-[12%] min-w-18'),
       cell: ({ row }) => (
-        <>
-          <TruncatedText text={visibleName(row.original.model)} />
-          {row.original.system ? <span className="text-muted-foreground ml-2 text-xs">system</span> : null}
-        </>
+        <span className="flex items-baseline gap-2">
+          <TruncatedText text={visibleName(row.original.model)} className="min-w-0 max-w-full" />
+          {row.original.system ? <span className="text-muted-foreground text-xs">system</span> : null}
+        </span>
       ),
     }),
-    col.accessor((row) => row.caller?.name ?? '', { id: 'caller', header: 'Caller', nowrap: true, cell: ({ row }) => <Caller caller={row.original.caller} /> }),
+    col.accessor((row) => row.caller?.name ?? '', { id: 'caller', header: 'Caller', nowrap: true, cellProps: shared('w-[14%] min-w-28'), cell: ({ row }) => <Caller caller={row.original.caller} /> }),
     col.accessor((row) => row.place ?? '', {
       id: 'place',
       header: 'Project',
       nowrap: true,
-      cell: ({ row }) => (row.original.place === null ? '–' : <TruncatedText text={visibleName(row.original.place)} className="max-w-48" />),
+      cellProps: shared('w-[14%] min-w-16'),
+      cell: ({ row }) => (row.original.place === null ? '–' : <TruncatedText text={visibleName(row.original.place)} className={FILL} />),
     }),
     col.accessor((row) => row.inputTokens, {
       id: 'input',
       header: 'Input tokens',
-      nowrap: true,
       align: 'end',
       cell: ({ row }) => <Tokens value={row.original.inputTokens} estimated={row.original.estimated} />,
     }),
     col.accessor((row) => row.outputTokens, {
       id: 'output',
       header: 'Output tokens',
-      nowrap: true,
       align: 'end',
       cell: ({ row }) => <Tokens value={row.original.outputTokens} estimated={row.original.estimated} />,
     }),
     col.accessor((row) => row.cost.text, {
       id: 'cost',
       header: 'Cost',
-      nowrap: true,
       align: 'end',
-      cell: ({ row }) => (
-        <>
-          {row.original.cost.text}
-          {row.original.cost.estimated ? <Estimated /> : null}
-        </>
-      ),
+      cell: ({ row }) => <Value text={row.original.cost.text} estimated={row.original.cost.estimated} />,
     }),
     col.accessor((row) => row.durationMs, { id: 'duration', header: 'Duration', nowrap: true, align: 'end', cell: ({ row }) => formatDuration(row.original.durationMs) }),
   ],

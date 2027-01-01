@@ -41,16 +41,19 @@ const cells = (index = 0): (string | null)[] => {
 describe('LogsTable', () => {
   it('has the columns of an administrator, in order', async () => {
     render(<LogsTable rows={[ROW]} pager={null} own={false} />);
-    expect(headers()).toEqual(['Time', 'Result', 'Model', 'Caller', 'Project', 'Input tokens', 'Output tokens', 'Cost', 'Duration']);
-    expect(cells()).toEqual(['31 Dec 2026, 10:00:05 UTC', 'Succeeded', 'gpt', 'ci-botpgs_1a2b', 'Inference Gateway', '1,200', '40', '$1.50', '12.4 s']);
+    expect(headers()).toEqual(['Time (UTC)', 'Result', 'Model', 'Caller', 'Project', 'Input tokens', 'Output tokens', 'Cost', 'Duration']);
+    expect(cells()).toEqual(['31 Dec 2026, 10:00:05', 'Succeeded', 'gpt', 'ci-botpgs_1a2b', 'Inference Gateway', '1,200', '40', '$1.50', '12.4 s']);
     expect(screen.getByRole('table', { name: 'Requests' })).toBeTruthy();
     await expectNoAxeViolations();
   });
 
-  it('keeps each header and cell on one line', () => {
-    render(<LogsTable rows={[ROW]} pager={null} own={false} />);
+  it('keeps each value on one line, and lets the headers of the number columns take two lines', () => {
+    render(<LogsTable rows={[{ ...ROW, estimated: true, cost: { text: '$1.50', estimated: true } }]} pager={null} own={false} />);
     const row = screen.getByTestId('log-row');
-    for (const cell of [...screen.getAllByRole('columnheader'), ...row.querySelectorAll('th, td')]) expect(cell.className).toContain('whitespace-nowrap');
+    for (const value of ['31 Dec 2026, 10:00:05', 'Succeeded', '1,200', '40', '$1.50', '12.4 s']) {
+      expect(within(row).getByText(value, { exact: false }).closest('.whitespace-nowrap')).not.toBeNull();
+    }
+    for (const name of ['Input tokens', 'Output tokens']) expect(screen.getByRole('columnheader', { name }).className).not.toContain('whitespace-nowrap');
   });
 
   it('cuts a long name of a model, a caller and a project, with the whole name in a title', () => {
@@ -60,12 +63,21 @@ describe('LogsTable', () => {
       const element = within(screen.getByTestId('log-row')).getByText(name);
       expect(element.getAttribute('title')).toBe(name);
       expect(element.className).toContain('truncate');
+      // The column shares the free width, so one long name does not make the table wide.
+      expect(element.closest('td')?.className).toContain('max-w-0');
     }
+  });
+
+  it('puts the key prefix on a second line, never cut', () => {
+    render(<LogsTable rows={[ROW]} pager={null} own={false} />);
+    const prefix = screen.getByText('pgs_1a2b');
+    expect(prefix.className).toContain('block');
+    expect(prefix.className).not.toContain('truncate');
   });
 
   it('has no column Caller in the own view', () => {
     render(<LogsTable rows={[{ ...ROW, caller: null }]} pager={null} own />);
-    expect(headers()).toEqual(['Time', 'Result', 'Model', 'Project', 'Input tokens', 'Output tokens', 'Cost', 'Duration']);
+    expect(headers()).toEqual(['Time (UTC)', 'Result', 'Model', 'Project', 'Input tokens', 'Output tokens', 'Cost', 'Duration']);
   });
 
   it('has no sort button', () => {
@@ -81,7 +93,7 @@ describe('LogsTable', () => {
         own={false}
       />,
     );
-    expect(cells()).toEqual(['31 Dec 2026, 10:00:05 UTC', 'Upstream error 502', 'gptsystem', 'ci-botpgs_1a2b', '–', '–', '–', 'No price', '12.4 s']);
+    expect(cells()).toEqual(['31 Dec 2026, 10:00:05', 'Upstream error 502', 'gptsystem', 'ci-botpgs_1a2b', '–', '–', '–', 'No price', '12.4 s']);
   });
 
   it('marks estimated tokens and cost with est.', () => {
