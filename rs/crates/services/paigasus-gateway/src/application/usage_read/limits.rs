@@ -10,7 +10,11 @@
 //!    then a place of the replica. At a limit the new call is refused.
 //! 3. The places at the store: the database has few connections. A read waits for a place, in the
 //!    order of the requests, for at most [`STORE_WAIT`]. One principal holds at most half of the
-//!    connections. A read keeps its place until the store ended it, also when its call is gone.
+//!    connections. A read keeps its place until it ended or the reader gave it up, also when its
+//!    call is gone.
+//!
+//! The console gives up after 10 seconds, so it does not see an answer that takes longer. The
+//! longest time of one call is [`CALL_LIMIT`].
 //!
 //! What remains: the peer address is the address of the connection. Behind a proxy, or for a client
 //! that shares the address of the console, the bound of a peer does not separate them. Clients from
