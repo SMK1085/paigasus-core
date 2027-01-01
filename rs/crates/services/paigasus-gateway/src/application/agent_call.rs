@@ -524,6 +524,7 @@ mod tests {
             entry_paths: Default::default(),
             allow_system_messages: false,
             sealed_credential: None,
+            credential_result: Default::default(),
         });
         // The label of the registry stays.
         d.caller_label("SUPPORT-BOT");

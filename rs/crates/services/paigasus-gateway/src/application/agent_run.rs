@@ -755,7 +755,7 @@ mod tests {
     use crate::application::agent_call::CallFacts;
     use crate::application::agent_routes::AgentRouteSettings;
     use crate::domain::agent_call::CredentialType;
-    use crate::domain::agent_routes::{AgentRouteSource, AgentSourceError, OrgAgentRoutes, SealedAgentCredential};
+    use crate::domain::agent_routes::{AgentRouteSource, AgentSourceError, CredentialResult, OrgAgentRoutes, SealedAgentCredential};
     use crate::domain::decision_log::OsEntropy;
     use crate::domain::limits::SystemClock;
     use crate::domain::model_routes::SealedSecret;
@@ -810,6 +810,7 @@ mod tests {
             entry_paths: BTreeSet::from([EntryPath::Interactive]),
             allow_system_messages: false,
             sealed_credential: None,
+            credential_result: CredentialResult::NotKnown,
         }
     }
 
@@ -1037,6 +1038,22 @@ mod tests {
         assert_eq!(cached.sealed_credential.as_ref().map(|s| s.generation), Some(2), "the cache has the new blob");
         tokio::time::sleep(Duration::from_secs(45)).await;
         run.registry(route(2, "new", 2));
+        let (_, _, secs, outcome) = run.finish().await;
+        assert_eq!((secs, outcome.as_str()), (210, "route_changed"), "the stream lived through the refreshes at 120, 150 and 180 s");
+    }
+
+    /// SMA-1047: the result of a call does not change the route generation, so the stream stays open.
+    #[tokio::test(start_paused = true)]
+    async fn a_new_credential_result_does_not_end_the_stream() {
+        let route = |generation, credential_result| Registry::Route(Box::new(AgentRoute { credential_result, ..bot(generation) }));
+        let run = Running::start_with(route(1, CredentialResult::NotKnown), std::iter::repeat((1, TEXT))).await;
+        tokio::time::sleep(Duration::from_secs(100)).await;
+        run.registry(route(1, CredentialResult::Refused));
+        tokio::time::sleep(Duration::from_secs(55)).await;
+        let cached = run.routes.route(ORG, "bot").await.expect("available").expect("a route");
+        assert_eq!(cached.credential_result, CredentialResult::Refused, "the cache has the new value");
+        tokio::time::sleep(Duration::from_secs(45)).await;
+        run.registry(route(2, CredentialResult::Refused));
         let (_, _, secs, outcome) = run.finish().await;
         assert_eq!((secs, outcome.as_str()), (210, "route_changed"), "the stream lived through the refreshes at 120, 150 and 180 s");
     }

@@ -24,7 +24,7 @@ use uuid::Uuid;
 use super::AgentHostAddress;
 use crate::adapters::iam::client::with_correlation;
 use crate::adapters::policy_source::iam::read_service_bearer;
-use crate::domain::agent_routes::{AgentProtocol, AgentRoute, AgentRouteSource, AgentSourceError, EntryPath, OrgAgentRoutes, SealedAgentCredential};
+use crate::domain::agent_routes::{AgentProtocol, AgentRoute, AgentRouteSource, AgentSourceError, CredentialResult, EntryPath, OrgAgentRoutes, SealedAgentCredential};
 use crate::domain::model_routes::SealedSecret;
 
 /// The largest `ListAgentRoutes` answer that the gateway decodes: 8 MiB. The answer has no pages, and
@@ -122,6 +122,7 @@ fn routes_from_response(org: Uuid, answer: pb::ListAgentRoutesResponse) -> Resul
             pb::ExternalAgentProtocol::AgUi => AgentProtocol::AgUi,
             pb::ExternalAgentProtocol::Unspecified => AgentProtocol::Unknown,
         };
+        let credential_result = credential_result_of(r.credential_result());
         let agent_id = agent_id_of(org, &r.agent_prn)?;
         if r.label.is_empty() {
             return Err(AgentSourceError::Decode("a route has no label"));
@@ -144,6 +145,7 @@ fn routes_from_response(org: Uuid, answer: pb::ListAgentRoutesResponse) -> Resul
                 blob: SealedSecret::new(s.blob.into()),
                 generation: s.generation,
             }),
+            credential_result,
         });
         if !added {
             return Err(AgentSourceError::Decode("a label occurs twice"));
@@ -158,6 +160,15 @@ fn entry_path_of(path: pb::AgentEntryPath) -> Option<EntryPath> {
         pb::AgentEntryPath::AgentCall => Some(EntryPath::AgentCall),
         pb::AgentEntryPath::Inbox => Some(EntryPath::Inbox),
         pb::AgentEntryPath::Unspecified => None,
+    }
+}
+
+/// A value that this gateway does not know reads as `NotKnown`, as a missing value does.
+fn credential_result_of(result: pb::AgentCredentialResult) -> CredentialResult {
+    match result {
+        pb::AgentCredentialResult::Accepted => CredentialResult::Accepted,
+        pb::AgentCredentialResult::Refused => CredentialResult::Refused,
+        pb::AgentCredentialResult::NotKnown | pb::AgentCredentialResult::Unspecified => CredentialResult::NotKnown,
     }
 }
 
@@ -208,6 +219,7 @@ mod tests {
     fn each_field_of_a_route_is_read() {
         let mut r = row();
         r.sealed_credential = sealed(vec![0x5a; 60], 3);
+        r.credential_result = pb::AgentCredentialResult::Refused as i32;
         let routes = read(vec![r]).expect("routes");
         let route = routes.get("bot").expect("the route");
         assert_eq!(
@@ -226,6 +238,7 @@ mod tests {
                     blob: SealedSecret::new(vec![0x5a; 60]),
                     generation: 3
                 }),
+                credential_result: CredentialResult::Refused,
             }
         );
         assert!(route.permits(EntryPath::Interactive));
@@ -255,6 +268,22 @@ mod tests {
                 generation: 2
             })
         );
+    }
+
+    /// A newer or an older agent host can send a value that this gateway does not know.
+    #[test]
+    fn a_missing_or_unknown_credential_result_is_not_known() {
+        for (value, want) in [
+            (0, CredentialResult::NotKnown),
+            (1, CredentialResult::NotKnown),
+            (99, CredentialResult::NotKnown),
+            (pb::AgentCredentialResult::Accepted as i32, CredentialResult::Accepted),
+        ] {
+            let mut r = row();
+            r.credential_result = value;
+            let routes = read(vec![r]).expect("the answer is good");
+            assert_eq!(routes.get("bot").expect("the route").credential_result, want, "{value}");
+        }
     }
 
     #[test]
