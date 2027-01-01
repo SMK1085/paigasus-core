@@ -27,6 +27,7 @@ const MODEL: ModelRowView = {
   prices: { input: '3', output: null, cacheRead: null, cacheWrite: null },
   grantCount: 2,
   apiSupport: null,
+  askStreamUsage: false,
 };
 
 afterEach(cleanup);
@@ -299,6 +300,13 @@ describe('the models table', () => {
     );
     await user.selectOptions(screen.getByLabelText('Group models by'), MODELS_COPY.columnApi);
     for (const name of ['Not known (3)', 'None (1)', 'Responses (1)']) expect(screen.getByRole('button', { name: `${MODELS_COPY.columnApi}: ${name}` })).toBeDefined();
+  });
+
+  it('shows "asks for usage" only for a model with the setting on', () => {
+    render(<ModelsSection rows={[model('off'), model('on', { askStreamUsage: true })]} />);
+    const line = screen.getByText('asks for usage');
+    expect(line.previousElementSibling?.textContent).toBe('context 200,000');
+    expect(screen.getAllByText('asks for usage')).toHaveLength(1);
   });
 
   it('shows more than 50 models on one page', () => {

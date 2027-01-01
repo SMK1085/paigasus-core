@@ -156,6 +156,13 @@ impl UsageDraft {
         self.sent = true;
     }
 
+    /// The gateway added `include_usage` to the vendor request (SMA-1155).
+    pub fn set_usage_asked(&mut self) {
+        if let Some(record) = self.record.as_mut() {
+            record.usage_asked = true;
+        }
+    }
+
     /// The request used no tokens: a refusal, a connect failure, a non-2xx answer.
     pub fn mark_no_tokens(&mut self) {
         self.no_tokens = true;
@@ -425,6 +432,15 @@ mod tests {
             (UsageSource::Estimated, Some(12), Some(3), None)
         );
         assert!(!r.usage_asked);
+    }
+
+    #[test]
+    fn the_draft_says_that_the_gateway_asked_for_usage() {
+        let sink = Arc::new(MemorySink::default());
+        let mut d = draft(&sink);
+        d.set_usage_asked();
+        drop(d);
+        assert!(sink.only().usage_asked);
     }
 
     #[test]

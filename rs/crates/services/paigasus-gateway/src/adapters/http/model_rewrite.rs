@@ -4,13 +4,14 @@
 //! `model` value of a request body, and keep every other byte.
 //!
 //! The body is not parsed and serialized again: that would change the key order, the number format
-//! and the whitespace that the client sent (C19). A small tokenizer reads the top-level object. It
-//! skips strings (with their escapes) and nested values, finds the one `"model"` key at depth 1,
-//! and replaces the byte range of its string value with the JSON encoding of the vendor id.
+//! and the whitespace that the client sent (C19). The finder of `json_member` finds the one
+//! `"model"` key at depth 1, and the byte range of its string value gets the JSON encoding of the
+//! vendor id.
 
 use bytes::Bytes;
 
 use super::error::GatewayError;
+use super::json_member::{Member, member};
 
 /// Why the body could not be rewritten. The endpoint parse accepted the body before, so only a
 /// duplicate top-level `model` key can cause this in practice. The gateway answers 500 `internal`.
@@ -33,29 +34,6 @@ pub enum RewriteError {
 impl From<RewriteError> for GatewayError {
     fn from(_: RewriteError) -> Self {
         GatewayError::Internal
-    }
-}
-
-/// The index after the closing quote of the string that starts at `start` (a `"`).
-fn string_end(body: &[u8], start: usize) -> Result<usize, RewriteError> {
-    let mut j = start + 1;
-    while j < body.len() {
-        match body[j] {
-            b'\\' => j += 2,
-            b'"' => return Ok(j + 1),
-            _ => j += 1,
-        }
-    }
-    Err(RewriteError::Malformed)
-}
-
-/// Whether the raw JSON string `raw` (with its quotes) is the key `model`. A key with an escape
-/// (`"mod\u0065l"`) is decoded first: a JSON parser reads it as `model` too.
-fn is_model_key(raw: &[u8]) -> bool {
-    if raw.contains(&b'\\') {
-        serde_json::from_slice::<String>(raw).is_ok_and(|k| k == "model")
-    } else {
-        raw == b"\"model\""
     }
 }
 
@@ -85,87 +63,15 @@ pub fn has_duplicate_model(body: &[u8]) -> bool {
     model_value_range(body) == Err(RewriteError::Duplicate)
 }
 
-/// The byte range of the string value of the one top-level `model` key, with its quotes.
+/// The byte range of the string value of the one top-level `model` key, with its quotes. A
+/// duplicate wins over a non-string value.
 fn model_value_range(body: &[u8]) -> Result<(usize, usize), RewriteError> {
-    let mut i = 0;
-    while i < body.len() && body[i].is_ascii_whitespace() {
-        i += 1;
+    match member(body, "model").ok_or(RewriteError::Malformed)? {
+        Member::Absent => Err(RewriteError::NoModel),
+        Member::Duplicate => Err(RewriteError::Duplicate),
+        Member::One(range) if body.get(range.start) == Some(&b'"') => Ok((range.start, range.end)),
+        Member::One(_) => Err(RewriteError::NotAString),
     }
-    if body.get(i) != Some(&b'{') {
-        return Err(RewriteError::Malformed);
-    }
-    let mut depth = 0usize;
-    // At depth 1, the next string is a key: after the `{` of the top-level object and after each
-    // `,` at depth 1.
-    let mut expect_key = false;
-    // The last key at depth 1 was `model`, and its value comes next.
-    let mut model_value_next = false;
-    let mut keys = 0usize;
-    let mut value: Option<(usize, usize)> = None;
-    // A top-level `model` value was not a string. The scan goes on, so that a later duplicate
-    // `model` key is still counted: a duplicate wins over a non-string value.
-    let mut non_string = false;
-    while i < body.len() {
-        let b = body[i];
-        match b {
-            b'"' => {
-                let end = string_end(body, i)?;
-                if depth == 1 && expect_key {
-                    if is_model_key(&body[i..end]) {
-                        keys += 1;
-                        model_value_next = true;
-                    }
-                    expect_key = false;
-                } else if depth == 1 && model_value_next {
-                    value = Some((i, end));
-                    model_value_next = false;
-                }
-                i = end;
-                continue;
-            }
-            b'{' | b'[' => {
-                if model_value_next {
-                    non_string = true;
-                    model_value_next = false;
-                }
-                depth += 1;
-                expect_key = b == b'{' && depth == 1;
-            }
-            b'}' | b']' => {
-                depth = depth.checked_sub(1).ok_or(RewriteError::Malformed)?;
-                if depth == 0 {
-                    // The rest must be whitespace only.
-                    if !body[i + 1..].iter().all(u8::is_ascii_whitespace) {
-                        return Err(RewriteError::Malformed);
-                    }
-                    break;
-                }
-            }
-            b',' if depth == 1 => expect_key = true,
-            b':' => {}
-            c if c.is_ascii_whitespace() => {}
-            _ => {
-                // A number, `true`, `false` or `null`.
-                if depth == 1 && model_value_next {
-                    non_string = true;
-                    model_value_next = false;
-                }
-            }
-        }
-        i += 1;
-    }
-    if depth != 0 || i >= body.len() {
-        return Err(RewriteError::Malformed);
-    }
-    match keys {
-        0 => return Err(RewriteError::NoModel),
-        1 => {}
-        _ => return Err(RewriteError::Duplicate),
-    }
-    if non_string {
-        return Err(RewriteError::NotAString);
-    }
-    value.ok_or(RewriteError::NotAString)
 }
 
 #[cfg(test)]

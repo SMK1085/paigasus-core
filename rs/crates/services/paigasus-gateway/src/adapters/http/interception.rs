@@ -36,6 +36,7 @@ use paigasus_observability::names;
 
 use crate::adapters::http::relay::{feed_scan, finish_scan};
 use crate::adapters::http::usage::{StreamEnd, StreamUsage};
+use crate::adapters::http::usage_filter::UsageRecordFilter;
 use crate::adapters::upstream::{StreamReadError, UpstreamByteStream};
 use crate::application::decision_log::DecisionRecorder;
 use crate::application::request_meter::RequestMeter;
@@ -205,6 +206,8 @@ struct Relay {
     inner: Option<UpstreamByteStream>,
     scan: StreamUsage,
     meter: RequestMeter,
+    /// SMA-1155: `Some` only when the gateway asked for the usage record.
+    filter: Option<UsageRecordFilter>,
     /// Chunks of the prelude that are still in `out`. They are not the first byte of the answer.
     prelude_left: usize,
     icpt: Interceptor,
@@ -301,6 +304,23 @@ impl Relay {
         }
     }
 
+    /// Give the bytes that the usage filter let through to the interceptor. None of them is no
+    /// event for it.
+    fn push_nonempty(&mut self, bytes: &[u8]) -> Vec<Action> {
+        if bytes.is_empty() {
+            return Vec::new();
+        }
+        self.icpt.push(bytes, Instant::now())
+    }
+
+    /// The upstream ended or failed: the bytes that the filter holds go to the interceptor.
+    fn push_held(&mut self) {
+        if let Some(held) = self.filter.as_mut().map(UsageRecordFilter::finish) {
+            let actions = self.push_nonempty(&held);
+            self.apply(actions);
+        }
+    }
+
     /// Start the next decision if none is in flight. It takes every queued hold that still
     /// decides, in completion order (SMA-857 D23). Holds ruled on while they queued are skipped.
     /// One hold is decided with `decide_by`, as before; more go to one `decide_holds` call.
@@ -392,11 +412,13 @@ impl Relay {
 
 /// The streaming relay with interception on (spec § 5.2, D17, D24, D25).
 ///
-/// 1. Each upstream chunk goes to the usage scanner first, exactly as in the plain relay, and
-///    then to [`Interceptor::push`].
-/// 2. On the first upstream `Err`: `finish_scan`, then [`Interceptor::abort`], which emits the
+/// 1. Each upstream chunk goes to the usage scanner first, exactly as in the plain relay, then
+///    through the usage filter (SMA-1155), and then to [`Interceptor::push`]. So the interceptor
+///    sees the stream that it sees with no usage option.
+/// 2. On the first upstream `Err`: `finish_scan`, the held bytes of the filter, then
+///    [`Interceptor::abort`], which emits the
 ///    terminal frame. The relay does not emit it a second time.
-/// 3. On the upstream end: `finish_scan`, then [`Interceptor::finish`].
+/// 3. On the upstream end: `finish_scan`, the held bytes, then [`Interceptor::finish`].
 /// 4. Decisions run one at a time (P-5). The holds that queue behind a decision are decided
 ///    together in the next one (SMA-857 D23).
 /// 5. Nothing is spawned.
@@ -410,13 +432,14 @@ pub(crate) fn intercepted_stream(
     inner: UpstreamByteStream,
     meter: RequestMeter,
     usage: StreamUsage,
+    filter: Option<UsageRecordFilter>,
     ti: Arc<ToolInterception>,
     ctx: Arc<DecisionContext>,
     turn: Arc<ToolTurn>,
     terminal: &'static [u8],
     prelude: Vec<Chunk>,
 ) -> impl Stream<Item = Result<Bytes, Infallible>> + Send + 'static {
-    relay(format, limits, inner, meter, usage, ti, ctx, turn, terminal, prelude)
+    relay(format, limits, inner, meter, usage, filter, ti, ctx, turn, terminal, prelude)
 }
 
 /// [`intercepted_stream`] for any wire format. The unit tests drive an Anthropic stream through
@@ -430,6 +453,7 @@ fn relay(
     inner: UpstreamByteStream,
     meter: RequestMeter,
     usage: StreamUsage,
+    filter: Option<UsageRecordFilter>,
     ti: Arc<ToolInterception>,
     ctx: Arc<DecisionContext>,
     turn: Arc<ToolTurn>,
@@ -444,6 +468,7 @@ fn relay(
         inner: Some(inner),
         scan: usage,
         meter,
+        filter,
         prelude_left: prelude.len(),
         icpt,
         ti,
@@ -487,17 +512,25 @@ fn relay(
                 Event::Wake => st.icpt.tick(Instant::now()),
                 Event::Upstream(Some(Ok(chunk))) => {
                     feed_scan(&mut st.scan, &mut st.meter, &chunk);
-                    st.icpt.push(&chunk, Instant::now())
+                    match st.filter.as_mut() {
+                        Some(filter) => {
+                            let out = filter.push(&chunk);
+                            st.push_nonempty(&out)
+                        }
+                        None => st.icpt.push(&chunk, Instant::now()),
+                    }
                 }
                 Event::Upstream(Some(Err(_))) => {
                     finish_scan(&mut st.scan, &mut st.meter, StreamEnd::Broken);
                     st.inner = None;
                     st.finish_usage(UsageOutcome::UpstreamError);
+                    st.push_held();
                     st.icpt.abort()
                 }
                 Event::Upstream(None) => {
                     finish_scan(&mut st.scan, &mut st.meter, StreamEnd::Clean);
                     st.inner = None;
+                    st.push_held();
                     st.icpt.finish(Instant::now())
                 }
             };
@@ -521,6 +554,7 @@ mod tests {
 
     use super::*;
     use crate::adapters::http::usage::UsageScanner;
+    use crate::adapters::http::usage_filter::UsageRecordFilter;
     use crate::debug_guard::assert_no_debug;
 
     // Holds raw content: a Debug must redact it (SMA-760).
@@ -667,6 +701,7 @@ mod tests {
             upstream,
             RequestMeter { guard: None, usage: None },
             StreamUsage::Chat(UsageScanner::new()),
+            None,
             ti,
             ctx,
             turn,
@@ -746,6 +781,7 @@ mod tests {
             upstream,
             RequestMeter { guard: None, usage: None },
             StreamUsage::Chat(UsageScanner::new()),
+            None,
             ti,
             ctx,
             turn,
@@ -821,6 +857,7 @@ mod tests {
                 usage: None,
             },
             StreamUsage::Chat(UsageScanner::new()),
+            None,
             ti,
             ctx,
             turn,
@@ -861,6 +898,7 @@ mod tests {
             upstream,
             crate::test_support::usage_meter(sink),
             StreamUsage::Anthropic(crate::adapters::http::anthropic_usage::AnthropicUsageScanner::new()),
+            None,
             ti,
             Arc::new(DecisionContext::new("principal", "scope", None)),
             Arc::new(ToolTurn::Unavailable("unit test")),
@@ -886,6 +924,82 @@ mod tests {
         let r = sink.only();
         assert_eq!((r.outcome, r.usage_source), (UsageOutcome::UpstreamError, crate::domain::usage::UsageSource::Reported));
         assert_eq!((r.tokens.input, r.tokens.output), (Some(5), Some(7)));
+    }
+
+    /// A chat stream with one tool call of `name`, one record for each chunk.
+    fn chat_tool_stream(name: &str, usage: bool) -> UpstreamByteStream {
+        let mut records = vec![
+            r#"{"id":"c","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"role":"assistant","content":"a"},"finish_reason":null}]}"#.to_owned(),
+            format!(
+                r#"{{"id":"c","object":"chat.completion.chunk","choices":[{{"index":0,"delta":{{"tool_calls":[{{"index":0,"id":"t","type":"function","function":{{"name":"{name}","arguments":"{{}}"}}}}]}},"finish_reason":null}}]}}"#
+            ),
+            r#"{"id":"c","object":"chat.completion.chunk","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}"#.to_owned(),
+        ];
+        if usage {
+            records.push(r#"{"id":"c","object":"chat.completion.chunk","choices":[],"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15}}"#.to_owned());
+        }
+        records.push("[DONE]".to_owned());
+        futures::stream::iter(records.into_iter().map(|r| Ok(Bytes::from(format!("data: {r}\n\n"))))).boxed()
+    }
+
+    async fn chat_run(ti: Arc<ToolInterception>, upstream: UpstreamByteStream, meter: RequestMeter, filter: Option<UsageRecordFilter>) -> String {
+        let out: Vec<Bytes> = intercepted_stream(
+            Format::OpenAiChat,
+            ti.limits,
+            upstream,
+            meter,
+            StreamUsage::Chat(UsageScanner::new()),
+            filter,
+            ti,
+            Arc::new(DecisionContext::new("principal", "scope", None)),
+            Arc::new(ToolTurn::Unavailable("unit test")),
+            TERMINAL,
+            Vec::new(),
+        )
+        .map(|r| r.expect("infallible"))
+        .collect()
+        .await;
+        String::from_utf8(out.concat()).expect("utf-8")
+    }
+
+    /// The interceptor gets the stream that it gets with no usage option.
+    #[tokio::test]
+    async fn the_interceptor_does_not_see_the_usage_record() {
+        for decider in [Arc::new(paigasus_gateway_core::AllowAll) as Arc<dyn ToolCallDecider>, Arc::new(BlockRm)] {
+            for name in ["f", "rm"] {
+                let ti = Arc::new(ToolInterception {
+                    limits: Limits::defaults(),
+                    decider: Arc::clone(&decider),
+                    recorder: None,
+                    history: None,
+                });
+                let sink = Arc::new(crate::test_support::MemorySink::default());
+                let filtered = chat_run(Arc::clone(&ti), chat_tool_stream(name, true), crate::test_support::usage_meter(&sink), Some(UsageRecordFilter::new())).await;
+                let plain = chat_run(ti, chat_tool_stream(name, false), RequestMeter { guard: None, usage: None }, None).await;
+                assert!(plain.contains("[DONE]"), "{plain}");
+                assert_eq!(filtered, plain, "{name}");
+                assert_eq!(sink.only().usage_source, crate::domain::usage::UsageSource::Reported);
+            }
+        }
+    }
+
+    /// The interceptor ends the client stream early. The usage record then arrives in the rest of
+    /// the vendor stream, which only the scanner reads.
+    #[tokio::test]
+    async fn the_rest_of_a_filtered_stream_is_read_for_the_record() {
+        let records = [
+            r#"{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"t","type":"function","function":{"name":"f","arguments":"{"}}]}}]}"#,
+            r#"{"error":{"message":"busy","type":"server_error"}}"#,
+            r#"{"choices":[],"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15}}"#,
+            "[DONE]",
+        ];
+        let upstream = futures::stream::iter(records.map(|r| Ok(Bytes::from(format!("data: {r}\n\n"))))).boxed();
+        let sink = Arc::new(crate::test_support::MemorySink::default());
+        let out = chat_run(allow_all(Limits::defaults()), upstream, crate::test_support::usage_meter(&sink), Some(UsageRecordFilter::new())).await;
+        assert!(out.contains("busy") && !out.contains("total_tokens"), "{out}");
+        let r = sink.only();
+        assert_eq!((r.outcome, r.usage_source), (UsageOutcome::UpstreamError, crate::domain::usage::UsageSource::Reported));
+        assert_eq!((r.tokens.input, r.tokens.output), (Some(10), Some(5)));
     }
 
     /// A decider that never answers.
@@ -1044,6 +1158,7 @@ mod tests {
             upstream,
             RequestMeter { guard: Some(guard), usage: None },
             StreamUsage::Anthropic(AnthropicUsageScanner::new()),
+            None,
             ti,
             Arc::new(DecisionContext::new("principal", "scope", None)),
             Arc::new(ToolTurn::Unavailable("unit test")),
@@ -1427,6 +1542,7 @@ mod tests {
             two_tool_blocks("read_file", "list_dir", Duration::ZERO),
             RequestMeter { guard: None, usage: None },
             StreamUsage::Chat(UsageScanner::new()),
+            None,
             ti,
             ctx,
             Arc::new(turn),
@@ -1461,6 +1577,7 @@ mod tests {
             two_tool_blocks("a", "b", Duration::ZERO),
             RequestMeter { guard: None, usage: None },
             StreamUsage::Chat(UsageScanner::new()),
+            None,
             ti,
             ctx,
             turn,

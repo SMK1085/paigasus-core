@@ -44,6 +44,7 @@ const ROW: ModelRowView = {
   prices: { input: '3.5', output: null, cacheRead: '0', cacheWrite: null },
   grantCount: 2,
   apiSupport: null,
+  askStreamUsage: false,
 };
 
 function errorWith(presentation: Presentation, reason: ErrorReason | null = null, metadata: Record<string, string> = {}): PaigasusError {
@@ -388,6 +389,7 @@ describe('the supported API', () => {
         maxOutputTokens: '64000',
         contextWindowTokens: '200000',
         apiSupport: 'chat_completions',
+        askStreamUsage: 'false',
         ...NO_PRICES,
       },
     ]);
@@ -964,5 +966,108 @@ describe('the fields during a save', () => {
     expect(field('Name').readOnly).toBe(true);
     for (const label of LABELS.slice(1)) expect(field(label).readOnly, label).toBe(false);
     expect(select().disabled).toBe(false);
+  });
+});
+
+describe('ask for usage', () => {
+  const OPENAI_KEY: KeyRow = { ...KEY, id: 'key-3', name: 'oai', provider: 'openai' };
+  const COMPATIBLE_KEY: KeyRow = { ...KEY, id: 'key-4', name: 'vllm', provider: 'openai-compatible' };
+  const UNKNOWN_KEY: KeyRow = { ...KEY, id: 'key-5', name: 'new', provider: 'unknown' };
+  const KEYS = [KEY, OPENAI_KEY, COMPATIBLE_KEY, UNKNOWN_KEY];
+  const OPENAI_ROW: ModelRowView = { ...ROW, provider: 'openai', keyId: 'key-3', keyName: 'oai', apiSupport: 'both' };
+  const LABEL = 'Ask for usage in chat streams';
+  const HELP =
+    'Turn this on to get the real token numbers of the server and not an estimate. The gateway then adds stream_options.include_usage to each chat stream. Not all servers accept this option. If chat streams of this model fail, turn it off. The token budget then uses the real numbers too.';
+  const box = () => screen.queryByRole<HTMLInputElement>('checkbox', { name: LABEL });
+  const chooseKey = (user: User, id: string) => user.selectOptions(screen.getByLabelText('Vendor key'), id);
+  const edit = (user: User) => user.click(screen.getByRole('button', { name: `Edit ${ROW.name}` }));
+
+  it('shows the checkbox only for an OpenAI-family key, off for a new model, with the help text', async () => {
+    const user = userEvent.setup();
+    panel({}, [ROW], KEYS);
+    await user.click(screen.getByRole('button', { name: 'Add a model' }));
+    expect(box()).toBeNull();
+    for (const id of ['key-3', 'key-4']) {
+      await chooseKey(user, id);
+      expect(box()?.checked).toBe(false);
+      expect(document.getElementById(box()!.getAttribute('aria-describedby')!)?.textContent).toBe(HELP);
+    }
+    for (const id of ['key-1', 'key-5']) {
+      await chooseKey(user, id);
+      expect(box()).toBeNull();
+    }
+  });
+
+  it.each([
+    [false, 'false'],
+    [true, 'true'],
+  ])('sends a checkbox that is checked=%s as %s', async (check, value) => {
+    const user = userEvent.setup();
+    const { sent, action } = recorder();
+    panel({ add: action }, [ROW], KEYS);
+    await fillAdd(user);
+    await chooseKey(user, 'key-3');
+    if (check) await user.click(box()!);
+    await save(user);
+    await screen.findByText('Model saved.');
+    expect(sent[0]).toMatchObject({ askStreamUsage: value });
+  });
+
+  it('keeps the choice when the key changes to Anthropic and back', async () => {
+    const user = userEvent.setup();
+    panel({}, [ROW], KEYS);
+    await user.click(screen.getByRole('button', { name: 'Add a model' }));
+    await chooseKey(user, 'key-3');
+    await user.click(box()!);
+    await chooseKey(user, 'key-1');
+    await chooseKey(user, 'key-3');
+    expect(box()?.checked).toBe(true);
+  });
+
+  it('starts with the stored value on an edit, and sends false after the person turns it off', async () => {
+    const user = userEvent.setup();
+    const { sent, action } = recorder();
+    panel({ edit: action }, [{ ...OPENAI_ROW, askStreamUsage: true }], KEYS);
+    await edit(user);
+    expect(box()?.checked).toBe(true);
+    await user.click(box()!);
+    await save(user);
+    await screen.findByText('Model saved.');
+    expect(sent[0]).toMatchObject({ askStreamUsage: 'false' });
+  });
+
+  it('clears the setting when an edit changes the key to Anthropic', async () => {
+    const user = userEvent.setup();
+    const { sent, action } = recorder();
+    panel({ edit: action }, [{ ...OPENAI_ROW, askStreamUsage: true }], KEYS);
+    await edit(user);
+    await chooseKey(user, 'key-1');
+    expect(box()).toBeNull();
+    await save(user);
+    await screen.findByText('Model saved.');
+    expect(sent[0]).toMatchObject({ askStreamUsage: 'false' });
+  });
+
+  it('sends no field for an Anthropic key when the setting is off', async () => {
+    const user = userEvent.setup();
+    const { sent, action } = recorder();
+    panel({ edit: action }, [OPENAI_ROW], KEYS);
+    await edit(user);
+    await chooseKey(user, 'key-1');
+    await save(user);
+    await screen.findByText('Model saved.');
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).not.toHaveProperty('askStreamUsage');
+  });
+
+  it('shows the error of IAM for ask_stream_usage at the checkbox', async () => {
+    const user = userEvent.setup();
+    panel({ edit: () => Promise.resolve({ ok: false, error: errorWith('invalid-input', ErrorReason.MODEL_FIELD_INVALID, { field: 'ask_stream_usage' }) }) }, [OPENAI_ROW], KEYS);
+    await edit(user);
+    await save(user);
+    await screen.findByText(FORM_REASON_COPY[ErrorReason.MODEL_FIELD_INVALID]!);
+    expect(box()!.getAttribute('aria-invalid')).toBe('true');
+    const described = box()!.getAttribute('aria-describedby')!.split(' ');
+    expect(described.map((id) => document.getElementById(id)?.textContent)).toEqual([HELP, FORM_REASON_COPY[ErrorReason.MODEL_FIELD_INVALID]!]);
   });
 });

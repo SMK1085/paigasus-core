@@ -209,6 +209,7 @@ describe('loadModels: the views', () => {
       prices: { input: '3', output: '15', cacheRead: null, cacheWrite: null },
       grantCount: 2,
       apiSupport: null,
+      askStreamUsage: false,
     });
     expect(rows(view.available)[0]).toMatchObject({ name: 'claude-main', ownerLabel: 'own' });
     expect(view).toMatchObject({ canManage: true, canGrant: true, testable: true });
@@ -230,6 +231,18 @@ describe('loadModels: the views', () => {
     env.iam.setHandlers(world());
     expect(rows(ok(await loadModels(deps(), ORG_SCOPE)).models).map((row) => row.apiSupport)).toEqual([null, null]);
     for (const provider of ['anthropic', 'unknown', null] as const) expect(apiSupportName(ModelApiSupport.UNSPECIFIED, provider)).toBeNull();
+  });
+
+  it('maps askStreamUsage', async () => {
+    for (const askStreamUsage of [true, false]) {
+      const seed: ModelWorldSeed = { ...SEED, models: SEED.models!.map((m) => (m.id === TEAM_MODEL ? { ...m, askStreamUsage } : m)) };
+      env.iam.setHandlers(world({}, seed));
+      expect(rows(ok(await loadModels(deps(), TEAM_SCOPE)).models)[0]).toMatchObject({ id: TEAM_MODEL, askStreamUsage });
+    }
+    // An older IAM sends no field.
+    const listModels = () => ({ models: [{ id: TEAM_MODEL, scopePrn: TEAM, name: 'gpt-main', credentialId: TEAM_KEY, vendorModel: 'vendor-b', state: ModelState.ACTIVE }] });
+    env.iam.setHandlers(world({ 'models.listModels': listModels }));
+    expect(rows(ok(await loadModels(deps(), TEAM_SCOPE)).models)[0]).toMatchObject({ id: TEAM_MODEL, askStreamUsage: false });
   });
 
   it.each(['openai', 'openai-compatible', 'anthropic'] as const)('gives no name for a value that this build does not know, for %s', (provider) => {

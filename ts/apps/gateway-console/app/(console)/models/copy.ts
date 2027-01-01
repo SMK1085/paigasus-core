@@ -76,6 +76,10 @@ export const MODELS_COPY = {
   apiSupportKeep: 'Keep the stored value',
   apiSupportHelp:
     'Select Chat Completions for a vendor that has no Responses API (for example vLLM or Ollama). Select Responses for a model that needs it for tool calls (for example GPT-6). Then agents and API clients of this model can use only the Responses route. An operator must turn this route on in the gateway.',
+  askUsageLabel: 'Ask for usage in chat streams',
+  askUsageHelp:
+    'Turn this on to get the real token numbers of the server and not an estimate. The gateway then adds stream_options.include_usage to each chat stream. Not all servers accept this option. If chat streams of this model fail, turn it off. The token budget then uses the real numbers too.',
+  asksForUsage: 'asks for usage',
   vendorModelLabel: 'Vendor model',
   vendorModelHelp: 'The name that the vendor uses for the model.',
   maxOutputLabel: 'Max output tokens',

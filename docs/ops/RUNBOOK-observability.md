@@ -2325,7 +2325,9 @@ Their tokens go over the budget (D7). Replicas with different `[[limits.org]]` l
 different limits to one shared count.
 
 Clock skew between replicas moves the rate estimate by about the skew divided by 60 s, as a share of one window. A client
-that does not send `stream_options.include_usage` is charged an estimate.
+that does not send `stream_options.include_usage` is charged an estimate. The exception is a chat
+stream of a model with "Ask for usage in chat streams" (`RUNBOOK-model-credentials.md`, section
+12.3).
 
 **Latency when Redis is unreachable (D20).** The first three requests that meet an unreachable
 Redis each wait about 2.1 s. Then the breaker opens.

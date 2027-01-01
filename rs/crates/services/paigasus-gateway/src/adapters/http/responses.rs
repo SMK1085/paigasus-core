@@ -202,6 +202,7 @@ mod tests {
             inner,
             RequestMeter { guard: None, usage: None },
             StreamUsage::Responses(ResponsesUsageScanner::new()),
+            None,
             RESPONSES_TERMINAL_SSE_ERROR,
         )
         .map(|r| r.expect("infallible"))

@@ -369,6 +369,59 @@ describe('the supported OpenAI API of a model (SMA-1030)', () => {
   });
 });
 
+// SMA-1155: the fake mirrors `paigasus-iam/src/application/models/models.rs` for ask_stream_usage.
+describe('ask_stream_usage', () => {
+  let clients: IamClients;
+  beforeEach(() => {
+    clients = world().clients;
+  });
+
+  const listed = async (): Promise<boolean[]> => (await clients.models.listModels({ scopePrn: ORG })).models.map((m) => m.askStreamUsage);
+
+  it('stores false on a create with no field, keeps true on an update with no field, and clears it with false', async () => {
+    const key = await addKey(clients, { provider: ModelProvider.OPENAI });
+    await addModel(clients, key);
+    expect(await listed()).toEqual([false]);
+    await addModel(clients, key, { askStreamUsage: true });
+    expect(await listed()).toEqual([true]);
+    await addModel(clients, key, { vendorModel: 'other' });
+    expect(await listed()).toEqual([true]);
+    await addModel(clients, key, { askStreamUsage: false });
+    expect(await listed()).toEqual([false]);
+  });
+
+  it('refuses true on an Anthropic key with model-field-invalid (ask_stream_usage) and accepts false', async () => {
+    const key = await addKey(clients);
+    await expect(failureOf(clients.models.putModel(modelRequest(key, { askStreamUsage: true })))).resolves.toMatchObject({
+      code: Code.InvalidArgument,
+      reason: 'model-field-invalid',
+      metadata: { field: 'ask_stream_usage' },
+    });
+    expect(await listed()).toEqual([]);
+    expect((await clients.models.putModel(modelRequest(key, { askStreamUsage: false }))).created).toBe(true);
+  });
+
+  it('reads false for a model of an Anthropic key, and the stored value again after a move back', async () => {
+    const key = await addKey(clients, { provider: ModelProvider.OPENAI });
+    await addModel(clients, key, { askStreamUsage: true });
+    const change = (provider: ModelProvider) => clients.models.replaceModelCredentialSecret({ scopePrn: ORG, name: 'Primary', secret: { source: { case: 'value', value: SECRET } }, provider });
+
+    await change(ModelProvider.ANTHROPIC);
+    expect(await listed()).toEqual([false]);
+    await change(ModelProvider.OPENAI);
+    expect(await listed()).toEqual([true]);
+  });
+
+  it('takes the value of a seed model', async () => {
+    const keyId = '0190a1e7-0000-7000-8000-000000000001';
+    clients = world({
+      credentials: [{ id: keyId, scopePrn: ORG, name: 'Seeded', provider: ModelProvider.OPENAI }],
+      models: [{ id: '0190a1e8-0000-7000-8000-000000000001', scopePrn: ORG, name: 'gpt', credentialId: keyId, vendorModel: 'gpt', askStreamUsage: true }],
+    }).clients;
+    expect(await listed()).toEqual([true]);
+  });
+});
+
 describe('grants', () => {
   it('lists the three subjects with the granted models', async () => {
     const { clients } = world();

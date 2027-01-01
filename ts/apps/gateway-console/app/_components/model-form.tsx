@@ -19,11 +19,16 @@
 // A value that this build does not know (a newer IAM) has the choice "Keep the stored value". With it,
 // the form sends no field for any key, so IAM keeps the stored value (SMA-996).
 //
-// The text fields are uncontrolled, and the submit handler stops the default submit, so React does
-// not reset the form after an error. The two selects are controlled.
+// The "Ask for usage in chat streams" checkbox is also in the form only for an OpenAI-family key
+// (SMA-1155). An unchecked checkbox sends no field, and no field keeps the stored value in IAM. So
+// the checkbox has no name, and a hidden input sends `true` or `false`. For another key, an edit of
+// a model with the setting on sends `false`, as the select sends `unspecified`.
 //
-// DURING A SAVE the text fields are read only and the select is disabled, because a later edit would
-// be lost. The submit handler reads FormData before the select is disabled.
+// The text fields are uncontrolled, and the submit handler stops the default submit, so React does
+// not reset the form after an error. The selects and the checkbox are controlled.
+//
+// DURING A SAVE the text fields are read only, and the selects and the checkbox are disabled, because
+// a later edit would be lost. The submit handler reads FormData before they are disabled.
 'use client';
 
 import { useId, useState, type ReactElement } from 'react';
@@ -35,7 +40,8 @@ import { formMessage } from './error-copy';
 import { FormError } from './form-error';
 import { fieldOf, messageOf } from './panel-action';
 
-type InputName = 'name' | 'credentialId' | 'vendorModel' | 'maxOutputTokens' | 'contextWindowTokens' | 'priceInput' | 'priceOutput' | 'priceCacheRead' | 'priceCacheWrite' | 'apiSupport';
+type InputName =
+  'name' | 'credentialId' | 'vendorModel' | 'maxOutputTokens' | 'contextWindowTokens' | 'priceInput' | 'priceOutput' | 'priceCacheRead' | 'priceCacheWrite' | 'apiSupport' | 'askStreamUsage';
 
 /** `metadata.field` of IAM, and the input of the form that it names. */
 const FIELDS: Readonly<Record<string, InputName>> = {
@@ -49,6 +55,7 @@ const FIELDS: Readonly<Record<string, InputName>> = {
   'prices.cache_read': 'priceCacheRead',
   'prices.cache_write': 'priceCacheWrite',
   api_support: 'apiSupport',
+  ask_stream_usage: 'askStreamUsage',
 };
 
 /** The options of the "Supported API" select, in this order. */
@@ -117,6 +124,8 @@ export function ModelForm({ scopePrn, target, keys, busy, saving = false, failur
   // 'keep' is only for a stored value that this build does not know.
   const unknownStored = target?.apiSupportUnknown === true;
   const [apiSupport, setApiSupport] = useState<ApiSupportName | 'keep'>(unknownStored ? 'keep' : (target?.apiSupport ?? 'both'));
+  // Controlled for the same reason: the checkbox is in the form only for an OpenAI-family key.
+  const [askUsage, setAskUsage] = useState(target?.askStreamUsage ?? false);
   const title = target === null ? MODELS_COPY.addModel : `${MODELS_COPY.editModel} "${target.name}"`;
   const at = fieldOf(failure, FIELDS);
   const provider = keys.find((key) => key.id === credentialId)?.provider;
@@ -129,6 +138,10 @@ export function ModelForm({ scopePrn, target, keys, busy, saving = false, failur
     const invalid = failure.error.reason === ErrorReason.MODEL_FIELD_INVALID ? INVALID_VALUE[name] : undefined;
     return { error: invalid ?? formMessage(failure.error) };
   };
+
+  const askUsageError = errorAt('askStreamUsage').error;
+  const askUsageHelpId = `${id}-ask-usage-help`;
+  const askUsageErrorId = `${id}-ask-usage-error`;
 
   return (
     <form
@@ -190,6 +203,34 @@ export function ModelForm({ scopePrn, target, keys, busy, saving = false, failur
         </Field>
       ) : provider !== undefined && target !== null && target.apiSupport !== null ? (
         <input type="hidden" name="apiSupport" value="unspecified" />
+      ) : null}
+      {openaiFamily ? (
+        <div className="flex flex-col gap-1.5 text-sm">
+          <label className="flex items-center gap-2">
+            <input
+              type="checkbox"
+              disabled={busy}
+              checked={askUsage}
+              aria-describedby={askUsageError === undefined ? askUsageHelpId : `${askUsageHelpId} ${askUsageErrorId}`}
+              {...(askUsageError === undefined ? {} : { 'aria-invalid': true })}
+              onChange={(event) => {
+                setAskUsage(event.currentTarget.checked);
+              }}
+            />
+            {MODELS_COPY.askUsageLabel}
+          </label>
+          <p id={askUsageHelpId} className="text-muted-foreground">
+            {MODELS_COPY.askUsageHelp}
+          </p>
+          {askUsageError === undefined ? null : (
+            <p id={askUsageErrorId} className="text-destructive">
+              {askUsageError}
+            </p>
+          )}
+          <input type="hidden" name="askStreamUsage" value={askUsage ? 'true' : 'false'} />
+        </div>
+      ) : provider !== undefined && target?.askStreamUsage === true ? (
+        <input type="hidden" name="askStreamUsage" value="false" />
       ) : null}
       <Field label={MODELS_COPY.vendorModelLabel} htmlFor={`${id}-vendor-model`} description={MODELS_COPY.vendorModelHelp} {...errorAt('vendorModel')}>
         <Input name="vendorModel" required autoComplete="off" readOnly={busy} defaultValue={target?.vendorModel ?? ''} />
