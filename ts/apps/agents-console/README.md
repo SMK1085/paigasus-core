@@ -93,8 +93,19 @@ no call to that service.
   for a confirmation. No call restores an archived agent.
 - A disable and an archive stop new calls. They do not stop a tool that runs in the agent.
 - The label, the description and the address are plain text. The console makes no link from an address.
-- The column "Framework" shows `unknown`, because the contract has no framework value yet. "Health" shows "Not
-  checked" until the gateway reports a probe.
+- The column "Framework" shows `unknown`, because the contract has no framework value yet.
+- The column "Status" comes from the probe of the gateway and from the last call (SMA-1047). The first line that
+  applies gives the status:
+  1. The last probe got no HTTP answer: "Not reachable".
+  2. The agent refused the credential at the last call: "Not authorized".
+  3. The last probe got an HTTP answer that is not a success: "Not reachable".
+  4. The last probe was a success: "Reachable".
+  5. Else: "Not checked".
+- "Last check" is the time of the last probe of the gateway. It shows a dash before the first probe. The agent page
+  also shows the cause, the last success and the credential result. A new credential, or a removal, sets the
+  credential result back to "Not known".
+- An old status stays. When no gateway probes the agent, the status does not change, so read it with the time of
+  the last check.
 - An active hosted agent and an active external agent cannot have the same name. The case counts between the
   two kinds. It does not count between two external agents.
 - When a change fails because the page is old, the page refreshes as soon as the user closes the dialog. The same

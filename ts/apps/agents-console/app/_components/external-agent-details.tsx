@@ -8,6 +8,7 @@ import { DateTime, SectionCard } from '@paigasus/ui';
 import type { EntryPathName } from '../(console)/orgs/[org]/agents/external/external-state';
 import type { ExternalAgentView } from '../../lib/external-view';
 import { ExternalAgentState, ExternalAgentStatus, UNKNOWN_FRAMEWORK } from './external-agent-state';
+import { externalCredentialResultText, externalReasonText } from './external-copy';
 import { Untrusted } from './untrusted';
 
 const ENTRY_PATH_TEXT: Readonly<Record<EntryPathName, string>> = { interactive: 'Interactive', 'agent-call': 'Call of a different agent', inbox: 'Inbox' };
@@ -35,6 +36,7 @@ export type ExternalAgentDetailsProps = {
 };
 
 export function ExternalAgentDetails({ agent, actions, credential, access }: ExternalAgentDetailsProps): ReactElement {
+  const reason = externalReasonText(agent.reason);
   return (
     <>
       <SectionCard title="Registration" data-testid="external-agent-registration" actions={actions}>
@@ -88,14 +90,28 @@ export function ExternalAgentDetails({ agent, actions, credential, access }: Ext
       {access}
       <SectionCard title="Observed state" data-testid="external-agent-observed">
         <dl className={LIST_CLASS}>
-          <Row label="Status">
+          <Row label="Status" testId="external-agent-status">
             <ExternalAgentStatus status={agent.status} />
           </Row>
-          {agent.checked === null ? null : (
-            <Row label="Last check">
-              <DateTime value={agent.checked} fallback={null} />
+          {reason === null ? null : (
+            <Row label="Cause" testId="external-agent-reason">
+              {reason}
             </Row>
           )}
+          <Row label="Last check">
+            <DateTime value={agent.checked} />
+          </Row>
+          <Row label="Last success">
+            <DateTime value={agent.lastSuccess} />
+          </Row>
+          <Row label="Credential result" testId="external-agent-credential-result">
+            {externalCredentialResultText(agent.credentialResult, agent.credentialSet)}
+            {agent.credentialChecked === null ? null : (
+              <p className="text-muted-foreground">
+                <DateTime value={agent.credentialChecked} />
+              </p>
+            )}
+          </Row>
           <Row label="Framework">{UNKNOWN_FRAMEWORK}</Row>
         </dl>
       </SectionCard>

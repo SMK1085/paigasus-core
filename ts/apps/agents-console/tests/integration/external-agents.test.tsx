@@ -12,7 +12,7 @@ import { ZoneProvider } from '@paigasus/app-shell';
 import { organizationPrn, resetDiscoveryForTest } from '@paigasus/console-core';
 import { AgentCredentialResult, AgentReachability } from '@paigasus/sdk/agents';
 import { ToastProvider } from '@paigasus/ui';
-import { agentsError, createFakeExternalAgents, type FakeAgentsHandlers, type FakeExternalAgentsOptions } from '@paigasus/console-core/testing';
+import { agentsError, createFakeExternalAgents, type FakeAgentsHandlers, type FakeExternalAgentSeed, type FakeExternalAgentsOptions } from '@paigasus/console-core/testing';
 import { agentPrn } from '../../lib/agent-prn';
 import { setRequestCookies } from '../support/next-headers';
 import { installSession, startIntegrationEnv, stopIntegrationEnv, type IntegrationEnv } from './support';
@@ -400,6 +400,91 @@ describe('the page of an external agent', () => {
 });
 
 // SMA-1069. This file has no `gateway` entry in PAIGASUS_SERVICES. agent-call-page.test.tsx has one.
+describe('the observed state on the page of an external agent', () => {
+  const seeded = (over: Partial<FakeExternalAgentSeed> = {}, options: Partial<FakeExternalAgentsOptions> = {}): void => {
+    world({ seeds: [{ id: AGENT, label: 'planner', url: 'https://a.example.com/', ...over }], ...options });
+  };
+  const card = (html: string): string => {
+    const from = html.slice(html.indexOf('data-testid="external-agent-observed"'));
+    return from.slice(0, from.indexOf('</dl>'));
+  };
+  /** The inner markup of one row of the card, or `undefined` for a row that is absent. */
+  const row = (html: string, testId: string): string | undefined => new RegExp(`data-testid="${testId}"[^>]*>(.*?)</dd>`).exec(card(html))?.[1];
+  /** The value of a row that has a label and no test id. */
+  const labelled = (html: string, label: string): string | undefined => new RegExp(`>${label}</dt><dd[^>]*>(.*?)</dd>`).exec(card(html))?.[1];
+  const textOf = (inner: string | undefined): string | undefined => inner?.replace(/<p[\s\S]*<\/p>/, '');
+
+  const probed = (reason: string): Partial<FakeExternalAgentSeed> => ({ reachability: AgentReachability.NOT_REACHABLE, reachabilityReason: reason, lastCheckTime: CHECK });
+  const called = (credentialResult: AgentCredentialResult, credentialSet: boolean): Partial<FakeExternalAgentSeed> => ({ credentialResult, credentialSet, credentialCheckTime: CHECK });
+  const UNKNOWN_CAUSE = 'The health check failed. This console does not know the cause.';
+
+  it.each<[string, Partial<FakeExternalAgentSeed>, string, string]>([
+    ['address-refused', probed('address-refused'), 'external-agent-reason', 'The gateway does not permit the address of this agent.'],
+    ['dns-failed', probed('dns-failed'), 'external-agent-reason', 'The host name of the agent does not resolve.'],
+    ['connect-failed', probed('connect-failed'), 'external-agent-reason', 'The gateway could not connect to the agent.'],
+    ['tls-failed', probed('tls-failed'), 'external-agent-reason', 'The TLS connection to the agent failed. Check its certificate.'],
+    ['timeout', probed('timeout'), 'external-agent-reason', 'The agent did not answer in time.'],
+    ['redirect', probed('redirect'), 'external-agent-reason', 'The health path answered with a redirect. The gateway does not follow it.'],
+    ['http-100', probed('http-100'), 'external-agent-reason', 'The health path answered with the HTTP status 100.'],
+    ['http-599', probed('http-599'), 'external-agent-reason', 'The health path answered with the HTTP status 599.'],
+    ['http-999', probed('http-999'), 'external-agent-reason', UNKNOWN_CAUSE],
+    ['http-4010', probed('http-4010'), 'external-agent-reason', UNKNOWN_CAUSE],
+    ['a code that the console does not know', probed('<b>x</b>'), 'external-agent-reason', UNKNOWN_CAUSE],
+    ['a code with the name of an object member', probed('constructor'), 'external-agent-reason', UNKNOWN_CAUSE],
+    ['refused, a credential is set', called(AgentCredentialResult.REFUSED, true), 'external-agent-credential-result', 'The agent refused the credential of the gateway at the last call'],
+    ['refused, none is set', called(AgentCredentialResult.REFUSED, false), 'external-agent-credential-result', 'The agent asks for a credential, and none is set'],
+    ['accepted, a credential is set', called(AgentCredentialResult.ACCEPTED, true), 'external-agent-credential-result', 'The agent accepted the credential of the gateway at the last call'],
+    ['accepted, none is set', called(AgentCredentialResult.ACCEPTED, false), 'external-agent-credential-result', 'The agent accepted the last call, and no credential is set'],
+    ['not known', {}, 'external-agent-credential-result', 'Not known'],
+  ])('says for %s', async (_label, seed, testId, sentence) => {
+    seeded(seed);
+    const html = await detail();
+    expect(textOf(row(html, testId))).toBe(sentence);
+    expect(html).not.toContain('<b>x');
+  });
+
+  it('shows no cause with no reason code', async () => {
+    seeded({ reachability: AgentReachability.REACHABLE, lastCheckTime: CHECK });
+    const html = await detail();
+    expect(row(html, 'external-agent-status')).toContain('>Reachable<');
+    expect(row(html, 'external-agent-reason')).toBeUndefined();
+  });
+
+  it('shows the time of the last check, of the last success and of the credential result', async () => {
+    seeded({ ...probed('timeout'), lastSuccessTime: CHECK - 3600n, ...called(AgentCredentialResult.ACCEPTED, true), credentialCheckTime: CHECK - 60n });
+    const html = await detail();
+    expect(labelled(html, 'Last check')).toContain(`<time dateTime="${CHECK_ISO}"`);
+    expect(labelled(html, 'Last success')).toContain('<time dateTime="2026-12-31T07:00:00Z"');
+    expect(row(html, 'external-agent-credential-result')).toContain('<time dateTime="2026-12-31T07:59:00Z"');
+    expect(labelled(html, 'Framework')).toBe('unknown');
+  });
+
+  it('shows the two facts, also when the status shows only one', async () => {
+    seeded({ ...probed('timeout'), ...called(AgentCredentialResult.REFUSED, true) });
+    const html = await detail();
+    expect(row(html, 'external-agent-status')).toContain('>Not reachable<');
+    expect(textOf(row(html, 'external-agent-credential-result'))).toBe('The agent refused the credential of the gateway at the last call');
+  });
+
+  it('shows a dash for each time before the first check', async () => {
+    seeded();
+    const html = await detail();
+    expect(row(html, 'external-agent-status')).toContain('>Not checked<');
+    expect(labelled(html, 'Last check')).toBe('—');
+    expect(labelled(html, 'Last success')).toBe('—');
+    expect(card(html)).not.toContain('<time');
+  });
+
+  it('shows the same card to a caller with only ReadAgents', async () => {
+    const seed = { ...probed('http-401'), ...called(AgentCredentialResult.REFUSED, true) };
+    seeded(seed);
+    const admin = card(await detail());
+    seeded(seed, { mayManage: false });
+    expect(card(await detail())).toBe(admin);
+    expect(admin).toContain('The health path answered with the HTTP status 401.');
+  });
+});
+
 describe('the call page with no gateway entry', () => {
   it('gives the explanation, with no field and no error', async () => {
     const html = markup(await CallPage({ params: Promise.resolve({ org: ORG, agent: AGENT }) }));

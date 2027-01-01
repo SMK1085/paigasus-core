@@ -42,6 +42,13 @@ export type ExternalAgentView = ExternalAgentRow & {
   readonly created: string | null;
   readonly updated: string | null;
   readonly archivedAt: string | null;
+  /** The reason code of the last probe. The page shows a sentence for it, never the code. */
+  readonly reason: string;
+  /** The time of the last check that reached the agent. */
+  readonly lastSuccess: string | null;
+  readonly credentialResult: CredentialOutcome;
+  /** The time of the call that gave `credentialResult`. */
+  readonly credentialChecked: string | null;
 };
 
 const ENTRY_PATHS: ReadonlyMap<AgentEntryPath, EntryPathName> = new Map([
@@ -99,5 +106,9 @@ export function toExternalView(orgId: string, agent: ExternalAgent): ExternalAge
     created: timeOf(agent.createTime),
     updated: timeOf(agent.updateTime),
     archivedAt: timeOf(agent.archiveTime),
+    reason: agent.observation?.reachabilityReason ?? '',
+    lastSuccess: timeOf(agent.observation?.lastSuccessTime),
+    credentialResult: credentialOutcomeOf(agent.observation?.credentialResult),
+    credentialChecked: timeOf(agent.observation?.credentialCheckTime),
   };
 }
