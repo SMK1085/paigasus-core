@@ -12,6 +12,7 @@ use tokio::task::JoinSet;
 use tonic::transport::Server;
 use tonic::transport::server::TcpIncoming;
 
+use super::connections::limit_connections;
 use super::tls::UsageGrpcTls;
 use super::usage::UsageGrpc;
 
@@ -26,7 +27,13 @@ const MAX_HEADER_LIST: u32 = 64 * 1024;
 /// A usage request holds some short texts only.
 const MAX_REQUEST: usize = 64 * 1024;
 const MAX_STREAMS_PER_CONNECTION: u32 = 100;
+/// An HTTP/2 ping at this interval, and the end of a connection with no answer in
+/// [`KEEPALIVE_TIMEOUT`].
 const KEEPALIVE: Duration = Duration::from_secs(30);
+const KEEPALIVE_TIMEOUT: Duration = Duration::from_secs(20);
+/// The connections of the listener at one time. The only client is the gateway console, and one
+/// process of it holds a few connections.
+const MAX_CONNECTIONS: usize = 256;
 
 /// Serves `service` on `listener`, with TLS when `tls` is there. The tasks go on `servers` and end
 /// on `shutdown`.
@@ -37,6 +44,7 @@ pub fn spawn_usage_server(listener: TcpListener, tls: Option<UsageGrpcTls>, serv
         .http2_max_header_list_size(MAX_HEADER_LIST)
         .max_concurrent_streams(MAX_STREAMS_PER_CONNECTION)
         .http2_keepalive_interval(Some(KEEPALIVE))
+        .http2_keepalive_timeout(Some(KEEPALIVE_TIMEOUT))
         .add_service(UsageServiceServer::new(service).max_decoding_message_size(MAX_REQUEST));
     let incoming = TcpIncoming::from(listener).with_nodelay(Some(true));
     let mut signal = shutdown.clone();
@@ -46,11 +54,12 @@ pub fn spawn_usage_server(listener: TcpListener, tls: Option<UsageGrpcTls>, serv
     let limit = shutdown.clone();
     match tls {
         Some(tls) => {
-            let connections = tls.incoming(incoming, shutdown, servers);
+            let connections = limit_connections(tls.incoming(incoming, shutdown, servers), MAX_CONNECTIONS);
             servers.spawn(bounded_drain(router.serve_with_incoming_shutdown(connections, stop), limit));
         }
         None => {
-            servers.spawn(bounded_drain(router.serve_with_incoming_shutdown(incoming, stop), limit));
+            let connections = limit_connections(incoming, MAX_CONNECTIONS);
+            servers.spawn(bounded_drain(router.serve_with_incoming_shutdown(connections, stop), limit));
         }
     }
 }

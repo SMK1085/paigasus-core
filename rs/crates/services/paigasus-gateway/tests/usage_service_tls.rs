@@ -7,6 +7,8 @@ mod support;
 
 use std::time::{Duration, Instant};
 
+use tokio::io::AsyncReadExt;
+
 use paigasus_proto::paigasus::gateway::v1::usage_service_client::UsageServiceClient;
 use rcgen::{CertificateParams, KeyPair};
 use support::gateway_process::{ORG, closed_addr, upstream};
@@ -83,6 +85,8 @@ async fn the_listener_serves_tls_only() {
         assert!(!reaches_the_service(channel).await, "plain text must not reach the service");
     }
     let log = service.gateway.log();
+    // The control of the next line: this is the log of the listener.
+    assert!(log.contains("the usage service listens on grpc_addr"), "{log}");
     assert!(!log.contains("BEGIN"), "{log}");
 }
 
@@ -121,4 +125,62 @@ async fn a_key_of_another_certificate_stops_the_boot() {
     let dir = tls.dir.path().display().to_string();
     assert!(!status.success() && log.contains("cannot use the certificate of grpc_tls"), "{status}: {log}");
     assert!(!log.contains(&dir) && !log.contains("BEGIN"), "no path and no file content: {log}");
+}
+
+/// The listener keeps this number of connections.
+const CONNECTIONS: usize = 256;
+
+/// `true`: the server keeps the connection. It sends its HTTP/2 settings first, and a connection
+/// above the limit gets its end.
+async fn kept(stream: &mut tokio::net::TcpStream) -> bool {
+    let mut first = [0u8; 9];
+    matches!(tokio::time::timeout(Duration::from_secs(5), stream.read_exact(&mut first)).await, Ok(Ok(_)))
+}
+
+#[tokio::test]
+async fn the_listener_holds_at_most_256_connections() {
+    let (iam, upstream) = (fake_iam().await, upstream().await);
+    let url = format!("postgres://usage:u@{}/usage", closed_addr().await);
+    let mut service = spawn("grpc_addr = \"{grpc}\"", &usage_tables(&url), &iam, &upstream.base_url).await;
+    service.gateway.wait_ready().await;
+    let mut held = Vec::new();
+    for n in 0..CONNECTIONS {
+        let mut stream = tokio::net::TcpStream::connect(service.grpc).await.expect("connect");
+        assert!(kept(&mut stream).await, "connection {n}: {}", service.gateway.log());
+        held.push(stream);
+    }
+    let mut over = tokio::net::TcpStream::connect(service.grpc).await.expect("connect");
+    assert!(!kept(&mut over).await, "a connection above the limit");
+    // A closed connection gives its place back.
+    held.pop();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let mut again = tokio::net::TcpStream::connect(service.grpc).await.expect("connect");
+        if kept(&mut again).await {
+            break;
+        }
+        assert!(Instant::now() < deadline, "{}", service.gateway.log());
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// The same limit with TLS: a connection counts after its handshake.
+#[tokio::test]
+async fn the_listener_holds_at_most_256_tls_connections() {
+    let (iam, upstream) = (fake_iam().await, upstream().await);
+    let server = pair();
+    let tls = Tls::new(&server.cert, &server.key);
+    let mut service = start(&tls, &iam, &upstream.base_url).await;
+    service.gateway.wait_ready().await;
+    let mut held = Vec::new();
+    for n in 0..CONNECTIONS {
+        held.push(connect(service.grpc, &server.cert).await.unwrap_or_else(|error| panic!("connection {n}: {error}")));
+    }
+    assert!(reaches_the_service(held[0].clone()).await, "{}", service.gateway.log());
+    let over = match connect(service.grpc, &server.cert).await {
+        Ok(channel) => reaches_the_service(channel).await,
+        Err(_) => false,
+    };
+    assert!(!over, "a connection above the limit");
+    assert!(reaches_the_service(held[CONNECTIONS - 1].clone()).await);
 }
