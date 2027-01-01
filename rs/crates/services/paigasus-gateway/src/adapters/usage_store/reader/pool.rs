@@ -9,6 +9,7 @@
 
 use std::time::Duration;
 
+use super::super::TCP_CHECKS;
 use sea_orm::sqlx::postgres::{PgConnectOptions, PgPool, PgPoolOptions};
 use sea_orm::sqlx::{AssertSqlSafe, ConnectOptions as _, Connection as _};
 
@@ -41,11 +42,6 @@ const IDLE_IN_TRANSACTION_LIMIT: &str = "10s";
 /// The server ends a session that is idle this long. It is above the idle limit of the pool, so
 /// the reader does not use a session that the server ended.
 const IDLE_SESSION_LIMIT: &str = "120s";
-
-/// The server checks the TCP path of a session: a first probe after 30 s of silence, then each
-/// 10 s, and 3 lost probes end it. Data that the client does not acknowledge in 15 s also ends it.
-const TCP_CHECKS: &str = "SET tcp_keepalives_idle = 30; SET tcp_keepalives_interval = 10; SET tcp_keepalives_count = 3; \
-    SET tcp_user_timeout = '15s'";
 
 /// Makes the pool. It opens no connection.
 pub(super) fn read_pool(options: PgConnectOptions, statement_timeout: Duration, idle_limit: Duration) -> PgPool {

@@ -6,6 +6,22 @@
 //! [`UsageReader`](crate::domain::usage_read::UsageReader). A fault of the database never changes an
 //! answer of the gateway.
 
+/// The checks of the TCP path of a session, for each connection to the store: a first probe after
+/// 30 s of silence, then each 10 s, and 3 lost probes end the session. Data that the client does not
+/// acknowledge in 15 s also ends it. `tcp_user_timeout` counts only that data, not the time of a
+/// statement, so a long statement is not ended. Without these checks a server with the Linux
+/// defaults keeps a dead session for more than 2 hours.
+///
+/// A macro, because a session text is one constant.
+macro_rules! tcp_checks {
+    () => {
+        "SET tcp_keepalives_idle = 30; SET tcp_keepalives_interval = 10; SET tcp_keepalives_count = 3; SET tcp_user_timeout = '15s'"
+    };
+}
+
+/// [`tcp_checks`] as a value.
+const TCP_CHECKS: &str = tcp_checks!();
+
 pub mod health;
 pub mod maintainer;
 pub mod migration_lock;
