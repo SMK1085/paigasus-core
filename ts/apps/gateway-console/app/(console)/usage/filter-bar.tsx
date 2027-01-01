@@ -85,7 +85,7 @@ function DateField({ name, label, value, error }: { readonly name: string; reado
 
 function Check({ name, label, checked }: { readonly name: string; readonly label: string; readonly checked: boolean }): ReactElement {
   return (
-    <label className="flex h-9 items-center gap-2 pt-5 text-sm">
+    <label className="mt-5 flex h-9 items-center gap-2 text-sm">
       <input type="checkbox" name={name} value="1" defaultChecked={checked} />
       {label}
     </label>

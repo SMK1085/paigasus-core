@@ -27,7 +27,7 @@ const TONES: Readonly<Record<LogRowView['result'], BadgeTone>> = {
 /** The text names the result, so the color is not the only sign. */
 function Result({ row }: { readonly row: LogRowView }): ReactElement {
   return (
-    <Badge tone={TONES[row.result]}>
+    <Badge tone={TONES[row.result]} className="whitespace-nowrap">
       {row.result === 'unknown' ? 'Unknown' : RESULT_TEXT[row.result]}
       {row.httpStatus === null ? null : ` ${String(row.httpStatus)}`}
     </Badge>
