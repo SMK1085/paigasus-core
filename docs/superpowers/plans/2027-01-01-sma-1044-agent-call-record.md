@@ -739,6 +739,6 @@ Tasks 1 and 2 fill this table. Until then the result is open. A later task must 
 
 | # | Question | Result | It changes |
 |---|---|---|---|
-| M1 | Can one `tracing` event hold 36 fields and the message? | open (Task 1) | Task 6, Steps 3 and 5: form A or form B. Task 8, Step 4: how the test finds the record line. |
-| M2 | Which reason does a client give that closes during the body read, for each of the four cases? | open (Task 1) | Task 9, Step 5: the expected reason. Task 13, Step 1: the text about `INPUT_REFUSED`. |
+| M1 | Can one `tracing` event hold 36 fields and the message? | Yes: **form A**. The test compiled, and `fields` of the JSON line had 37 keys: the 36 names and `message`. All `Option` values were `Some`. A second event showed that a field with `None` is not in the line. `tracing` 0.1.45, `tracing-core` 0.1.36 (`rs/Cargo.lock`). | Task 6, Steps 3 and 5: form A or form B. Task 8, Step 4: how the test finds the record line. |
+| M2 | Which reason does a client give that closes during the body read, for each of the four cases? | The body read fails in all four cases (400 `BadRequestBody`). The future is not dropped. Counts as "dropped" / "body read failed": `Content-Length` FIN 0/20, `Content-Length` reset 0/20, chunked FIN 0/20, chunked reset 0/20. A `current_thread` runtime and a `multi_thread` runtime (4 workers) each gave these counts. Measured on macOS only, not on Linux. | Task 9, Step 5: the expected reason. Task 13, Step 1: the text about `INPUT_REFUSED`. |
 | M3 | The encoded size of a typical record and of a record at its limits | open (Task 2) | Spec 6.2, 8.3 and 12 point 10. Task 6, Step 1: the bound. Task 13, Steps 1 and 3: the size and the memory. |
