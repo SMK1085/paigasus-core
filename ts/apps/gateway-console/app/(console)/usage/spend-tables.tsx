@@ -6,16 +6,25 @@
 
 import type { ReactElement } from 'react';
 import { DataTable, defineDataTable, type ColumnHelper, type DataTableDefinition } from '@paigasus/ui/data-table';
-import { Estimated, Name } from './cells';
+import type { RowLinks } from '../logs/links';
+import { Estimated, Name, nameCell } from './cells';
 import { formatCount, hasEstimatedSpend, spendText } from './format';
 import { visibleName } from './names';
 import type { BreakdownRowView } from './view';
 
 type Row = BreakdownRowView;
+type Context = { readonly links: RowLinks };
 
 const rowId = (row: Row): string => row.rowId;
 
-const name = (col: ColumnHelper<Row, undefined>, header: string) => col.accessor('name', { header, rowHeader: true, cell: ({ row }) => <Name text={row.original.name} mark={row.original.mark} /> });
+const name = (col: ColumnHelper<Row, Context>, header: string) =>
+  col.accessor('name', {
+    header,
+    rowHeader: true,
+    nowrap: true,
+    cellProps: nameCell,
+    cell: ({ row, context }) => <Name text={row.original.name} mark={row.original.mark} href={context.links[row.original.rowId]} />,
+  });
 
 /** The spend, with "est." when a part of it comes from estimated requests. */
 const spend = (row: Row): ReactElement => (
@@ -25,30 +34,30 @@ const spend = (row: Row): ReactElement => (
   </>
 );
 
-const numbers = (col: ColumnHelper<Row, undefined>) => [
-  col.accessor((row) => row.totals.costUsd, { id: 'spend', header: 'Spend', align: 'end', cell: ({ row }) => spend(row.original) }),
-  col.accessor((row) => row.totals.requests, { id: 'requests', header: 'Requests', align: 'end', cell: ({ row }) => formatCount(row.original.totals.requests) }),
-  col.accessor((row) => row.totals.noPrice, { id: 'noPrice', header: 'No price', align: 'end', cell: ({ row }) => formatCount(row.original.totals.noPrice) }),
+const numbers = (col: ColumnHelper<Row, Context>) => [
+  col.accessor((row) => row.totals.costUsd, { id: 'spend', header: 'Spend', align: 'end', nowrap: true, cell: ({ row }) => spend(row.original) }),
+  col.accessor((row) => row.totals.requests, { id: 'requests', header: 'Requests', align: 'end', nowrap: true, cell: ({ row }) => formatCount(row.original.totals.requests) }),
+  col.accessor((row) => row.totals.noPrice, { id: 'noPrice', header: 'No price', align: 'end', nowrap: true, cell: ({ row }) => formatCount(row.original.totals.noPrice) }),
 ];
 
-const modelTable = defineDataTable<Row>({ rowId, columns: (col) => [name(col, 'Model'), ...numbers(col)] });
+const modelTable = defineDataTable<Row, Context>({ rowId, columns: (col) => [name(col, 'Model'), ...numbers(col)] });
 
-const keyTable = defineDataTable<Row>({
+const keyTable = defineDataTable<Row, Context>({
   rowId,
   columns: (col) => [
     name(col, 'Service account'),
-    col.accessor('keyPrefix', { header: 'Key prefix', cell: ({ row }) => <bdi className="whitespace-nowrap">{visibleName(row.original.keyPrefix)}</bdi> }),
+    col.accessor('keyPrefix', { header: 'Key prefix', nowrap: true, cell: ({ row }) => <bdi>{visibleName(row.original.keyPrefix)}</bdi> }),
     ...numbers(col),
   ],
 });
 
-const nameTable = defineDataTable<Row>({ rowId, columns: (col) => [name(col, 'Name'), ...numbers(col)] });
+const nameTable = defineDataTable<Row, Context>({ rowId, columns: (col) => [name(col, 'Name'), ...numbers(col)] });
 
-type TableProps = { readonly label: string; readonly rows: readonly Row[] };
+type TableProps = { readonly label: string; readonly rows: readonly Row[]; readonly links?: RowLinks | undefined };
 
-function breakdownTable(table: DataTableDefinition<Row, undefined>): (props: TableProps) => ReactElement {
-  return function Breakdown({ label, rows }: TableProps): ReactElement {
-    return <DataTable table={table} rows={rows} label={label} mode={{ kind: 'complete', truncated: true }} />;
+function breakdownTable(table: DataTableDefinition<Row, Context>): (props: TableProps) => ReactElement {
+  return function Breakdown({ label, rows, links = {} }: TableProps): ReactElement {
+    return <DataTable table={table} rows={rows} context={{ links }} label={label} mode={{ kind: 'complete', truncated: true }} />;
   };
 }
 

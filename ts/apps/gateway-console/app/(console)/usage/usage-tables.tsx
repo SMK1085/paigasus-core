@@ -5,20 +5,33 @@
 // breakdown can be cut.
 'use client';
 
-import type { ReactElement } from 'react';
-import { DataTable, defineDataTable, type DataTableDefinition } from '@paigasus/ui/data-table';
-import { Estimated, Name } from './cells';
+import type { ReactElement, ReactNode } from 'react';
+import { DataTable, defineDataTable, type ColumnHelper, type DataTableDefinition } from '@paigasus/ui/data-table';
+import type { RowLinks } from '../logs/links';
+import { Estimated, Name, nameCell } from './cells';
 import { formatCount } from './format';
 import { visibleName } from './names';
 import type { BreakdownRowView } from './view';
 
 type Row = BreakdownRowView;
+type Context = { readonly links: RowLinks };
 
 const rowId = (row: Row): string => row.rowId;
 
-const name = (row: Row): ReactElement => <Name text={row.name} mark={row.mark} />;
+const nameColumn = (col: ColumnHelper<Row, Context>, header: string) =>
+  col.accessor('name', {
+    header,
+    rowHeader: true,
+    nowrap: true,
+    cellProps: nameCell,
+    cell: ({ row, context }) => <Name text={row.original.name} mark={row.original.mark} href={context.links[row.original.rowId]} />,
+  });
 
-const NAME_OPTIONS = { rowHeader: true, cell: ({ row }: { row: { original: Row } }) => name(row.original) } as const;
+/** A number column: one line, at the right, and never cut. */
+const numberColumn = (col: ColumnHelper<Row, Context>, id: string, header: string, value: (row: Row) => number, cell: (row: Row) => ReactNode = (row) => formatCount(value(row))) =>
+  col.accessor(value, { id, header, align: 'end', nowrap: true, cell: ({ row }) => cell(row.original) });
+
+const keyPrefixColumn = (col: ColumnHelper<Row, Context>) => col.accessor('keyPrefix', { header: 'Key prefix', nowrap: true, cell: ({ row }) => <bdi>{visibleName(row.original.keyPrefix)}</bdi> });
 
 const tokens = (row: Row): ReactElement => (
   <>
@@ -27,46 +40,42 @@ const tokens = (row: Row): ReactElement => (
   </>
 );
 
-const modelTable = defineDataTable<Row>({
+const modelTable = defineDataTable<Row, Context>({
   rowId,
   columns: (col) => [
-    col.accessor('name', { header: 'Model', ...NAME_OPTIONS }),
-    col.accessor((row) => row.totals.requests, { id: 'requests', header: 'Requests', align: 'end', cell: ({ row }) => formatCount(row.original.totals.requests) }),
-    col.accessor((row) => row.totals.failed, { id: 'failed', header: 'Failed', align: 'end', cell: ({ row }) => formatCount(row.original.totals.failed) }),
-    col.accessor((row) => row.totals.refused, { id: 'refused', header: 'Refused', align: 'end', cell: ({ row }) => formatCount(row.original.totals.refused) }),
-    col.accessor((row) => row.totals.input, { id: 'input', header: 'Input', align: 'end', cell: ({ row }) => formatCount(row.original.totals.input) }),
-    col.accessor((row) => row.totals.output, { id: 'output', header: 'Output', align: 'end', cell: ({ row }) => formatCount(row.original.totals.output) }),
-    col.accessor((row) => row.totals.cacheRead, { id: 'cacheRead', header: 'Cache read', align: 'end', cell: ({ row }) => formatCount(row.original.totals.cacheRead) }),
-    col.accessor((row) => row.totals.cacheWrite, { id: 'cacheWrite', header: 'Cache write', align: 'end', cell: ({ row }) => formatCount(row.original.totals.cacheWrite) }),
-    col.accessor((row) => row.totals.estimated, { id: 'estimated', header: 'Estimated', align: 'end', cell: ({ row }) => formatCount(row.original.totals.estimated) }),
+    nameColumn(col, 'Model'),
+    numberColumn(col, 'requests', 'Requests', (row) => row.totals.requests),
+    numberColumn(col, 'failed', 'Failed', (row) => row.totals.failed),
+    numberColumn(col, 'refused', 'Refused', (row) => row.totals.refused),
+    numberColumn(col, 'input', 'Input', (row) => row.totals.input),
+    numberColumn(col, 'output', 'Output', (row) => row.totals.output),
+    numberColumn(col, 'cacheRead', 'Cache read', (row) => row.totals.cacheRead),
+    numberColumn(col, 'cacheWrite', 'Cache write', (row) => row.totals.cacheWrite),
+    numberColumn(col, 'estimated', 'Estimated', (row) => row.totals.estimated),
   ],
 });
 
-const keyTable = defineDataTable<Row>({
+const keyTable = defineDataTable<Row, Context>({
   rowId,
   columns: (col) => [
-    col.accessor('name', { header: 'Service account', ...NAME_OPTIONS }),
-    col.accessor('keyPrefix', { header: 'Key prefix', cell: ({ row }) => <bdi className="whitespace-nowrap">{visibleName(row.original.keyPrefix)}</bdi> }),
-    col.accessor((row) => row.totals.requests, { id: 'requests', header: 'Requests', align: 'end', cell: ({ row }) => formatCount(row.original.totals.requests) }),
-    col.accessor((row) => row.totals.tokens, { id: 'tokens', header: 'Tokens', align: 'end', cell: ({ row }) => formatCount(row.original.totals.tokens) }),
-    col.accessor((row) => row.totals.estimated, { id: 'estimated', header: 'Estimated', align: 'end', cell: ({ row }) => formatCount(row.original.totals.estimated) }),
+    nameColumn(col, 'Service account'),
+    keyPrefixColumn(col),
+    numberColumn(col, 'requests', 'Requests', (row) => row.totals.requests),
+    numberColumn(col, 'tokens', 'Tokens', (row) => row.totals.tokens),
+    numberColumn(col, 'estimated', 'Estimated', (row) => row.totals.estimated),
   ],
 });
 
-const nodeTable = defineDataTable<Row>({
+const nodeTable = defineDataTable<Row, Context>({
   rowId,
-  columns: (col) => [
-    col.accessor('name', { header: 'Name', ...NAME_OPTIONS }),
-    col.accessor((row) => row.totals.requests, { id: 'requests', header: 'Requests', align: 'end', cell: ({ row }) => formatCount(row.original.totals.requests) }),
-    col.accessor((row) => row.totals.tokens, { id: 'tokens', header: 'Tokens', align: 'end', cell: ({ row }) => tokens(row.original) }),
-  ],
+  columns: (col) => [nameColumn(col, 'Name'), numberColumn(col, 'requests', 'Requests', (row) => row.totals.requests), numberColumn(col, 'tokens', 'Tokens', (row) => row.totals.tokens, tokens)],
 });
 
-type TableProps = { readonly label: string; readonly rows: readonly Row[] };
+type TableProps = { readonly label: string; readonly rows: readonly Row[]; readonly links: RowLinks };
 
-function breakdownTable(table: DataTableDefinition<Row, undefined>): (props: TableProps) => ReactElement {
-  return function Breakdown({ label, rows }: TableProps): ReactElement {
-    return <DataTable table={table} rows={rows} label={label} mode={{ kind: 'complete', truncated: true }} />;
+function breakdownTable(table: DataTableDefinition<Row, Context>): (props: TableProps) => ReactElement {
+  return function Breakdown({ label, rows, links }: TableProps): ReactElement {
+    return <DataTable table={table} rows={rows} context={{ links }} label={label} mode={{ kind: 'complete', truncated: true }} />;
   };
 }
 

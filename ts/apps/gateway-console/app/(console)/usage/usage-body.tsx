@@ -6,22 +6,33 @@
 import type { ReactElement } from 'react';
 import { SectionCard, StatCard, StatGrid } from '@paigasus/ui';
 import { StackedBarChart } from '@paigasus/ui/charts';
+import type { ReportLinks } from '../logs/links';
 import { USAGE_COPY } from './copy';
 import { estimatedNote, formatCount } from './format';
 import type { UsageRange } from './query';
 import { KeyTable, ModelTable, NodeTable } from './usage-tables';
-import type { BreakdownRowView, ReportView } from './view';
+import type { BreakdownKind, BreakdownRowView, ReportView } from './view';
 
 /** `titlePrefix` changes "By model" to "Usage by model", for a page with both usage and spend (D15). */
-export function UsageBody({ report, range, titlePrefix }: { readonly report: ReportView; readonly range: UsageRange; readonly titlePrefix?: string }): ReactElement {
+export function UsageBody({
+  report,
+  range,
+  links,
+  titlePrefix,
+}: {
+  readonly report: ReportView;
+  readonly range: UsageRange;
+  readonly links: ReportLinks;
+  readonly titlePrefix?: string;
+}): ReactElement {
   const { totals, points, breakdowns } = report;
   const note = estimatedNote(totals);
   const open = range.open ? { description: range.bucket === 'day' ? USAGE_COPY.lastDay : USAGE_COPY.lastHour } : {};
   const title = (by: string): string => (titlePrefix === undefined ? `By ${by}` : `${titlePrefix} by ${by}`);
-  const table = (by: string, rows: readonly BreakdownRowView[] | undefined, Table: typeof ModelTable): ReactElement | null =>
+  const table = (by: string, kind: BreakdownKind, rows: readonly BreakdownRowView[] | undefined, Table: typeof ModelTable): ReactElement | null =>
     rows === undefined ? null : (
       <SectionCard title={title(by)}>
-        <Table label={title(by)} rows={rows} />
+        <Table label={title(by)} rows={rows} links={links.rows[kind] ?? {}} />
       </SectionCard>
     );
   // The own view has only "By model".
@@ -57,10 +68,10 @@ export function UsageBody({ report, range, titlePrefix }: { readonly report: Rep
           points={points.map((point) => ({ at: point.at, values: [point.totals.input + point.totals.cacheRead + point.totals.cacheWrite, point.totals.output] }))}
         />
       </SectionCard>
-      {table('model', breakdowns.model, ModelTable)}
-      {own ? null : table('API key', breakdowns.key, KeyTable)}
-      {own ? null : table('team', breakdowns.team, NodeTable)}
-      {own ? null : table('project', breakdowns.project, NodeTable)}
+      {table('model', 'model', breakdowns.model, ModelTable)}
+      {own ? null : table('API key', 'key', breakdowns.key, KeyTable)}
+      {own ? null : table('team', 'team', breakdowns.team, NodeTable)}
+      {own ? null : table('project', 'project', breakdowns.project, NodeTable)}
     </>
   );
 }
