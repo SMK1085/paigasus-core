@@ -14,7 +14,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use bytes::Bytes;
-use paigasus_gateway_core::{MessageText, TokenCharger};
+use paigasus_gateway_core::{CallAttribution, MessageText, TokenCharger};
 use paigasus_kernel::detect::{Finding, HostSet, Severity};
 use paigasus_kernel::tool_policy::ToolInvocation;
 use serde_json::Value;
@@ -180,6 +180,9 @@ pub struct DetectBatch {
     /// call and a judge is configured, and before the judge runs. `new` sets `None`: the judge
     /// uses `charger` as it is.
     pub judge_admission: Option<Arc<dyn JudgeAdmission>>,
+    /// The ids and labels of the causing call, for the usage record of each judge call
+    /// (SMA-1173). `new` sets `None`: the judge writes no record. Only the judge batch gets it.
+    pub attribution: Option<Arc<CallAttribution>>,
 }
 
 /// The admission of the judge stage of one run (SMA-793 § 5.4).
@@ -209,6 +212,7 @@ impl DetectBatch {
             charger: None,
             judge_all: false,
             judge_admission: None,
+            attribution: None,
         }
     }
 

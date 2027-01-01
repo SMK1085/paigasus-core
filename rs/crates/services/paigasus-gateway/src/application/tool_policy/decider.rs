@@ -393,6 +393,7 @@ fn call_batch(snapshot: &PolicySnapshot, ctx: &DecisionContext, turn: &ToolTurn,
     DetectBatch {
         messages: snapshot.messages.clone(),
         charger: ctx.charger.clone(),
+        attribution: ctx.attribution.clone(),
         ..DetectBatch::for_calls(org, ctx.request_id.clone(), subjects, seen, caller)
     }
 }
@@ -2231,5 +2232,29 @@ mod tests {
         let ctx = ctx.with_session(session(Findings::new()));
         assert_eq!(hold_of(&decider, &ctx, &turn, &[SEND_100]).await, [OBSERVE_UNAVAILABLE]);
         assert!(snap.decide_elapsed() >= Duration::from_millis(50), "{:?}", snap.decide_elapsed());
+    }
+
+    /// SMA-1173: the call batch carries the attribution of the context, for the judge records.
+    #[tokio::test]
+    async fn the_batch_gets_the_attribution_of_the_context() {
+        let (ctx, turn) = ctx_under(testing::PERMIT_ALL).await;
+        let snapshot = PolicySnapshot::clone(ctx.policy.as_ref().expect("a snapshot"));
+        let calls = calls(&["a"]);
+        assert!(call_batch(&snapshot, &ctx, &turn, &calls, false).attribution.is_none(), "usage off");
+        let attribution = Arc::new(paigasus_gateway_core::CallAttribution {
+            parent_id: Some(Uuid::from_u128(1)),
+            org_id: Uuid::from_u128(2),
+            team_id: None,
+            project_id: None,
+            api_key_id: None,
+            request_id: None,
+            correlation_id: None,
+            team_name: None,
+            project_name: None,
+            key_prefix: None,
+        });
+        let ctx = ctx.with_attribution(Arc::clone(&attribution));
+        let batch = call_batch(&snapshot, &ctx, &turn, &calls, false);
+        assert!(Arc::ptr_eq(batch.attribution.as_ref().expect("the attribution"), &attribution));
     }
 }

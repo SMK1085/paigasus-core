@@ -287,9 +287,16 @@ pub(crate) async fn proxy(endpoint: &'static Endpoint, state: AppState, caller: 
     // its ticket now, and only then becomes the shared `Arc`. No ticket (no budget, or a store that
     // failed at the admission) gives no charger, so the judge charges nothing.
     let charger = guard.as_ref().and_then(ChargeGuard::charger);
+    // SMA-1173: the ids and labels for the record of a judge call. The draft has its route here, so
+    // the team of a project key is known. With usage off there is no draft.
+    let attribution = draft.as_ref().and_then(UsageDraft::attribution).map(Arc::new);
     let interception = state.tool_interception.clone().zip(prepared).map(|(ti, (ctx, turn))| {
         let ctx = match &charger {
             Some(c) => ctx.with_charger(Arc::clone(c)),
+            None => ctx,
+        };
+        let ctx = match &attribution {
+            Some(a) => ctx.with_attribution(Arc::clone(a)),
             None => ctx,
         };
         let limits = (endpoint.limits)(&ti, &state);
