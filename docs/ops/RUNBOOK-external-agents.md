@@ -271,7 +271,9 @@ credential result, and with it the status, also when the probe is off.
 The gateway also reports what an agent did with its credential at a real call. A 200 answer gives "accepted". A
 401 or a 403 gives "refused". Each other result gives no report. A replica compares each value with
 the last value that it sent for the agent in the last 60 s. It sends an equal value at most one time in 60 s,
-and it sends a different value at once. So accepted, refused, accepted in 60 s gives three reports. A call never waits for a report.
+and it sends a different value at once. When it sent no value in that time, it compares with the stored
+credential result of the agent, which can be up to 30 s old in the gateway. So accepted, refused, accepted in 60 s
+gives three reports when the stored result is "not known", and two when it is "accepted". A call never waits for a report.
 
 ### Metrics, faults and the rollout
 
