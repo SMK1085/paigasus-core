@@ -406,7 +406,9 @@ The loop, one task for each gateway replica:
 - **The time until a status changes.** An agent is due again at most 66 s after its last claim. The
   next claim comes at most 15 s later, the probe needs at most `timeout_ms` (5 s), and the report
   task sends the result at most 1 s + 3 s later (7.4). So the limit is 66 + 15 + 5 + 1 + 3 = 90 s, below two
-  periods (120 s), while the replicas have free probe places. With the default values, one replica
+  periods (120 s), while the replicas have free probe places. The sum has no time for the claim
+  call. The tick counts from the start of a claim, so only the claim that gives the agent adds its
+  time, at most `agents.host.call_timeout_ms` (3 s by default). With the default values, one replica
   completes at least 192 probes in a minute when each agent times out. Above that load, the rows
   wait in the agent host, in the order of their due time, and the lag metric of 5.8 shows it.
 - The answer holds `claim_secs`. When `claim_secs` is not larger than the time limit of a probe plus
@@ -473,8 +475,9 @@ none, it is the `credential_result` of the route that the call used:
   give two reports. A compare with the route value only loses the second one.
 - An agent with no stored credential that answers 200 gets "accepted". The value says that the
   agent accepted the call, with or without a credential.
-- **The holdback [ADR].** A replica sends at most one report with the same value for the same agent
-  and the same `route_generation` in 60 s. A report with a different value is not held back. The
+- **The holdback [ADR].** A replica compares a value with the last value that it sent for the same
+  agent and the same `route_generation`. It holds back a value that is equal to that last value for
+  60 s. A report with a different value is not held back. The
   state is a map from (agent, `route_generation`) to the last value and its time. It has at most
   10 000 entries, and an entry older than 60 s can go.
   - The `route_generation` is in the key **[Call]**. After a change of the URL or of the credential,

@@ -259,16 +259,19 @@ With the default values, a status changes at most 90 s after the agent changed: 
 host gives the agent again, 15 s until the next claim, 5 s for the probe, and 1 s plus 3 s until the report
 arrives. This is true while the replicas have free places and the report task is not behind. The report
 calls run one after the other, with at most 100 entries each. When many results and call reports wait, or a
-report call is slow, a result waits for each call before its own, so the time is longer.
+report call is slow, a result waits for each call before its own, so the time is longer. The sum also has no
+time for the claim call. A slow claim call adds its time, at most `agents.host.call_timeout_ms`.
 
-**An old status stays.** When no gateway probes, or a report fails, the console shows the last status. It has no
-state for an old result. Read the time of the last check.
+**An old probe result stays.** When no gateway probes, or a report fails, the console shows the last probe
+result. It has no state for an old result. Read the time of the last check. A real call can still change the
+credential result, and with it the status, also when the probe is off.
 
 ### The credential result of a call
 
 The gateway also reports what an agent did with its credential at a real call. A 200 answer gives "accepted". A
-401 or a 403 gives "refused". Each other result gives no report. A replica sends the same value for the same
-agent at most one time in 60 s, and it sends a change at once. A call never waits for a report.
+401 or a 403 gives "refused". Each other result gives no report. A replica compares each value with
+the last value that it sent for the agent in the last 60 s. It sends an equal value at most one time in 60 s,
+and it sends a different value at once. So accepted, refused, accepted in 60 s gives three reports. A call never waits for a report.
 
 ### Metrics, faults and the rollout
 
