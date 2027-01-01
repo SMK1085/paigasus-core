@@ -118,6 +118,32 @@ describe('reportView', () => {
     expect(view.breakdowns.team?.map((row) => row.name)).toEqual(['No team']);
   });
 
+  // SMA-1172. The name of a key comes from its principal, and a judge record has none.
+  it('a key with no account name shows its prefix', () => {
+    const view = reportView(
+      answer({
+        breakdowns: [
+          {
+            dimension: UsageDimension.API_KEY,
+            rows: [
+              { id: 'k1', name: '', keyPrefix: 'pgs_1a2b' },
+              { id: 'k2', name: '' },
+              { id: '', name: '', keyPrefix: 'pgs_3c4d' },
+            ],
+          },
+          { dimension: UsageDimension.TEAM, rows: [{ id: 't1', keyPrefix: 'pgs_5e6f' }] },
+        ],
+      }),
+      DAYS,
+    );
+    expect(view.breakdowns.key?.map((row) => [row.name, row.keyPrefix, row.mark])).toEqual([
+      ['pgs_1a2b', 'pgs_1a2b', null],
+      ['k2', '', null],
+      ['No API key', 'pgs_3c4d', null],
+    ]);
+    expect(view.breakdowns.team?.map((row) => row.name)).toEqual(['t1']);
+  });
+
   it('names a row with no id and a row with no name, and marks a service account', () => {
     const view = reportView(
       answer({

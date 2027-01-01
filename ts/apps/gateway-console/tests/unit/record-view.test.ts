@@ -173,6 +173,24 @@ describe('recordView', () => {
     expect(view({ usageAsked: false, outcome: UsageOutcome.UPSTREAM_ERROR }).notes).toEqual([]);
   });
 
+  // SMA-1172. A judge call has no price by design. It is not a fault of the Models configuration.
+  const systemNote = 'The operator pays for this call. It has no price here.';
+
+  it('a judge record has the note of a system call', () => {
+    const judge = view({ kind: UsageKind.JUDGE, costStatus: CostStatus.NO_PRICE, costUsd: undefined });
+    expect(judge.notes).toEqual([systemNote]);
+    expect(fact(judge, 'cost', 'Cost')?.value).toBe('No price');
+  });
+
+  it('a user call with no price keeps its note', () => {
+    expect(view({ kind: UsageKind.MODEL, costStatus: CostStatus.NO_PRICE, costUsd: undefined }).notes).toEqual(['No price. The model had no price when the call ran.']);
+  });
+
+  it('a judge record with no tokens has no price note', () => {
+    const judge = view({ kind: UsageKind.JUDGE, costStatus: CostStatus.NO_TOKENS, usageSource: UsageSource.NONE, costUsd: undefined, inputTokens: undefined, outputTokens: undefined });
+    expect(judge.notes).toEqual([]);
+  });
+
   it('links a judge call to its parent in the same scope', () => {
     const judge = recordView(answer({ kind: UsageKind.JUDGE, parentId: PARENT }), { kind: 'team', orgId: ORG, teamId: TEAM }, NO_EMAILS) as RecordView;
     expect(fact(judge, 'request', 'Call')?.value).toBe('Tool policy judge');

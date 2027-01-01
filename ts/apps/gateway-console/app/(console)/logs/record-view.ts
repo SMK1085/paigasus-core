@@ -94,7 +94,7 @@ export function recordView(answer: GetUsageRecordResponse, scope: UsageScope, em
   const estimated = record.usageSource === UsageSource.ESTIMATED;
   const tokens = (label: string, value: bigint | undefined): Fact => ({ ...fact(label, count(value)), ...(estimated && value !== undefined ? { estimated } : {}) });
   const notes = [
-    record.costStatus === CostStatus.NO_PRICE ? RECORD_NOTES.noPrice : null,
+    record.costStatus !== CostStatus.NO_PRICE ? null : record.kind === UsageKind.JUDGE ? RECORD_NOTES.systemNoPrice : RECORD_NOTES.noPrice,
     estimated ? RECORD_NOTES.estimated : null,
     record.usageAsked && record.outcome === UsageOutcome.UPSTREAM_ERROR ? RECORD_NOTES.asked : null,
   ].filter((note) => note !== null);

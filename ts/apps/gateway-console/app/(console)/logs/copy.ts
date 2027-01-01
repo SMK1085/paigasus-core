@@ -29,6 +29,8 @@ export const LOGS_COPY = {
 /** The notes below the cost of one record. */
 export const RECORD_NOTES = {
   noPrice: 'No price. The model had no price when the call ran.',
+  /** A call of the tool policy judge has no price by design (SMA-1172). */
+  systemNoPrice: 'The operator pays for this call. It has no price here.',
   estimated: 'The gateway estimated the tokens. The server sent no usage numbers.',
   asked: 'The gateway asked for usage numbers. If the server refuses the option, turn it off in Models.',
 } as const;
