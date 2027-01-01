@@ -8,6 +8,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 A maintainer writes this file by hand. The version source is the `version` field of this app's
 `package.json`. release-plz does not process this app (SMA-688, spec D1).
 
+## [0.13.0] - 2027-01-01
+
+### Added
+
+- The page "Logs" of an organization lists the single model requests, newest first, with filters (SMA-1162, #844). A member
+  sees only the own requests.
+- A page for one request with the model, the caller, the tokens, the cost and the references (SMA-1163, #847).
+- The same pages for a team and for a project, with the action "Logs" in the header of the tab "Usage" (#847). A member
+  with no right to read the usage of the team or project gets the 403 page there.
+- Links from the tables of the Usage and Spend pages to the requests behind a row (SMA-1164, #849). The table "By user" and a row
+  "Other" have no links, and also the table by model when it has the row "Other".
+
+### Changed
+
+- The tables of the Usage and Spend pages show each name on one line. The full text is in the title (#849).
+- The usage pages accept a model name of at most 128 characters, as the gateway does (#844).
+
+### Upgrade notes
+
+- The Logs pages use the same settings as the Usage page: gateway 0.15.0 or later with usage on and `grpc_addr` set, and
+  `PAIGASUS_GATEWAY_GRPC_URL`. No new setting is necessary.
+
 ## [0.12.0] - 2027-01-01
 
 ### Added
