@@ -140,16 +140,26 @@ groups:
         # `cancelled` is a fault result: the caller got no answer, and a slow store can show only this result. `denied`,
         # `invalid` and `limited` are in neither part, because a caller can cause them at will and a slow store causes
         # many `limited`. `iam_unavailable` is not counted: GatewayIamDependencyUnavailable reads the IAM calls.
+        # The same condition is read for the job and for each replica, and the alert has the label `job` only. The job
+        # part: the connection of the console moves between replicas, so the failed reads divide. The replica part: the
+        # healthy replicas can keep the share of the job at 20 % or less while each read of one replica fails.
         # The window is 30m, so that the few reads of a person add up: 2 failed reads each 5 minutes are 12. At least 5
         # failed reads, so that one page load that fails does not fire. `for` is short, because the window is long: a
         # burst stays in it for 30m. The series are primed at 0.
         expr: |
-          sum by (job, instance) (increase(gateway_usage_reads_total{result=~"store_unavailable|too_slow|error|cancelled"}[30m]))
-            / sum by (job, instance) (increase(gateway_usage_reads_total{result=~"ok|store_unavailable|too_slow|error|cancelled"}[30m])) > 0.2
-          and sum by (job, instance) (increase(gateway_usage_reads_total{result=~"store_unavailable|too_slow|error|cancelled"}[30m])) >= 5
+          (
+            sum by (job) (increase(gateway_usage_reads_total{result=~"store_unavailable|too_slow|error|cancelled"}[30m]))
+              / sum by (job) (increase(gateway_usage_reads_total{result=~"ok|store_unavailable|too_slow|error|cancelled"}[30m])) > 0.2
+            and sum by (job) (increase(gateway_usage_reads_total{result=~"store_unavailable|too_slow|error|cancelled"}[30m])) >= 5
+          )
+          or max by (job) (
+            sum by (job, instance) (increase(gateway_usage_reads_total{result=~"store_unavailable|too_slow|error|cancelled"}[30m]))
+              / sum by (job, instance) (increase(gateway_usage_reads_total{result=~"ok|store_unavailable|too_slow|error|cancelled"}[30m])) > 0.2
+            and sum by (job, instance) (increase(gateway_usage_reads_total{result=~"store_unavailable|too_slow|error|cancelled"}[30m])) >= 5
+          )
         for: 2m
         labels: { severity: warning }
-        annotations: { summary: "Gateway usage reads fail", description: "In the last 30m at least 5 usage reads of a replica failed or ended with no answer, and they were more than 20 % of the reads that succeeded or failed. The Usage and Spend pages show an error for these reads. Chat requests are not affected. See RUNBOOK-observability.md, section \"GatewayUsageReadsFailing\".", runbook_url: "docs/ops/RUNBOOK-observability.md#gatewayusagereadsfailing--usage-reads-fail-warning" }
+        annotations: { summary: "Gateway usage reads fail", description: "In the last 30m at least 5 usage reads of the gateway, or of one of its replicas, failed or ended with no answer, and they were more than 20 % of the reads that succeeded or failed. The Usage and Spend pages show an error for these reads. Chat requests are not affected. See RUNBOOK-observability.md, section \"GatewayUsageReadsFailing\".", runbook_url: "docs/ops/RUNBOOK-observability.md#gatewayusagereadsfailing--usage-reads-fail-warning" }
       # SMA-1158. The metrics exist only when `[grpc_tls]` is set. The gateway reads the files once every 60 s.
       - alert: GatewayGrpcCertificateReloadFailing
         expr: sum by (job, instance) (increase(gateway_grpc_tls_reload_failures_total[3m])) > 0

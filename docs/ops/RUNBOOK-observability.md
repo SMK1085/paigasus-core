@@ -360,7 +360,7 @@ below are **starting points** — tune `for:` durations and numeric thresholds p
 | `GatewayUsageStoreDrops` | `sum by (job, reason) (increase(gateway_usage_dropped_total{sink="store",reason!="shutdown"}[15m])) > 0` | warning |
 | `GatewayUsageStoreDown` | `min by (job) (gateway_usage_store_up) == 0` for 5m | warning |
 | `GatewayUsageRetentionBlocked` | `sum by (job) (increase(gateway_usage_retention_blocked_total[150m])) > 0` for 3h | warning |
-| `GatewayUsageReadsFailing` | in 30m at least 5 usage reads of a replica have the result `store_unavailable`, `too_slow`, `error` or `cancelled`, and they are more than 20 % of these and the `ok` reads, for 2m | warning |
+| `GatewayUsageReadsFailing` | in 30m at least 5 usage reads of the gateway, or of one of its replicas, have the result `store_unavailable`, `too_slow`, `error` or `cancelled`, and they are more than 20 % of these and the `ok` reads, for 2m | warning |
 | `GatewayGrpcCertificateReloadFailing` | `sum by (job, instance) (increase(gateway_grpc_tls_reload_failures_total[3m])) > 0` for 15m | warning |
 | `GatewayGrpcCertificateExpiringSoon` | `min by (job, instance) (gateway_grpc_tls_certificate_expiry_timestamp_seconds) - time() < 86400` for 5m | warning |
 | `TargetDown` | `up == 0` for 2m | critical |
@@ -2724,10 +2724,20 @@ partition), see [`RUNBOOK-gateway-usage.md`](./RUNBOOK-gateway-usage.md).
 
 ### `GatewayUsageReadsFailing` — usage reads fail (warning)
 
-**Meaning.** In the last 30 minutes at least 5 usage reads of one replica failed or ended with no
-answer. They are more than 20 % of the reads that succeeded or failed. The Usage and Spend pages show
-an error for these reads. Chat requests are not affected. The window is long, because the pages have
-few reads. So the alert can stay up to 30 minutes after the fault ended.
+**Meaning.** In the last 30 minutes at least 5 usage reads failed or ended with no answer. They are
+more than 20 % of the reads that succeeded or failed. The Usage and Spend pages show an error for
+these reads. Chat requests are not affected. The window is long, because the pages have few reads.
+So the alert can stay up to 30 minutes after the fault ended.
+
+The rule reads this condition two times, and one of them is sufficient:
+
+- **All replicas of one `job` together.** The connection of the console moves between replicas, so
+  the failed reads divide. One replica can then have fewer than 5 of them.
+- **One replica alone.** The healthy replicas can keep the share of the job at 20 % or less while
+  each read of one replica fails.
+
+The gateway gets one alert, with the label `job` and no label `instance`. Find the replica with the
+query in "Confirm".
 
 The alert does not count `denied`, `invalid` and `limited`: a caller can cause them at will. It does
 not count `iam_unavailable`: see `GatewayIamDependencyUnavailable` for an IAM fault. That alert does
@@ -2740,8 +2750,15 @@ The reads that hang hold the 3 places at the database, and each other read gets 
 A client can also end its own calls, and they count as `cancelled`. So look at the other results and
 at `gateway_usage_store_up` before you look for a fault in the database.
 
-**Confirm.** Look at `gateway_usage_reads_total` by `result` for that `instance`, and at
-`gateway_usage_store_up`. Also look at `gateway_usage_abandoned_reads_total`.
+**Confirm.** Run this query with the `job` of the alert. It shows the results of each replica:
+
+```promql
+sum by (instance, result) (increase(gateway_usage_reads_total{job="<job>"}[30m]))
+```
+
+Failed reads on one replica only show a fault of that replica. Failed reads on all replicas show a
+fault that they share, for example the database. Then look at `gateway_usage_store_up` and at
+`gateway_usage_abandoned_reads_total` for each `instance`.
 
 **Remediation.**
 
