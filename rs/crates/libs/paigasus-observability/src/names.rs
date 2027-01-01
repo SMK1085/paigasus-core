@@ -28,11 +28,13 @@ pub const GATEWAY_LIMIT_UNSCOPED_REQUESTS_TOTAL: &str = "gateway_limit_unscoped_
 pub const GATEWAY_LIMIT_STORE_UNAVAILABLE_TOTAL: &str = "gateway_limit_store_unavailable_total";
 /// Charges that were not sent; `reason` = `no_runtime` | `shutdown` | `period_expired`.
 pub const GATEWAY_LIMIT_CHARGES_DROPPED_TOTAL: &str = "gateway_limit_charges_dropped_total";
-/// The gateway's limits Redis circuit breaker: 0 closed, 1 half-open, 2 open; `role` = `limits`.
+/// A Redis circuit breaker of the gateway: 0 closed, 1 half-open, 2 open; `role` = `limits` |
+/// `decision_log` | `agent_call_log` | `tool_history`.
 /// Emitted by `paigasus-redis` with this name. Set by every replica: aggregate
 /// `max by (job, role)`, never `sum`.
 pub const GATEWAY_REDIS_BREAKER_STATE: &str = "gateway_redis_breaker_state";
-/// One increment per breaker transition; `role` = `limits`, `to` = `closed` | `half_open` | `open`.
+/// One increment per breaker transition; `role` = `limits` | `decision_log` | `agent_call_log` |
+/// `tool_history`, `to` = `closed` | `half_open` | `open`.
 pub const GATEWAY_REDIS_BREAKER_TRANSITIONS_TOTAL: &str = "gateway_redis_breaker_transitions_total";
 // Gateway tool-call interception (SMA-749). No label carries a tool name, an argument, a principal
 // or an org id.

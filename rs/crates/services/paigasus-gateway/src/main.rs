@@ -546,11 +546,11 @@ fn describe_gateway_metrics() {
     );
     describe_gauge!(
         names::GATEWAY_REDIS_BREAKER_STATE,
-        "The limits Redis circuit breaker: 0 closed, 1 half-open, 2 open. Aggregate max by (job, role), never sum."
+        "A Redis circuit breaker, labeled by role (limits, decision_log, agent_call_log, tool_history): 0 closed, 1 half-open, 2 open. Aggregate max by (job, role), never sum."
     );
     describe_counter!(
         names::GATEWAY_REDIS_BREAKER_TRANSITIONS_TOTAL,
-        "Transitions of the limits Redis circuit breaker, labeled by role and to."
+        "Transitions of a Redis circuit breaker, labeled by role (limits, decision_log, agent_call_log, tool_history) and to."
     );
     describe_counter!(
         names::GATEWAY_TOOL_POLICY_CACHE_LOADS_TOTAL,

@@ -454,9 +454,19 @@ no error text of the agent and no `threadId` of the client.
 ### The schema
 
 The message is `paigasus.gateway.v1.AgentCallEvent`
-(`contracts/proto/paigasus/gateway/v1/agent_call.proto`). In the log line, the fields have the same names, but
-`audit.created_at` is `created_at` and an enum is its short lower-case name (`no_right`). A field with no value
-is not in the line.
+(`contracts/proto/paigasus/gateway/v1/agent_call.proto`). In the log line, the fields have the same names, with
+these differences:
+
+- `principal_prn` is `principal` in the line.
+- `audit.created_at` is `created_at` in the line.
+- The line has no `audit.creator`. Its `prn` is the same value as `principal`.
+
+An enum is its short lower-case name (`no_right`). `dropped_fields` is one text that holds a JSON array.
+
+An absent optional field is not in the line. An empty text is `""`, and an empty list is `"[]"`. The optional
+fields of the line are `org_id`, `claimed_org_id`, `api_key_id`, `agent_id`, `route_generation`,
+`agent_run_id`, `approval_id`, `reason`, `stream_end`, `first_byte_ms`, `request_bytes`, `request_id` and
+`correlation_id`.
 
 | Fields | Content |
 |---|---|
@@ -634,8 +644,8 @@ the agent has no such line.
 1. Take `call_id`, `org` and the time from the line `agent call started`.
 2. Exclude an open call. A run can be open for `sse_max_stream_secs` (3600 s by default). If the line
    `agent run ended` with this `call_id` is absent and the time is not over, wait.
-3. Exclude a record that waits in Redis. Read `gateway_agent_call_log_backlog`. If it is not 0, wait until it
-   is 0.
+3. Exclude a record that waits in Redis. Read `gateway_agent_call_log_backlog`. The relay samples this gauge
+   each 15 s, thus one value of 0 can be old. Wait until the gauge is 0 for two sample intervals (30 s).
 4. Read the records of the org from the stream (the query below). Look for `callId` with this value.
 5. If it is absent, the record is lost or the stream removed it. The stream removes a record after 30 days,
    or before that at a size limit.
@@ -644,10 +654,11 @@ the agent has no such line.
 
 Use the identity of the operator tool (`gateway-decision-provisioner.creds`). No other identity can read this
 stream. That identity has no consumer grant, so the query reads one message for each request. Install `jq`
-first. Set `NATS_URL` and `OUT_DIR` (the directory of the creds files), and use an empty working directory that
-only you can read.
+first. Set `NATS_URL` and `OUT_DIR` (the directory of the creds files). Set `RECORDS` to the absolute path of
+an empty directory that only you can read.
 
 ```bash
+RECORDS=/absolute/path/of/the/private/directory
 ORG=0190a100-0000-7000-8000-0000000000a1   # your org UUID, or _none
 seq=1
 while :; do
@@ -656,7 +667,7 @@ while :; do
     "{\"seq\":$seq,\"next_by_subj\":\"gateway.agent_call.$ORG\"}")
   [ "$(printf '%s' "$answer" | jq -r 'has("message")')" = true ] || break
   seq=$(printf '%s' "$answer" | jq -r '.message.seq')
-  printf '%s' "$answer" | jq -r '.message.data' | base64 -d > "record-$seq.binpb"
+  printf '%s' "$answer" | jq -r '.message.data' | base64 -d > "$RECORDS/record-$seq.binpb"
   seq=$((seq + 1))
 done
 printf '%s\n' "$answer"
@@ -665,11 +676,12 @@ printf '%s\n' "$answer"
 The last line shows why the loop stopped. At the end of the records it is the error `no message found` (404).
 An other error, for example a permission error, means that the read is not complete.
 
-Decode one record. Run `buf` at the root of this repository:
+Decode one record. Run `buf` at the root of this repository, in the same shell. `<seq>` is a number from the
+loop. Do not copy the records into the repository.
 
 ```bash
 buf convert contracts --type paigasus.gateway.v1.AgentCallEvent \
-  --from record-1.binpb#format=binpb --to -#format=json
+  --from "$RECORDS/record-<seq>.binpb#format=binpb" --to -#format=json
 ```
 
 The query and the command ran with nats-server 2.10.14, the `nats` CLI 0.5.1 of the image

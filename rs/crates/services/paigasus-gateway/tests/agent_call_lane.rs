@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! SMA-1044 Task 11: the lane of the agent call records with a real Redis and a real NATS. The tests build the
+//! SMA-1044: the lane of the agent call records with a real Redis and a real NATS. The tests build the
 //! lanes with `build_agent_calls` and `build_decision_log`, as `main` does. Redis is read only through
 //! `redis-cli` in the container (`repo:redis-connect-single-site`).
 //!
