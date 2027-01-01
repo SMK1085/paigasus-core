@@ -657,9 +657,9 @@ result smaller. A filter with another principal gives an empty result. `GetUsage
   organization page with no team or project filter, these cause no denied question: a person with
   `ReadUsage` there, and a person whose role grants are all of roles with no `ReadUsage` and who has
   `ReadOwnUsage`.
-- Each other person with no `ReadUsage` on the scope of the page causes two denied questions for one
-  page load. Examples are a `team_admin` on the organization page, and a member on a team or a project
-  page. The console does not show the tab of a team or a project to a person with no administrator role
+- Each other person with no `ReadUsage` on the scope of the page causes denied questions. A person with
+  `ReadOwnUsage` on the organization page (for example a `team_admin`) causes two for one page load. A
+  person with neither right there causes four. A member on a team or a project page causes two. The console does not show the tab of a team or a project to a person with no administrator role
   there (SMA-1159), when it knows all the role grants of the person.
   SMA-1160 removes the remaining denied questions.
 

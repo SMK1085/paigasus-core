@@ -258,9 +258,10 @@ Each read asks its own questions. So one page load makes these records:
 | Person and page | Denied records of one page load |
 |---|---|
 | A person with `ReadUsage` on the scope | 0 |
-| An organization page, a person whose grants are all in the list above | 0 |
-| An organization page, a person with no `ReadUsage` there and a `team_admin` or `project_admin` grant, or an `org_admin` grant of another organization | 2 |
-| An organization page, a person with no `ReadUsage` there and a role that the gateway does not know, or no role grant | 2 |
+| An organization page, a person with `ReadOwnUsage` there whose grants are all in the list above | 0 |
+| An organization page, a person with `ReadOwnUsage` there, no `ReadUsage` there and a `team_admin` or `project_admin` grant, or an `org_admin` grant of another organization | 2 |
+| An organization page, a person with `ReadOwnUsage` there, no `ReadUsage` there and a role that the gateway does not know, or no role grant | 2 |
+| An organization page, a person with no `ReadUsage` and no `ReadOwnUsage` there | 4, and the page shows 403 |
 | A team page or a project page, a person with no `ReadUsage` there | 2, and the page shows 403 |
 | An organization page with a team or a project filter in the URL, a member with no `ReadUsage` there | 1, and the page shows 403 |
 
