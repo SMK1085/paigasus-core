@@ -199,6 +199,11 @@ fn claim(result: &'static str) {
     metrics::counter!(names::GATEWAY_AGENT_PROBE_CLAIMS_TOTAL, "result" => result).increment(1);
 }
 
+/// Count the end of a task of the probe or of the reports that no shutdown asked for.
+pub fn count_task_ended() {
+    pause("task_ended");
+}
+
 fn pause(reason: &'static str) {
     metrics::counter!(names::GATEWAY_AGENT_PROBE_WORKER_PAUSES_TOTAL, "reason" => reason).increment(1);
 }

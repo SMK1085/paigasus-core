@@ -231,18 +231,15 @@ async fn serve() -> anyhow::Result<()> {
     // SMA-802: the tenant export route, only with `[decision_log.export]`. The client retries its first
     // connection in the background, so a broker that is down does not block the boot.
     // SMA-1040: the agent routes, only with `[agents] enabled = true`.
-    let agent_proxy = match &agents {
+    // SMA-1047: the health probe and the reports. Their tasks start below, outside the server set.
+    let (agent_proxy, agent_observer) = match &agents {
         Some(agents) => {
             let credentials = Arc::new(SealedAgentOpener::new(model_keys));
-            Some(agents.proxy(
-                &config,
-                Arc::new(paigasus_net_guard::SystemLookup),
-                Arc::new(iam.clone()),
-                credentials,
-                Arc::clone(&agent_calls.recorder),
-            )?)
+            let (reports, observer) = agents.observer(&config.agents, runtime::ObserverTimes::default());
+            let proxy = agents.proxy(&config, Arc::new(iam.clone()), credentials, Arc::clone(&agent_calls.recorder), reports)?;
+            (Some(proxy), Some(observer))
         }
-        None => None,
+        None => (None, None),
     };
     // SMA-1158: the usage reads prove the organization of a team or a project with IAM.
     let usage_nodes: Arc<dyn TenancyNodes> = Arc::new(iam.clone());
@@ -433,6 +430,10 @@ async fn serve() -> anyhow::Result<()> {
             cache.run_refresh(rx).await;
             Ok(())
         });
+    }
+    // SMA-1047: never in `servers`, so a defect of the probe does not stop the model traffic.
+    if let Some(observer) = agent_observer {
+        observer.spawn(&rx);
     }
     if let Some(agents) = agents {
         let rx = rx.clone();

@@ -28,7 +28,7 @@ use paigasus_gateway::application::agent_credential::SealedAgentOpener;
 use paigasus_gateway::application::limits::Limits;
 use paigasus_gateway::config::GatewayConfig;
 use paigasus_gateway::domain::agent_call::CallReason;
-use paigasus_gateway::runtime::{AgentRuntime, build_agents};
+use paigasus_gateway::runtime::{AgentRuntime, ObserverTimes, build_agents};
 use paigasus_gateway::service_info::Capabilities;
 use paigasus_model_seal::{AgentCredentialAad, RecipientPublicKey, seal_agent_credential};
 use paigasus_net_guard::Lookup;
@@ -338,6 +338,8 @@ pub struct Setup {
     pub host: Option<String>,
     /// Where the call records go.
     pub calls: Calls,
+    /// The times of the probe and of the report task (SMA-1047). `None` starts no task.
+    pub observe: Option<ObserverTimes>,
 }
 
 impl Default for Setup {
@@ -350,6 +352,7 @@ impl Default for Setup {
             ready: true,
             host: None,
             calls: Calls::default(),
+            observe: None,
         }
     }
 }
@@ -425,6 +428,10 @@ impl TestGateway {
 
     pub async fn start_with(setup: Setup, names: Arc<Names>) -> Self {
         let host = FakeAgentHost::start().await;
+        // A worker that gets "not supported" at its first claim pauses for a long time.
+        if setup.observe.is_some() {
+            host.serve_probes(Vec::new());
+        }
         let dir = TempDir::new().unwrap();
         let address = setup.host.clone().unwrap_or_else(|| format!("http://localhost:{}", host.addr.port()));
         let config = agents_config(&dir, &address, &setup.agents, &setup.private);
@@ -433,8 +440,12 @@ impl TestGateway {
         let iam = Arc::new(TestIam::default());
         let calls = Arc::new(MemoryAgentCallLog::default());
         let credentials = Arc::new(SealedAgentOpener::new(test_key_ring()));
-        let proxy = runtime.proxy(&config, lookup, iam.clone(), credentials, setup.calls.recorder(&calls)).unwrap();
         let (shutdown, rx) = watch::channel(());
+        let (reports, observer) = runtime.observer(&config.agents, setup.observe.unwrap_or_default());
+        if setup.observe.is_some() {
+            observer.spawn(&rx);
+        }
+        let proxy = runtime.proxy(&config, iam.clone(), credentials, setup.calls.recorder(&calls), reports).unwrap();
         let task = Arc::clone(&runtime);
         tokio::spawn(async move { task.run(rx).await });
         let app = router(AppState {

@@ -45,6 +45,10 @@ struct Probes {
     due: Vec<pb::AgentProbe>,
     /// The answer of the two probe calls when it is set. At the start, the fake has no probe calls.
     failure: Option<Status>,
+    /// `ReportAgentObservations` gives no answer.
+    hang_reports: bool,
+    /// The report calls that reached the fake, with the ones that got no answer.
+    report_calls: usize,
     claims: Vec<ClaimCall>,
     reports: Vec<pb::AgentObservationReport>,
 }
@@ -54,6 +58,8 @@ impl Default for Probes {
         Self {
             due: Vec::new(),
             failure: Some(Status::unimplemented("not part of this test")),
+            hang_reports: false,
+            report_calls: 0,
             claims: Vec::new(),
             reports: Vec::new(),
         }
@@ -121,6 +127,14 @@ impl AgentRouteService for Fake {
 
     async fn report_agent_observations(&self, request: Request<pb::ReportAgentObservationsRequest>) -> Result<Response<pb::ReportAgentObservationsResponse>, Status> {
         let reports = request.into_inner().reports;
+        let hang = {
+            let mut probes = self.probes.lock().unwrap();
+            probes.report_calls += 1;
+            probes.hang_reports
+        };
+        if hang {
+            std::future::pending::<()>().await;
+        }
         let mut probes = self.probes.lock().unwrap();
         if let Some(status) = &probes.failure {
             return Err(status.clone());
@@ -278,6 +292,16 @@ impl FakeAgentHost {
         let mut probes = self.fake.probes.lock().unwrap();
         probes.due = due;
         probes.failure = None;
+    }
+
+    /// Give no answer to `ReportAgentObservations`.
+    pub fn hang_reports(&self) {
+        self.fake.probes.lock().unwrap().hang_reports = true;
+    }
+
+    /// The `ReportAgentObservations` calls so far.
+    pub fn report_calls(&self) -> usize {
+        self.fake.probes.lock().unwrap().report_calls
     }
 
     /// Fail the two probe calls with `status`.
