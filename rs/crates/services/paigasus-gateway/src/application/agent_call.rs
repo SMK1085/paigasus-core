@@ -256,6 +256,7 @@ impl Drop for AgentCallDraft {
             record.stream_end = None;
             if record.reason.is_none() {
                 record.reason = Some(if std::thread::panicking() {
+                    record.status = 0;
                     CallReason::Internal
                 } else if self.returned && record.status >= 400 {
                     tracing::error!(call_id = %record.call_id, status = record.status, "an agent call gave an error answer with no reason");
@@ -267,9 +268,10 @@ impl Drop for AgentCallDraft {
             }
         }
         let recorder = &self.recorder;
+        let call_id = record.call_id;
         // A log must not panic. A panic here would abort the process during an unwind.
         if catch_unwind(AssertUnwindSafe(|| recorder.emit(record))).is_err() {
-            tracing::error!("the agent call log panicked; one record is lost");
+            tracing::error!(%call_id, "the agent call log panicked; one record is lost");
         }
     }
 }
@@ -394,15 +396,85 @@ mod tests {
     #[test]
     fn a_started_stream_has_an_end_and_no_reason() {
         for end in StreamEnd::ALL {
-            let (log, recorder) = setup();
-            let mut d = draft(&recorder);
-            d.stream_started();
-            d.stream_ended(end);
-            drop(d);
-            let r = one(&log);
-            assert_eq!((r.reason, r.stream, r.stream_end, r.status), (None, true, Some(end), 200));
-            assert!(r.first_byte_ms.is_some());
+            // A reason that a step set before or after the start does not stay.
+            for reason_first in [true, false] {
+                let (log, recorder) = setup();
+                let mut d = draft(&recorder);
+                if reason_first {
+                    d.refuse(CallReason::Internal);
+                }
+                d.stream_started();
+                if !reason_first {
+                    d.refuse(CallReason::Internal);
+                }
+                d.stream_ended(end);
+                drop(d);
+                let r = one(&log);
+                assert_eq!((r.reason, r.stream, r.stream_end, r.status), (None, true, Some(end), 200));
+            }
         }
+    }
+
+    #[test]
+    fn an_answer_with_no_error_and_no_stream_is_client_closed() {
+        let (log, recorder) = setup();
+        let mut d = draft(&recorder);
+        d.returned(200);
+        drop(d);
+        let r = one(&log);
+        assert_eq!((r.reason, r.status), (Some(CallReason::ClientClosed), 0));
+    }
+
+    #[test]
+    fn client_closed_replaces_an_earlier_status() {
+        let (log, recorder) = setup();
+        let mut d = draft(&recorder);
+        d.status(502);
+        drop(d);
+        let r = one(&log);
+        assert_eq!((r.reason, r.status), (Some(CallReason::ClientClosed), 0));
+    }
+
+    #[test]
+    fn a_panic_replaces_an_earlier_status() {
+        let (log, recorder) = setup();
+        drop_in_panic(&recorder, |d| d.status(502));
+        let r = one(&log);
+        assert_eq!((r.reason, r.status), (Some(CallReason::Internal), 0));
+    }
+
+    #[test]
+    fn a_stream_end_with_no_stream_is_not_in_the_record() {
+        let (log, recorder) = setup();
+        let mut d = draft(&recorder);
+        d.stream_ended(StreamEnd::Completed);
+        drop(d);
+        let r = one(&log);
+        assert_eq!((r.stream, r.stream_end), (false, None));
+    }
+
+    #[test]
+    fn the_first_stream_end_stays() {
+        let (log, recorder) = setup();
+        let mut d = draft(&recorder);
+        d.stream_started();
+        d.stream_ended(StreamEnd::AgentError);
+        d.stream_ended(StreamEnd::Completed);
+        drop(d);
+        assert_eq!(one(&log).stream_end, Some(StreamEnd::AgentError));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_first_byte_time_is_the_time_of_the_first_stream_start() {
+        let (log, recorder) = setup();
+        let mut d = draft(&recorder);
+        tokio::time::advance(Duration::from_millis(250)).await;
+        d.stream_started();
+        tokio::time::advance(Duration::from_millis(100)).await;
+        d.stream_started();
+        drop(d);
+        let r = one(&log);
+        assert_eq!((r.first_byte_ms, r.duration_ms), (Some(250), 350));
     }
 
     #[test]
@@ -424,7 +496,12 @@ mod tests {
                 panic!("a log that breaks its rule");
             }
         }
-        drop(draft(&recorder_of(Arc::new(Panics))));
+        let (logs, _guard) = capture_logs_at(tracing::Level::ERROR);
+        let d = draft(&recorder_of(Arc::new(Panics)));
+        let call_id = d.call_id();
+        drop(d);
+        let text = logs.text();
+        assert!(text.contains("one record is lost") && text.contains(&call_id.to_string()), "{text}");
     }
 
     #[test]
