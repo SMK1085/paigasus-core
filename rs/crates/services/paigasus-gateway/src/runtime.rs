@@ -300,7 +300,8 @@ pub fn build_usage_deny_list(config: &GatewayConfig, lookup: Arc<dyn paigasus_ne
 /// The refused addresses of the agent client, and those that the MCP and model clients add (spec section 8.6).
 /// Both lists hold the usage store (SMA-1148). The agent client does not wait for the store name: the store is
 /// optional, so its name must not stop agent calls. Until it resolved, [`DenyList::holds_back`] refuses a target
-/// on the store port or with the store host name.
+/// on the store port or with the store host name. The Redis and the NATS of the agent call records (SMA-1044)
+/// follow the same rule.
 fn agent_deny_lists(config: &GatewayConfig, lookup: &Arc<dyn paigasus_net_guard::Lookup>) -> anyhow::Result<(Arc<DenyList>, Arc<DenyList>)> {
     let name = |d: DependencyHost| DenyName {
         host: d.host,
@@ -308,9 +309,14 @@ fn agent_deny_lists(config: &GatewayConfig, lookup: &Arc<dyn paigasus_net_guard:
         origin: d.origin,
         wait: true,
     };
-    let store = || config.usage.store_dependency().map(|d| DenyName { wait: false, ..name(d) });
+    let call_log = config.agents.call_log.dependencies().map_err(anyhow::Error::msg)?;
+    // The dependencies that stop no start and no agent call.
+    let optional = || {
+        let hosts = config.usage.store_dependency().into_iter().chain(call_log.iter().cloned());
+        hosts.map(|d| DenyName { wait: false, ..name(d) })
+    };
     let mut names: Vec<DenyName> = config.agent_dependency_hosts().map_err(anyhow::Error::msg)?.into_iter().map(name).collect();
-    names.extend(store());
+    names.extend(optional());
     let mut nets = Vec::new();
     for (i, entry) in config.agents.denied_targets.iter().enumerate() {
         if entry.contains('/') {
@@ -324,7 +330,7 @@ fn agent_deny_lists(config: &GatewayConfig, lookup: &Arc<dyn paigasus_net_guard:
             });
         }
     }
-    let host: Vec<DenyName> = config.agents.host_dependency().map(name).into_iter().chain(store()).collect();
+    let host: Vec<DenyName> = config.agents.host_dependency().map(name).into_iter().chain(optional()).collect();
     Ok((Arc::new(DenyList::new(names, nets, Arc::clone(lookup))), Arc::new(DenyList::new(host, Vec::new(), Arc::clone(lookup)))))
 }
 
@@ -1224,6 +1230,108 @@ mod mcp_tests {
         let resolve = async { tokio::join!(agents.denied.run(DenyRules::default()), agents.check_loopback()) };
         let _ = tokio::time::timeout(Duration::from_secs(2), resolve).await;
         assert!(logs.text().contains("an agent URL can reach the real address"), "{}", logs.text());
+    }
+
+    /// Answers `10.0.0.1` for each name. The two names of the call log answer only while `calls` is true.
+    #[derive(Default)]
+    struct CallLogNames {
+        calls: std::sync::atomic::AtomicBool,
+    }
+
+    const CALL_REDIS: &str = "calls-redis.example.invalid";
+    const CALL_NATS: &str = "calls-nats.example.invalid";
+
+    impl paigasus_net_guard::Lookup for CallLogNames {
+        fn lookup(&self, host: &str, port: u16) -> futures::future::BoxFuture<'static, std::io::Result<Vec<SocketAddr>>> {
+            let on = self.calls.load(std::sync::atomic::Ordering::SeqCst);
+            let ip = match host {
+                CALL_REDIS => on.then(|| IpAddr::from([10, 9, 9, 7])),
+                CALL_NATS => on.then(|| IpAddr::from([10, 9, 9, 8])),
+                _ => Some(IpAddr::from([10, 0, 0, 1])),
+            };
+            Box::pin(async move { ip.map(|ip| vec![SocketAddr::new(ip, port)]).ok_or_else(|| std::io::Error::other("no such name")) })
+        }
+    }
+
+    /// Agents on, usage off, and the call log with no port in its URLs.
+    fn call_log_config(enabled: bool) -> GatewayConfig {
+        load(&format!(
+            "[agents]\nenabled = true\n[agents.host]\ngrpc_addr = \"https://agent-host.example.test:9096\"\n\
+             service_credential_file = \"/k\"\n[agents.host.tls]\nmode = \"tls\"\n\
+             [agents.call_log]\nenabled = {enabled}\nredis_url = \"redis://{CALL_REDIS}\"\n\
+             [agents.call_log.nats]\nurl = \"tls://{CALL_NATS}\"\n"
+        ))
+    }
+
+    fn lists(config: &GatewayConfig, lookup: &Arc<CallLogNames>) -> (Arc<DenyList>, Arc<DenyList>) {
+        let dyn_lookup: Arc<dyn paigasus_net_guard::Lookup> = lookup.clone();
+        let (denied, host_denied) = agent_deny_lists(config, &dyn_lookup).expect("lists");
+        for list in [&denied, &host_denied] {
+            let list = Arc::clone(list);
+            tokio::spawn(async move { list.run(DenyRules::default()).await });
+        }
+        (denied, host_denied)
+    }
+
+    #[tokio::test]
+    async fn a_call_log_name_that_does_not_resolve_does_not_stop_the_start() {
+        let dir = tempfile::TempDir::new().expect("dir");
+        let (key, credential) = (dir.path().join("key"), dir.path().join("credential"));
+        std::fs::write(&key, [7_u8; 32]).expect("key");
+        std::fs::write(&credential, "pg_credential").expect("credential");
+        let mut cfg = call_log_config(true);
+        cfg.agents.thread_key_file = Some(key);
+        cfg.agents.host.as_mut().expect("a host").service_credential_file = credential.display().to_string();
+        let lookup = Arc::new(CallLogNames::default());
+        build_agents(&cfg, lookup.clone()).await.expect("builds").expect("agents");
+        // The model clients use the system lookup. The `.invalid` names never resolve there.
+        build_model_clients(&cfg, None).await.expect("the model clients");
+        // The names that the MCP clients resolve at the start.
+        dependency_addresses(&cfg, lookup.as_ref(), fast()).await.expect("the MCP clients");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_deny_lists_are_ready_while_a_call_log_name_does_not_resolve() {
+        let (denied, host_denied) = lists(&call_log_config(true), &Arc::new(CallLogNames::default()));
+        tokio::time::sleep(Duration::from_secs(40)).await;
+        for list in [&denied, &host_denied] {
+            assert!(list.ready());
+            for (host, port) in [("elsewhere.example.test", 6379), ("elsewhere.example.test", 4222), (CALL_REDIS, 1), (CALL_NATS, 1)] {
+                assert!(list.holds_back(host, port), "{host}:{port}");
+            }
+            assert!(!list.holds_back("elsewhere.example.test", 443));
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_resolved_call_log_address_is_refused() {
+        let lookup = Arc::new(CallLogNames::default());
+        lookup.calls.store(true, std::sync::atomic::Ordering::SeqCst);
+        let (denied, host_denied) = lists(&call_log_config(true), &lookup);
+        tokio::time::timeout(Duration::from_secs(60), async { tokio::join!(denied.wait_all(), host_denied.wait_all()) })
+            .await
+            .expect("resolved");
+        for list in [&denied, &host_denied] {
+            assert!(list.denies(IpAddr::from([10, 9, 9, 7])) && list.denies(IpAddr::from([10, 9, 9, 8])));
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_call_log_that_is_off_adds_no_refused_address() {
+        let (denied, host_denied) = lists(&call_log_config(false), &Arc::new(CallLogNames::default()));
+        tokio::time::sleep(Duration::from_secs(40)).await;
+        for list in [&denied, &host_denied] {
+            assert!(!list.holds_back(CALL_REDIS, 6379) && !list.holds_back(CALL_NATS, 4222));
+        }
+    }
+
+    #[test]
+    fn the_call_log_is_not_in_the_list_that_stops_the_start() {
+        let cfg = call_log_config(true);
+        for hosts in [cfg.dependency_hosts(), cfg.model_dependency_hosts(), cfg.agent_dependency_hosts()] {
+            let hosts = hosts.expect("hosts");
+            assert!(hosts.iter().all(|h| !h.origin.starts_with("agents.call_log")), "{hosts:?}");
+        }
     }
 
     fn build(config: &GatewayConfig) -> Option<UsageRuntime> {

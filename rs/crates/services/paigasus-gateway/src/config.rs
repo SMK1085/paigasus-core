@@ -1780,6 +1780,8 @@ pub struct AgentsConfig {
     pub max_streams_per_org: u32,
     /// The cap of open runs of one principal, in one replica.
     pub max_streams_per_principal: u32,
+    /// The audit record of each call (SMA-1044).
+    pub call_log: AgentCallLogConfig,
 }
 
 impl Default for AgentsConfig {
@@ -1800,7 +1802,105 @@ impl Default for AgentsConfig {
             max_event_bytes: 4_194_304,
             max_streams_per_org: 100,
             max_streams_per_principal: 10,
+            call_log: AgentCallLogConfig::default(),
         }
+    }
+}
+
+/// `[agents.call_log]` (SMA-1044): the transport of the call records. Off by default. It has its own
+/// connection values and reads nothing from `[decision_log]`.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AgentCallLogConfig {
+    pub enabled: bool,
+    /// The URL can hold credentials: skipped on `Serialize`, redacted on `Debug`.
+    #[serde(skip_serializing)]
+    pub redis_url: Option<SecretString>,
+    pub key_prefix: String,
+    /// The backlog limit in Redis.
+    pub stream_max_len: u64,
+    /// The queue in the process.
+    pub queue_capacity: usize,
+    pub nats: Option<AgentCallNatsConfig>,
+}
+
+impl Default for AgentCallLogConfig {
+    fn default() -> Self {
+        AgentCallLogConfig {
+            enabled: false,
+            redis_url: None,
+            key_prefix: "paigasus:gateway".to_string(),
+            stream_max_len: 100_000,
+            queue_capacity: 4096,
+            nats: None,
+        }
+    }
+}
+
+/// `[agents.call_log.nats]`: the publisher connection of the call records.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentCallNatsConfig {
+    #[serde(skip_serializing)]
+    pub url: SecretString,
+    pub creds_file: Option<String>,
+    /// A PEM bundle that REPLACES the system trust store. Absent: the native system roots.
+    pub ca_file: Option<String>,
+}
+
+impl AgentCallLogConfig {
+    fn validate(&self, agents_enabled: bool) -> Result<(), String> {
+        if self.key_prefix.trim().is_empty() {
+            return Err("agents.call_log.key_prefix must not be empty".to_string());
+        }
+        if self.stream_max_len == 0 {
+            return Err("agents.call_log.stream_max_len must be at least 1".to_string());
+        }
+        if self.queue_capacity == 0 {
+            return Err("agents.call_log.queue_capacity must be at least 1".to_string());
+        }
+        if self.redis_url.as_ref().is_some_and(|u| u.expose_secret().trim().is_empty()) {
+            return Err("agents.call_log.redis_url must not be empty".to_string());
+        }
+        if let Some(nats) = &self.nats {
+            validate_nats_table(&nats.url, &nats.creds_file, &nats.ca_file, "agents.call_log.nats", "")?;
+        }
+        if !self.enabled {
+            return Ok(());
+        }
+        if !agents_enabled {
+            return Err("agents.call_log.enabled = true requires agents.enabled = true".to_string());
+        }
+        if self.redis_url.is_none() {
+            return Err("agents.call_log.redis_url is required when agents.call_log.enabled = true (set GATEWAY_AGENTS__CALL_LOG__REDIS_URL)".to_string());
+        }
+        if self.nats.is_none() {
+            return Err("agents.call_log.nats is required when agents.call_log.enabled = true".to_string());
+        }
+        Ok(())
+    }
+
+    /// The Redis and the NATS of the call records, for the refused addresses of the outbound clients.
+    /// Empty with the log off. They are not a part of [`GatewayConfig::dependency_hosts`]: a name of that
+    /// list that does not resolve stops the start.
+    ///
+    /// # Errors
+    /// A URL with no host. The error names the config key only.
+    pub fn dependencies(&self) -> Result<Vec<DependencyHost>, String> {
+        if !self.enabled {
+            return Ok(Vec::new());
+        }
+        let redis = self.redis_url.as_ref().map(|u| ("agents.call_log.redis_url", u, 6379));
+        let nats = self.nats.as_ref().map(|n| ("agents.call_log.nats.url", &n.url, 4222));
+        redis
+            .into_iter()
+            .chain(nats)
+            .map(|(key, url, default_port)| {
+                let (host, port) = url_host_port(url.expose_secret(), Some(default_port))
+                    .ok_or_else(|| format!("agents.call_log.enabled = true: the dependency address {key} has no host; the outbound clients must refuse its addresses"))?;
+                Ok(DependencyHost { host, port, origin: key.to_owned() })
+            })
+            .collect()
     }
 }
 
@@ -1885,6 +1985,7 @@ impl AgentsConfig {
     /// # Errors
     /// A message that names the key of the first wrong value.
     pub fn validate(&self, iam_credential_file: Option<&str>) -> Result<(), String> {
+        self.call_log.validate(self.enabled)?;
         if let Some(host) = &self.host {
             host.validate(iam_credential_file)?;
         } else if self.enabled {
@@ -2733,18 +2834,24 @@ pub type ToolPolicyNatsConfig = IamEventsNatsConfig;
 
 /// The rules of one NATS subscription table. `key` is the table name, for the message.
 fn validate_events_nats(nats: &IamEventsNatsConfig, key: &str) -> Result<(), String> {
-    if nats.url.expose_secret().trim().is_empty() {
-        return Err(format!("{key}.url must not be empty (omit the [{key}] table to run without invalidation events)"));
+    let hint = format!(" (omit the [{key}] table to run without invalidation events)");
+    validate_nats_table(&nats.url, &nats.creds_file, &nats.ca_file, key, &hint)
+}
+
+/// The rules of one NATS connection table. `empty_url_hint` follows the message for an empty URL.
+fn validate_nats_table(url: &SecretString, creds_file: &Option<String>, ca_file: &Option<String>, key: &str, empty_url_hint: &str) -> Result<(), String> {
+    if url.expose_secret().trim().is_empty() {
+        return Err(format!("{key}.url must not be empty{empty_url_hint}"));
     }
-    for (field, v) in [("creds_file", &nats.creds_file), ("ca_file", &nats.ca_file)] {
+    for (field, v) in [("creds_file", creds_file), ("ca_file", ca_file)] {
         if v.as_deref().is_some_and(|p| p.trim().is_empty()) {
             return Err(format!("{key}.{field} must not be empty (omit the key to use none)"));
         }
     }
     // async-nats 0.53: `add_root_certificates` implies `require_tls(true)`, so a CA file
     // with a plain `nats://` url fails at every connect. Refuse it at boot.
-    if nats.ca_file.is_some() {
-        let url = nats.url.expose_secret().trim();
+    if ca_file.is_some() {
+        let url = url.expose_secret().trim();
         let scheme_is_tls = url.split_once("://").is_some_and(|(scheme, _)| scheme.eq_ignore_ascii_case("tls"));
         if !scheme_is_tls {
             return Err(format!(
@@ -6362,5 +6469,125 @@ mod tests {
             Ok(())
         });
         assert_eq!(got, 3);
+    }
+}
+
+#[cfg(test)]
+// `figment::Jail::expect_with` fixes the `Err` type of its closure to the large `figment::Error`.
+#[allow(clippy::result_large_err)]
+mod call_log_tests {
+    use super::*;
+
+    const SECRET: &str = "canary-secret";
+    const REDIS: &str = "redis_url = \"redis://u:canary-secret@redis.example.test\"\n";
+    const NATS: &str = "url = \"tls://u:canary-secret@nats.example.test\"\n";
+
+    fn load(toml: &str) -> Result<GatewayConfig, String> {
+        let mut out = Err("unset".to_string());
+        figment::Jail::expect_with(|jail| {
+            jail.clear_env();
+            jail.create_file("gateway.toml", toml)?;
+            out = GatewayConfig::figment().extract::<GatewayConfig>().map_err(|e| e.to_string());
+            Ok(())
+        });
+        out
+    }
+
+    /// A config with `[agents]` and `[agents.call_log]`. `nats` is the `[agents.call_log.nats]` block.
+    fn toml(agents: bool, enabled: bool, fields: &str, nats: Option<&str>) -> String {
+        let nats = nats.map_or(String::new(), |n| format!("[agents.call_log.nats]\n{n}"));
+        format!(
+            "[upstream.openai]\n\
+             [model_credentials]\nprivate_key_files = [\"/run/secrets/model-key-1\"]\n\
+             [iam]\nservice_credential_file = \"/run/secrets/gateway-iam-key\"\n\
+             [agents]\nenabled = {agents}\nthread_key_file = \"/run/secrets/thread-key\"\n\
+             [agents.host]\ngrpc_addr = \"https://agent-host.example.test:9096\"\nservice_credential_file = \"/run/secrets/agent-key\"\n\
+             [agents.call_log]\nenabled = {enabled}\n{fields}{nats}"
+        )
+    }
+
+    #[test]
+    fn the_call_log_defaults() {
+        let cfg = load("[upstream.openai]\n").expect("loads");
+        let log = &cfg.agents.call_log;
+        assert!(!log.enabled && log.redis_url.is_none() && log.nats.is_none());
+        assert_eq!((log.key_prefix.as_str(), log.stream_max_len, log.queue_capacity), ("paigasus:gateway", 100_000, 4096));
+        assert_eq!(log.dependencies(), Ok(Vec::new()));
+    }
+
+    #[test]
+    fn each_bad_call_log_setting_is_an_error_that_names_the_key_and_no_value() {
+        let with = |line: &str| format!("{REDIS}{line}\n");
+        let nats = |line: &str| format!("{NATS}{line}\n");
+        // These need `enabled = true`.
+        let need_enabled = [
+            (false, REDIS.to_owned(), Some(NATS.to_owned()), "agents.call_log.enabled"),
+            (true, String::new(), Some(NATS.to_owned()), "agents.call_log.redis_url"),
+            (true, REDIS.to_owned(), None, "agents.call_log.nats"),
+        ];
+        for (agents, fields, nats, key) in need_enabled {
+            let text = toml(agents, true, &fields, nats.as_deref());
+            let err = load(&text).expect("loads").validate().expect_err(key);
+            assert!(err.contains(key) && !err.contains(SECRET), "{key}: {err}");
+        }
+        // These are value checks. They apply also with `enabled = false`.
+        let values = [
+            ("redis_url = \"  \"\n".to_owned(), NATS.to_owned(), "agents.call_log.redis_url"),
+            (with("key_prefix = \"\""), NATS.to_owned(), "agents.call_log.key_prefix"),
+            (with("key_prefix = \"  \""), NATS.to_owned(), "agents.call_log.key_prefix"),
+            (with("stream_max_len = 0"), NATS.to_owned(), "agents.call_log.stream_max_len"),
+            (with("queue_capacity = 0"), NATS.to_owned(), "agents.call_log.queue_capacity"),
+            (REDIS.to_owned(), "url = \"\"\n".to_owned(), "agents.call_log.nats.url"),
+            (REDIS.to_owned(), nats("creds_file = \"\""), "agents.call_log.nats.creds_file"),
+            (REDIS.to_owned(), nats("ca_file = \" \""), "agents.call_log.nats.ca_file"),
+            (
+                REDIS.to_owned(),
+                "url = \"nats://u:canary-secret@nats.example.test\"\nca_file = \"/ca.pem\"\n".to_owned(),
+                "agents.call_log.nats.ca_file",
+            ),
+        ];
+        for (fields, nats, key) in values {
+            for enabled in [true, false] {
+                let err = load(&toml(true, enabled, &fields, Some(&nats))).expect("loads").validate().expect_err(key);
+                assert!(err.contains(key) && !err.contains(SECRET), "{key}, enabled = {enabled}: {err}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_unknown_key_in_the_call_log_is_an_error() {
+        for (fields, nats) in [(format!("{REDIS}digest_key = \"x\"\n"), NATS.to_owned()), (REDIS.to_owned(), format!("{NATS}token_file = \"/t\"\n"))] {
+            let err = load(&toml(true, true, &fields, Some(&nats))).expect_err("an unknown key");
+            assert!(err.contains("unknown field"), "{err}");
+        }
+    }
+
+    #[test]
+    fn the_call_log_needs_no_tool_policy() {
+        let cfg = load(&toml(true, true, REDIS, Some(NATS))).expect("loads");
+        assert!(!cfg.tool_policy.enabled && !cfg.decision_log.enabled);
+        cfg.validate().expect("valid");
+    }
+
+    #[test]
+    fn a_call_log_url_with_no_host_names_only_the_key() {
+        for (fields, nats, key) in [
+            ("redis_url = \"redis://:canary-secret@\"\n", NATS, "agents.call_log.redis_url"),
+            (REDIS, "url = \"tls://:canary-secret@\"\n", "agents.call_log.nats.url"),
+        ] {
+            let cfg = load(&toml(true, true, fields, Some(nats))).expect("loads");
+            let err = cfg.agents.call_log.dependencies().expect_err(key);
+            assert!(err.contains(key) && !err.contains(SECRET), "{err}");
+        }
+    }
+
+    #[test]
+    fn a_dump_of_the_config_has_no_call_log_url() {
+        let cfg = load(&toml(true, true, REDIS, Some(NATS))).expect("loads");
+        for text in [format!("{cfg:?}"), serde_json::to_string(&cfg).expect("serializes")] {
+            for part in [SECRET, "redis.example.test", "nats.example.test"] {
+                assert!(!text.contains(part), "{text}");
+            }
+        }
     }
 }
