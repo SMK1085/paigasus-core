@@ -206,6 +206,8 @@ pub fn agent_json(view: &ExternalAgentView) -> Value {
             "reachability_reason": record.observation.reason,
             "last_check_at": record.observation.last_check_at.map(|t| t.to_string()),
             "last_success_at": record.observation.last_success_at.map(|t| t.to_string()),
+            "credential_result": record.observation.credential_result.as_str(),
+            "credential_checked_at": record.observation.credential_checked_at.map(|t| t.to_string()),
         },
     })
 }

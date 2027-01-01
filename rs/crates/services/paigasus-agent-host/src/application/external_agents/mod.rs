@@ -344,7 +344,7 @@ fn written(action: &'static str, caller: &Caller, record: ExternalAgentRecord) -
 #[cfg(test)]
 mod tests {
     use jiff::Timestamp;
-    use paigasus_agent_host_core::external_agent::{ExternalAgentProtocol, Observation, Reachability, SealedBlob};
+    use paigasus_agent_host_core::external_agent::{CredentialResult, ExternalAgentProtocol, Observation, Reachability, SealedBlob};
 
     use super::*;
 
@@ -378,6 +378,8 @@ mod tests {
                         reason: String::new(),
                         last_check_at: None,
                         last_success_at: None,
+                        credential_result: CredentialResult::NotKnown,
+                        credential_checked_at: None,
                     },
                 };
                 let view = ExternalAgentView::new(record, access);

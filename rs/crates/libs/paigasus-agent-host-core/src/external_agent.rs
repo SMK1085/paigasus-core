@@ -237,6 +237,32 @@ impl Reachability {
     }
 }
 
+/// What the agent did with the credential at the last real call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CredentialResult {
+    NotKnown,
+    Accepted,
+    Refused,
+}
+
+impl CredentialResult {
+    /// The stored word.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::NotKnown => "not_known",
+            Self::Accepted => "accepted",
+            Self::Refused => "refused",
+        }
+    }
+
+    /// Read a stored word.
+    #[must_use]
+    pub fn parse(raw: &str) -> Option<Self> {
+        [Self::NotKnown, Self::Accepted, Self::Refused].into_iter().find(|r| r.as_str() == raw)
+    }
+}
+
 /// What the gateway observed. No admin writes it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Observation {
@@ -245,6 +271,9 @@ pub struct Observation {
     pub reason: String,
     pub last_check_at: Option<Timestamp>,
     pub last_success_at: Option<Timestamp>,
+    pub credential_result: CredentialResult,
+    /// The time of the call that gave `credential_result`. `None` when there is none.
+    pub credential_checked_at: Option<Timestamp>,
 }
 
 /// A stored external agent.
@@ -466,6 +495,9 @@ mod tests {
         }
         for r in [Reachability::NotChecked, Reachability::Reachable, Reachability::NotReachable] {
             assert_eq!(Reachability::parse(r.as_str()), Some(r));
+        }
+        for c in [CredentialResult::NotKnown, CredentialResult::Accepted, CredentialResult::Refused] {
+            assert_eq!(CredentialResult::parse(c.as_str()), Some(c));
         }
         assert_eq!(ExternalAgentProtocol::parse("ag_ui"), Some(ExternalAgentProtocol::AgUi));
         assert_eq!(ExternalAgentProtocol::parse("a2a"), None);

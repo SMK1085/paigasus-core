@@ -12,8 +12,8 @@
 use async_trait::async_trait;
 use jiff::Timestamp;
 use paigasus_agent_host_core::external_agent::{
-    ChangeAction, ChangeAuthor, ChangeCredential, ChangeRecord, CredentialChange, EntryPath, ExternalAgentFields, ExternalAgentPatch, ExternalAgentProtocol, ExternalAgentRecord, NewCredential,
-    Observation, Reachability, ResealCandidate, ResealWrite, SealedBlob, UrlChange, UrlMark,
+    ChangeAction, ChangeAuthor, ChangeCredential, ChangeRecord, CredentialChange, CredentialResult, EntryPath, ExternalAgentFields, ExternalAgentPatch, ExternalAgentProtocol, ExternalAgentRecord,
+    NewCredential, Observation, Reachability, ResealCandidate, ResealWrite, SealedBlob, UrlChange, UrlMark,
 };
 use paigasus_agent_host_core::ids::{AgentId, PrincipalId};
 use paigasus_agent_host_core::ports::ExternalAgentRegistry;
@@ -54,7 +54,9 @@ macro_rules! external_select {
          x.credential_blob, x.credential_generation, \
          o.reachability, o.reachability_reason, \
          (EXTRACT(EPOCH FROM o.last_check_at) * 1000000)::bigint AS last_check_us, \
-         (EXTRACT(EPOCH FROM o.last_success_at) * 1000000)::bigint AS last_success_us \
+         (EXTRACT(EPOCH FROM o.last_success_at) * 1000000)::bigint AS last_success_us, \
+         o.credential_result, \
+         (EXTRACT(EPOCH FROM o.credential_checked_at) * 1000000)::bigint AS credential_checked_us \
          FROM agent a JOIN agent_external x ON x.org_id = a.org_id AND x.agent_id = a.id \
          JOIN agent_observation o ON o.org_id = a.org_id AND o.agent_id = a.id WHERE a.kind = 'external' "
     };
@@ -202,6 +204,8 @@ fn row_to_record(row: &QueryResult) -> Result<ExternalAgentRecord, RowError> {
             reason: row.try_get("", "reachability_reason").map_err(store)?,
             last_check_at: opt_time(row.try_get("", "last_check_us").map_err(store)?)?,
             last_success_at: opt_time(row.try_get("", "last_success_us").map_err(store)?)?,
+            credential_result: word(row, "credential_result", CredentialResult::parse)?,
+            credential_checked_at: opt_time(row.try_get("", "credential_checked_us").map_err(store)?)?,
         },
     })
 }

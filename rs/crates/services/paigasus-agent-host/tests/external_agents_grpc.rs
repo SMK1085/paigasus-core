@@ -564,7 +564,7 @@ async fn the_routes_need_read_agent_routes_and_no_key_scope() {
         entry_paths: made.entry_paths,
         allow_system_messages: false,
         sealed_credential: None,
-        credential_result: 0,
+        credential_result: pb::AgentCredentialResult::NotKnown.into(),
     };
     assert_eq!(found, [want], "the disabled agent is not there");
 
@@ -574,6 +574,36 @@ async fn the_routes_need_read_agent_routes_and_no_key_scope() {
     }
     let status = routes(&mut serve(&db, key(ROUTES).self_query_outage()).await, false).await.unwrap_err();
     assert_eq!(status.code(), Code::Unavailable);
+}
+
+/// SMA-1047: the answers of the admin and of the gateway show the stored credential result.
+#[tokio::test]
+async fn an_answer_holds_the_credential_result() {
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    let refused = AgentId::new(org(), u(1));
+    let untouched = AgentId::new(org(), u(2));
+    register_external(&db, &refused, "a").await;
+    db.execute_unprepared("UPDATE agent_observation SET credential_result = 'refused', credential_checked_at = 'epoch'::timestamptz + interval '1000 seconds'")
+        .await
+        .expect("store a result");
+    register_external(&db, &untouched, "b").await;
+
+    let mut admin = serve(&db, key(MANAGE)).await;
+    let mut observations = Vec::new();
+    for id in [&refused, &untouched] {
+        let request = pb::GetExternalAgentRequest { agent_prn: id.as_prn().canonical() };
+        let agent = admin.admin.get_external_agent(req(request)).await.expect("get").into_inner().agent.expect("the agent");
+        observations.push(agent.observation.expect("the observation"));
+    }
+    assert_eq!(observations[0].credential_result, i32::from(pb::AgentCredentialResult::Refused));
+    assert_eq!(observations[0].credential_check_time.as_ref().map(|t| t.seconds), Some(1000));
+    assert_eq!(observations[1].credential_result, i32::from(pb::AgentCredentialResult::NotKnown));
+    assert_eq!(observations[1].credential_check_time, None);
+
+    let found = routes(&mut serve(&db, key(ROUTES)).await, false).await.expect("the routes");
+    assert_eq!(found.iter().map(|r| r.label.as_str()).collect::<Vec<_>>(), ["a", "b"]);
+    assert_eq!((found[0].credential_result, found[0].route_generation), (i32::from(pb::AgentCredentialResult::Refused), 1));
+    assert_eq!(found[1].credential_result, i32::from(pb::AgentCredentialResult::NotKnown));
 }
 
 /// SMA-1045 spec 5.2: a gateway that does not ask for sealed credentials does not get an agent with a

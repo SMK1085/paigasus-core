@@ -99,6 +99,10 @@ async fn the_routes_manage_an_agent() {
     );
     assert_eq!((&made["enabled"], &made["entry_paths"], &made["version"]), (&json!(true), &json!(["interactive"]), &json!(1)));
     assert_eq!((&made["address_redacted"], &made["observation"]["reachability"]), (&json!(false), &json!("not_checked")));
+    assert_eq!(
+        (&made["observation"]["credential_result"], &made["observation"]["credential_checked_at"]),
+        (&json!("not_known"), &Value::Null)
+    );
     let id = made["agent"].as_str().unwrap().rsplit('/').next().unwrap().to_owned();
     let path = format!("/v1/external-agents/{id}");
 

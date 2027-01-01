@@ -8,8 +8,8 @@ use std::sync::Arc;
 
 use jiff::Timestamp;
 use paigasus_agent_host_core::external_agent::{
-    ChangeAction, ChangeCredential, ChangeRecord, EntryPath, ExternalAgentFields, ExternalAgentPatch, ExternalAgentProtocol, ExternalAgentRecord, Reachability, ResealCandidate, ResealWrite,
-    SealedBlob, UrlChange,
+    ChangeAction, ChangeCredential, ChangeRecord, CredentialResult, EntryPath, ExternalAgentFields, ExternalAgentPatch, ExternalAgentProtocol, ExternalAgentRecord, Reachability, ResealCandidate,
+    ResealWrite, SealedBlob, UrlChange,
 };
 use paigasus_agent_host_core::ids::AgentId;
 use paigasus_proto::paigasus::agents::v1 as pb;
@@ -61,6 +61,14 @@ fn protocol_of(number: i32) -> Result<ExternalAgentProtocol, AdminError> {
 fn protocol_number(protocol: ExternalAgentProtocol) -> i32 {
     match protocol {
         ExternalAgentProtocol::AgUi => pb::ExternalAgentProtocol::AgUi.into(),
+    }
+}
+
+fn credential_result_number(result: CredentialResult) -> i32 {
+    match result {
+        CredentialResult::NotKnown => pb::AgentCredentialResult::NotKnown.into(),
+        CredentialResult::Accepted => pb::AgentCredentialResult::Accepted.into(),
+        CredentialResult::Refused => pb::AgentCredentialResult::Refused.into(),
     }
 }
 
@@ -128,8 +136,7 @@ fn agent_message(view: ExternalAgentView) -> pb::ExternalAgent {
         reachability_reason: record.observation.reason,
         last_check_time: None,
         last_success_time: None,
-        // The stored credential result is not read yet.
-        credential_result: 0,
+        credential_result: credential_result_number(record.observation.credential_result),
         credential_check_time: None,
     };
     if let Some(at) = record.observation.last_check_at {
@@ -137,6 +144,9 @@ fn agent_message(view: ExternalAgentView) -> pb::ExternalAgent {
     }
     if let Some(at) = record.observation.last_success_at {
         set_time!(observation.last_success_time, at);
+    }
+    if let Some(at) = record.observation.credential_checked_at {
+        set_time!(observation.credential_check_time, at);
     }
     let mut agent = pb::ExternalAgent {
         agent_prn: record.id.as_prn().canonical(),
@@ -224,8 +234,7 @@ fn route_message(record: ExternalAgentRecord) -> pb::AgentRoute {
             blob: blob.as_bytes().to_vec().into(),
             generation: record.credential_generation,
         }),
-        // The stored credential result is not read yet.
-        credential_result: 0,
+        credential_result: credential_result_number(record.observation.credential_result),
     }
 }
 
