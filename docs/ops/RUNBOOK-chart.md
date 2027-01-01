@@ -27,6 +27,8 @@ addenda. `charts/paigasus/README.md` holds the developer detail.
 | `zones.iam.backend.grpcTls.caBundle.version` | no | Change it after the CA changes, so every console and the agent host restart |
 | `agentHost.grpcTls.*` | no | The same five values for the gRPC port of the agent host (SMA-1064). The clients are gateway-console and agents-console. Read § 14 before you set them |
 | `zones.gateway.backend.url` | when `gateway` is on | The base URL of an existing gateway backend. The chart does not deploy it |
+| `zones.gateway.backend.grpcUrl` | no | The gRPC listener of that gateway, as `http://host:port` or `https://host:port`. The gateway console then shows the usage pages (§ 15). Empty: no usage pages |
+| `zones.gateway.backend.grpcTls.caBundle.*` | no | `existingConfigMap` or `existingSecret`, `key` (default `ca.crt`) and `version`: the private CA of that listener. The same meaning as for IAM (§ 15) |
 | `zones.agents.*` | no | The agents console. Off by default. It has no backend key to set: the agent host serves it. Read § 12 before you turn it on |
 | `ingress.enabled` | no | Default `true`. `false`: the chart renders no Ingress. Then set `httpRoute.enabled`, or route the traffic yourself (§ 11). It must be a boolean |
 | `ingress.host` | yes, also when `ingress.enabled` is false | The one public host. `PAIGASUS_PUBLIC_ORIGIN` is `https://<host>`. A bare host name: no scheme, no path, no port |
@@ -116,7 +118,12 @@ checks, and that file renders on every install. The chart refuses:
 - with `httpRoute.enabled: true`: a timeouts map (`httpRoute.timeouts`, or the
   `httpRouteTimeouts` of an enabled zone) that is not a map, has a key other than `request` and
   `backendRequest`, or has a value that is not a duration; and a merged `backendRequest` longer
-  than the merged `request` when `request` is not `0s`.
+  than the merged `request` when `request` is not `0s`;
+- with the `gateway` zone on, a `zones.gateway.backend.grpcUrl` that is not a string of the form
+  `http://host:port` or `https://host:port` (no user, no path, no space);
+- with the `gateway` zone on, a `zones.gateway.backend.grpcTls` with a key other than `caBundle`, or
+  a `caBundle` with an unknown key, two sources, a source without an `https` `grpcUrl`, or a `key`
+  that is `tls.key` or not a valid key name.
 
 ## 3. No rewrite annotation
 
@@ -1807,3 +1814,25 @@ time: a client that uses `https://` cannot connect to the plain-text port.
 The alerts `AgentHostGrpcCertificateReloadFailing` and `AgentHostGrpcCertificateExpiringSoon` watch the
 certificate. The chart installs them with `agentHost.metrics.prometheusRule.enabled`. Unlike the IAM alerts,
 they need no manual step.
+
+## 15. The gateway gRPC listener for the usage pages (`zones.gateway.backend.grpcUrl`, SMA-1159)
+
+The usage and spend pages of the gateway console read the gateway over gRPC. The chart does not run
+the gateway. So you give the console only the address, and the CA when the certificate comes from a
+private CA.
+
+1. Configure the gateway: `grpc_addr`, `[grpc_tls]` and `[usage]`. See
+   `docs/ops/RUNBOOK-gateway-usage.md`.
+2. Set `zones.gateway.backend.grpcUrl`, for example `https://gateway.internal:8089`. Use the name that
+   the certificate holds.
+3. For a private CA, put the CA certificate in a ConfigMap. Set
+   `zones.gateway.backend.grpcTls.caBundle.existingConfigMap` to its name.
+
+The chart sets `PAIGASUS_GATEWAY_GRPC_URL` and `PAIGASUS_GATEWAY_GRPC_CA_PATH` in the pod of
+gateway-console only. No other pod gets them. Without a chart, set these two variables on the
+gateway console yourself.
+
+The console reads the CA once, at start. After the CA changes, change
+`zones.gateway.backend.grpcTls.caBundle.version`, so that the pod restarts.
+
+The usage pages show only when the gateway also advertises `gateway.usage`.
