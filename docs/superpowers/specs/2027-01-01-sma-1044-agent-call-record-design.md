@@ -9,8 +9,7 @@
 
 Marks: **[ADR]** is decided in ADR-0034, part 1 or the issue. **[Read]** is a fact read in the
 source; nobody ran the code for this document. **[Call]** is a decision of this document, open for
-correction. **[Owner]** is a choice of the owner that this document assumes. Section 15 lists each
-one.
+correction. **[Owner]** is a decision of the owner of 2027-01-01. Section 15 records each one.
 
 Short names: `GW` is `rs/crates/services/paigasus-gateway`. `CORE` is
 `rs/crates/libs/paigasus-gateway-core/src`.
@@ -200,7 +199,7 @@ value.
 | `api_key_id` | string | Empty for an OIDC caller. |
 | `scope_prn` | string | |
 | `agent_id` | optional string | Absent when the call ended before the route lookup found a route. |
-| `label` | string | The label of the registry. When the lookup found no route: the text of the caller, only if it matches `[A-Za-z0-9_-]{1,64}`. Else empty **[Owner]** (O10). |
+| `label` | string | The label of the registry. When the gateway has no route, for each reason: the text of the caller, only if it matches `[A-Za-z0-9_-]{1,64}`. Else empty **[Owner]** (O10). This includes the exits before the lookup, for example `RATE_LIMIT`. So the handler reads the label before the rate check. |
 | `protocol` | enum | `AG_UI`. `A2A` is defined, because the route type of the gateway has it. |
 | `route_generation` | optional int64 | |
 | `entry_path` | enum | `INTERACTIVE`. `AGENT_CALL` and `INBOX` are defined and not used. |
@@ -222,7 +221,7 @@ value.
 | `client_run_id` | string | The `runId` of the run input, with each control character removed. Empty when the body did not pass the input rules. |
 | `bound_thread_id` | string | The value that the agent sees. Empty when the call ended before the binding. |
 | `request_id`, `correlation_id` | string | |
-| `instance_id`, `sequence` | string, uint64 | `instance_id` is a UUIDv7 that the call recorder makes at its start. It is not the value of the decision log. `sequence` counts from 1 for each `instance_id` and each confirmed org. Each record with no confirmed org uses one more counter. A hole in the numbers of one instance shows a lost record. |
+| `instance_id`, `sequence` | string, uint64 | `instance_id` is a UUIDv7 that the call recorder makes at its start. It is not the value of the decision log. `sequence` counts from 1 for each `instance_id` and each confirmed org. Each record with no confirmed org uses one more counter. A hole in the numbers of one instance shows a lost record. No hole does not show that nothing is lost: the recorder gives the number when the call ends, so a call that is open at a process end has no number, and lost records at the end of an instance leave no hole. |
 
 Rules:
 
@@ -230,7 +229,10 @@ Rules:
   no address of the agent, no framework, no error text of the agent and no text of an input rule.
 - The record does not hold the `threadId` of the client **[ADR]**.
 - `client_run_id` is text of the caller. The input rules limit its length to 256 bytes **[Read]**
-  (`CORE/agui/input.rs:24`).
+  (`CORE/agui/input.rs:24`), and the record removes each control character. "Control character"
+  means: each character for which `char::is_control` is true, and U+2028, U+2029, U+200E, U+200F,
+  U+202A to U+202E and U+2066 to U+2069. The last groups can change how a person sees a line. It has no pattern: it
+  can hold a quote, a backslash, a space and `=`.
 - The digests of the A2A task id and the A2A context id get no field now. Two field numbers are
   reserved for them. SMA-1056 and SMA-1070 add them, and a new proto field is compatible.
 - The draft takes the caller context and the credential type. It never takes `AgentCaller`, which
@@ -369,30 +371,72 @@ The request id exists only in the request task **[Read]**. The draft copies the 
 **The end of a draft that nobody completed [Call].** A record must not say "the client closed" when
 the gateway failed. So:
 
+The draft moves in step 4, and `RunRecord` can drop before the handler returns: inside the run
+step for each failure before the stream **[Read]** (`agent_run.rs:285-295`), and in the relay task
+for a stream (`agent_run.rs:298-309`). So the rules have two parts.
+
+While the handler holds the draft (groups B, C and D of 4.2):
+
 - One wrapper around the handler takes the final answer. It sets `status` from the answer and marks
   the draft as "the handler returned".
 - If the handler returned an error answer and no step set a reason, the record has `UNCLASSIFIED`,
   and the gateway writes an error log line. A test fails on this line in each route test.
 - If the draft drops during a panic (`std::thread::panicking()`), the record has `INTERNAL`. The
   gateway has no layer that catches a panic **[Read]**.
-- Only a draft that drops with no mark and no panic has `CLIENT_CLOSED` with status 0. This is the
-  case of a request future that the server dropped.
+- A draft that drops with no mark, no panic and no reason has `CLIENT_CLOSED` with status 0. This
+  is the case of a request future that the server dropped.
+
+After the draft moved into `RunRecord` (groups E, F and G):
+
+- The run step sets `status` and `reason` before `RunRecord` drops. The wrapper has no part in it.
+- Before the spawn of the relay task, the run step sets status 200 and "the stream started".
+- `CLIENT_CLOSED` at the drop applies only when no step set a reason and no stream started. This is
+  a client that closed while the gateway waited for the agent.
+- After the stream started, the record has a `stream_end` value and never a `reason`. A panic of
+  the relay task gives `stream_end = BROKEN`, not `INTERNAL`.
 
 ### 7.3 Log lines
 
 - **New: `agent call started` [ADR].** The gateway writes it immediately before it calls the agent.
-  Fields: `agent_run_id`, `call_id`, `request_id`, `correlation_id`, `org`, `principal`, `agent`,
-  `agent_id`. It is written before the call, so it stays when the process ends during the call.
+  It has exactly these fields: `agent_run_id`, `call_id`, `request_id`, `correlation_id`, `org`,
+  `principal`, `agent` (the label of the registry), `agent_id`. It has no text of the caller: no
+  client `runId` and no thread id. It is written before the call, so it stays when the process ends
+  during the call. A call that the gateway refuses before this point has no such line.
 - The lines `agent run ended` and `agent call refused` keep their names, their fields and their
   exits. The runbook names them. They get the new field `call_id`. No exit gets a new line of these
-  two types.
-- **New: `agent call record`, only with the record path off [ADR].** `TracingAgentCallLog` writes one
-  line for each record, with each field of 6.2 except two **[Owner]** (O7):
-  - `client_run_id`. A test forbids this value in a log (4.1, point 5), and a log has more readers
-    than the stream.
-  - a `label` that the registry did not confirm. The code refuses to log this text today **[Read]**
-    (`agent_run.rs:215`).
+  two types. The line `agent call refused` still leaves out a label that the registry does not know
+  **[Read]** (`agent_run.rs:215`).
+- **New: `agent call record`, only with the record path off [Owner]** (O7). `TracingAgentCallLog`
+  writes one line for each record, with each field of 6.2. This includes `client_run_id` and a
+  `label` that the registry did not confirm.
 - With the record path on, the gateway does not write the line `agent call record`.
+
+Results of O7:
+
+- The log test of 4.1, point 5 changes. It permits the client `runId` in the line
+  `agent call record` and forbids it in each other line. It still forbids the client `threadId`,
+  the message content and the dropped values in each line.
+- The two values of the caller must not break the log format. An unconfirmed `label` matches
+  `[A-Za-z0-9_-]{1,64}` or is empty. `client_run_id` has at most 256 bytes and no control
+  character, so it has no line break. The gateway has one log format in production: JSON **[Read]**
+  (`rs/crates/libs/paigasus-logging/src/lib.rs:33-45`, `GW/src/main.rs:142`). A test writes the
+  line with a `runId` that holds a quote, a backslash, a space and `=`. The test uses
+  `capture_json` (`GW/src/test_support.rs:108`), not the text helper `capture_logs`, which is not
+  the production format. Its harness uses `TracingAgentCallLog`, and it asserts first that the line
+  exists. Then it parses the line with `serde_json` and compares `fields.client_run_id` with the
+  exact value. The names of the dropped keys hold only `[A-Za-z0-9_.:-]` **[Read]**
+  (`CORE/report.rs:20-27`), and the ids are typed, so no other field can break the line.
+- The line has the level `info`. A list is one JSON array in a string, an absent optional field is
+  left out, an enum is its lower-case name, and a time is RFC 3339 **[Call]**.
+- **Not verified:** if one `tracing` event can hold each field of 6.2. An older `tracing` had a
+  limit of 32 fields for each event. The builder runs a compile test first. If the limit exists,
+  the line has the ids as fields and the other values as one JSON object in one field.
+- **The volume.** With the default (off), each call gives this line, also each refused request and
+  each request over the rate limit. Such a request writes no agent line today **[Read]**
+  (`agents.rs:125-131`). One caller over the limit can write as many lines as it sends requests
+  (section 12, point 12).
+- With the record path off, the log holds text that a caller selects, for each reader of the log.
+  The runbook says this.
 
 ## 8. The transport
 
@@ -408,10 +452,14 @@ The Redis writer and the relay of the decision log become usable for two lanes. 
 | Message id | `decision_id` | `call_id` |
 | Metric names | `gateway_decision_log_*` | `gateway_agent_call_log_*` |
 | Redis breaker role | `decision_log` | `agent_call_log` |
-| Share of the account disk | 9/10, with the cap of `jetstream.rs:154-160` | 1/20 |
+| Settings block | `[decision_log]` | `[agents.call_log]` (8.2) |
+| NATS user | `gateway-decision-publisher` | `gateway-agent-call-publisher` (8.3) |
+| Inbox prefix | `_INBOX_GW_DEC` | `_INBOX_GW_CALL` |
+| Account info (`$JS.API.INFO`, `query_account`) | read, for `max_bytes` | not read |
+| Setting names in errors | `decision_log.*` | `agents.call_log.*` |
 | Maximum message size | 64 KiB | 16 KiB |
 | `Nats-Expected-Stream` | `GATEWAY_DECISIONS` | `GATEWAY_AGENT_CALLS` |
-| Absent stream | The relay makes it | The relay waits (8.3) |
+| Absent stream | The relay makes it (`get_or_create_stream`) | The relay waits (`get_stream`, 8.3) |
 | Generation step and its KV bucket | on | off |
 | NATS client name, log texts | as today | names of the call lane |
 
@@ -422,47 +470,93 @@ Rules:
 - The generation record (SMA-821) stays a part of the decision lane only **[Owner]** (O6). The
   sampler of the relay reads the backlog gauge together with the generation step today **[Read]**
   (`relay.rs:579-637`). The call lane needs the gauge with no generation step.
-- **A full loss of the Redis data is counted.** The relay sees `NOGROUP` after such a loss and
-  handles it **[Read]** (`relay.rs:233-243`). At that point the call lane adds 1 to
-  `gateway_agent_call_log_redis_resets_total`. This finds a full loss. It does not find a return of
-  Redis to an older state.
-- **Each lane has its own NATS connection, with its own `Violations` counters [Call].** The relay
+- **A full loss of the Redis data is counted, with limits.** The relay sees `NOGROUP` after such a
+  loss and handles it **[Read]** (`relay.rs:233-243`). When it then makes the group again, the call
+  lane adds 1 to `gateway_agent_call_log_redis_resets_total`. Limits: a loss during a restart of
+  the gateway is not counted, because the relay makes the group at its start with no `NOGROUP`
+  **[Read]** (`relay.rs:440-449`). Two replicas can count one loss two times. A return of Redis to
+  an older state is not found. No alert reads this counter.
+- The group script also writes the key `<key>:gen` **[Read]** (`gen_redis.rs:47-56`). The call lane
+  accepts this key and does not read it **[Call]**. The runbook names it.
+- **Each lane has its own NATS connection, with its own `Violations` counters.** The two lanes
+  have different users and different settings (O2, O3), so this is the only possible form. The relay
   decides if a refused publish is permanent from the subject prefix of the refusal **[Read]**
   (`jetstream.rs:84`, `route_violation`), and the counters are one set for each connection
   (`jetstream.rs:53-94`). On one shared connection, a refusal on one lane can make the relay delete
-  an event of the other lane (`jetstream.rs:317-321`). The two connections can use the same inbox
-  prefix, because they use the same user. Two tests prove the two directions: a refused publish on
+  an event of the other lane (`jetstream.rs:317-321`). Two tests prove the two directions: a refused publish on
   `gateway.agent_call.` becomes permanent on its lane, and it does not change the class of a
   decision publish.
 - The relay of the call lane does not make the stream (8.3). It reads the stream info, warns when
-  the stream differs from the config, and does not change it.
+  the stream differs from the config, and does not change it. It compares: the subjects, the
+  retention, the storage, the maximum age, the discard rule, the duplicate window, the maximum
+  message size and the limit for each subject. The new user has no grant on `$JS.API.INFO`, so the
+  relay cannot read the account disk and does not compare `max_bytes` with a value **[Call]**. It
+  warns when `max_bytes` is 0 or less, because a stream with no size limit can take the disk of
+  `GATEWAY_DECISIONS`.
+- A bad credential file of the new lane gives a start error that names
+  `agents.call_log.nats.creds_file`. A test proves it.
+- The two lanes can use one Redis or two. On one Redis, each lane has its own connection handle and
+  its own breaker.
 - The supervisor drains the two lanes at the same time, so the shutdown does not get longer.
 
 ### 8.2 Settings
 
-A new block `[agents.call_log]` **[Owner]**:
+A new block `[agents.call_log]`, with its own connection values **[Owner]** (O2). It reads no value
+of `[decision_log]`.
 
 | Setting | Default | Note |
 |---|---|---|
 | `enabled` | false | Needs `[agents] enabled = true`. |
+| `redis_url` | none | Necessary when `enabled` is true. A secret value, as `decision_log.redis_url`. |
+| `key_prefix` | `paigasus:gateway` | The Redis key is `<key_prefix>:agent_calls`. |
 | `stream_max_len` | 100000 | The backlog limit in Redis. At least 1. |
 | `queue_capacity` | 4096 | The queue in the process. At least 1. |
+| `[agents.call_log.nats]` `url` | none | The block is necessary when `enabled` is true. A secret value: a URL can hold a password. |
+| `[agents.call_log.nats]` `creds_file`, `ca_file` | none | Optional. `ca_file` replaces the system roots. |
 
-The connection values come from `[decision_log]`: `redis_url`, `key_prefix`, and `[decision_log.nats]`
-(`url`, `creds_file`, `ca_file`). They must be set when `agents.call_log.enabled` is true. They do
-not need `decision_log.enabled = true`, and so they do not need the tool policy. `digest_key` is not
-necessary for the call records.
+The block has no digest key. The call records do not need one. It does not need the tool policy.
 
-Reason: the gateway uses one NATS identity and one Redis for its two audit lanes. A second set of
-six connection values would hold the same values.
+Start checks. Each error names its setting and never a value, because a URL can hold a credential:
 
-- The start fails with an error that names the absent value, for example "`agents.call_log.enabled`
-  needs `decision_log.redis_url`".
-- The address deny list already reads `decision_log.redis_url` and `decision_log.nats.url` when
-  `decision_log.enabled` is false **[Read]** (`GW/src/config.rs:1501-1502`). No change is necessary.
-- The two lanes share the memory of one Redis, and the runbook requires `noeviction` for it
-  **[Read]** (`docs/ops/RUNBOOK-nats.md:371`). The runbook states the memory of a full backlog of
-  call records.
+- `agents.call_log.enabled` with `agents.enabled = false` is an error.
+- `enabled` with no `redis_url`, or with no block `[agents.call_log.nats]`, is an error.
+- A blank `redis_url`, an empty `nats.url`, and an empty or blank `key_prefix` are errors.
+- `stream_max_len = 0` or `queue_capacity = 0` is an error.
+- An empty `creds_file` or `ca_file` is an error.
+- A `ca_file` with a URL that is not `tls://` is an error. The shared check for a NATS block does
+  this for `[tool_policy.nats]` **[Read]** (`GW/src/config.rs:2739-2751`). `[decision_log.nats]` has
+  no such check today **[Read]**. This issue does not change `[decision_log]`.
+- An unknown key in the block is an error, as for the other blocks.
+
+The value checks apply also with `enabled = false`, as for the other values of `[agents]`.
+
+**The address deny list.** The gateway refuses each model, MCP and agent address that is the
+address of one of its own dependencies. The new Redis and the new NATS must be in that list. Else
+an admin can register the Redis of the call records as an agent.
+
+They must **not** go into `dependency_hosts_except` (`GW/src/config.rs:1480-1516`), where
+`decision_log.redis_url` is today. The MCP clients and the model clients resolve each name of that
+list at the start, and a name that does not resolve stops the start **[Read]**
+(`GW/src/runtime.rs:1010-1077`). The agent client waits for these names, and each agent call gets a
+503 until they resolve (`agent_run.rs:192`). So a DNS failure of the call record Redis would stop
+the model routes, the MCP routes and the agent routes. That breaks goal G4.
+
+The two URLs go into the background deny lists, as the usage store does (SMA-1148): entries with
+`wait: false` in the two lists of `agent_deny_lists` (`runtime.rs:283-329`). Until such a name
+resolves, the gateway refuses a target with the same port or the same host name (`holds_back()` in
+`GW/src/adapters/deny_list.rs`). Three tests:
+
+1. A call record name that does not resolve does not stop the start.
+2. An agent call still gets its answer in that state.
+3. After the name resolves, the agent, model and MCP clients refuse that address.
+
+**One Redis for the two lanes stays permitted.** An operator can give the two blocks the same
+`redis_url` and the same `key_prefix`. The keys differ (`:decisions`, `:agent_calls`). The lanes
+then share the memory of that Redis, and the runbook requires `noeviction` for it **[Read]**
+(`docs/ops/RUNBOOK-nats.md:371`). The runbook states the memory of a full backlog of call records,
+and that each Redis rule of `RUNBOOK-nats.md:365-375` (version, `appendonly`, `noeviction`, an
+instance apart from the limits store) also applies to a Redis that only the call lane uses. Two
+deployments must not use the same `key_prefix` on one Redis. Their relays would read the same key.
 
 ### 8.3 NATS
 
@@ -472,7 +566,7 @@ six connection values would hold the same values.
 | Retention, storage | limits, file, 1 replica, discard old |
 | Maximum age | 30 days, as `GATEWAY_DECISIONS` **[Owner]** |
 | Maximum bytes | 5 % of the account disk **[Owner]**. With the default disk of 20 GiB: 1 GiB. |
-| Maximum messages for each subject | 500000 **[Owner]**. One org cannot remove the records of a different org. |
+| Maximum messages for each subject | 500000 **[Owner]**. It decreases the harm that one org can do to the others. It is not an isolation (12, point 10). |
 | Duplicate window | 120 s |
 | Maximum message size | 16 KiB |
 
@@ -481,10 +575,13 @@ six connection values would hold the same values.
   about 0.77 calls for each second for all orgs, refused calls included. Above that rate the oldest
   records go before 30 days.
 - The account must permit 3 streams in place of 2.
-- **The identity [Owner]:** the existing user `gateway-decision-publisher` gets two grants:
-  `gateway.agent_call.>` and `$JS.API.STREAM.INFO.GATEWAY_AGENT_CALLS`. A user of its own would not
-  separate anything, because one process holds the two credential files.
-- **No create grant [Call].** The gateway does not make this stream. `provision-decisions.sh`, or
+- **The identity [Owner]** (O3): a new user `gateway-agent-call-publisher` in the account
+  `PAIGASUS_GATEWAY`. Its publish grants are `gateway.agent_call.>` and
+  `$JS.API.STREAM.INFO.GATEWAY_AGENT_CALLS`, and nothing else. Its only subscribe grant is its own
+  inbox, `_INBOX_GW_CALL.>`, which receives the publish ack. It has no grant on
+  `gateway.decision.>`, on the generation bucket or on `$JS.API.INFO`.
+- `gateway-decision-publisher` gets no new grant. It cannot publish a call record.
+- **No create grant [Owner]** (O3). The gateway does not make this stream. `provision-decisions.sh`, or
   the stream tool of a deployment, makes it. This is the rule of D20 (4.1, point 9): a publisher
   with a create grant on an absent stream can make it as a mirror of `GATEWAY_DECISIONS`. The new
   stream is absent in each deployment that exists, and a grant is hard to remove later
@@ -496,19 +593,25 @@ six connection values would hold the same values.
 
 Files that change:
 
-- `ops/nats/subjects.env`: the values of the stream, and the two grants.
-- `ops/nats/test/accounts.conf.tmpl`: the grants, and `max_streams: 3`.
-- `ops/nats/provision-decisions.sh`: `--js-streams 3`, and the new stream with its shape check. The
-  script already updates the grants of a publisher that exists **[Read]** (lines 94-103). Its check
-  of the free space covers only the bucket (lines 57-62) and must cover the new stream too. The
-  script must be safe to run on an account that an earlier version made.
-- `ops/nats/permissions.md`, `ops/nats/README.md`: the grant table and the stream count.
-- `rs/crates/services/paigasus-iam/tests/nats_permissions.rs`: section 10.
+- `ops/nats/subjects.env`: the values of the stream, the inbox prefix, and the two lists of the new
+  user.
+- `ops/nats/test/accounts.conf.tmpl`: a stanza for the new user with a new nkey placeholder, and
+  `max_streams: 3`.
+- `ops/nats/check-subjects.sh`: a new `check_identity` line for the new user. The script bounds the
+  stanza of a user with the placeholder of the next user **[Read]** (lines 31-58, 115-123). So the
+  line of the user that is last today gets the new placeholder as its end, and the new line is last.
+  A new user is not the "no change" case.
+- `ops/nats/provision-decisions.sh`: `--js-streams 3`, the new stream with its shape check, and the
+  new user with its credential file. The script must give the same result on a new account and on
+  an account that an earlier version made, and a second run must change nothing. The shape check
+  of the new stream includes `max_bytes` and the limit for each subject. Its check of the
+  free space covers only the bucket (lines 57-62) and must cover the new stream too.
+- `rs/crates/services/paigasus-iam/tests/nats_permissions.rs`: the fixture makes a key for the new
+  user and replaces its placeholder. The tests are in section 11.
 - `GW/src/adapters/decision_log/jetstream.rs` (or its new place): a test pins the Rust constants to
   `subjects.env`, as for the decision stream.
 
-`ops/nats/check-subjects.sh` compares the grant lists of each user with the fixture **[Read]**. It
-needs no change for new grants on a user that exists. The gate `repo:nats-permissions` must pass.
+The gate `repo:nats-permissions` must pass. On the development Mac it needs bash 4.3 or later.
 
 ## 9. Failures
 
@@ -519,7 +622,11 @@ needs no change for new grants on a user that exists. The gate `repo:nats-permis
 | The queue in the process is full | Drop, `queue_full`. | Nothing |
 | The Redis backlog is at its limit | Drop, `backlog_full`. | Nothing |
 | NATS is not available | The records wait in Redis, to the backlog limit. | Nothing |
-| The stream is absent, or the grant is absent | The relay waits and tries again. The records wait in Redis, to the backlog limit. The decision lane goes on. The alert for a stalled relay fires (10). | Nothing |
+| The stream is absent | The relay waits and tries again. The records wait in Redis, to the backlog limit. The decision lane goes on. The alert for a stalled relay fires (10). | Nothing |
+| The stream info grant is absent | The same. The relay waits, although a publish can work. | Nothing |
+| The publish grant is absent | The broker refuses each publish for good. The relay deletes each record and counts `publish_rejected`, as the decision lane does **[Read]** (`relay.rs:371-375`). The drop alert fires, not the stall alert. | Nothing |
+| The inbox grant is absent, or the inbox prefix is wrong | No ack arrives. Each publish ends at its time limit. The relay tries again, and the stream can get a record two times. | Nothing |
+| The credential file of the lane does not exist | The gateway does not start (14). | No call |
 | JetStream refuses a record for good | Drop, `publish_rejected`. | Nothing |
 | The gateway gets the stop signal | The lane drains for its time limit. The rest is counted as `shutdown`. | Open streams end as today |
 | The process ends with open calls (a kill, or the grace time of a deploy) | The record of each open call is lost. No count. The line `agent call started` stays. | |
@@ -548,8 +655,9 @@ Four alerts in `ops/observability/prometheus/rules/gateway.rules.yml`, each with
 
 - the gateway drops call records;
 - the relay of the call lane is stalled: the backlog is not empty and nothing is published. This is
-  the only alert that finds an absent stream or an absent grant early. With low traffic, the drop
-  alert fires only after 100000 records wait, and that can take months;
+  the only alert that finds an absent stream or an absent stream info grant early. With low
+  traffic, the drop alert fires for these only after 100000 records wait, and that can take months.
+  An absent publish grant fires the drop alert at once (9);
 - the Redis breaker with the role `agent_call_log` is open;
 - a task of the call lane starts again and again.
 
@@ -589,17 +697,28 @@ More tests:
   Redis and NATS (Docker) sends a call from the router to `gateway.agent_call.<org>` and reads the
   record. A second one proves the isolation: with no `GATEWAY_AGENT_CALLS` stream, the decision
   records still arrive, and the call records arrive after an operator identity makes the stream.
-  The gateway tests use a broker config of their own with `max_streams: 2` **[Read]**
-  (`GW/tests/decision_log_redis.rs:1565-1581`). That config must change too.
-- **NATS grants** (`nats_permissions.rs`): the gateway publisher publishes to
-  `gateway.agent_call.<org>` and gets the ack. It cannot make the stream. The agent host publisher
-  cannot publish there. The
-  reader and the exporter of the decision log cannot read the new stream.
+  This test has a broker config of its own, with `max_streams: 3` and the exact grants of the new
+  user. The broker configs of the decision log tests do not change.
+- **Isolation on Redis:** with the Redis of the call lane down, the decision records still arrive.
+  One case with one Redis for each lane, and one case where the two lanes share one Redis and only
+  the key of the call lane fails.
+- **NATS grants** (`nats_permissions.rs`): the user `gateway-agent-call-publisher` publishes to
+  `gateway.agent_call.<org>` and gets the ack. It cannot make the stream, cannot publish to
+  `gateway.decision.<org>`, and cannot read the generation bucket. The user
+  `gateway-decision-publisher` and the agent host publisher cannot publish to
+  `gateway.agent_call.<org>`. The reader and the exporter of the decision log cannot read the new
+  stream.
+- **Settings:** a test for each start check of 8.2, and the three deny list tests of 8.2.
+- **The log format:** the test of 7.3 for the line `agent call record`.
 - **The mapping:** each value in `ALL` of `CallReason` and `StreamEnd` maps to a proto value that is
   not `UNSPECIFIED`.
-- **The log:** the line `agent call started` has the request id. No line has the client `runId`.
-  With the record path off, the line `agent call record` has each field of 6.2 except the two of
-  7.3.
+- **A closed client during the body read:** the server can drop the handler (`CLIENT_CLOSED`), or
+  the body read can fail first (`INPUT_REFUSED`). Which one occurs is not verified. The builder
+  measures it, and the test names the value.
+- **The log:** the line `agent call started` has the request id and exactly the fields of 7.3. The
+  test compares the JSON object `fields` only, because the format adds span data. With
+  the record path off, the line `agent call record` has each field of 6.2. The client `runId` is in
+  no other line. With the record path on, it is in no line.
 
 A new test binary that needs Docker goes into the gateway filter of `rs/.config/nextest.toml`. A
 test reads Redis only through `redis-cli` (the gate `repo:redis-connect-single-site`).
@@ -608,10 +727,12 @@ test reads Redis only through `redis-cli` (the gate `repo:redis-connect-single-s
 
 1. **The record is not a guarantee [ADR].** The rows of section 9 that say "drop" or "lost" are
    real. An absent record does not prove that no call occurred. The line `agent call started` is a
-   second trace. It is written before the call, so a start line with no record shows a lost record.
-   The runbook gives this procedure.
-2. **A loss of Redis data is counted only in part.** A full loss adds 1 to `redis_resets_total`.
-   The number of lost records is not known, and a return of Redis to an older state is not found.
+   second trace. It is written before the call. A start line with no record can show a lost record.
+   It also occurs for a call that is still open (as long as 3600 s) and for a record that waits in
+   Redis. The runbook procedure excludes these two cases first.
+2. **A loss of Redis data is counted only in part.** A full loss adds 1 to `redis_resets_total`,
+   with the limits of 8.1. A value of 0 does not prove that nothing is lost. The number of lost
+   records is not known, and a return of Redis to an older state is not found.
    The decision log finds the two with the generation record. A reader can find a hole with
    `instance_id` and `sequence`, but no part of this repository does that check.
 3. `response_bytes` and `duration_ms` have the meaning of section 6.4.
@@ -623,10 +744,17 @@ test reads Redis only through `redis-cli` (the gate `repo:redis-connect-single-s
    JetStream removes a duplicate only inside its window of 120 s. A reader must remove duplicates
    by `call_id`.
 9. **Each deploy with open streams loses their records** (6.4).
-10. **A caller can push out old records of its own org.** Each refused request gives a record, also
-    a request over the rate limit. The limit of 500000 messages for each subject keeps the harm
-    inside one org. Inside that org, enough requests remove the oldest records **[Owner]** (O9).
+10. **A caller can push out old records.** Each refused request gives a record, also a request over
+    the rate limit **[Owner]** (O9). The limit of 500000 messages for each subject decreases the
+    harm to other orgs. **It does not isolate the orgs with the decided numbers.** 1 GiB divided by
+    500000 is 2147 bytes for each message. With records of 0.5 KiB, five full subjects are larger
+    than 1 GiB. `_none` is one subject, and each signed-in person can fill it. A record near its
+    field limits is about 2 KiB (estimated), and then one org can fill the stream. With a smaller
+    account disk the limit has less effect. `discard old` then removes the oldest records of all
+    orgs. Section 19 asks the owner about this.
 11. A caller with no confirmed org leaves its record on `_none`, and a tenant does not see it (6.5).
+12. **With the record path off, the log grows with each request** (7.3), and it holds text that a
+    caller selects.
 
 ## 13. Documents
 
@@ -636,60 +764,83 @@ test reads Redis only through `redis-cli` (the gate `repo:redis-connect-single-s
   reads the records of one org from the stream with the `nats` CLI and decodes one with `buf`. The
   builder must run the query against a real stream before it goes into the runbook.
 - `docs/ops/RUNBOOK-nats.md` and `docs/ops/RUNBOOK-observability.md`: the stream, the metrics and the
-  alert.
-- `GW/gateway.toml.example`: the block `[agents.call_log]`.
+  four alerts. The rollback step of section 14 is in the runbook too.
+- `GW/gateway.toml.example`: the block `[agents.call_log]` with each setting of 8.2.
+- `ops/nats/permissions.md`, `ops/nats/README.md`: the new user, its grants, and the stream count.
+  `permissions.md:373-379` says that the account limit of 2 streams refuses each further create.
+  With 3, that protection is absent until the three streams exist. The text must say this. The
+  counts of users and streams are also in `ops/nats/provision.sh:93-98`, in `subjects.env:117` and
+  in the header and the last lines of `provision-decisions.sh`.
+- `rs/CLAUDE.md` counts the CA bundle settings. The new `ca_file` is one more, in the group that
+  replaces the system roots.
+- `describe_gateway_metrics` (`GW/src/main.rs:474-701`) is a list that a person maintains. It gets
+  the new metrics.
 - Part 1, section 11.3: a note that points to this document for the points of section 4.1.
 
 ## 14. Rollout
 
-The default is off, so an update of the gateway changes nothing.
+The default is off. **An update still changes the log of a gateway with `[agents] enabled = true`:**
+the gateway writes the line `agent call started` for each call to an agent, and the line
+`agent call record` for each request on the route, refused requests included. That line holds the
+client `runId` and a label that the registry does not know (7.3). The release note and the runbook
+say this. Nothing else changes.
 
 To turn the record on in a deployment that exists:
 
 1. Permit 3 streams in the NATS account of the gateway.
-2. Add the two grants to the publisher identity of the gateway. The grants are in the user JWT,
-   which is in the credential file. So make the credential file again, deploy it, and let the
-   gateway connect again (`docs/ops/RUNBOOK-nats.md:58-62`).
+2. Make the user `gateway-agent-call-publisher` with its two publish grants and its inbox grant.
+   Give its new credential file to the gateway. The credential file of the decision log does not
+   change.
 3. Make the stream `GATEWAY_AGENT_CALLS` with the values of `ops/nats/subjects.env`. The gateway
    cannot make it.
-4. Set `agents.call_log.enabled = true`, with the connection values of `[decision_log]`.
+4. Set the block `[agents.call_log]`: `enabled = true`, `redis_url`, and `[agents.call_log.nats]`
+   with `url` and the new `creds_file`.
 
 With the scripts of this repository, one run of `provision-decisions.sh` does steps 1 to 3, and the
 operator deploys the new credential file.
 
-If step 4 comes before steps 1 to 3, the calls go on and the records wait in Redis. The alert for a
-stalled relay fires. The records are dropped only at the backlog limit, and then the drop alert
-fires.
+**Step 2 must come before step 4.** A `creds_file` that does not exist is an error at the start
+**[Read]** (`jetstream.rs:347-351`), so the gateway does not start and no route works.
 
-A rollback to an older gateway leaves the records that are still in the Redis key
+If step 4 comes before steps 1 and 3 (the stream is absent), the calls go on and the records wait
+in Redis. The alert for a stalled relay fires. The records are dropped only at the backlog limit,
+and then the drop alert fires.
+
+**A rollback to an older gateway: remove the block `[agents.call_log]` first.** `[agents]` refuses
+an unknown key **[Read]** (`GW/src/config.rs:1749-1750`). An older gateway that reads a file with
+this block does not start, and then no route works. The runbook has this step.
+
+The rollback leaves the records that are still in the Redis key
 `<key_prefix>:agent_calls`. The older gateway does not read that key. They are sent after the next
 update, if Redis still has them.
 
 **A deployment that makes its streams from files, and not with the scripts of this repository,
 needs the same four steps in its own tools.** The stream job of such a deployment needs a
-definition for the new stream, with the limit for each subject. The account limit and the grants
-must change, and the gateway needs the new credential file, before the setting goes on. This
-repository cannot make that change.
+definition for the new stream, with the limit for each subject. The account limit must change, the
+new user must exist, and the gateway must have the new credential file and the new settings block,
+before the switch goes on. This repository cannot make that change.
 
-## 15. Decisions for the owner
+## 15. Decisions of the owner
 
-Each one is an assumption of this document until the owner confirms it.
+The owner decided each point on 2027-01-01. The first draft of this document assumed a value for
+each one. The column "Changed" says where the decision differs from that draft. This section records
+the decisions. It gives no reason for a decision, because the owner gave none.
 
-| # | Question | Assumed | Other option |
+| # | Question | Decided by the owner, 2027-01-01 | Changed |
 |---|---|---|---|
-| O1 | The transport | A lane of its own (5.1 A). | One shared Redis stream (5.1 B): less code, and a failure of one record type holds the other. |
-| O2 | The switch and the connection values | `[agents.call_log] enabled`, with the connection values of `[decision_log]` (8.2). | A full block with its own Redis and NATS values. |
-| O3 | The NATS identity, and who makes the stream | Two new grants on `gateway-decision-publisher`. No create grant: an operator tool makes the stream (8.3). | A new user `gateway-agent-call-publisher`. Or a create grant, so that the gateway makes the stream as it makes `GATEWAY_DECISIONS`, with the risk of D20 as an accepted limit. |
-| O4 | Retention and size | 30 days, 5 % of the account disk, 500000 messages for each subject (8.3). This holds 30 days only below about 0.77 calls for each second. | Other values. A stream cannot get a different size later without an operator step. |
-| O5 | A reader | No read grant and no export now (8.3). | A read grant for the exporter user now, so that a later export needs no NATS change. |
-| O6 | Loss of Redis data | A counter for a full loss (8.1). | Nothing. Or the generation record for this lane too: a second KV bucket and about the work of SMA-821 again. |
-| O7 | The line with the record path off | Each field except the client `runId` and a label that the registry did not confirm (7.3). | Each field, as part 1 says. The log test must then change. |
-| O8 | Acceptance criterion 5 | The issue names "the existing setting for this failure". No such setting exists. The rule is fixed: the call goes on (3). | A new setting for a closed failure: a call fails when the record cannot be written. That is the different design that part 1, 11.3 names. |
-| O9 | Many refused requests | Each refused request gives a record, as criterion 2 says. A caller can push out old records of its own org (12, point 10). | One record for each principal and each second for `RATE_LIMIT`, with a count. This changes criterion 2 and adds state. |
-| O10 | A label that the registry does not know | In the record, if it matches the label pattern, as part 1 says (6.2). A caller can paste a secret there that matches the pattern. | Empty in the record, as the log does today. Then a search for labels is less visible. |
-| O11 | Open streams at a deploy | Their records are lost (6.4). A later issue ends open streams at the stop signal, with a `stream_end` value `SHUTDOWN`. | This issue ends the open streams. Part 1 lists "no end of open streams" as a known risk (section 14, point 4), so this is more scope. |
-| O12 | `GET /agents/{label}` | No record (6.1). A search for labels through this route leaves only the log line `agent call refused`. | A record for the descriptor too, with the operation `describe`. |
-| O13 | An org that is not confirmed | The record goes to `_none` with `claimed_org_id` (6.5). A tenant does not see attempts of persons with no relation to it. | The record goes to the subject of the named org. Then each signed-in person can write there. |
+| O1 | The transport | A lane of its own (5.1 A). | no |
+| O2 | The connection values | A full settings block `[agents.call_log]` with its own Redis and NATS values. It reads nothing from `[decision_log]` (8.2). | yes |
+| O3 | The NATS identity, and who makes the stream | A new user `gateway-agent-call-publisher`, with publish on `gateway.agent_call.>` and stream info for `GATEWAY_AGENT_CALLS` only. No create grant. An operator tool makes the stream. `gateway-decision-publisher` gets no new grant (8.3). | yes |
+| O4 | Retention and size | 30 days, 5 % of the account disk, 500000 messages for each subject (8.3). | no |
+| O5 | A reader | No read grant and no export now (8.3). | no |
+| O6 | Loss of Redis data | A counter for a full loss only (8.1). | no |
+| O7 | The line with the record path off | Each field of the record, as part 1 says. This includes the client `runId` and a label that the registry did not confirm. The log test changes (7.3). | yes |
+| O8 | Acceptance criterion 5 | The call always goes on. No setting (3). | no |
+| O9 | Many refused requests | Each refused request gives a record (12, point 10). | no |
+| O10 | A label that the registry does not know | In the record, if it matches the label pattern (6.2). | no |
+| O11 | Open streams at a deploy | Their records are lost. A later issue ends open streams at the stop signal (6.4). | no |
+| O12 | `GET /agents/{label}` | No record (6.1). | no |
+| O13 | An org that is not confirmed | The record goes to `_none` with `claimed_org_id` (6.5). | no |
 
 ## 16. Left to the builder
 
@@ -708,6 +859,8 @@ The generated code for Rust, Python and TypeScript is part of the change (`contr
 - Nobody ran the code for this document. Each **[Read]** fact comes from a source read at `94e01e4de`.
 - That a NATS account refuses a stream when the sum of `max_bytes` is larger than its disk. The
   sizes of 8.3 do not depend on it.
+- If one `tracing` event can hold each field of the record (7.3).
+- Which reason a client gives that closes during the body read (11).
 - That the generation bucket counts as one of the streams of the account limit. The test fixture
   has `max_streams: 2` with one stream and one bucket, which suggests it.
 - The size of a real encoded record. The unit test of 6.2 measures the maximum.
@@ -740,3 +893,44 @@ Not changed:
   types of the gateway already have these values. The two digest fields became reserved numbers.
 - The open streams at a shutdown stay out of scope (O11).
 - Each refused request still gives a record (O9). The other option changes an acceptance criterion.
+
+### After the decisions of the owner (2027-01-01)
+
+The owner decided O1 to O13. Three decisions differ from the first draft: O2 (a full settings
+block), O3 (a new NATS user) and O7 (each field in the log line). Sections 7.3, 8.1, 8.2, 8.3, 11,
+13, 14 and 15 changed for them.
+
+### The second challenge (2027-01-01)
+
+A fresh reviewer read the document after the decisions of the owner. Its verdict was "approve with
+changes", with 1 blocker and 8 major findings. It found no fault in the lanes, the draft object or
+the org rule.
+
+Changed after it:
+
+- The two new URLs go into the background deny lists, not into the list that can stop the start
+  (8.2). The first text would let a DNS failure of the call record Redis stop each route.
+- Section 9 has one row for each absent part: the stream, the two grants, the inbox and the
+  credential file. An absent publish grant deletes records. It does not keep them.
+- The claim "one org cannot remove the records of a different org" is removed (8.3, 12 point 10).
+- The relay compares the limit for each subject and warns on a stream with no size limit (8.1).
+- The rollout needs step 2 before step 4, and a rollback needs the removal of the block (14).
+- The rules for a draft that nobody completed have one part for the handler and one part for the
+  run (7.2).
+- An update changes the log with the default setting (14, 7.3).
+- The log format is JSON, and the format test names its helper (7.3).
+- Smaller points: more start checks, the limits of the loss counter and of `sequence`, the exact
+  rule for a control character, more documents, two more tests.
+
+## 19. Open after the second challenge
+
+Two points can need a new decision of the owner. The document assumes the first option of each.
+
+| # | Question | Assumed | Other option |
+|---|---|---|---|
+| N1 | The limit for each subject does not isolate the orgs with the numbers of O4 (12, point 10). | Keep the numbers of O4 and state the limit. | Calculate the limit for each subject from `max_bytes`, or select a smaller number. A smaller number keeps fewer records for a busy org. |
+| N2 | With the default (off), each refused request writes one line `agent call record`, also over the rate limit (7.3). | No limit on these lines. The runbook states the volume. | A count in place of a line for `RATE_LIMIT`. Or no line `agent call record` until an operator sets a switch. |
+
+A third point needs a decision only if the owner wants a different behaviour: an absent publish
+grant deletes the records of the call lane, as on the decision lane (9). The other option keeps
+them in Redis and needs a change of the shared relay code.
