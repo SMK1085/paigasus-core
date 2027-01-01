@@ -107,8 +107,9 @@ The root CLAUDE.md holds the repo-wide rules and the two gate-checked blocks. --
   `own_migrated_postgres` in the agent host). The server stops itself after 180 s without a client, so
   a `postgres` container with the label `dev.paigasus.test` can outlive a run.
 - The gateway also has Docker-backed suites now (SMA-677). It has a `docker_preflight` canary.
-  It has two Redis test binaries in the nextest `docker-containers` group, and the Postgres binaries
-  `usage_store_*_pg` of the usage store (SMA-1148) in the same group. Its Moon task
+  Its Redis test binaries are in the nextest `docker-containers` group. One of them,
+  `agent_call_lane` (SMA-1044), also starts NATS. The Postgres binaries `usage_store_*_pg` of the
+  usage store (SMA-1148) are in the same group. Its Moon task
   `paigasus-gateway-rs:test` runs on the `heavy-integration` mutex.
 - This repo has **twenty** CA-bundle config knobs and they do NOT share semantics (counted from the config
   structs, SMA-972). A twenty-first knob must pick a side and say which in its doc. In Rust the `extra_`

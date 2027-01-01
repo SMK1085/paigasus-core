@@ -24,6 +24,8 @@ pub enum Calls {
     /// The log lines of a gateway with the record path off.
     Tracing,
     Port(Arc<dyn AgentCallLog>),
+    /// A recorder that the test built, for example with `build_agent_calls`.
+    Recorder(Arc<AgentCallRecorder>),
 }
 
 impl Calls {
@@ -33,6 +35,7 @@ impl Calls {
             Self::Memory => memory.clone(),
             Self::Tracing => Arc::new(TracingAgentCallLog),
             Self::Port(log) => log,
+            Self::Recorder(recorder) => return recorder,
         };
         Arc::new(AgentCallRecorder::new(log, Arc::new(SystemClock), Arc::new(OsEntropy)))
     }
