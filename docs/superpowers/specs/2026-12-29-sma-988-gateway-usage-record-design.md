@@ -617,13 +617,25 @@ that uses an OIDC token.
 **The rule in the gateway.** Each request names one `scope_prn`: an organization, a team or a
 project. It has no field that selects the view. For each of the four calls:
 
-1. The gateway authenticates the caller and takes the principal from the answer of IAM.
-2. It asks IAM `IsAuthorized` for `ReadUsage` on `scope_prn`, with the caller's own credential.
-   *Allow* gives `visibility = SCOPE`.
-3. On *deny*, when the scope is an organization and the caller is a person, it asks `ReadOwnUsage`
-   on the same organization. *Allow* gives `visibility = OWN`.
-4. Else `PERMISSION_DENIED`. When IAM does not answer, `UNAVAILABLE`. A failed step 2 never goes to
-   step 3.
+1. The gateway authenticates the caller. It takes the principal, and for a signed-in person the
+   role grants, from the answer of IAM.
+2. IAM writes an audit record for each question that it denies. So for a signed-in person and an
+   organization scope, with no `platform_admin` grant and no `org_admin` grant of that organization,
+   the gateway asks `ReadOwnUsage` first. *Allow* gives `visibility = OWN`. On *deny*, it asks
+   `ReadUsage`, because a custom policy can give that right with no role.
+3. Each other caller gets the question `ReadUsage` on `scope_prn` first. *Allow* gives
+   `visibility = SCOPE`. On *deny*, when the scope is an organization and the caller is a person, the
+   gateway asks `ReadOwnUsage` on the same organization. *Allow* gives `visibility = OWN`.
+4. Else `PERMISSION_DENIED`. When IAM does not answer, `UNAVAILABLE`. A failed question never goes to
+   the next one.
+5. For a team or a project, an allowed `ReadUsage` is not enough, because IAM does not check the
+   organization in the PRN. The gateway also reads the node (`GetTeam`, `GetProject`) with the
+   credential of the caller. So `ReadUsage` at a team or a project also needs the right to read that
+   node. The usage of a removed team or project is readable only through the organization scope
+   with a filter. The gateway has no credential of its own for this read.
+
+A consequence of step 2: a person with a custom policy that gives `ReadUsage`, and with
+`ReadOwnUsage`, gets the own view.
 
 The gateway makes one value from this result: the checked scope, and for `OWN` also the principal.
 `UsageReader` takes this value as a required argument, so no read can run without it. Each query adds
@@ -638,8 +650,8 @@ result smaller. A filter with another principal gives an empty result. `GetUsage
 - The page token holds a hash of the scope, the visibility, the principal and the filters.
 - A record with no team (an organization key or a person) is visible at the organization scope only.
 - The caller sends a Bearer token or an API key. DPoP is refused, as on the trace export.
-- An allowed read writes no audit row. IAM can write a denied row for step 2, as it does for each
-  `mayI` question of the console today.
+- An allowed read writes no audit row. IAM writes a denied row for a question that it denies. A page
+  load of a member or of an administrator causes no denied question.
 
 **Listener.** `grpc_addr` in the gateway configuration. When usage is on and it is not set, the gateway
 starts with a warning, writes the records, serves no reads and does not advertise `gateway.usage`

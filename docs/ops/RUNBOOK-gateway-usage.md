@@ -169,21 +169,51 @@ Set `PAIGASUS_GATEWAY_GRPC_URL` in the gateway console. With a private CA, also 
 `PAIGASUS_GATEWAY_GRPC_CA_PATH`. This CA replaces the default roots for this connection.
 
 The reads use at most four connections for each replica, and the writer uses at most two. A
-statement stops after 5 s. One replica serves at most 32 reads at the same time, and 4 for one
-person or API key. A read above these limits gets `rate-limited`. One call has 9 s for IAM and for
-the database together.
+statement stops after 5 s.
 
-The listener also keeps at most 256 connections, and it closes each connection above that. At most
-16 calls authenticate at the same time, before they take a read place. A new call ends the oldest
-one, and that one gets `rate-limited`. A token above 32 KiB is refused. Many `limited` results in
-`gateway_usage_reads_total`, with few reads in the console, can show that a client with no valid
-credential sends calls to the port. Permit only the gateway console to reach it.
+**Bounds of one replica.** A read above a bound of the calls gets `rate-limited`, and the caller can
+try again. The result is `limited` in `gateway_usage_reads_total`.
+
+| What | Bound |
+|---|---|
+| Connections | 256, and 64 for one peer address |
+| Calls that authenticate | 64, and 16 for one peer address |
+| Calls of one person or API key | 4 |
+| Calls after the authentication | 32 |
+| Reads at the database | 3, and 2 for one person or API key. A read waits at most 2 s |
+| Calls of one connection | 32 |
+
+A read keeps its place at the database until it ends, also when its caller went away. A token above
+32 KiB is refused.
+
+**Connections.** The gateway closes a connection that sends no call for 10 s, or that has no call for
+5 minutes. At 10 minutes it asks the client to close the connection, and it closes it 20 s later.
+The console opens a new connection. This is usual traffic.
+
+**Time.** The IAM calls of one read have 4 s together. Then the result is `iam_unavailable`. The
+wait for the database has 2 s, and the read has 8 s. So one call can take 14 s. A client of the
+usage reads must wait 15 s. The console waits 10 s today, so it does not see an answer that takes
+longer.
+
+**What the bounds do not stop.** The peer address is the address of the connection. Behind a proxy,
+or for a client that shares the address of the console, the bound of a peer does not separate them.
+Clients from four addresses can use all connections or all authentications. The TLS handshake has a
+bound of its own, of 512, before the peer bound. Many `limited` results with few reads in the
+console can show this. Permit only the gateway console to reach the port.
 
 **Who sees what.** `ReadUsage` on a scope gives all records of that scope. `ReadOwnUsage` on an
 organization gives a person the records of their own calls only. An API key reads only inside the
 scope of the key. For a team or a project, the gateway asks IAM for its organization with the
-credential of the caller. So a custom policy that gives `ReadUsage` but no right to read the team or
-the project gives no usage of that team or project.
+credential of the caller. So `ReadUsage` on a team or a project also needs the right to read that
+node. The usage of a removed team or project is readable only at the organization scope, with a team
+or project filter. The log of the gateway has this line for a refused node read:
+`IAM allows ReadUsage, but does not give the team or the project to this caller`.
+
+**Denied questions in the IAM audit.** A page load of a member or of an administrator makes IAM deny
+no question. For a person with no `org_admin` or `platform_admin` grant, the gateway asks
+`ReadOwnUsage` first. So a custom policy that gives `ReadUsage` to such a person gives the own view,
+when they also have `ReadOwnUsage`. A read of a team or a project with no right makes one audit
+record.
 
 **The menu has the entry, but the page shows an error.** The capability follows the configuration,
 and not the database. Look at `gateway_usage_store_up` and at `gateway_usage_reads_total` by

@@ -2735,8 +2735,8 @@ affected. A denied read and an IAM outage do not count.
 
 - `store_unavailable`: the database does not answer, or it is too busy. See
   `GatewayUsageStoreDown`.
-- `too_slow`: a statement of a read stopped after 5 s, or a call reached its limit of 9 s while it
-  read. A long time range or a large scope reads many rows. Look at the load of the database, and see "Read times" in
+- `too_slow`: a statement of a read stopped after 5 s, or a read reached its limit of 8 s.
+  A long time range or a large scope reads many rows. Look at the load of the database, and see "Read times" in
   [`RUNBOOK-gateway-usage.md`](./RUNBOOK-gateway-usage.md).
 - `error`: find the `usage read` lines with the result `error` in the gateway log. The warnings of
   the reader near them name the cause. This is a defect or stored data that the gateway cannot read.
