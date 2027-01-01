@@ -19,7 +19,9 @@ manifest sets `publish = false` (SMA-658, spec § 3.1).
   SMA-1158, #840, #841). IAM authorizes each read. The gateway advertises `gateway.usage` only when usage is on and
   `grpc_addr` is set.
 - The model setting "Ask for usage" (SMA-1155, #835). For a chat stream of a model with the setting, the gateway asks the
-  vendor for the usage and removes the usage record from the answer, unless the client asked for it. This needs IAM 0.17.0.
+  vendor for the usage and removes the usage record from the answer, unless the client set `include_usage` to `true`. It
+  does this only with usage on or with `[limits]`. The token budget then uses the reported numbers. A request that has
+  `stream`, `stream_options` or `include_usage` twice, or in another letter case, gets 400. This needs IAM 0.17.0.
 - Metrics and alert rules for the store, the reads and the certificate of the gRPC port.
 
 ### Upgrade notes
@@ -27,10 +29,14 @@ manifest sets `publish = false` (SMA-658, spec § 3.1).
 - With usage off and no model with the setting, no setting must change. The gateway then opens no new port and no
   database connection.
 - To turn usage on, read `docs/ops/RUNBOOK-gateway-usage.md`. Each replica uses at most 6 database connections.
+- With usage on, the gateway refuses the address of the store as a target of models, MCP servers and agents. A store on
+  loopback refuses all loopback targets. Until the store name resolved one time, an agent URL with the port or the host
+  name of the store is also refused.
 - The gRPC port carries access tokens. Set `[grpc_tls]`, or put a TLS proxy in front of it. Permit only the gateway
   console to reach it.
 - **With usage on, a certificate or key in `[grpc_tls]` that the gateway cannot use at the start stops the whole gateway,
-  also the model calls.** To recover, remove `grpc_addr` and `[grpc_tls]`.
+  also the model calls.** To recover, remove `grpc_addr` and `[grpc_tls]`, and also
+  `GATEWAY_GRPC_ADDR` and each variable `GATEWAY_GRPC_TLS__*`.
 - The setting "Ask for usage" was not tested against a real vendor. Turn it on for one model first. See
   `docs/ops/RUNBOOK-model-credentials.md`, section 12.3.
 - Before a rollback to 0.14.0, remove `[usage]` and each variable `GATEWAY_USAGE__*`. Version 0.14.0 refuses the keys of

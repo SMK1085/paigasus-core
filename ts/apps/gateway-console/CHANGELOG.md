@@ -12,9 +12,9 @@ A maintainer writes this file by hand. The version source is the `version` field
 
 ### Added
 
-- The Usage page reads the data of the gateway (SMA-1159, #843). It needs gateway 0.15.0 with usage on, and the setting
-  `PAIGASUS_GATEWAY_GRPC_URL`. The Helm chart sets it with `zones.gateway.backend.grpcUrl`, and the CA with
-  `zones.gateway.backend.grpcTls.caBundle`. Without them, the console shows no usage or spend pages.
+- The Usage page reads the data of the gateway (SMA-1159, #843). It needs gateway 0.15.0 with usage on and `grpc_addr`
+  set, and the setting `PAIGASUS_GATEWAY_GRPC_URL`. The Helm chart sets it with `zones.gateway.backend.grpcUrl`, and
+  the CA with `zones.gateway.backend.grpcTls.caBundle`. Without them, the console shows no usage or spend pages.
 - The page `/orgs/[org]/spend` with the spend of an organization, and the tab "Usage" of a team and of a project (SMA-1150,
   #834). A member sees only the spend of the own calls. The tab is for administrators.
 - The checkbox "Ask for usage in chat streams" in the model form, for keys of the OpenAI family (SMA-1155, #835). It needs

@@ -14,10 +14,10 @@ manifest sets `publish = false` (SMA-658, spec § 3.1).
 
 - The model setting `ask_stream_usage` ("Ask for usage"), off by default (SMA-1124, #829). IAM stores it and sends it to
   the gateway with the model routes. `PutModel` with no value keeps the stored value. IAM refuses `true` for a model with
-  an `anthropic` credential (`model-field-invalid`).
+  an `anthropic` credential (`model-field-invalid`). The HTTP model API has the field too.
 - Sort for the lists of organizations, teams, projects, service accounts, API keys, users and dead letters, and a text
   filter for the organizations, teams, projects and service accounts, on gRPC (SMA-1134, #836). An unknown sort gives the
-  new code `invalid-sort`. The HTTP lists do not change, and no console uses the sort yet.
+  new code `invalid-sort`. The HTTP lists get no sort and no filter, and no console uses the sort yet.
 - The audit list reports the time window that IAM applied (`effective_from`, `effective_to`) (#836).
 
 ### Changed
