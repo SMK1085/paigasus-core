@@ -39,6 +39,8 @@ prefix is `AGENT_HOST_`. A double underscore sets a nested key, for example
 | `claim.thread_ttl_secs` | `AGENT_HOST_CLAIM__THREAD_TTL_SECS` | `86400` | Time to live of a thread. Range 60 to 31536000. |
 | `external_agents.max_per_org` | `AGENT_HOST_EXTERNAL_AGENTS__MAX_PER_ORG` | `50` | The most active external agents of one organization. Range 1 to 500. A smaller value archives no agent: it only refuses the next registration. See "External agents". |
 | `external_agents.recipient_public_key_file` | `AGENT_HOST_EXTERNAL_AGENTS__RECIPIENT_PUBLIC_KEY_FILE` | none | Absolute path of the file with the public key of the gateway (32 bytes). The host seals the credential of an external agent to this key, and it cannot open the result. The host reads the file again on each seal. A missing file does not stop the start: a write of a credential then fails. With no setting, the host refuses a new or a resealed credential. It can still clear a credential. |
+| `external_agents.health_period_secs` | `AGENT_HOST_EXTERNAL_AGENTS__HEALTH_PERIOD_SECS` | `60` | Seconds from the claim of a health probe to the next due time, before the jitter. Range 10 to 3600. |
+| `external_agents.claim_secs` | `AGENT_HOST_EXTERNAL_AGENTS__CLAIM_SECS` | `60` | Length of a claim of a health probe in seconds. Range 10 to 3600. |
 | `ingress.max_body_bytes` | `AGENT_HOST_INGRESS__MAX_BODY_BYTES` | `262144` | Largest request body of the ingress. Range 1024 to 4194304. |
 | `iam.grpc_addr` | `AGENT_HOST_IAM__GRPC_ADDR` | none | Address of the IAM gRPC endpoint. Required when you set `[iam]`. |
 | `iam.tls` | `AGENT_HOST_IAM__TLS` | none (required in `[iam]`) | `{ mode = "tls" }` with the optional `ca_cert_path`, `client_cert_path` and `client_key_path`. Or `{ mode = "loopback_insecure" }` for a loopback `iam.grpc_addr` only. A `ca_cert_path` replaces the trust store. Set `client_cert_path` and `client_key_path` together. |
@@ -914,7 +916,9 @@ curl -sS -X POST http://localhost:8086/v1/external-agents \
 `version` increases with each change of a value. `route_generation` increases only with a change of
 the URL, the protocol, the protocol version, `enabled`, the entry paths, `allow_system_messages` or the
 credential. A reseal changes neither number.
-A change of the URL or of the health path clears the result of the last health probe.
+A change of the URL or of the health path clears the result of the last health probe. A change of
+the URL, a new credential and a removed credential set the credential result to not known. An archive
+stops the health probes of the agent. An archive keeps the credential result.
 
 **Rights.** A write needs the IAM action `ManageExternalAgents` on the organization. The role
 `external_agent_registrar` holds only this action, and `agent_admin` holds it too. A read needs that action or `ReadAgents`. A caller with only
@@ -946,7 +950,30 @@ For each agent that it leaves out, the host logs a warning and adds 1 to
 `agent_host_agent_routes_skipped_total`. A route with a credential holds the sealed blob and its
 generation. The host cannot open the blob.
 
-IAM must know the three actions first. An older IAM gives `InvalidAction`, and the API answers 503.
+**Probe work for the gateway.** The same service has two more gRPC calls (SMA-1047). They have no REST
+route. Each one needs the IAM action `ReportAgentObservations` at Root, which the role `agent_gateway`
+holds. The calls work over all organizations, and the scope of the API key is not a rule for them.
+
+- `ClaimAgentProbes` returns the active agents whose health probe is due, also the disabled ones. One
+  call returns at most 50 agents. The answer holds no credential. `claim_secs` is the length of the
+  claim. A caller that names only probe kinds that the host does not know gets no agent. When no
+  report of a claim arrives, the agent is due again at the later of its due time and the end of the
+  claim. So a `claim_secs` that is larger than the period then makes the real period longer.
+- `ReportAgentObservations` stores the results of the health probes, and what an agent did with its
+  credential at a real call. One call has at most 100 entries. A longer list is refused with
+  `invalid-agent-field` for the field `reports`, and the host stores none of them. The host stores the
+  entries in their order.
+
+A fence protects each stored value. The host ignores a result when the route generation changed. It
+also ignores a health result when a later claim or a new address ended the claim. When the route
+generation of an active agent changed and the claim of the health result is the right one, the host
+makes the agent due at once. An entry that is late or not valid adds 1 to `ignored` in the answer. It
+is not an error.
+
+Nothing calls the two calls before a gateway that probes. Until then, `reachability` of each external
+agent stays `not_checked`.
+
+IAM must know the actions of this section first. An older IAM gives `InvalidAction`, and the API answers 503.
 
 #### The credential of an external agent
 
@@ -1014,6 +1041,32 @@ boot runs the migrations first. The migrator reads `agent_host_migrations` befor
 anything, and it stops with an error for each row that has no migration in the binary. So a
 rollback past a migration always needs a manual step.
 
+#### m0018: the probe work of the external agents
+
+Migration `m0018_add_agent_probe_work` adds five columns to `agent_observation`: `credential_result`,
+`credential_checked_at`, `health_due_at`, `health_claim_expires_at` and `health_claim_seq`. They hold
+the credential result and the schedule of the health probes of each external agent. Each existing
+active external agent is due at once. An archived one is never due. The host and the egress-proxy
+sidecar of this release need the migration. An old binary that RESTARTS after m0018 does not start,
+because it does not know the migration.
+
+**Rollback.** The old binary does not run `down`. Do these steps in this order:
+
+1. Stop every pod of the new version and the egress-proxy sidecar first.
+2. Run the block below. The block loses the credential results and the probe schedule. It loses no
+   value that an admin set.
+
+The sidecar of the m0017 release waits for `m0017_add_agent_credential`, and it starts after step 2.
+
+```sql
+BEGIN;
+ALTER TABLE agent_observation DROP COLUMN credential_result, DROP COLUMN credential_checked_at, DROP COLUMN health_due_at, DROP COLUMN health_claim_expires_at, DROP COLUMN health_claim_seq;
+DELETE FROM agent_host_migrations WHERE version = 'm0018_add_agent_probe_work';
+COMMIT;
+```
+
+The test `the_manual_rollback_of_m0018_in_the_readme_works` in `tests/schema_pg.rs` runs this block.
+
 #### m0017: the credentials of the external agents
 
 Migration `m0017_add_agent_credential` adds two columns to `agent_external`. `credential_blob` holds
@@ -1021,6 +1074,8 @@ the sealed credential of an external agent. `credential_generation` counts the c
 credential. Each existing external agent has no credential and the generation 0. The host and the
 egress-proxy sidecar of this release need the migration. An old binary that RESTARTS after m0017
 does not start, because it does not know the migration.
+
+If m0018 is applied, first run its block (`#### m0018`, above).
 
 **Rollback.** The old binary does not run `down`. Do these steps in this order:
 
@@ -1061,7 +1116,8 @@ An old binary that still runs does not know the kind. It shows an external agent
 no model. So replace all replicas before you register the first external agent. An old binary that
 RESTARTS after m0016 does not start, because it does not know the migration.
 
-If m0017 is applied, roll it back first with its own block (`#### m0017` above).
+If m0018 is applied, first run its block (`#### m0018`, above). Then, if m0017 is applied, run its
+block (`#### m0017`, above).
 
 **Rollback.** The old binary does not run `down`. Do these steps in this order:
 
@@ -1100,8 +1156,9 @@ and the runbook: run m0015 before an agent definition lists a timer tool. Replac
 before an operator pauses a timer. The runbook `docs/ops/RUNBOOK-agent-host.md`, section "Upgrade
 order for migration m0015", gives the steps.
 
-If m0017 is applied, first run its block (`#### m0017`, above). Then, if m0016 is applied, run its
-block (`#### m0016`, above). Do not run the block of a migration that is not applied: it fails.
+If m0018 is applied, first run its block (`#### m0018`, above). Then, if m0017 is applied, run its
+block (`#### m0017`, above). Then, if m0016 is applied, run its block (`#### m0016`, above). Do not
+run the block of a migration that is not applied: it fails.
 
 **Rollback.** The old binary does not run `down`. Do these steps in this order:
 
@@ -2424,9 +2481,9 @@ each replica reports the same value. A dashboard must use `max()`, not `sum()`. 
 1. Deploy IAM, and the gateway that maps the `APPROVAL` basis of a decision record. This IAM
    must return `authorized_party` (SMA-954). An older IAM returns none, and every approval is 403.
 2. Deploy the agent host with no `[approvals]` section. The boot runs all migrations.
-   The egress sidecar waits for the last one, `m0017_add_agent_credential`. Deploy the host first,
+   The egress sidecar waits for the last one, `m0018_add_agent_probe_work`. Deploy the host first,
    and the sidecar after it or together with it (see the runbook, "Upgrade order for migration
-   m0014" and the three sections after it).
+   m0014" and the four sections after it).
 3. Deploy the gateway-console confirmation page of the second release (PR 2). Set `grpc_addr` and
    point `PAIGASUS_AGENTS_GRPC_URL` of gateway-console at it. The host serves
    `ApprovalService` only when `[approvals]` is on. First check the console env. It must hold

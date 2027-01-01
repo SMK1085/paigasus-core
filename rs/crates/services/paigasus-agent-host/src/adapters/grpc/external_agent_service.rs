@@ -8,11 +8,12 @@ use std::sync::Arc;
 
 use jiff::Timestamp;
 use paigasus_agent_host_core::external_agent::{
-    ChangeAction, ChangeCredential, ChangeRecord, EntryPath, ExternalAgentFields, ExternalAgentPatch, ExternalAgentProtocol, ExternalAgentRecord, Reachability, ResealCandidate, ResealWrite,
-    SealedBlob, UrlChange,
+    ChangeAction, ChangeCredential, ChangeRecord, ClaimedProbe, CredentialReport, CredentialResult, EntryPath, ExternalAgentFields, ExternalAgentPatch, ExternalAgentProtocol, ExternalAgentRecord,
+    HealthReport, HealthResult, ProbeFailure, Reachability, ResealCandidate, ResealWrite, SealedBlob, UrlChange,
 };
 use paigasus_agent_host_core::ids::AgentId;
 use paigasus_proto::paigasus::agents::v1 as pb;
+use paigasus_proto::paigasus::agents::v1::agent_observation_report::Observation;
 use paigasus_proto::paigasus::agents::v1::agent_route_service_server::AgentRouteService;
 use paigasus_proto::paigasus::agents::v1::external_agent_service_server::ExternalAgentService;
 use paigasus_proto::paigasus::agents::v1::update_external_agent_request::CredentialChange;
@@ -27,6 +28,7 @@ use crate::adapters::http::auth::read_source;
 use crate::adapters::iam::Iam;
 use crate::application::agents::AdminError;
 use crate::application::external_agents::credential::CredentialIntent;
+use crate::application::external_agents::probes::ObservationReport;
 use crate::application::external_agents::{AgentRoutes, ExternalAgentAdmin, ExternalAgentView};
 
 impl GrpcAdmin for ExternalAgentAdmin {
@@ -61,6 +63,14 @@ fn protocol_of(number: i32) -> Result<ExternalAgentProtocol, AdminError> {
 fn protocol_number(protocol: ExternalAgentProtocol) -> i32 {
     match protocol {
         ExternalAgentProtocol::AgUi => pb::ExternalAgentProtocol::AgUi.into(),
+    }
+}
+
+fn credential_result_number(result: CredentialResult) -> i32 {
+    match result {
+        CredentialResult::NotKnown => pb::AgentCredentialResult::NotKnown.into(),
+        CredentialResult::Accepted => pb::AgentCredentialResult::Accepted.into(),
+        CredentialResult::Refused => pb::AgentCredentialResult::Refused.into(),
     }
 }
 
@@ -128,12 +138,17 @@ fn agent_message(view: ExternalAgentView) -> pb::ExternalAgent {
         reachability_reason: record.observation.reason,
         last_check_time: None,
         last_success_time: None,
+        credential_result: credential_result_number(record.observation.credential_result),
+        credential_check_time: None,
     };
     if let Some(at) = record.observation.last_check_at {
         set_time!(observation.last_check_time, at);
     }
     if let Some(at) = record.observation.last_success_at {
         set_time!(observation.last_success_time, at);
+    }
+    if let Some(at) = record.observation.credential_checked_at {
+        set_time!(observation.credential_check_time, at);
     }
     let mut agent = pb::ExternalAgent {
         agent_prn: record.id.as_prn().canonical(),
@@ -221,6 +236,7 @@ fn route_message(record: ExternalAgentRecord) -> pb::AgentRoute {
             blob: blob.as_bytes().to_vec().into(),
             generation: record.credential_generation,
         }),
+        credential_result: credential_result_number(record.observation.credential_result),
     }
 }
 
@@ -233,6 +249,79 @@ fn candidate_message(candidate: ResealCandidate) -> pb::ExternalAgentCredentialT
             blob: candidate.blob.as_bytes().to_vec().into(),
             generation: candidate.generation,
         }),
+    }
+}
+
+/// SMA-1047: may the host return health probes? An empty list means health only. A kind that this
+/// binary does not know is ignored.
+fn wants_health(kinds: &[i32]) -> bool {
+    kinds.is_empty() || kinds.contains(&pb::AgentProbeKind::Health.into())
+}
+
+fn probe_message(probe: ClaimedProbe) -> pb::AgentProbe {
+    pb::AgentProbe {
+        agent_prn: probe.agent.as_prn().canonical(),
+        org_prn: org_prn(probe.agent.org()),
+        kind: pb::AgentProbeKind::Health.into(),
+        url: probe.url,
+        health_path: probe.health_path.unwrap_or_default(),
+        protocol: protocol_number(probe.protocol),
+        protocol_version: probe.protocol_version,
+        route_generation: number(probe.route_generation),
+        claim_id: probe.claim_seq.to_string(),
+    }
+}
+
+/// `None` is a failure with no value, with an unknown value or with a status that is not HTTP.
+fn failure_of(failure: i32, http_status: u32) -> Option<ProbeFailure> {
+    match pb::AgentProbeFailure::try_from(failure) {
+        Ok(pb::AgentProbeFailure::AddressRefused) => Some(ProbeFailure::AddressRefused),
+        Ok(pb::AgentProbeFailure::Dns) => Some(ProbeFailure::Dns),
+        Ok(pb::AgentProbeFailure::Connect) => Some(ProbeFailure::Connect),
+        Ok(pb::AgentProbeFailure::Tls) => Some(ProbeFailure::Tls),
+        Ok(pb::AgentProbeFailure::Timeout) => Some(ProbeFailure::Timeout),
+        Ok(pb::AgentProbeFailure::Redirect) => Some(ProbeFailure::Redirect),
+        Ok(pb::AgentProbeFailure::HttpStatus) => ProbeFailure::http(http_status),
+        Ok(pb::AgentProbeFailure::Unspecified) | Err(_) => None,
+    }
+}
+
+/// `None` is an entry that is not valid. The first claim of an agent has the id 1. An agent with no
+/// claim has the stored sequence 0, so an id below 1 must not get to the store.
+fn health_report_of(agent: Option<AgentId>, route_generation: i64, health: &pb::AgentHealthObservation) -> Option<HealthReport> {
+    let result = if health.reachable {
+        HealthResult::Reachable
+    } else {
+        HealthResult::NotReachable(failure_of(health.failure, health.http_status)?)
+    };
+    Some(HealthReport {
+        agent: agent?,
+        route_generation,
+        claim_seq: health.claim_id.parse::<i64>().ok().filter(|seq| *seq > 0)?,
+        result,
+    })
+}
+
+fn credential_report_of(agent: Option<AgentId>, route_generation: i64, credential: &pb::AgentCredentialObservation) -> Option<CredentialReport> {
+    let accepted = match pb::AgentCredentialResult::try_from(credential.result) {
+        Ok(pb::AgentCredentialResult::Accepted) => true,
+        Ok(pb::AgentCredentialResult::Refused) => false,
+        Ok(pb::AgentCredentialResult::NotKnown | pb::AgentCredentialResult::Unspecified) | Err(_) => return None,
+    };
+    Some(CredentialReport {
+        agent: agent?,
+        route_generation,
+        accepted,
+    })
+}
+
+/// One entry of a report. An entry that is not valid is not an error of the call.
+fn observation_of(report: &pb::AgentObservationReport) -> ObservationReport {
+    let agent = AgentId::parse(&report.agent_prn).ok();
+    match &report.observation {
+        Some(Observation::Health(health)) => ObservationReport::Health(health_report_of(agent, report.route_generation, health)),
+        Some(Observation::Credential(credential)) => ObservationReport::Credential(credential_report_of(agent, report.route_generation, credential)),
+        None => ObservationReport::Unknown,
     }
 }
 
@@ -402,5 +491,69 @@ impl AgentRouteService for AgentRouteGrpcSlot {
             })
         })
         .await
+    }
+
+    async fn claim_agent_probes(&self, request: Request<pb::ClaimAgentProbesRequest>) -> Result<Response<pb::ClaimAgentProbesResponse>, Status> {
+        self.call("ClaimAgentProbes", request, |routes, caller, m| async move {
+            let probes = routes.claim_probes(&caller, m.max, wants_health(&m.kinds)).await?;
+            Ok(pb::ClaimAgentProbesResponse {
+                probes: probes.into_iter().map(probe_message).collect(),
+                claim_secs: routes.claim_secs(),
+            })
+        })
+        .await
+    }
+
+    async fn report_agent_observations(&self, request: Request<pb::ReportAgentObservationsRequest>) -> Result<Response<pb::ReportAgentObservationsResponse>, Status> {
+        self.call("ReportAgentObservations", request, |routes, caller, m| async move {
+            let counts = routes.report_observations(&caller, m.reports.iter().map(observation_of).collect()).await?;
+            Ok(pb::ReportAgentObservationsResponse {
+                applied: counts.applied,
+                ignored: counts.ignored,
+            })
+        })
+        .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn health_of(reachable: bool, failure: i32, http_status: u32) -> Option<HealthResult> {
+        let health = pb::AgentHealthObservation {
+            claim_id: "7".to_owned(),
+            reachable,
+            failure,
+            http_status,
+        };
+        let report = health_report_of(Some(AgentId::new(Uuid::from_u128(1), Uuid::from_u128(2))), 3, &health)?;
+        assert_eq!((report.route_generation, report.claim_seq), (3, 7));
+        Some(report.result)
+    }
+
+    /// SMA-1047: each failure of the wire has its own stored code, and only `HTTP_STATUS` reads the
+    /// status.
+    #[test]
+    fn each_probe_failure_has_its_own_code() {
+        use pb::AgentProbeFailure as Wire;
+        let rows = [
+            (Wire::AddressRefused, "address-refused"),
+            (Wire::Dns, "dns-failed"),
+            (Wire::Connect, "connect-failed"),
+            (Wire::Tls, "tls-failed"),
+            (Wire::Timeout, "timeout"),
+            (Wire::Redirect, "redirect"),
+            (Wire::HttpStatus, "http-503"),
+        ];
+        for (wire, code) in rows {
+            let Some(HealthResult::NotReachable(failure)) = health_of(false, wire.into(), 503) else {
+                panic!("{code}");
+            };
+            assert_eq!(failure.code(), code);
+        }
+        assert!(health_of(false, Wire::Dns.into(), 0).is_some(), "no status is necessary");
+        // The failure and the status are ignored for an agent that the probe reached.
+        assert_eq!(health_of(true, 99, 600), Some(HealthResult::Reachable));
     }
 }

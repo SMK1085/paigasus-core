@@ -4,6 +4,8 @@
 //! platform, and the gateway calls it at its URL. The port is
 //! [`ExternalAgentRegistry`](crate::ports::ExternalAgentRegistry).
 
+use std::time::Duration;
+
 use jiff::Timestamp;
 use uuid::Uuid;
 
@@ -237,6 +239,124 @@ impl Reachability {
     }
 }
 
+/// What the agent did with the credential at the last real call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CredentialResult {
+    NotKnown,
+    Accepted,
+    Refused,
+}
+
+impl CredentialResult {
+    /// The stored word.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::NotKnown => "not_known",
+            Self::Accepted => "accepted",
+            Self::Refused => "refused",
+        }
+    }
+
+    /// Read a stored word.
+    #[must_use]
+    pub fn parse(raw: &str) -> Option<Self> {
+        [Self::NotKnown, Self::Accepted, Self::Refused].into_iter().find(|r| r.as_str() == raw)
+    }
+}
+
+/// The times of a probe kind. The config permits only 10 s and more. A test can use each value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProbeTiming {
+    /// The time from a claim to the next due time, before the jitter.
+    pub period: Duration,
+    /// The length of a claim.
+    pub claim: Duration,
+}
+
+/// An agent whose health probe the caller must make now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClaimedProbe {
+    pub agent: AgentId,
+    pub url: String,
+    pub health_path: Option<String>,
+    pub protocol: ExternalAgentProtocol,
+    pub protocol_version: String,
+    pub route_generation: u64,
+    /// The claim. A report must name it.
+    pub claim_seq: i64,
+}
+
+/// The result of one claim.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProbeClaim {
+    pub probes: Vec<ClaimedProbe>,
+    /// The age of the oldest due time of the locked rows. `None` when no row was due.
+    pub oldest_due_age: Option<Duration>,
+}
+
+/// Why a probe did not reach the agent. The list is closed, so no caller can store free text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProbeFailure {
+    /// The gateway does not permit the address.
+    AddressRefused,
+    Dns,
+    Connect,
+    Tls,
+    Timeout,
+    Redirect,
+    /// The agent answered with this HTTP status. Make it with [`ProbeFailure::http`].
+    HttpStatus(u16),
+}
+
+impl ProbeFailure {
+    /// The failure for an HTTP status. `None` outside 100 to 599.
+    #[must_use]
+    pub fn http(status: u32) -> Option<Self> {
+        u16::try_from(status).ok().filter(|s| (100..=599).contains(s)).map(Self::HttpStatus)
+    }
+
+    /// The stored code.
+    #[must_use]
+    pub fn code(self) -> String {
+        match self {
+            Self::AddressRefused => "address-refused".to_owned(),
+            Self::Dns => "dns-failed".to_owned(),
+            Self::Connect => "connect-failed".to_owned(),
+            Self::Tls => "tls-failed".to_owned(),
+            Self::Timeout => "timeout".to_owned(),
+            Self::Redirect => "redirect".to_owned(),
+            Self::HttpStatus(status) => format!("http-{status}"),
+        }
+    }
+}
+
+/// The result of one health probe.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HealthResult {
+    Reachable,
+    NotReachable(ProbeFailure),
+}
+
+/// The report of a claimed health probe. The two numbers are the values of the claim.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HealthReport {
+    pub agent: AgentId,
+    pub route_generation: i64,
+    pub claim_seq: i64,
+    pub result: HealthResult,
+}
+
+/// The report of what an agent did with its credential at a real call. `accepted` is a `bool`, so no
+/// caller can report "not known".
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CredentialReport {
+    pub agent: AgentId,
+    /// The value of the route that the call used.
+    pub route_generation: i64,
+    pub accepted: bool,
+}
+
 /// What the gateway observed. No admin writes it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Observation {
@@ -245,6 +365,9 @@ pub struct Observation {
     pub reason: String,
     pub last_check_at: Option<Timestamp>,
     pub last_success_at: Option<Timestamp>,
+    pub credential_result: CredentialResult,
+    /// The time of the call that gave `credential_result`. `None` when there is none.
+    pub credential_checked_at: Option<Timestamp>,
 }
 
 /// A stored external agent.
@@ -467,6 +590,9 @@ mod tests {
         for r in [Reachability::NotChecked, Reachability::Reachable, Reachability::NotReachable] {
             assert_eq!(Reachability::parse(r.as_str()), Some(r));
         }
+        for c in [CredentialResult::NotKnown, CredentialResult::Accepted, CredentialResult::Refused] {
+            assert_eq!(CredentialResult::parse(c.as_str()), Some(c));
+        }
         assert_eq!(ExternalAgentProtocol::parse("ag_ui"), Some(ExternalAgentProtocol::AgUi));
         assert_eq!(ExternalAgentProtocol::parse("a2a"), None);
         assert_eq!(EntryPath::parse(""), None);
@@ -487,6 +613,29 @@ mod tests {
         let change = CredentialChange::Set(NewCredential { blob, expected_generation: 3 });
         let text = format!("{change:?}");
         assert!(text.contains("SealedBlob(58 bytes)") && !text.contains("171"), "{text}");
+    }
+
+    #[test]
+    fn each_failure_has_its_code() {
+        let rows = [
+            (ProbeFailure::AddressRefused, "address-refused"),
+            (ProbeFailure::Dns, "dns-failed"),
+            (ProbeFailure::Connect, "connect-failed"),
+            (ProbeFailure::Tls, "tls-failed"),
+            (ProbeFailure::Timeout, "timeout"),
+            (ProbeFailure::Redirect, "redirect"),
+            (ProbeFailure::http(503).expect("a status"), "http-503"),
+        ];
+        for (failure, code) in rows {
+            assert_eq!(failure.code(), code);
+        }
+        // 65636 is 100 after a cast to `u16`.
+        for status in [0, 99, 600, 65_636] {
+            assert_eq!(ProbeFailure::http(status), None, "{status}");
+        }
+        for status in [100, 599] {
+            assert!(ProbeFailure::http(status).is_some(), "{status}");
+        }
     }
 
     #[test]

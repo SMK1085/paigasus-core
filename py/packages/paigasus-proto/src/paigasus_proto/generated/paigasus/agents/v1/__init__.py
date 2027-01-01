@@ -8,9 +8,16 @@ __all__ = (
     "AgentChange",
     "AgentChangeAction",
     "AgentChangeCredentialType",
+    "AgentCredentialObservation",
+    "AgentCredentialResult",
     "AgentCredentialSecret",
     "AgentEntryPath",
     "AgentEntryPaths",
+    "AgentHealthObservation",
+    "AgentObservationReport",
+    "AgentProbe",
+    "AgentProbeFailure",
+    "AgentProbeKind",
     "AgentReachability",
     "AgentRoute",
     "AgentRouteServiceStub",
@@ -31,6 +38,8 @@ __all__ = (
     "CancelTimerResponse",
     "Channel",
     "ChannelKind",
+    "ClaimAgentProbesRequest",
+    "ClaimAgentProbesResponse",
     "ClearExternalAgentCredentialRequest",
     "ClearExternalAgentCredentialResponse",
     "ClientAuth",
@@ -152,6 +161,8 @@ __all__ = (
     "ReplaceCredentialSecretResponse",
     "ReplayInboxEventRequest",
     "ReplayInboxEventResponse",
+    "ReportAgentObservationsRequest",
+    "ReportAgentObservationsResponse",
     "ResealExternalAgentCredentialRequest",
     "ResealExternalAgentCredentialResponse",
     "ResumeTimerRequest",
@@ -270,6 +281,48 @@ class AgentChangeCredentialType(betterproto2.Enum):
         }
 
 
+class AgentCredentialResult(betterproto2.Enum):
+    """
+    The result of the last real call, for the credential. A probe never writes it.
+    """
+
+    UNSPECIFIED = 0
+    """
+    An answer of an older agent host. Read it as NOT_KNOWN.
+    """
+
+    NOT_KNOWN = 1
+    """
+    No call gave a result since the registration or since the last change of the URL or of the
+    credential.
+    """
+
+    ACCEPTED = 2
+    """
+    The agent accepted the call, with or without a credential.
+    """
+
+    REFUSED = 3
+
+    @classmethod
+    def betterproto_value_to_renamed_proto_names(cls) -> dict[int, str]:
+        return {
+            0: "AGENT_CREDENTIAL_RESULT_UNSPECIFIED",
+            1: "AGENT_CREDENTIAL_RESULT_NOT_KNOWN",
+            2: "AGENT_CREDENTIAL_RESULT_ACCEPTED",
+            3: "AGENT_CREDENTIAL_RESULT_REFUSED",
+        }
+
+    @classmethod
+    def betterproto_renamed_proto_names_to_value(cls) -> dict[str, int]:
+        return {
+            "AGENT_CREDENTIAL_RESULT_UNSPECIFIED": 0,
+            "AGENT_CREDENTIAL_RESULT_NOT_KNOWN": 1,
+            "AGENT_CREDENTIAL_RESULT_ACCEPTED": 2,
+            "AGENT_CREDENTIAL_RESULT_REFUSED": 3,
+        }
+
+
 class AgentEntryPath(betterproto2.Enum):
     """
     How a run of an agent starts.
@@ -308,6 +361,77 @@ class AgentEntryPath(betterproto2.Enum):
             "AGENT_ENTRY_PATH_INTERACTIVE": 1,
             "AGENT_ENTRY_PATH_AGENT_CALL": 2,
             "AGENT_ENTRY_PATH_INBOX": 3,
+        }
+
+
+class AgentProbeFailure(betterproto2.Enum):
+    """
+    Why a health probe did not reach the agent.
+    """
+
+    UNSPECIFIED = 0
+
+    ADDRESS_REFUSED = 1
+
+    DNS = 2
+
+    CONNECT = 3
+
+    TLS = 4
+
+    TIMEOUT = 5
+
+    REDIRECT = 6
+
+    HTTP_STATUS = 7
+    """
+    `http_status` holds the status.
+    """
+
+    @classmethod
+    def betterproto_value_to_renamed_proto_names(cls) -> dict[int, str]:
+        return {
+            0: "AGENT_PROBE_FAILURE_UNSPECIFIED",
+            1: "AGENT_PROBE_FAILURE_ADDRESS_REFUSED",
+            2: "AGENT_PROBE_FAILURE_DNS",
+            3: "AGENT_PROBE_FAILURE_CONNECT",
+            4: "AGENT_PROBE_FAILURE_TLS",
+            5: "AGENT_PROBE_FAILURE_TIMEOUT",
+            6: "AGENT_PROBE_FAILURE_REDIRECT",
+            7: "AGENT_PROBE_FAILURE_HTTP_STATUS",
+        }
+
+    @classmethod
+    def betterproto_renamed_proto_names_to_value(cls) -> dict[str, int]:
+        return {
+            "AGENT_PROBE_FAILURE_UNSPECIFIED": 0,
+            "AGENT_PROBE_FAILURE_ADDRESS_REFUSED": 1,
+            "AGENT_PROBE_FAILURE_DNS": 2,
+            "AGENT_PROBE_FAILURE_CONNECT": 3,
+            "AGENT_PROBE_FAILURE_TLS": 4,
+            "AGENT_PROBE_FAILURE_TIMEOUT": 5,
+            "AGENT_PROBE_FAILURE_REDIRECT": 6,
+            "AGENT_PROBE_FAILURE_HTTP_STATUS": 7,
+        }
+
+
+class AgentProbeKind(betterproto2.Enum):
+    UNSPECIFIED = 0
+
+    HEALTH = 1
+
+    @classmethod
+    def betterproto_value_to_renamed_proto_names(cls) -> dict[int, str]:
+        return {
+            0: "AGENT_PROBE_KIND_UNSPECIFIED",
+            1: "AGENT_PROBE_KIND_HEALTH",
+        }
+
+    @classmethod
+    def betterproto_renamed_proto_names_to_value(cls) -> dict[str, int]:
+        return {
+            "AGENT_PROBE_KIND_UNSPECIFIED": 0,
+            "AGENT_PROBE_KIND_HEALTH": 1,
         }
 
 
@@ -1032,6 +1156,21 @@ default_message_pool.register_message("paigasus.agents.v1", "AgentChange", Agent
 
 
 @dataclass(eq=False, repr=False)
+class AgentCredentialObservation(betterproto2.Message):
+    result: "AgentCredentialResult" = betterproto2.field(
+        1, betterproto2.TYPE_ENUM, default_factory=lambda: AgentCredentialResult(0)
+    )
+    """
+    ACCEPTED or REFUSED.
+    """
+
+
+default_message_pool.register_message(
+    "paigasus.agents.v1", "AgentCredentialObservation", AgentCredentialObservation
+)
+
+
+@dataclass(eq=False, repr=False)
 class AgentCredentialSecret(betterproto2.Message):
     """
     The credential of an external agent. A request carries it. No response returns it.
@@ -1064,6 +1203,101 @@ class AgentEntryPaths(betterproto2.Message):
 default_message_pool.register_message(
     "paigasus.agents.v1", "AgentEntryPaths", AgentEntryPaths
 )
+
+
+@dataclass(eq=False, repr=False)
+class AgentHealthObservation(betterproto2.Message):
+    claim_id: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
+
+    reachable: "bool" = betterproto2.field(2, betterproto2.TYPE_BOOL)
+
+    failure: "AgentProbeFailure" = betterproto2.field(
+        3, betterproto2.TYPE_ENUM, default_factory=lambda: AgentProbeFailure(0)
+    )
+    """
+    Ignored when `reachable` is true. Else a value other than UNSPECIFIED is necessary.
+    """
+
+    http_status: "int" = betterproto2.field(4, betterproto2.TYPE_UINT32)
+    """
+    100 to 599 with HTTP_STATUS. Else ignored.
+    """
+
+
+default_message_pool.register_message(
+    "paigasus.agents.v1", "AgentHealthObservation", AgentHealthObservation
+)
+
+
+@dataclass(eq=False, repr=False)
+class AgentObservationReport(betterproto2.Message):
+    """
+
+
+    Oneofs:
+        - observation:
+    """
+
+    agent_prn: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
+
+    route_generation: "int" = betterproto2.field(2, betterproto2.TYPE_INT64)
+    """
+    The generation of the probe or of the route that the gateway used.
+    """
+
+    health: "AgentHealthObservation | None" = betterproto2.field(
+        3, betterproto2.TYPE_MESSAGE, optional=True, group="observation"
+    )
+
+    credential: "AgentCredentialObservation | None" = betterproto2.field(
+        4, betterproto2.TYPE_MESSAGE, optional=True, group="observation"
+    )
+
+
+default_message_pool.register_message(
+    "paigasus.agents.v1", "AgentObservationReport", AgentObservationReport
+)
+
+
+@dataclass(eq=False, repr=False)
+class AgentProbe(betterproto2.Message):
+    """
+    One probe to run. It holds no credential and no label.
+    """
+
+    agent_prn: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
+
+    org_prn: "str" = betterproto2.field(2, betterproto2.TYPE_STRING)
+
+    kind: "AgentProbeKind" = betterproto2.field(
+        3, betterproto2.TYPE_ENUM, default_factory=lambda: AgentProbeKind(0)
+    )
+
+    url: "str" = betterproto2.field(4, betterproto2.TYPE_STRING)
+    """
+    The full endpoint of the protocol.
+    """
+
+    health_path: "str" = betterproto2.field(5, betterproto2.TYPE_STRING)
+    """
+    Empty when there is none.
+    """
+
+    protocol: "ExternalAgentProtocol" = betterproto2.field(
+        6, betterproto2.TYPE_ENUM, default_factory=lambda: ExternalAgentProtocol(0)
+    )
+
+    protocol_version: "str" = betterproto2.field(7, betterproto2.TYPE_STRING)
+
+    route_generation: "int" = betterproto2.field(8, betterproto2.TYPE_INT64)
+
+    claim_id: "str" = betterproto2.field(9, betterproto2.TYPE_STRING)
+    """
+    Only the agent host reads this text. Send it back with no change.
+    """
+
+
+default_message_pool.register_message("paigasus.agents.v1", "AgentProbe", AgentProbe)
 
 
 @dataclass(eq=False, repr=False)
@@ -1112,6 +1346,13 @@ class AgentRoute(betterproto2.Message):
     )
     """
     Not set for an agent with no credential.
+    """
+
+    credential_result: "AgentCredentialResult" = betterproto2.field(
+        11, betterproto2.TYPE_ENUM, default_factory=lambda: AgentCredentialResult(0)
+    )
+    """
+    A change of it does not change `route_generation`.
     """
 
 
@@ -1399,6 +1640,47 @@ class Channel(betterproto2.Message):
 
 
 default_message_pool.register_message("paigasus.agents.v1", "Channel", Channel)
+
+
+@dataclass(eq=False, repr=False)
+class ClaimAgentProbesRequest(betterproto2.Message):
+    max: "int" = betterproto2.field(1, betterproto2.TYPE_UINT32)
+    """
+    The most probes that the caller can start now. The host uses at most 50. 0 claims nothing.
+    """
+
+    kinds: "list[AgentProbeKind]" = betterproto2.field(
+        2, betterproto2.TYPE_ENUM, repeated=True
+    )
+    """
+    The probe kinds that the caller can run. An empty list means HEALTH only. The host ignores a
+    value that it does not know.
+    """
+
+
+default_message_pool.register_message(
+    "paigasus.agents.v1", "ClaimAgentProbesRequest", ClaimAgentProbesRequest
+)
+
+
+@dataclass(eq=False, repr=False)
+class ClaimAgentProbesResponse(betterproto2.Message):
+    probes: "list[AgentProbe]" = betterproto2.field(
+        1, betterproto2.TYPE_MESSAGE, repeated=True
+    )
+    """
+    The order has no meaning.
+    """
+
+    claim_secs: "int" = betterproto2.field(2, betterproto2.TYPE_UINT32)
+    """
+    The length of the claim in seconds. Count it from the moment when you sent the request.
+    """
+
+
+default_message_pool.register_message(
+    "paigasus.agents.v1", "ClaimAgentProbesResponse", ClaimAgentProbesResponse
+)
 
 
 @dataclass(eq=False, repr=False)
@@ -2136,6 +2418,20 @@ class ExternalAgentObservation(betterproto2.Message):
     )
     """
     Not set before the first probe that reached the agent.
+    """
+
+    credential_result: "AgentCredentialResult" = betterproto2.field(
+        5, betterproto2.TYPE_ENUM, default_factory=lambda: AgentCredentialResult(0)
+    )
+
+    credential_check_time: "datetime.datetime | None" = betterproto2.field(
+        6,
+        betterproto2.TYPE_MESSAGE,
+        unwrap=lambda: ___google__protobuf__.Timestamp,
+        optional=True,
+    )
+    """
+    Not set before the first report of a call.
     """
 
 
@@ -3939,6 +4235,37 @@ default_message_pool.register_message(
 
 
 @dataclass(eq=False, repr=False)
+class ReportAgentObservationsRequest(betterproto2.Message):
+    reports: "list[AgentObservationReport]" = betterproto2.field(
+        1, betterproto2.TYPE_MESSAGE, repeated=True
+    )
+    """
+    At most 100. The host applies them in this order.
+    """
+
+
+default_message_pool.register_message(
+    "paigasus.agents.v1",
+    "ReportAgentObservationsRequest",
+    ReportAgentObservationsRequest,
+)
+
+
+@dataclass(eq=False, repr=False)
+class ReportAgentObservationsResponse(betterproto2.Message):
+    applied: "int" = betterproto2.field(1, betterproto2.TYPE_UINT32)
+
+    ignored: "int" = betterproto2.field(2, betterproto2.TYPE_UINT32)
+
+
+default_message_pool.register_message(
+    "paigasus.agents.v1",
+    "ReportAgentObservationsResponse",
+    ReportAgentObservationsResponse,
+)
+
+
+@dataclass(eq=False, repr=False)
 class ResealExternalAgentCredentialRequest(betterproto2.Message):
     agent_prn: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
 
@@ -4390,6 +4717,51 @@ class AgentRouteServiceStub(betterproto2_grpclib.ServiceStub):
             "/paigasus.agents.v1.AgentRouteService/ListAgentRoutes",
             message,
             ListAgentRoutesResponse,
+            timeout=timeout,
+            deadline=deadline,
+            metadata=metadata,
+        )
+
+    async def claim_agent_probes(
+        self,
+        message: "ClaimAgentProbesRequest",
+        *,
+        timeout: "float | None" = None,
+        deadline: "Deadline | None" = None,
+        metadata: "MetadataLike | None" = None,
+    ) -> "ClaimAgentProbesResponse":
+        """
+        Claims agents that are due for a probe, over all organizations, also disabled agents. The
+        caller needs the IAM action `ReportAgentObservations` at the Root node. Error: `forbidden`.
+        """
+
+        return await self._unary_unary(
+            "/paigasus.agents.v1.AgentRouteService/ClaimAgentProbes",
+            message,
+            ClaimAgentProbesResponse,
+            timeout=timeout,
+            deadline=deadline,
+            metadata=metadata,
+        )
+
+    async def report_agent_observations(
+        self,
+        message: "ReportAgentObservationsRequest",
+        *,
+        timeout: "float | None" = None,
+        deadline: "Deadline | None" = None,
+        metadata: "MetadataLike | None" = None,
+    ) -> "ReportAgentObservationsResponse":
+        """
+        Stores what the gateway observed. It needs the same action. An entry that is late or not valid
+        is counted as ignored, and it is not an error. Errors: `forbidden` and `invalid-agent-field`
+        (the field `reports`: more than 100 entries).
+        """
+
+        return await self._unary_unary(
+            "/paigasus.agents.v1.AgentRouteService/ReportAgentObservations",
+            message,
+            ReportAgentObservationsResponse,
             timeout=timeout,
             deadline=deadline,
             metadata=metadata,

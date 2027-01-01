@@ -141,6 +141,9 @@ async fn a_key_of_one_org_with_agent_gateway_at_root_reads_the_routes_of_a_secon
     // The role gives no other right on the second org.
     assert!(!allowed(&ch, &key, &sa_prn, "ReadAgents", &second).await);
     assert!(!allowed(&ch, &key, &sa_prn, "ManageExternalAgents", &second).await);
+    // SMA-1047, criterion 5: a gateway key cannot update or disable an agent of any organization.
+    assert!(!allowed(&ch, &key, &sa_prn, "ManageExternalAgents", &scope).await, "the org of the key");
+    assert!(!allowed(&ch, &key, &sa_prn, "ManageExternalAgents", &root).await, "the Root node");
 
     server.abort();
 }

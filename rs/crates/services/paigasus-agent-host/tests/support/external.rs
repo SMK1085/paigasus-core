@@ -6,7 +6,7 @@ use paigasus_agent_host::adapters::persistence::external_agents::PgExternalAgent
 use paigasus_agent_host_core::external_agent::{ChangeAuthor, ChangeCredential, ExternalAgentFields, ExternalAgentProtocol, ExternalAgentRecord, SealedBlob};
 use paigasus_agent_host_core::ids::{AgentId, PrincipalId};
 use paigasus_agent_host_core::ports::ExternalAgentRegistry;
-use sea_orm::DatabaseConnection;
+use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, Statement};
 use uuid::Uuid;
 
 /// The address of the test agents. No test calls it.
@@ -49,4 +49,18 @@ pub async fn register(db: &DatabaseConnection, id: &AgentId, label: &str) -> Ext
         .register(id, label, &external_fields(), None, 500, &key_author())
         .await
         .expect("register an external agent")
+}
+
+/// The observation of an agent as one text: reachability, credential result, a check time is set, due
+/// now, due never, a claim is open, the claim sequence.
+#[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]
+pub async fn observation_state(db: &DatabaseConnection, agent: &AgentId) -> String {
+    const STATE: &str = "SELECT reachability || ' ' || credential_result || ' ' || (credential_checked_at IS NOT NULL) || ' ' || (health_due_at <= now()) \
+        || ' ' || (health_due_at = 'infinity') || ' ' || (health_claim_expires_at IS NOT NULL) || ' ' || health_claim_seq AS v FROM agent_observation WHERE agent_id = ";
+    db.query_one_raw(Statement::from_string(DatabaseBackend::Postgres, format!("{STATE}'{}'", agent.uuid())))
+        .await
+        .expect("query")
+        .expect("the observation")
+        .try_get("", "v")
+        .expect("a text column named v")
 }

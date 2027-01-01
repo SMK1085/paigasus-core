@@ -275,11 +275,20 @@ These families exist only when `[grpc_tls]` is set (SMA-1064). Each replica repo
 | `agent_host_grpc_tls_reload_failures_total` | counter | none | Reload attempts that kept the old certificate. The host reads the two files every 60 s. A file that cannot be used counts on each attempt. It starts at 0. |
 | `agent_host_grpc_tls_handshake_failures_total` | counter | `reason` (`failed`, `timeout`, `evicted`) | TLS handshakes that did not complete: a TLS error (for example a plain-text client), no end in 5 s, or closed because 512 handshakes were open. Each `reason` starts at 0. |
 
-### 2.15 The routes of the external agents
+### 2.15 The external agents
 
 | Metric | Type | Labels | Meaning |
 |---|---|---|---|
 | `agent_host_agent_routes_skipped_total` | counter | none | External agents that an answer of `ListAgentRoutes` left out. It counts one for each agent and each answer. The warning in the log names the agent and the cause. Cause 1: the row holds a word that this binary does not know. The usual reason is an old replica next to a newer release: replace the old replica. Cause 2: the agent has a credential, and the request did not set `accepts_sealed_credentials`. The gateway is then too old: it cannot send the credential, and it answers 404 for this agent. Deploy a gateway later than 0.12.0. |
+| `agent_host_agent_observation_reports_total` | counter | `kind` (`health`, `credential`), `result` (`applied`, `ignored`) | Report entries of the gateways. `ignored` means that the entry was late or not valid. The host does not count an entry that has no kind. |
+| `agent_host_agent_probe_lag_seconds` | gauge | none | The age of the oldest due health probe at the last claim that returned an agent. Each replica reports the lag of its own last claim, so a dashboard uses `max()`. The value stays when no gateway claims, and also when the claims return no agent. So an old value does not prove a current lag. The series of a replica does not exist before its first claim that returns an agent. |
+
+These two metrics need a gateway that probes. No gateway release does this yet. Until then, no
+gateway calls the two RPCs, and the lag series does not exist. When gateways probe, a lag above one
+period for some minutes means that the gateways fall behind, but only while the value still
+changes. The gauge keeps its last value when a claim returns no agent. So first make sure that the
+lag is current: the `health` series of `agent_host_agent_observation_reports_total` must increase.
+The fix is then more probe capacity in the gateways, or one more gateway replica.
 
 ---
 
@@ -1214,7 +1223,8 @@ timers. Run the m0015 block before the m0014 block.
 
 Migration `m0016_create_external_agent` adds a column to `agent` and to `inbox`, and three tables for
 the external agents (SMA-1039). Each hosted agent and each inbox keeps its values. The egress sidecar
-of this release waits for the last migration, `m0017_add_agent_credential` (see the next section). Do
+of this release waits for the last migration, `m0018_add_agent_probe_work` (see the second section
+after this one). Do
 the upgrade in this order:
 
 1. Deploy the IAM that knows the actions `ManageExternalAgents` and `ReadAgentRoutes`. An older IAM
@@ -1236,7 +1246,8 @@ external agents and their change record. Run the m0016 block before the m0015 bl
 
 Migration `m0017_add_agent_credential` adds the columns for the credential of an external agent to
 `agent_external` (SMA-1045). Each existing external agent has no credential. The egress sidecar waits
-for this migration, because it is the last one. Do the upgrade in this order:
+for the last migration, `m0018_add_agent_probe_work` (see the next section). Do the upgrade in this
+order:
 
 1. Deploy the IAM that knows the action `ResealAgentCredentials` before the host. With an older IAM, only
    the two reseal calls fail: `ListExternalAgentCredentialsToReseal` and
@@ -1252,6 +1263,21 @@ for this migration, because it is the last one. Do the upgrade in this order:
 **Rollback.** See the README of the agent host, section "Rollback", `#### m0017`. The block loses the
 credentials of the external agents. An admin must set them again. Run the m0017 block before the m0016
 block.
+
+#### Upgrade order for migration m0018
+
+Migration `m0018_add_agent_probe_work` adds five columns to `agent_observation` for the health probes
+and the credential result of an external agent (SMA-1047). The egress sidecar waits for this
+migration, because it is the last one. Do the upgrade in this order:
+
+1. Deploy the new agent host. Its boot applies the migration.
+2. Deploy the new egress sidecar after the host, or together with it.
+3. Replace ALL replicas before you deploy a gateway that probes. An old replica does not reset the
+   new columns. An old replica that restarts after m0018 does not start.
+
+**Rollback.** See the README of the agent host, section "Rollback", `#### m0018`. The block loses the
+credential results and the probe schedule. It loses no value that an admin set. Run the m0018 block
+before the m0017 block.
 
 #### The credentials of external agents
 
@@ -1453,7 +1479,7 @@ credential to the old key after the command found nothing.
 1. Deploy IAM and the gateway first. An older IAM makes every Defer a Deny. This is safe. An older
    IAM also sends an empty `authorized_party` (SMA-954), so every approval is 403.
 2. Deploy the agent host with no `[approvals]` section. The boot runs all migrations.
-   The egress sidecar of the same release waits for the last migration, `m0017_add_agent_credential`. Deploy
+   The egress sidecar of the same release waits for the last migration, `m0018_add_agent_probe_work`. Deploy
    the sidecar and the host together. A new sidecar next to an old host waits with no time limit.
 3. Deploy the gateway-console confirmation page of the second release (PR 2). With the Helm chart,
    set `agentHost.grpcPort` and put `grpc_addr` with the same port in `configToml`. The chart then
@@ -1694,15 +1720,15 @@ organization in the agents console. It does not show that a user may read an inb
 
 #### Upgrade order for the operator API
 
-Do the upgrade in this order. Section 5, "Upgrade order for migration m0014" and the three sections after it, give the order for
+Do the upgrade in this order. Section 5, "Upgrade order for migration m0014" and the four sections after it, give the order for
 the migration and the sidecar. Follow it.
 
-1. Deploy the new agent host. Its boot applies m0014, m0015, m0016 and m0017. The new capabilities appear on
+1. Deploy the new agent host. Its boot applies m0014, m0015, m0016, m0017 and m0018. The new capabilities appear on
    `/v1/service-info`.
 2. Deploy the new egress sidecar after the host, or together with it.
 3. Check the host after the upgrade. `GET /v1/service-info` must list `agents.operations`. The
    table `agent_host_migrations` must hold the rows `m0014_add_replay`, `m0015_add_timer_paused`,
-   `m0016_create_external_agent` and `m0017_add_agent_credential`.
+   `m0016_create_external_agent`, `m0017_add_agent_credential` and `m0018_add_agent_probe_work`.
    No pod may wait for them.
 4. Deploy the new agents console after the host. An older host has no `agents.operations`, and the
    console hides the inbox pages for it.

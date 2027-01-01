@@ -70,6 +70,14 @@ impl AgentRouteService for Fake {
             Answer::Hang => std::future::pending().await,
         }
     }
+
+    async fn claim_agent_probes(&self, _: Request<pb::ClaimAgentProbesRequest>) -> Result<Response<pb::ClaimAgentProbesResponse>, Status> {
+        Err(Status::unimplemented("not part of this test"))
+    }
+
+    async fn report_agent_observations(&self, _: Request<pb::ReportAgentObservationsRequest>) -> Result<Response<pb::ReportAgentObservationsResponse>, Status> {
+        Err(Status::unimplemented("not part of this test"))
+    }
 }
 
 #[tonic::async_trait]
@@ -232,5 +240,6 @@ pub fn route(org: Uuid, label: &str) -> pb::AgentRoute {
         entry_paths: vec![pb::AgentEntryPath::Interactive as i32],
         allow_system_messages: false,
         sealed_credential: None,
+        credential_result: 0,
     }
 }

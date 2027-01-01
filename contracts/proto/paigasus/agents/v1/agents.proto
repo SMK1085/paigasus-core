@@ -1274,6 +1274,36 @@ enum AgentReachability {
   AGENT_REACHABILITY_NOT_REACHABLE = 3;
 }
 
+// The result of the last real call, for the credential. A probe never writes it.
+enum AgentCredentialResult {
+  // An answer of an older agent host. Read it as NOT_KNOWN.
+  AGENT_CREDENTIAL_RESULT_UNSPECIFIED = 0;
+  // No call gave a result since the registration or since the last change of the URL or of the
+  // credential.
+  AGENT_CREDENTIAL_RESULT_NOT_KNOWN = 1;
+  // The agent accepted the call, with or without a credential.
+  AGENT_CREDENTIAL_RESULT_ACCEPTED = 2;
+  AGENT_CREDENTIAL_RESULT_REFUSED = 3;
+}
+
+enum AgentProbeKind {
+  AGENT_PROBE_KIND_UNSPECIFIED = 0;
+  AGENT_PROBE_KIND_HEALTH = 1;
+}
+
+// Why a health probe did not reach the agent.
+enum AgentProbeFailure {
+  AGENT_PROBE_FAILURE_UNSPECIFIED = 0;
+  AGENT_PROBE_FAILURE_ADDRESS_REFUSED = 1;
+  AGENT_PROBE_FAILURE_DNS = 2;
+  AGENT_PROBE_FAILURE_CONNECT = 3;
+  AGENT_PROBE_FAILURE_TLS = 4;
+  AGENT_PROBE_FAILURE_TIMEOUT = 5;
+  AGENT_PROBE_FAILURE_REDIRECT = 6;
+  // `http_status` holds the status.
+  AGENT_PROBE_FAILURE_HTTP_STATUS = 7;
+}
+
 // What the gateway observed. No admin writes it. A change of it does not change `version`,
 // `update_time` or `route_generation`.
 message ExternalAgentObservation {
@@ -1284,6 +1314,9 @@ message ExternalAgentObservation {
   google.protobuf.Timestamp last_check_time = 3;
   // Not set before the first probe that reached the agent.
   google.protobuf.Timestamp last_success_time = 4;
+  AgentCredentialResult credential_result = 5;
+  // Not set before the first report of a call.
+  google.protobuf.Timestamp credential_check_time = 6;
 }
 
 // An external agent.
@@ -1501,6 +1534,13 @@ service AgentRouteService {
   // `ReadAgentRoutes` on the organization. The answer has no pages: the limit of external agents
   // for each organization keeps it small.
   rpc ListAgentRoutes(ListAgentRoutesRequest) returns (ListAgentRoutesResponse);
+  // Claims agents that are due for a probe, over all organizations, also disabled agents. The
+  // caller needs the IAM action `ReportAgentObservations` at the Root node. Error: `forbidden`.
+  rpc ClaimAgentProbes(ClaimAgentProbesRequest) returns (ClaimAgentProbesResponse);
+  // Stores what the gateway observed. It needs the same action. An entry that is late or not valid
+  // is counted as ignored, and it is not an error. Errors: `forbidden` and `invalid-agent-field`
+  // (the field `reports`: more than 100 entries).
+  rpc ReportAgentObservations(ReportAgentObservationsRequest) returns (ReportAgentObservationsResponse);
 }
 
 // The route of one external agent. It holds no instructions, no model, no health state and no
@@ -1521,6 +1561,8 @@ message AgentRoute {
   bool allow_system_messages = 9;
   // Not set for an agent with no credential.
   SealedAgentCredential sealed_credential = 10;
+  // A change of it does not change `route_generation`.
+  AgentCredentialResult credential_result = 11;
 }
 
 // A credential that only the gateway can open (SMA-1045). The agent host cannot open it.
@@ -1541,6 +1583,71 @@ message ListAgentRoutesRequest {
 message ListAgentRoutesResponse {
   // In the order of the labels.
   repeated AgentRoute routes = 1;
+}
+
+message ClaimAgentProbesRequest {
+  // The most probes that the caller can start now. The host uses at most 50. 0 claims nothing.
+  uint32 max = 1;
+  // The probe kinds that the caller can run. An empty list means HEALTH only. The host ignores a
+  // value that it does not know.
+  repeated AgentProbeKind kinds = 2;
+}
+
+// One probe to run. It holds no credential and no label.
+message AgentProbe {
+  string agent_prn = 1;
+  string org_prn = 2;
+  AgentProbeKind kind = 3;
+  // The full endpoint of the protocol.
+  string url = 4;
+  // Empty when there is none.
+  string health_path = 5;
+  ExternalAgentProtocol protocol = 6;
+  string protocol_version = 7;
+  int64 route_generation = 8;
+  // Only the agent host reads this text. Send it back with no change.
+  string claim_id = 9;
+}
+
+message ClaimAgentProbesResponse {
+  // The order has no meaning.
+  repeated AgentProbe probes = 1;
+  // The length of the claim in seconds. Count it from the moment when you sent the request.
+  uint32 claim_secs = 2;
+}
+
+message AgentHealthObservation {
+  string claim_id = 1;
+  bool reachable = 2;
+  // Ignored when `reachable` is true. Else a value other than UNSPECIFIED is necessary.
+  AgentProbeFailure failure = 3;
+  // 100 to 599 with HTTP_STATUS. Else ignored.
+  uint32 http_status = 4;
+}
+
+message AgentCredentialObservation {
+  // ACCEPTED or REFUSED.
+  AgentCredentialResult result = 1;
+}
+
+message AgentObservationReport {
+  string agent_prn = 1;
+  // The generation of the probe or of the route that the gateway used.
+  int64 route_generation = 2;
+  oneof observation {
+    AgentHealthObservation health = 3;
+    AgentCredentialObservation credential = 4;
+  }
+}
+
+message ReportAgentObservationsRequest {
+  // At most 100. The host applies them in this order.
+  repeated AgentObservationReport reports = 1;
+}
+
+message ReportAgentObservationsResponse {
+  uint32 applied = 1;
+  uint32 ignored = 2;
 }
 
 message SetExternalAgentCredentialRequest {

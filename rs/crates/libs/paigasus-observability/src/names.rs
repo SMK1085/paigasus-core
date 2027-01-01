@@ -271,6 +271,10 @@ pub const AGENT_HOST_TIMER_CANCEL_NOT_ACTIVE_TOTAL: &str = "agent_host_timer_can
 /// binary does not know (SMA-1039), or the agent has a credential and the gateway does not accept a
 /// sealed credential (SMA-1045). It counts one for each agent and each answer. No label.
 pub const AGENT_HOST_AGENT_ROUTES_SKIPPED_TOTAL: &str = "agent_host_agent_routes_skipped_total";
+/// Report entries of a gateway about external agents (SMA-1047). Labels: `kind` (`health` or `credential`), `result` (`applied` or `ignored`). An entry with no kind is not counted.
+pub const AGENT_HOST_AGENT_OBSERVATION_REPORTS_TOTAL: &str = "agent_host_agent_observation_reports_total";
+/// The age in seconds of the oldest due time of the last probe claim that returned a row (SMA-1047). No label.
+pub const AGENT_HOST_AGENT_PROBE_LAG_SECONDS: &str = "agent_host_agent_probe_lag_seconds";
 /// The duration of one scheduler pass, in seconds.
 pub const AGENT_HOST_SCHEDULER_PASS_DURATION_SECONDS: &str = "agent_host_scheduler_pass_duration_seconds";
 /// The age of the oldest due active timer after a pass, in seconds. It is 0 when nothing is due.
@@ -1120,6 +1124,8 @@ pub const ALL: &[&str] = &[
     AGENT_HOST_EGRESS_LAST_REGISTRATION_FAILURE_TIMESTAMP_SECONDS,
     AGENT_HOST_EGRESS_LAST_REFRESH_FAILURE_TIMESTAMP_SECONDS,
     AGENT_HOST_AGENT_ROUTES_SKIPPED_TOTAL,
+    AGENT_HOST_AGENT_OBSERVATION_REPORTS_TOTAL,
+    AGENT_HOST_AGENT_PROBE_LAG_SECONDS,
     AGENT_HOST_SANDBOX_AVAILABLE,
     AGENT_HOST_GRPC_TLS_CERTIFICATE_EXPIRY_TIMESTAMP_SECONDS,
     AGENT_HOST_GRPC_TLS_RELOAD_FAILURES_TOTAL,
@@ -1334,6 +1340,13 @@ mod tests {
     #[test]
     fn the_agent_host_agent_routes_family_is_registered() {
         assert!(ALL.contains(&AGENT_HOST_AGENT_ROUTES_SKIPPED_TOTAL), "the counter is missing from ALL");
+    }
+
+    #[test]
+    fn the_agent_host_agent_observation_families_are_registered() {
+        for name in [AGENT_HOST_AGENT_OBSERVATION_REPORTS_TOTAL, AGENT_HOST_AGENT_PROBE_LAG_SECONDS] {
+            assert!(ALL.contains(&name), "{name} is missing from ALL");
+        }
     }
 
     #[test]

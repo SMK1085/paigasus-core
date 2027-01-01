@@ -7,6 +7,7 @@ mod support;
 
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use metrics_util::debugging::{DebugValue, DebuggingRecorder};
@@ -16,13 +17,15 @@ use paigasus_agent_host::adapters::persistence::external_agents::PgExternalAgent
 use paigasus_agent_host::application::external_agents::sealer::{AgentCredentialSealer, SealerError};
 use paigasus_agent_host::application::external_agents::{AgentRoutes, ExternalAgentAdmin};
 use paigasus_agent_host_core::external_agent::{
-    ChangeAction, ChangeAuthor, ChangeCredential, ChangeRecord, CredentialChange, ExternalAgentFields, ExternalAgentPatch, ExternalAgentRecord, NewCredential, ResealCandidate, ResealWrite, SealedBlob,
+    ChangeAction, ChangeAuthor, ChangeCredential, ChangeRecord, CredentialChange, CredentialReport, CredentialResult, ExternalAgentFields, ExternalAgentPatch, ExternalAgentRecord, HealthReport,
+    NewCredential, ProbeClaim, ProbeTiming, ResealCandidate, ResealWrite, SealedBlob,
 };
 use paigasus_agent_host_core::ids::AgentId;
 use paigasus_agent_host_core::ports::{ExternalAgentRegistry, IdSource};
 use paigasus_agent_host_core::registry::{Page, PageRequest, RegistryError};
 use paigasus_model_seal::{AgentCredentialAad, KeyId, KeyRing, RecipientPublicKey, blob_key_id, open_agent_credential, seal_agent_credential};
 use paigasus_proto::paigasus::agents::v1 as pb;
+use paigasus_proto::paigasus::agents::v1::agent_observation_report::Observation as Observed;
 use paigasus_proto::paigasus::agents::v1::agent_route_service_client::AgentRouteServiceClient;
 use paigasus_proto::paigasus::agents::v1::agent_route_service_server::AgentRouteServiceServer;
 use paigasus_proto::paigasus::agents::v1::external_agent_service_client::ExternalAgentServiceClient;
@@ -30,8 +33,8 @@ use paigasus_proto::paigasus::agents::v1::external_agent_service_server::Externa
 use paigasus_proto::paigasus::agents::v1::update_external_agent_request::CredentialChange::{self as WireChange, NewCredential as New, RemoveCredential as Remove};
 use paigasus_proto::paigasus::common::v1::ErrorReason;
 use sea_orm::{ConnectionTrait, DatabaseConnection};
-use support::external::{blob, external_fields, key_author, register as register_external};
-use support::inbox::{insert_agent, migrated_postgres};
+use support::external::{blob, external_fields, key_author, observation_state, register as register_external};
+use support::inbox::{insert_agent, migrated_postgres, own_migrated_postgres};
 use support::stub_iam::{ROOT_PRN, StubIam, TOKEN, org_prn, principal_prn};
 use tonic::metadata::MetadataValue;
 use tonic::transport::Channel;
@@ -82,7 +85,11 @@ async fn serve_registry(registry: Arc<dyn ExternalAgentRegistry>, iam: StubIam, 
     let iam = Arc::new(iam);
     let (admin, routes) = (ExternalAgentGrpcSlot::default(), AgentRouteGrpcSlot::default());
     admin.install(Arc::new(ExternalAgentAdmin::new(registry.clone(), iam.clone(), Arc::new(RandomIds), sealer, 2))).unwrap();
-    routes.install(Arc::new(AgentRoutes::new(registry, iam.clone()))).unwrap();
+    let timing = ProbeTiming {
+        period: Duration::from_secs(60),
+        claim: Duration::from_secs(60),
+    };
+    routes.install(Arc::new(AgentRoutes::new(registry, iam.clone(), timing))).unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(async move {
@@ -564,6 +571,7 @@ async fn the_routes_need_read_agent_routes_and_no_key_scope() {
         entry_paths: made.entry_paths,
         allow_system_messages: false,
         sealed_credential: None,
+        credential_result: pb::AgentCredentialResult::NotKnown.into(),
     };
     assert_eq!(found, [want], "the disabled agent is not there");
 
@@ -573,6 +581,46 @@ async fn the_routes_need_read_agent_routes_and_no_key_scope() {
     }
     let status = routes(&mut serve(&db, key(ROUTES).self_query_outage()).await, false).await.unwrap_err();
     assert_eq!(status.code(), Code::Unavailable);
+}
+
+/// SMA-1047: the answers of the admin and of the gateway show the stored credential result.
+#[tokio::test]
+async fn an_answer_holds_the_credential_result() {
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    let refused = AgentId::new(org(), u(1));
+    let untouched = AgentId::new(org(), u(2));
+    let accepted = AgentId::new(org(), u(3));
+    register_external(&db, &refused, "a").await;
+    db.execute_unprepared("UPDATE agent_observation SET credential_result = 'refused', credential_checked_at = 'epoch'::timestamptz + interval '1000 seconds'")
+        .await
+        .expect("store a result");
+    register_external(&db, &untouched, "b").await;
+    register_external(&db, &accepted, "c").await;
+    db.execute_unprepared(&format!(
+        "UPDATE agent_observation SET credential_result = 'accepted', credential_checked_at = now() WHERE agent_id = '{}'",
+        accepted.uuid()
+    ))
+    .await
+    .expect("store a result");
+
+    let mut admin = serve(&db, key(MANAGE)).await;
+    let mut observations = Vec::new();
+    for id in [&refused, &untouched, &accepted] {
+        let request = pb::GetExternalAgentRequest { agent_prn: id.as_prn().canonical() };
+        let agent = admin.admin.get_external_agent(req(request)).await.expect("get").into_inner().agent.expect("the agent");
+        observations.push(agent.observation.expect("the observation"));
+    }
+    assert_eq!(observations[0].credential_result, i32::from(pb::AgentCredentialResult::Refused));
+    assert_eq!(observations[0].credential_check_time.as_ref().map(|t| t.seconds), Some(1000));
+    assert_eq!(observations[1].credential_result, i32::from(pb::AgentCredentialResult::NotKnown));
+    assert_eq!(observations[1].credential_check_time, None);
+    assert_eq!(observations[2].credential_result, i32::from(pb::AgentCredentialResult::Accepted));
+
+    let found = routes(&mut serve(&db, key(ROUTES)).await, false).await.expect("the routes");
+    assert_eq!(found.iter().map(|r| r.label.as_str()).collect::<Vec<_>>(), ["a", "b", "c"]);
+    assert_eq!((found[0].credential_result, found[0].route_generation), (i32::from(pb::AgentCredentialResult::Refused), 1));
+    assert_eq!(found[1].credential_result, i32::from(pb::AgentCredentialResult::NotKnown));
+    assert_eq!(found[2].credential_result, i32::from(pb::AgentCredentialResult::Accepted));
 }
 
 /// SMA-1045 spec 5.2: a gateway that does not ask for sealed credentials does not get an agent with a
@@ -641,6 +689,8 @@ fn a_route_has_no_field_for_the_instructions_the_model_or_the_framework() {
         allow_system_messages: _,
         // SMA-1045: a blob that only the gateway can open.
         sealed_credential: _,
+        // SMA-1047: the last call result. It is no health state: the reachability is not here.
+        credential_result: _,
     } = pb::AgentRoute::default();
 }
 
@@ -851,6 +901,18 @@ impl ExternalAgentRegistry for SpyRegistry {
 
     async fn reseal_credential(&self, write: &ResealWrite, author: &ChangeAuthor) -> Result<i64, RegistryError> {
         self.inner.reseal_credential(write, author).await
+    }
+
+    async fn claim_health_probes(&self, max: u32, timing: ProbeTiming) -> Result<ProbeClaim, RegistryError> {
+        self.inner.claim_health_probes(max, timing).await
+    }
+
+    async fn report_health(&self, report: &HealthReport) -> Result<bool, RegistryError> {
+        self.inner.report_health(report).await
+    }
+
+    async fn report_credential(&self, report: &CredentialReport) -> Result<bool, RegistryError> {
+        self.inner.report_credential(report).await
     }
 }
 
@@ -1713,7 +1775,8 @@ async fn a_reseal_changes_only_the_blob_and_its_generation() {
     with_old_blob(&db, &id).await;
     db.execute_unprepared(
         "UPDATE agent SET version = 5, updated_at = now() - interval '1 day'; UPDATE agent_external SET route_generation = 4; \
-         UPDATE agent_observation SET reachability = 'not_reachable', reachability_reason = 'timeout', last_check_at = now(), last_success_at = now()",
+         UPDATE agent_observation SET reachability = 'not_reachable', reachability_reason = 'timeout', last_check_at = now(), last_success_at = now(), \
+         credential_result = 'refused', credential_checked_at = now()",
     )
     .await
     .expect("an agent with a history");
@@ -1859,4 +1922,345 @@ async fn no_log_line_of_a_reseal_holds_the_blob() {
     for blob in [old, new] {
         assert_no_blob(&text, &blob);
     }
+}
+
+/// The two actions of the role `agent_gateway`.
+const GATEWAY: &[&str] = &["ReadAgentRoutes", "ReportAgentObservations"];
+
+/// The gateway. The scope of the key is one organization, because no API key has the Root scope.
+fn gateway() -> StubIam {
+    StubIam::api_key(u(0x20)).granting_at_root(GATEWAY).with_key_scope(&org_prn(org()))
+}
+
+async fn claim(c: &mut Clients, max: u32, kinds: &[i32]) -> Result<pb::ClaimAgentProbesResponse, Status> {
+    let request = pb::ClaimAgentProbesRequest { max, kinds: kinds.to_vec() };
+    Ok(c.routes.claim_agent_probes(req(request)).await?.into_inner())
+}
+
+/// Send the entries. The answer is (applied, ignored).
+async fn observe(c: &mut Clients, reports: Vec<pb::AgentObservationReport>) -> Result<(u32, u32), Status> {
+    let answer = c.routes.report_agent_observations(req(pb::ReportAgentObservationsRequest { reports })).await?.into_inner();
+    Ok((answer.applied, answer.ignored))
+}
+
+/// A report for the route generation 1.
+fn entry(id: &AgentId, observation: Option<Observed>) -> pb::AgentObservationReport {
+    pb::AgentObservationReport {
+        agent_prn: prn_of(id),
+        route_generation: 1,
+        observation,
+    }
+}
+
+fn credential_entry(id: &AgentId, result: pb::AgentCredentialResult) -> pb::AgentObservationReport {
+    entry(id, Some(Observed::Credential(pb::AgentCredentialObservation { result: result.into() })))
+}
+
+/// The report of a probe of the first claim that did not reach the agent.
+fn failure_entry(id: &AgentId, failure: i32, http_status: u32) -> pb::AgentObservationReport {
+    let health = pb::AgentHealthObservation {
+        claim_id: "1".to_owned(),
+        reachable: false,
+        failure,
+        http_status,
+    };
+    entry(id, Some(Observed::Health(health)))
+}
+
+/// SMA-1047, criterion 5. The work is over all organizations, so the host asks only at Root. The
+/// scope of the key is not a rule.
+#[tokio::test]
+async fn the_probe_calls_ask_only_at_root() {
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    let ids = [AgentId::new(org(), u(1)), AgentId::new(u(0x600), u(2))];
+    for id in &ids {
+        register_external(&db, id, "support").await;
+    }
+    let mut c = serve(&db, gateway()).await;
+    let mut claimed: Vec<_> = claim(&mut c, 50, &[]).await.expect("a claim").probes.into_iter().map(|p| p.agent_prn).collect();
+    claimed.sort();
+    let mut want = ids.each_ref().map(prn_of);
+    want.sort();
+    assert_eq!(claimed, want);
+    let reports = ids.iter().map(|id| credential_entry(id, pb::AgentCredentialResult::Accepted)).collect();
+    assert_eq!(observe(&mut c, reports).await.expect("a report"), (2, 0));
+
+    let asked: Vec<_> = c.iam.self_query_args().into_iter().map(|(_, action, node)| (action, node)).collect();
+    assert_eq!(asked, vec![("ReportAgentObservations".to_owned(), ROOT_PRN.to_owned()); 2]);
+}
+
+/// SMA-1047, criterion 5. The right of an admin, a grant on one organization and the right to read
+/// the routes do not permit the two calls.
+#[tokio::test]
+async fn the_probe_calls_need_their_own_right() {
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    let id = AgentId::new(org(), u(1));
+    register_external(&db, &id, "support").await;
+    let before = observation_state(&db, &id).await;
+    let reader = StubIam::api_key(u(0x20)).granting_at_root(ROUTES);
+    for iam in [key(MANAGE), key(&["ReportAgentObservations"]), reader] {
+        let mut c = serve(&db, iam).await;
+        let claimed = claim(&mut c, 50, &[]).await.map(drop);
+        let reported = observe(&mut c, vec![credential_entry(&id, pb::AgentCredentialResult::Refused)]).await.map(drop);
+        for answer in [claimed, reported] {
+            let status = answer.expect_err("no right");
+            assert_eq!((status.code(), info(&status, "").0), (Code::PermissionDenied, reason(ErrorReason::Forbidden)));
+        }
+    }
+    assert!(before.ends_with(" 0"), "the claim sequence is 0: {before}");
+    assert_eq!(observation_state(&db, &id).await, before);
+}
+
+/// SMA-1047, criterion 5. The right to report observations permits no change of an agent.
+#[tokio::test]
+async fn a_gateway_key_cannot_change_an_agent() {
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    let id = AgentId::new(org(), u(1));
+    let before = register_external(&db, &id, "support").await;
+    let mut c = serve(&db, gateway()).await;
+    let change = url_request(&prn_of(&id), 1, Some(OTHER_URL), None);
+    let disable = pb::SetExternalAgentEnabledRequest {
+        agent_prn: prn_of(&id),
+        enabled: false,
+        version: None,
+    };
+    let answers = [
+        c.admin.update_external_agent(req(change)).await.map(drop),
+        c.admin.set_external_agent_enabled(req(disable)).await.map(drop),
+    ];
+    for answer in answers {
+        assert_eq!(answer.expect_err("no right").code(), Code::PermissionDenied);
+    }
+    assert_eq!(stored(&db, &prn_of(&id)).await, before);
+}
+
+#[tokio::test]
+async fn a_marked_probe_call_is_refused_before_iam() {
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    let id = AgentId::new(org(), u(1));
+    register_external(&db, &id, "support").await;
+    let before = observation_state(&db, &id).await;
+    let mut c = serve(&db, gateway()).await;
+    let work = pb::ClaimAgentProbesRequest { max: 50, kinds: Vec::new() };
+    let report = pb::ReportAgentObservationsRequest {
+        reports: vec![credential_entry(&id, pb::AgentCredentialResult::Refused)],
+    };
+    let answers = [
+        c.routes.claim_agent_probes(marked(work)).await.map(drop),
+        c.routes.report_agent_observations(marked(report)).await.map(drop),
+    ];
+    for answer in answers {
+        assert_eq!(answer.expect_err("a marked call").code(), Code::PermissionDenied);
+    }
+    assert!(c.iam.calls().is_empty(), "{:?}", c.iam.calls());
+    assert_eq!(observation_state(&db, &id).await, before);
+}
+
+#[tokio::test]
+async fn a_claim_holds_the_probe() {
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    let ids = [AgentId::new(org(), u(1)), AgentId::new(u(0x600), u(2))];
+    let mut fields = external_fields();
+    fields.health_path = Some("/healthz".to_owned());
+    fields.protocol_version = "1.0".to_owned();
+    let registry = PgExternalAgentRegistry::new(db.clone());
+    registry.register(&ids[0], "first", &fields, None, 500, &key_author()).await.expect("register");
+    register_external(&db, &ids[1], "second").await;
+
+    let mut c = serve(&db, gateway()).await;
+    let mut answer = claim(&mut c, 50, &[]).await.expect("a claim");
+    answer.probes.sort_by_key(|p| p.health_path.is_empty());
+    let probe = |id: &AgentId, health_path: &str, protocol_version: &str| pb::AgentProbe {
+        agent_prn: prn_of(id),
+        org_prn: org_prn(id.org()),
+        kind: pb::AgentProbeKind::Health.into(),
+        url: support::external::URL.to_owned(),
+        health_path: health_path.to_owned(),
+        protocol: pb::ExternalAgentProtocol::AgUi.into(),
+        protocol_version: protocol_version.to_owned(),
+        route_generation: 1,
+        claim_id: "1".to_owned(),
+    };
+    let want = pb::ClaimAgentProbesResponse {
+        probes: vec![probe(&ids[0], "/healthz", "1.0"), probe(&ids[1], "", "")],
+        claim_secs: 60,
+    };
+    assert_eq!(answer, want);
+}
+
+#[tokio::test]
+async fn a_claim_has_at_most_50_rows() {
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    for n in 1..=51 {
+        register_external(&db, &AgentId::new(org(), u(n)), &format!("agent-{n}")).await;
+    }
+    let mut c = serve(&db, gateway()).await;
+    for (max, rows) in [(0, 0), (1000, 50), (1000, 1)] {
+        assert_eq!(claim(&mut c, max, &[]).await.expect("a claim").probes.len(), rows, "{max}");
+    }
+}
+
+/// A gateway gets no work that it cannot do. The work stays for a different gateway.
+#[tokio::test]
+async fn a_claim_returns_only_the_kinds_that_the_caller_names() {
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    let id = AgentId::new(org(), u(1));
+    register_external(&db, &id, "support").await;
+    let mut c = serve(&db, gateway()).await;
+    let health = i32::from(pb::AgentProbeKind::Health);
+    for other in [99, pb::AgentProbeKind::Unspecified.into()] {
+        assert_eq!(claim(&mut c, 50, &[other]).await.expect("a claim").probes, [], "{other}");
+    }
+    assert_eq!(claim(&mut c, 50, &[]).await.expect("a claim").probes.len(), 1, "no kind means health");
+
+    let past = "UPDATE agent_observation SET health_due_at = now() - interval '1 hour', health_claim_expires_at = now() - interval '1 hour'";
+    db.execute_unprepared(past).await.expect("end the claim");
+    assert_eq!(claim(&mut c, 50, &[health, 99]).await.expect("a claim").probes.len(), 1, "a list with health");
+}
+
+#[tokio::test]
+async fn a_report_applies_its_entries_in_order_and_ignores_a_bad_one() {
+    use pb::{AgentCredentialResult as Credential, AgentProbeFailure as Failure};
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    let id = AgentId::new(org(), u(1));
+    register_external(&db, &id, "support").await;
+    let mut c = serve(&db, gateway()).await;
+    assert_eq!(claim(&mut c, 50, &[]).await.expect("a claim").probes[0].claim_id, "1");
+
+    let http = i32::from(Failure::HttpStatus);
+    let bad_prn = pb::AgentObservationReport {
+        agent_prn: "not a PRN".to_owned(),
+        ..credential_entry(&id, Credential::Accepted)
+    };
+    let bad_claim = pb::AgentHealthObservation {
+        claim_id: "x".to_owned(),
+        reachable: true,
+        ..Default::default()
+    };
+    let reports = vec![
+        credential_entry(&id, Credential::Accepted),
+        credential_entry(&id, Credential::Refused),
+        bad_prn,
+        entry(&id, None),
+        entry(&id, Some(Observed::Health(bad_claim))),
+        failure_entry(&id, Failure::Unspecified.into(), 0),
+        failure_entry(&id, 99, 0),
+        failure_entry(&id, http, 99),
+        failure_entry(&id, http, 600),
+        credential_entry(&id, Credential::Unspecified),
+        credential_entry(&id, Credential::NotKnown),
+        failure_entry(&id, http, 503),
+    ];
+    assert_eq!(observe(&mut c, reports).await.expect("a report"), (3, 9));
+    let observation = stored(&db, &prn_of(&id)).await.observation;
+    assert_eq!((observation.credential_result, observation.reason.as_str()), (CredentialResult::Refused, "http-503"));
+}
+
+/// The first claim gives the id 1. The stored sequence of an agent with no claim is 0, so the id 0
+/// must not match it.
+#[tokio::test]
+async fn a_report_with_the_claim_id_0_is_ignored_for_an_agent_with_no_claim() {
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    let id = AgentId::new(org(), u(1));
+    register_external(&db, &id, "support").await;
+    let before = observation_state(&db, &id).await;
+    assert_eq!(before, "not_checked not_known false true false false 0");
+    let mut c = serve(&db, gateway()).await;
+    let health = pb::AgentHealthObservation {
+        claim_id: "0".to_owned(),
+        reachable: true,
+        ..Default::default()
+    };
+    assert_eq!(observe(&mut c, vec![entry(&id, Some(Observed::Health(health)))]).await.expect("a report"), (0, 1));
+    assert_eq!(observation_state(&db, &id).await, before);
+}
+
+#[tokio::test]
+async fn a_report_has_at_most_100_entries() {
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    let id = AgentId::new(org(), u(1));
+    register_external(&db, &id, "support").await;
+    let before = observation_state(&db, &id).await;
+    let mut c = serve(&db, gateway()).await;
+    let accepted = |n: usize| vec![credential_entry(&id, pb::AgentCredentialResult::Accepted); n];
+    let status = observe(&mut c, accepted(101)).await.expect_err("too many entries");
+    assert_eq!(
+        (status.code(), info(&status, "field")),
+        (Code::InvalidArgument, (reason(ErrorReason::InvalidAgentField), Some("reports".to_owned())))
+    );
+    assert_eq!(observation_state(&db, &id).await, before);
+    assert_eq!(observe(&mut c, accepted(100)).await.expect("a report"), (100, 0));
+}
+
+/// SMA-1047: the host counts each report entry that has a kind, and the gauge of the probe lag shows
+/// the oldest due time of the last claim that returned a row.
+#[tokio::test]
+async fn the_reports_and_the_lag_have_metrics() {
+    use paigasus_observability::names::{AGENT_HOST_AGENT_OBSERVATION_REPORTS_TOTAL, AGENT_HOST_AGENT_PROBE_LAG_SECONDS};
+
+    // The test measures time, so it has its own server.
+    let Some((_node, _url, db)) = own_migrated_postgres().await else { return };
+    let ids = [AgentId::new(org(), u(1)), AgentId::new(org(), u(2))];
+    for (id, (label, age)) in ids.iter().zip([("older", 90), ("newer", 5)]) {
+        register_external(&db, id, label).await;
+        let sql = format!("UPDATE agent_observation SET health_due_at = now() - interval '{age} seconds' WHERE agent_id = '{}'", id.uuid());
+        db.execute_unprepared(&sql).await.expect("set the due time");
+    }
+    let mut c = serve(&db, gateway()).await;
+
+    // The server task runs on this thread, so the local recorder gets its metrics.
+    let recorder = DebuggingRecorder::new();
+    let snapshotter = recorder.snapshotter();
+    let _guard = metrics::set_default_local_recorder(&recorder);
+    let lag = || {
+        snapshotter.snapshot().into_vec().into_iter().find_map(|(key, _, _, value)| match value {
+            DebugValue::Gauge(v) if key.key().name() == AGENT_HOST_AGENT_PROBE_LAG_SECONDS => Some(v.into_inner()),
+            _ => None,
+        })
+    };
+
+    assert_eq!(claim(&mut c, 50, &[]).await.expect("a claim").probes.len(), 2);
+    let first = lag().expect("the gauge of the lag");
+    assert!((90.0..120.0).contains(&first), "{first}");
+    // A snapshot takes the value of the gauge. So set a mark that no claim can give.
+    metrics::gauge!(AGENT_HOST_AGENT_PROBE_LAG_SECONDS).set(-1.0);
+    assert_eq!(claim(&mut c, 50, &[]).await.expect("a claim").probes, []);
+    assert_eq!(lag(), Some(-1.0), "a claim with no row does not set the gauge");
+
+    let id = &ids[0];
+    let unreadable = pb::AgentHealthObservation {
+        claim_id: "x".to_owned(),
+        reachable: true,
+        ..Default::default()
+    };
+    let stale = pb::AgentHealthObservation {
+        claim_id: "99".to_owned(),
+        reachable: true,
+        ..Default::default()
+    };
+    let reports = vec![
+        failure_entry(id, pb::AgentProbeFailure::HttpStatus.into(), 503),
+        entry(id, Some(Observed::Health(stale))),
+        entry(id, Some(Observed::Health(unreadable))),
+        credential_entry(id, pb::AgentCredentialResult::Accepted),
+        entry(id, None),
+    ];
+    assert_eq!(observe(&mut c, reports).await.expect("a report"), (2, 3));
+    let mut series: Vec<(String, u64)> = snapshotter
+        .snapshot()
+        .into_vec()
+        .into_iter()
+        .filter(|(key, ..)| key.key().name() == AGENT_HOST_AGENT_OBSERVATION_REPORTS_TOTAL)
+        .map(|(key, _, _, value)| {
+            let mut labels: Vec<_> = key.key().labels().map(|l| format!("{}={}", l.key(), l.value())).collect();
+            labels.sort_unstable();
+            match value {
+                DebugValue::Counter(n) => (labels.join(" "), n),
+                other => panic!("not a counter: {other:?}"),
+            }
+        })
+        .collect();
+    series.sort_unstable();
+    let want = [("kind=credential result=applied", 1), ("kind=health result=applied", 1), ("kind=health result=ignored", 2)];
+    assert_eq!(series, want.map(|(labels, n)| (labels.to_owned(), n)));
 }

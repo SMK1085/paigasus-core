@@ -192,6 +192,7 @@ mod tests {
             entry_paths: vec![pb::AgentEntryPath::Interactive as i32],
             allow_system_messages: true,
             sealed_credential: None,
+            credential_result: 0,
         }
     }
 

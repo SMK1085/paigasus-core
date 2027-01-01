@@ -13,16 +13,20 @@
 //! An unknown id, the id of a hosted agent and the id of another org all give the probe answer of
 //! `AgentAdmin`, so the answer does not tell which ids exist.
 //!
-//! The two reseal calls of the gateway operator have a different right. See [`reseal`].
+//! The two reseal calls of the gateway operator have a different right. See [`reseal`]. The probe
+//! work of the gateway has its own right too. See [`probes`].
 
 pub mod credential;
+pub mod probes;
 pub mod reseal;
 pub mod rules;
 pub mod sealer;
 
 use std::sync::Arc;
 
-use paigasus_agent_host_core::external_agent::{ChangeAuthor, ChangeCredential, ChangeRecord, CredentialChange, ExternalAgentFields, ExternalAgentPatch, ExternalAgentRecord, NewCredential, UrlMark};
+use paigasus_agent_host_core::external_agent::{
+    ChangeAuthor, ChangeCredential, ChangeRecord, CredentialChange, ExternalAgentFields, ExternalAgentPatch, ExternalAgentRecord, NewCredential, ProbeTiming, UrlMark,
+};
 use paigasus_agent_host_core::ids::AgentId;
 use paigasus_agent_host_core::ports::{ExternalAgentRegistry, IdSource};
 use paigasus_agent_host_core::registry::PageRequest;
@@ -268,16 +272,22 @@ impl ExternalAgentAdmin {
     }
 }
 
-/// The routes of the external agents, for the gateway.
+/// The calls of the gateway: the routes of the external agents, and the probe work ([`probes`]).
+///
+/// The two probe calls do not use the scope of the API key. They work over all organizations, and no
+/// API key has the Root scope. So the grant of `ReportAgentObservations` at Root is the control, and
+/// the host asks IAM only about Root.
 pub struct AgentRoutes {
     registry: Arc<dyn ExternalAgentRegistry>,
     iam: Arc<dyn Iam>,
+    /// The times of the health probe.
+    timing: ProbeTiming,
 }
 
 impl AgentRoutes {
     #[must_use]
-    pub fn new(registry: Arc<dyn ExternalAgentRegistry>, iam: Arc<dyn Iam>) -> Self {
-        Self { registry, iam }
+    pub fn new(registry: Arc<dyn ExternalAgentRegistry>, iam: Arc<dyn Iam>, timing: ProbeTiming) -> Self {
+        Self { registry, iam, timing }
     }
 
     /// The IAM link. The transport authenticates the caller through it.
@@ -344,7 +354,7 @@ fn written(action: &'static str, caller: &Caller, record: ExternalAgentRecord) -
 #[cfg(test)]
 mod tests {
     use jiff::Timestamp;
-    use paigasus_agent_host_core::external_agent::{ExternalAgentProtocol, Observation, Reachability, SealedBlob};
+    use paigasus_agent_host_core::external_agent::{CredentialResult, ExternalAgentProtocol, Observation, Reachability, SealedBlob};
 
     use super::*;
 
@@ -378,6 +388,8 @@ mod tests {
                         reason: String::new(),
                         last_check_at: None,
                         last_success_at: None,
+                        credential_result: CredentialResult::NotKnown,
+                        credential_checked_at: None,
                     },
                 };
                 let view = ExternalAgentView::new(record, access);

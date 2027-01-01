@@ -14,7 +14,10 @@ use jiff::Timestamp;
 use uuid::Uuid;
 
 use crate::claim::{Claim, ClaimConfig};
-use crate::external_agent::{ChangeAuthor, ChangeRecord, CredentialChange, ExternalAgentFields, ExternalAgentPatch, ExternalAgentRecord, NewCredential, ResealCandidate, ResealWrite, SealedBlob};
+use crate::external_agent::{
+    ChangeAuthor, ChangeRecord, CredentialChange, CredentialReport, ExternalAgentFields, ExternalAgentPatch, ExternalAgentRecord, HealthReport, NewCredential, ProbeClaim, ProbeTiming,
+    ResealCandidate, ResealWrite, SealedBlob,
+};
 pub use crate::fault::FaultPoint;
 use crate::ids::{AgentId, EventId, InboxId, PrincipalId, ThreadId, TimerId};
 use crate::inbox::{Inbox, NewInboxEvent};
@@ -309,17 +312,22 @@ pub trait ExternalAgentRegistry: Send + Sync {
     /// List the agents of an organization, in order of id.
     async fn list(&self, org: Uuid, include_archived: bool, page: PageRequest) -> Result<Page<ExternalAgentRecord>, RegistryError>;
     /// Apply `patch` to the stored values. `version` is the version that the caller read, or `None`
-    /// for no check. A new URL resets the observation. A patch of only `enabled` is an enable or a
-    /// disable in the change record.
+    /// for no check. A patch of only `enabled` is an enable or a disable in the change record.
+    ///
+    /// A new URL or a new health path resets the result of the health probe, ends an open claim and
+    /// makes the agent due. A new URL, a new credential and the removal of a stored credential set the
+    /// credential result back to not known.
     ///
     /// A new URL with a stored credential and [`CredentialChange::Keep`] is
     /// [`RegistryError::AgentCredentialDecisionRequired`]. A new credential with a wrong expected
     /// generation is [`RegistryError::AgentCredentialChanged`].
     async fn update(&self, id: &AgentId, version: Option<u64>, patch: &ExternalAgentPatch, credential: &CredentialChange, author: &ChangeAuthor) -> Result<ExternalAgentRecord, RegistryError>;
     /// Store or replace the credential. A wrong expected generation is
-    /// [`RegistryError::AgentCredentialChanged`]. The observation stays.
+    /// [`RegistryError::AgentCredentialChanged`]. The credential result goes back to not known. The
+    /// reachability stays.
     async fn set_credential(&self, id: &AgentId, version: u64, credential: &NewCredential, author: &ChangeAuthor) -> Result<ExternalAgentRecord, RegistryError>;
-    /// Remove the credential. With no stored credential it changes nothing. The observation stays.
+    /// Remove the credential. With no stored credential it changes nothing. The
+    /// credential result goes back to not known. The reachability stays.
     async fn clear_credential(&self, id: &AgentId, version: u64, author: &ChangeAuthor) -> Result<ExternalAgentRecord, RegistryError>;
     /// Archive an agent and remove its credential. A second archive changes nothing.
     async fn archive(&self, id: &AgentId, author: &ChangeAuthor) -> Result<ExternalAgentRecord, RegistryError>;
@@ -338,6 +346,22 @@ pub trait ExternalAgentRegistry: Send + Sync {
     /// generation and no time of the agent. An unknown agent, no stored blob, and a stored generation
     /// or key id that is not the expected one are all [`RegistryError::AgentCredentialChanged`].
     async fn reseal_credential(&self, write: &ResealWrite, author: &ChangeAuthor) -> Result<i64, RegistryError>;
+    /// Claim at most `max` active agents of all organizations whose health probe is due, the oldest
+    /// due time first. A disabled agent is included. The probes of the answer have no order. The
+    /// claim sets the next due time. It never waits for another claim or for a write of an admin: it
+    /// leaves out an agent that one of them holds. An agent with a stored word that this binary does
+    /// not know is claimed, but the answer leaves it out.
+    async fn claim_health_probes(&self, max: u32, timing: ProbeTiming) -> Result<ProbeClaim, RegistryError>;
+    /// Store the result of a claimed health probe and end its claim. `false` means that the fence
+    /// refused the report: a later claim or a new address took the sequence, the route generation
+    /// changed, or no active external agent has the id. When only the generation changed, the agent
+    /// is due again at once. A stored report keeps the due time, the credential result and each value
+    /// of an admin. No report adds a change row.
+    async fn report_health(&self, report: &HealthReport) -> Result<bool, RegistryError>;
+    /// Store what an agent did with its credential at a real call. `false` means that the report is
+    /// ignored: the route generation changed, or no active external agent has the id. A report
+    /// changes only the credential result and its time. It adds no change row.
+    async fn report_credential(&self, report: &CredentialReport) -> Result<bool, RegistryError>;
 }
 
 /// What this host can run. The registry checks the model and the tools of an agent against it.

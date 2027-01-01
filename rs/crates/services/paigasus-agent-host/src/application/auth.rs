@@ -47,6 +47,9 @@ pub const READ_CREDENTIALS_ACTION: &str = "ReadCredentials";
 /// The IAM action of the gateway operator that seals the credentials of the external agents again
 /// (SMA-1045). It is the wire form of `Action::ResealAgentCredentials`.
 pub(crate) const RESEAL_AGENT_CREDENTIALS_ACTION: &str = "ResealAgentCredentials";
+/// The IAM action of the gateway that claims the probe work of the external agents and reports what
+/// it observed (SMA-1047). It is the wire form of `Action::ReportAgentObservations`.
+pub(crate) const REPORT_AGENT_OBSERVATIONS_ACTION: &str = "ReportAgentObservations";
 
 /// The PRN parts of the IAM tenancy nodes.
 pub(crate) const IAM_SERVICE: &str = "iam";

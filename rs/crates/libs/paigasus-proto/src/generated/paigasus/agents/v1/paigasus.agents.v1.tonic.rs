@@ -5679,6 +5679,64 @@ pub mod agent_route_service_client {
                 );
             self.inner.unary(req, path, codec).await
         }
+        pub async fn claim_agent_probes(
+            &mut self,
+            request: impl tonic::IntoRequest<super::ClaimAgentProbesRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::ClaimAgentProbesResponse>,
+            tonic::Status,
+        > {
+            self.inner
+                .ready()
+                .await
+                .map_err(|e| {
+                    tonic::Status::unknown(
+                        format!("Service was not ready: {}", e.into()),
+                    )
+                })?;
+            let codec = tonic_prost::ProstCodec::default();
+            let path = http::uri::PathAndQuery::from_static(
+                "/paigasus.agents.v1.AgentRouteService/ClaimAgentProbes",
+            );
+            let mut req = request.into_request();
+            req.extensions_mut()
+                .insert(
+                    GrpcMethod::new(
+                        "paigasus.agents.v1.AgentRouteService",
+                        "ClaimAgentProbes",
+                    ),
+                );
+            self.inner.unary(req, path, codec).await
+        }
+        pub async fn report_agent_observations(
+            &mut self,
+            request: impl tonic::IntoRequest<super::ReportAgentObservationsRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::ReportAgentObservationsResponse>,
+            tonic::Status,
+        > {
+            self.inner
+                .ready()
+                .await
+                .map_err(|e| {
+                    tonic::Status::unknown(
+                        format!("Service was not ready: {}", e.into()),
+                    )
+                })?;
+            let codec = tonic_prost::ProstCodec::default();
+            let path = http::uri::PathAndQuery::from_static(
+                "/paigasus.agents.v1.AgentRouteService/ReportAgentObservations",
+            );
+            let mut req = request.into_request();
+            req.extensions_mut()
+                .insert(
+                    GrpcMethod::new(
+                        "paigasus.agents.v1.AgentRouteService",
+                        "ReportAgentObservations",
+                    ),
+                );
+            self.inner.unary(req, path, codec).await
+        }
     }
 }
 /// Generated server implementations.
@@ -5699,6 +5757,20 @@ pub mod agent_route_service_server {
             request: tonic::Request<super::ListAgentRoutesRequest>,
         ) -> std::result::Result<
             tonic::Response<super::ListAgentRoutesResponse>,
+            tonic::Status,
+        >;
+        async fn claim_agent_probes(
+            &self,
+            request: tonic::Request<super::ClaimAgentProbesRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::ClaimAgentProbesResponse>,
+            tonic::Status,
+        >;
+        async fn report_agent_observations(
+            &self,
+            request: tonic::Request<super::ReportAgentObservationsRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::ReportAgentObservationsResponse>,
             tonic::Status,
         >;
     }
@@ -5809,6 +5881,106 @@ pub mod agent_route_service_server {
                     let inner = self.inner.clone();
                     let fut = async move {
                         let method = ListAgentRoutesSvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                }
+                "/paigasus.agents.v1.AgentRouteService/ClaimAgentProbes" => {
+                    #[allow(non_camel_case_types)]
+                    struct ClaimAgentProbesSvc<T: AgentRouteService>(pub Arc<T>);
+                    impl<
+                        T: AgentRouteService,
+                    > tonic::server::UnaryService<super::ClaimAgentProbesRequest>
+                    for ClaimAgentProbesSvc<T> {
+                        type Response = super::ClaimAgentProbesResponse;
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<super::ClaimAgentProbesRequest>,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as AgentRouteService>::claim_agent_probes(
+                                        &inner,
+                                        request,
+                                    )
+                                    .await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings = self.accept_compression_encodings;
+                    let send_compression_encodings = self.send_compression_encodings;
+                    let max_decoding_message_size = self.max_decoding_message_size;
+                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = ClaimAgentProbesSvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                }
+                "/paigasus.agents.v1.AgentRouteService/ReportAgentObservations" => {
+                    #[allow(non_camel_case_types)]
+                    struct ReportAgentObservationsSvc<T: AgentRouteService>(pub Arc<T>);
+                    impl<
+                        T: AgentRouteService,
+                    > tonic::server::UnaryService<super::ReportAgentObservationsRequest>
+                    for ReportAgentObservationsSvc<T> {
+                        type Response = super::ReportAgentObservationsResponse;
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<
+                                super::ReportAgentObservationsRequest,
+                            >,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as AgentRouteService>::report_agent_observations(
+                                        &inner,
+                                        request,
+                                    )
+                                    .await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings = self.accept_compression_encodings;
+                    let send_compression_encodings = self.send_compression_encodings;
+                    let max_decoding_message_size = self.max_decoding_message_size;
+                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = ReportAgentObservationsSvc(inner);
                         let codec = tonic_prost::ProstCodec::default();
                         let mut grpc = tonic::server::Grpc::new(codec)
                             .apply_compression_config(
