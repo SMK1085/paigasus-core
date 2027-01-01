@@ -174,10 +174,12 @@ macro_rules! of_active_external {
     };
 }
 
-/// `$3` = generation, `$4` = claim, `$5` = reachability, `$6` = reason.
+/// `$3` = generation, `$4` = claim, `$5` = reachability, `$6` = reason. The time is
+/// `statement_timestamp()`, not `now()`: `now()` is the start of the transaction, which is before
+/// the wait for the row lock. So the report that gets the lock later also stores the later time.
 pub const APPLY_HEALTH_SQL: &str = concat!(
-    "UPDATE agent_observation o SET reachability = $5::text, reachability_reason = $6, last_check_at = now(), \
-     last_success_at = CASE WHEN $5::text = 'reachable' THEN now() ELSE o.last_success_at END, health_claim_expires_at = NULL",
+    "UPDATE agent_observation o SET reachability = $5::text, reachability_reason = $6, last_check_at = statement_timestamp(), \
+     last_success_at = CASE WHEN $5::text = 'reachable' THEN statement_timestamp() ELSE o.last_success_at END, health_claim_expires_at = NULL",
     of_active_external!(),
     "AND x.route_generation = $3 AND o.health_claim_seq = $4"
 );
@@ -191,7 +193,7 @@ pub const REQUEUE_SQL: &str = concat!(
 
 /// `$3` = generation, `$4` = result. This report has no claim, so the generation is its only fence.
 pub const APPLY_CREDENTIAL_SQL: &str = concat!(
-    "UPDATE agent_observation o SET credential_result = $4, credential_checked_at = now()",
+    "UPDATE agent_observation o SET credential_result = $4, credential_checked_at = statement_timestamp()",
     of_active_external!(),
     "AND x.route_generation = $3"
 );
