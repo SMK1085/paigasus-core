@@ -165,3 +165,34 @@ export function testTls(opts: { root?: string; minValidSeconds?: number; days?: 
   publish(root, fresh);
   return load(fresh);
 }
+
+/** A server certificate that a separate test CA signed. */
+export type IssuedTlsMaterial = TlsMaterial & { readonly caPath: string; readonly caCert: string; remove(): void };
+
+/**
+ * A new CA and one server certificate for `localhost` and `127.0.0.1`, in a new directory.
+ *
+ * `testTls()` gives ONE self-signed certificate with `CA:TRUE`. Node accepts it. The TLS verifier of
+ * the Rust services does not: it refuses a CA certificate as a server certificate (SMA-1159,
+ * measured on macOS: `EkuError`). Use this function when a Rust client verifies the server. Give
+ * the client `caPath`, and give the server `certPath` and `keyPath`.
+ */
+export function issuedTestTls(): IssuedTlsMaterial {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'paigasus-issued-tls-'));
+  const file = (name: string): string => path.join(dir, name);
+  const openssl = (args: string[]): void => void execFileSync('openssl', args, { stdio: 'ignore' });
+  const remove = (): void => rmSync(dir, { recursive: true, force: true });
+  try {
+    openssl(['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', file('ca.key'), '-out', file('ca.pem'), '-days', '1', '-subj', '/CN=paigasus-test-ca']);
+    openssl(['req', '-newkey', 'rsa:2048', '-nodes', '-keyout', file('key.pem'), '-out', file('leaf.csr'), '-subj', '/CN=localhost']);
+    writeFileSync(
+      file('leaf.ext'),
+      ['subjectAltName=DNS:localhost,IP:127.0.0.1', 'basicConstraints=critical,CA:FALSE', 'keyUsage=critical,digitalSignature,keyEncipherment', 'extendedKeyUsage=serverAuth', ''].join('\n'),
+    );
+    openssl(['x509', '-req', '-in', file('leaf.csr'), '-CA', file('ca.pem'), '-CAkey', file('ca.key'), '-set_serial', '2', '-days', '1', '-extfile', file('leaf.ext'), '-out', file('cert.pem')]);
+    return { ...load(dir), caPath: file('ca.pem'), caCert: readFileSync(file('ca.pem'), 'utf8'), remove };
+  } catch (error) {
+    remove();
+    throw error;
+  }
+}

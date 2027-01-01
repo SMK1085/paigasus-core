@@ -874,6 +874,48 @@ done
 expect_render "agentHost R12 an old tag without TLS" "${AHG[@]}" --set-string agentHost.image.tag=0.10.1
 expect_render "agentHost R12 does not run when disabled" --set "$AT.existingSecret=ah-tls"
 
+# SMA-1159. zones.gateway.backend.grpcUrl and grpcTls: the console's address of the gateway gRPC
+# listener. The chart does not run that server, so grpcTls holds only the CA of the clients.
+GW=zones.gateway.backend
+GWZ=(--set zones.gateway.enabled=true --set "$GW.url=http://gw.example.test:8088")
+GWS=("${GWZ[@]}" --set "$GW.grpcUrl=https://gw.example.test:8089")
+expect_render "gateway grpc an address" "${GWS[@]}"
+expect_render "gateway grpc a CA" "${GWS[@]}" --set "$GW.grpcTls.caBundle.existingConfigMap=gw-ca"
+expect_render "gateway grpc a plain address" "${GWZ[@]}" --set "$GW.grpcUrl=http://gw.example.test:8089"
+expect_render "gateway grpc null" "${GWZ[@]}" --set "$GW.grpcUrl=null" --set "$GW.grpcTls=null"
+expect_render "gateway grpc does not run for a zone that is off" --set zones.gateway.enabled=false --set "$GW.grpcUrl=nonsense"
+# The list is shared with a test of the console, so the two rules cannot drift.
+while IFS=$'\t' read -r verdict _ url <&3; do
+  case "$verdict" in
+    ok) expect_render "gateway grpc address $url" "${GWZ[@]}" --set-string "$GW.grpcUrl=$url" ;;
+    refuse) expect_fail "gateway grpc address $url" "$GW.grpcUrl must be an address of the form" \
+      "${GWZ[@]}" --set-string "$GW.grpcUrl=$url" ;;
+    *) echo "FAIL [gateway grpc list]: unknown verdict $verdict"; ec=1 ;;
+  esac
+done 3< <(grep -v '^#' "$HERE/gateway-grpc-urls.txt")
+expect_fail "gateway grpc address a number" "$GW.grpcUrl must be a string, got int64" \
+  "${GWZ[@]}" --set "$GW.grpcUrl=1"
+expect_fail "gateway grpc a CA with no address" "$GW.grpcTls.caBundle.existingConfigMap is set, and $GW.grpcUrl is not an https address" \
+  "${GWZ[@]}" --set "$GW.grpcTls.caBundle.existingConfigMap=gw-ca"
+expect_fail "gateway grpc a CA with a plain address" "$GW.grpcTls.caBundle.existingSecret is set, and $GW.grpcUrl is not an https address" \
+  "${GWZ[@]}" --set "$GW.grpcUrl=http://gw.example.test:8089" --set "$GW.grpcTls.caBundle.existingSecret=gw-ca"
+expect_fail "gateway grpc two CA sources" "$GW.grpcTls.caBundle sets existingConfigMap and existingSecret" \
+  "${GWS[@]}" --set "$GW.grpcTls.caBundle.existingConfigMap=a" --set "$GW.grpcTls.caBundle.existingSecret=b"
+expect_fail "gateway grpc key tls.key" "$GW.grpcTls.caBundle.key is tls.key" \
+  "${GWS[@]}" --set "$GW.grpcTls.caBundle.existingSecret=gw-tls" --set "$GW.grpcTls.caBundle.key=tls.key"
+expect_fail "gateway grpc key empty" "$GW.grpcTls.caBundle.key is not a valid key" \
+  "${GWS[@]}" --set "$GW.grpcTls.caBundle.existingConfigMap=gw-ca" --set-string "$GW.grpcTls.caBundle.key="
+expect_fail "gateway grpc key a path" "$GW.grpcTls.caBundle.key is not a valid key" \
+  "${GWS[@]}" --set "$GW.grpcTls.caBundle.existingConfigMap=gw-ca" --set-string "$GW.grpcTls.caBundle.key=../ca"
+expect_fail "gateway grpc unknown key" "$GW.grpcTls has the unknown key \"existingSecret\"; the only key is caBundle" \
+  "${GWS[@]}" --set "$GW.grpcTls.existingSecret=gw-tls"
+expect_fail "gateway grpc unknown caBundle key" "$GW.grpcTls.caBundle has the unknown key \"configMap\"" \
+  "${GWS[@]}" --set "$GW.grpcTls.caBundle.configMap=gw-ca"
+expect_fail "gateway grpc grpcTls a string" "$GW.grpcTls must be a map with the key caBundle, got string" \
+  "${GWS[@]}" --set-string "$GW.grpcTls=gw-ca"
+expect_fail "gateway grpc caBundle a string" "$GW.grpcTls.caBundle must be a map with the keys existingConfigMap, existingSecret, key and version, got string" \
+  "${GWS[@]}" --set-string "$GW.grpcTls.caBundle=gw-ca"
+
 expect_render "iam only" --set zones.gateway.enabled=false
 expect_render "iam and gateway" --set zones.gateway.enabled=true \
   --set zones.gateway.backend.url=http://gw.example.test:8088

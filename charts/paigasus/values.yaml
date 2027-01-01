@@ -165,6 +165,20 @@ zones:
       # REQUIRED whenever the gateway zone is enabled (deploy is false and stays false; see
       # above). The full base URL of an existing gateway backend, e.g. "http://gateway.internal:8088".
       url: ""
+      # NOT required. The gRPC listener of that gateway (its `grpc_addr`), e.g.
+      # "https://gateway.internal:8089". The gateway console reads it for the usage pages (SMA-1159).
+      # Empty: the console has no usage pages. See docs/ops/RUNBOOK-chart.md § 15.
+      grpcUrl: ""
+      grpcTls:
+        # The CA of the certificate of that listener, when it is a private CA. The gateway console
+        # mounts only the one `key`, at /etc/paigasus/gateway-grpc-ca/<key>. It needs an https
+        # `grpcUrl`. Set one of the two sources, not both.
+        caBundle:
+          existingConfigMap: ""
+          existingSecret: ""
+          key: ca.crt
+          # NOT required. Change it (any string) after the CA changes, so the gateway console restarts.
+          version: ""
   # The agents console (SMA-799). OFF by default. Turn it on only after the pinned iam-console and
   # gateway-console images know the slug `agents`: an older console throws at its first request when
   # PAIGASUS_SERVICES holds a key that it does not know. It needs zones.iam.enabled, agentHost.enabled

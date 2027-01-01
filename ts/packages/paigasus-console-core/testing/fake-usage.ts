@@ -3,7 +3,8 @@
 // A fake gateway: the two read calls of UsageService that the console makes (SMA-1149). HTTP/2
 // cleartext with connectNodeAdapter, or HTTP/2 over TLS with `tls`, as fake-agents.ts does. A test
 // scripts an answer per method; a handler throws a ConnectError (see `usageError`) for an error
-// answer. A method with no handler answers `forbidden`. ListUsageRecords and GetUsageRecord have
+// answer. A method with no handler answers `insufficient-permissions`, as the gateway
+// denies. ListUsageRecords and GetUsageRecord have
 // no handler at all, so they answer Unimplemented.
 //
 // It imports NO `server-only` module, for the reason fake-iam.ts gives. The service descriptor
@@ -40,15 +41,21 @@ export type FakeUsage = {
   close(): Promise<void>;
 };
 
-/** A ConnectError shaped as the gateway shapes one: ErrorInfo with the domain `gateway.paigasus.io`. */
-export function usageError(code: Code, reason: string, message = 'the fake gateway refused the call'): ConnectError {
-  return new ConnectError(message, code, undefined, [{ desc: ErrorInfoSchema, value: { reason, domain: GATEWAY_ERROR_DOMAIN, metadata: { retryable: 'false' } } }]);
+/** The reasons that the gateway marks as retryable. A usage read that took too long is the one exception. */
+const RETRYABLE_REASONS: ReadonlySet<string> = new Set(['rate-limited', 'iam-unavailable', 'store-unavailable']);
+
+/**
+ * A ConnectError shaped as the gateway shapes one: ErrorInfo with the domain `gateway.paigasus.io`.
+ * `retryable` follows the gateway. Give false with `store-unavailable` for a query that took too long.
+ */
+export function usageError(code: Code, reason: string, message = 'the fake gateway refused the call', retryable: boolean = RETRYABLE_REASONS.has(reason)): ConnectError {
+  return new ConnectError(message, code, undefined, [{ desc: ErrorInfoSchema, value: { reason, domain: GATEWAY_ERROR_DOMAIN, metadata: { retryable: String(retryable) } } }]);
 }
 
 export async function startFakeUsage(opts: { handlers?: FakeUsageHandlers; tls?: Pick<TlsMaterial, 'cert' | 'key'> } = {}): Promise<FakeUsage> {
   let handlers: FakeUsageHandlers = opts.handlers ?? {};
   const calls: FakeUsageCall[] = [];
-  const forbidden = (): ConnectError => usageError(Code.PermissionDenied, 'forbidden');
+  const forbidden = (): ConnectError => usageError(Code.PermissionDenied, 'insufficient-permissions');
   const record = (method: FakeUsageCall['method'], request: FakeUsageCall['request'], ctx: HandlerContext): void => {
     calls.push({ method, request, authorization: ctx.requestHeader.get('authorization'), correlationId: ctx.requestHeader.get('paigasus-correlation-id') });
   };

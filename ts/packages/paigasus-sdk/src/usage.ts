@@ -9,7 +9,7 @@ import { bindAuth } from './iam';
 import { getTransport } from './transport';
 import type { Auth, TransportOptions } from './transport';
 
-export { UsageBucket, UsageCalls, UsageDimension, UsageKind, UsageService, UsageVisibility } from '@paigasus/proto/usage';
+export { UsageBreakdownOrder, UsageBucket, UsageCalls, UsageDimension, UsageKind, UsageService, UsageVisibility } from '@paigasus/proto/usage';
 export type { GetUsageReportResponse, ListUsageFacetsResponse, UsageBreakdown, UsageFacet, UsageLosses, UsagePoint, UsageTotals } from '@paigasus/proto/usage';
 export { disposeTransports } from './transport';
 export type { Auth, TransportOptions } from './transport';

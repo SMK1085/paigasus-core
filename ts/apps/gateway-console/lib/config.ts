@@ -15,7 +15,7 @@ import { discoveryEnvShape } from '@paigasus/discovery/server';
 import { defineRuntimeConfig } from '@paigasus/next-config/runtime';
 
 /** Why `value` is not an acceptable gRPC address, or null when it is. */
-function grpcUrlProblem(value: string): string | null {
+export function grpcUrlProblem(value: string): string | null {
   if (!URL.canParse(value)) return 'must be an absolute URL';
   const url = new URL(value);
   if (url.protocol !== 'http:' && url.protocol !== 'https:') return 'must use http: or https:';

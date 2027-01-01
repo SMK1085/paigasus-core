@@ -58,12 +58,13 @@ export {
 export { createFakeExternalAgents, type FakeExternalAgentSeed, type FakeExternalAgentsHandlers, type FakeExternalAgentsOptions } from './fake-external-agents';
 export { createFakeMemory, DEFAULT_MEMORY_LIMITS, isValidMemoryPath, type FakeMemory, type FakeMemoryExpected, type FakeMemoryFile, type FakeMemoryLimits } from './fake-memory';
 export { createFakeTimers, timerFor, type FakeTimers, type FakeTimerSeed } from './fake-timers';
-export { startFakeIdp, type FakeIdp } from './fake-idp';
+export { startFakeIdp, type FakeIdp, type FakeUser } from './fake-idp';
 export { modelWorldHandlers, type ModelWorldNodes, type ModelWorldSeed, type SeedCredential, type SeedGrant, type SeedModel } from './model-world';
 export { forwardableHeaders } from './hop-by-hop';
 export { assertInstalledWasmMatchesCommitted } from './installed-wasm';
 export { describeUnread, errorNameOf, type UnreadFacts } from './unread';
-export { testTls, type TlsMaterial } from './tls';
+export { issuedTestTls, testTls, type IssuedTlsMaterial, type TlsMaterial } from './tls';
 export { startTlsTerminator, type TerminatorRoute } from './tls-terminator';
 export { devUsageWorld } from './dev-usage';
 export { startFakeUsage, usageError, type FakeUsage, type FakeUsageCall, type FakeUsageHandlers } from './fake-usage';
+export { probeUsageReport, type UsageProbe } from './usage-probe';

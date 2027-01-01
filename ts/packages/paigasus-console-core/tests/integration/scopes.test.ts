@@ -92,7 +92,9 @@ describe('loadMyScopes', () => {
 
     expect(result).toEqual({
       grantsListed: false,
+      grantsComplete: false,
       hiddenCount: 0,
+      grants: [],
       entries: [
         { kind: 'organization', prn: ORG_A, orgId: IDS.orgA, label: 'Acme', lifecycle: ACTIVE, denied: false },
         { kind: 'team', prn: TEAM_A1, orgId: IDS.orgA, teamId: IDS.teamA1, label: 'Platform', lifecycle: ACTIVE, denied: false },
@@ -180,6 +182,25 @@ describe('loadMyScopes', () => {
     expect(calls('tenancy.getOrganization')).toHaveLength(1);
   });
 
+  it('gives the role and the scope of each own grant, the root included', async () => {
+    iam.setHandlers({ ...tenancyTable({ [ORG_A]: 'Acme' }), ...grants(ROOT_PRN, ORG_A) });
+
+    const result = await loadMyScopes({ ...ports(), principal: principal(), cedarCapability: true });
+
+    expect(result.grants).toEqual([
+      { roleKey: 'viewer', scopePrn: ROOT_PRN },
+      { roleKey: 'viewer', scopePrn: ORG_A },
+    ]);
+  });
+
+  it('gives no grants when they are not listed', async () => {
+    iam.setHandlers({ ...tenancyTable({ [ORG_A]: 'Acme' }), ...grants(ORG_A) });
+
+    const result = await loadMyScopes({ ...ports(), principal: principal(ORG_A), cedarCapability: false });
+
+    expect([result.grantsListed, result.grants]).toEqual([false, []]);
+  });
+
   it('skips a grant whose scope is not a tenancy node, such as the root', async () => {
     iam.setHandlers({ ...tenancyTable({ [ORG_A]: 'Acme' }), ...grants(ROOT_PRN, ORG_A) });
 
@@ -235,7 +256,7 @@ describe('loadMyScopes', () => {
 
     const result = await loadMyScopes({ ...ports(), principal: principal(ORG_A), cedarCapability: true });
 
-    expect(result.grantsListed).toBe(false);
+    expect([result.grantsListed, result.grantsComplete]).toEqual([false, false]);
     expect(result.entries.map((entry) => entry.prn)).toEqual([ORG_A]);
     // grantsListed is false on the no-call path too, so only the count proves that the call happened.
     expect(calls('authz.listRoleGrants')).toHaveLength(1);
@@ -255,6 +276,28 @@ describe('loadMyScopes', () => {
 
     expect(calls('authz.listRoleGrants').map((call) => (call.request as { offset: bigint }).offset)).toEqual([0n, 200n]);
     expect(result.entries.map((entry) => entry.prn)).toEqual([ORG_A]);
+    expect(result.grantsComplete).toBe(true);
+  });
+
+  // SMA-1159. The walk stops after 10 pages. A reader of `grants` must know that the list is cut.
+  it('says that the list is not complete when the walk stops at its bound', async () => {
+    iam.setHandlers({
+      'authz.listRoleGrants': () => ({ grants: Array.from({ length: 200 }, (_, index) => ({ id: `g-${String(index)}`, principalPrn: IDS.principalPrn, roleKey: 'viewer', scopePrn: ROOT_PRN })) }),
+    });
+    const calls = callsSince(iam);
+
+    const result = await loadMyScopes({ ...ports(), principal: principal(), cedarCapability: true });
+
+    expect(calls('authz.listRoleGrants')).toHaveLength(10);
+    expect([result.grantsListed, result.grantsComplete, result.grants.length]).toEqual([true, false, 2000]);
+  });
+
+  it('says that an empty list is complete when IAM answers with no grant', async () => {
+    iam.setHandlers({ 'authz.listRoleGrants': () => ({ grants: [] }) });
+
+    const result = await loadMyScopes({ ...ports(), principal: principal(), cedarCapability: true });
+
+    expect([result.grantsListed, result.grantsComplete, result.grants]).toEqual([true, true, []]);
   });
 });
 

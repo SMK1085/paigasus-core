@@ -19,10 +19,12 @@ import { GatewayStateLine } from '../../../../../_components/gateway-state-line'
 import { NodeHeader } from '../../../../../_components/node-header';
 import { PageError } from '../../../../../_components/page-error';
 import { getPublicConfig } from '../../../../../../lib/config';
+import { myScopes } from '../../../../../../lib/console';
 import { iamManageHref, HOME_CRUMB } from '../../../../../../lib/nav';
 import { nodePath, nodeTabs } from '../../../../../../lib/node-tabs';
 import { parseOffset } from '../../../../../../lib/paging';
 import { usageState } from '../../../../../../lib/usage';
+import { mayReadNodeUsage } from '../../../../../../lib/usage-tab';
 import { statusColumnLabel } from '../../../../node-status';
 import { loadSettingsPrelude } from '../../../../settings-prelude';
 import { serviceAccountsBlock } from '../../../../service-accounts/block';
@@ -50,6 +52,8 @@ export default async function ProjectSettingsPage({ params, searchParams }: Prop
   const orgPath = nodePath({ kind: 'organization', orgId: data.orgId });
   const path = nodePath({ kind: 'project', orgId: data.orgId, projectId: data.projectId });
   const teamCrumbs = data.team.id === null ? [] : [{ label: data.team.name ?? data.team.id, href: nodePath({ kind: 'team', orgId: data.orgId, teamId: data.team.id }) }];
+  const node = { kind: 'project', orgId: data.orgId, projectId: data.projectId } as const;
+  const usageTab = usageState(gateway) !== 'absent' && mayReadNodeUsage(await myScopes(), node, data.team.id);
   const manage = iamManageHref(getPublicConfig().zones, { kind: 'project', orgId: data.orgId, teamId: data.team.id, projectId: data.projectId });
   return (
     <ConsolePage
@@ -70,7 +74,7 @@ export default async function ProjectSettingsPage({ params, searchParams }: Prop
           manage={manage}
         />
       }
-      tabs={<TabNav label="Sections" items={nodeTabs({ kind: 'project', orgId: data.orgId, projectId: data.projectId }, { usage: usageState(gateway) !== 'absent' })} current="overview" />}
+      tabs={<TabNav label="Sections" items={nodeTabs(node, { usage: usageTab })} current="overview" />}
       data-testid="project-settings"
     >
       {await serviceAccountsBlock({ view: data.section, ownerKind: 'project', ownerPrn: data.projectPrn, path })}

@@ -58,7 +58,14 @@ describe('with an address', () => {
   it('sends the correlation id of the request', async () => {
     const mod = await load(URL_ENV);
     mod.setRequestHeaders({ [CORRELATION_HEADER]: REQUEST_ID });
-    await expect(mod.usageCallOptions()).resolves.toEqual({ headers: { [CORRELATION_HEADER]: REQUEST_ID } });
+    await expect(mod.usageCallOptions()).resolves.toEqual({ timeoutMs: 15_000, headers: { [CORRELATION_HEADER]: REQUEST_ID } });
+  });
+
+  // The worst case of one call at the gateway is 14 s, so the console waits longer than that.
+  it('waits 15 s for a usage call, also with no correlation id', async () => {
+    const mod = await load(URL_ENV);
+    mod.setRequestHeaders({});
+    await expect(mod.usageCallOptions()).resolves.toEqual({ timeoutMs: 15_000 });
   });
 });
 

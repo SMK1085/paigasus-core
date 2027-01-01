@@ -138,12 +138,18 @@ export function completePoints(series: readonly UsagePoint[], range: UsageRange)
   return [...buckets].map(([at, totals]) => ({ at: new Date(at).toISOString(), totals }));
 }
 
+/** A model row with no id keeps its name: a row of the tool policy judge has one (R26). */
+function rowName(kind: BreakdownKind, id: string, name: string): string {
+  if (id === '') return kind === 'model' && name !== '' ? name : UNKNOWN[kind];
+  return name === '' ? id : name;
+}
+
 function breakdownRows(breakdown: UsageBreakdown, kind: BreakdownKind): readonly BreakdownRowView[] {
   const rows: BreakdownRowView[] = breakdown.rows.map((row, index) => ({
     // The index makes the key unique, also for two rows with one id.
     rowId: `${String(index)}:${row.id}`,
     id: row.id,
-    name: row.id === '' ? UNKNOWN[kind] : row.name === '' ? row.id : row.name,
+    name: rowName(kind, row.id, row.name),
     keyPrefix: row.keyPrefix,
     // Only a service account has a name in a breakdown by principal (D10).
     mark: kind === 'principal' && row.id !== '' && row.name !== '' ? 'service account' : null,

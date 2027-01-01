@@ -11,7 +11,7 @@ import { denial, iamError, startFakeUsage, type FakeIamHandlers, type FakeUsage,
 import { disposeTransports } from '@paigasus/sdk/usage';
 import { Code } from '@connectrpc/connect';
 import { NodeStatus } from '@paigasus/sdk/iam/types';
-import { UsageDimension, UsageVisibility } from '@paigasus/sdk/usage/types';
+import { UsageBreakdownOrder, UsageDimension, UsageVisibility } from '@paigasus/sdk/usage/types';
 import { usageAnswers } from '../support/usage-handlers';
 import { callsSince, IDS, installSession, startIntegrationEnv, stopIntegrationEnv, type IntegrationEnv } from './support';
 
@@ -98,6 +98,11 @@ describe('SpendPage', () => {
     expect(html).toContain('Calculated from the prices in Models. It is not an invoice.');
     expect(html).toContain('action="/gateway/orgs/' + IDS.orgA + '/spend"');
     expect(html).toContain('Acme Corp');
+  });
+
+  it('asks for the order by cost', async () => {
+    render(await page());
+    expect(usage.calls.find((call) => call.method === 'GetUsageReport')?.request).toMatchObject({ breakdownOrder: UsageBreakdownOrder.COST });
   });
 
   it('asks for the breakdown by principal', async () => {

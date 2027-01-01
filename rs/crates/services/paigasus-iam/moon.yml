@@ -59,6 +59,19 @@ fileGroups:
 tasks:
   build:
     deps: ['^:build']
+  # SMA-1159 — the binary that gateway-console-ts:test-e2e runs (project `usage-gateway`). Never
+  # cached: that tier must run the IAM of the commit under test.
+  e2e-bin:
+    command: 'cargo build --locked --bin paigasus-iam'
+    deps: ['^:build']
+    inputs:
+      - '@group(sources)'
+      - 'Cargo.toml'
+      - '@group(upstreams)'
+      - '/rs/Cargo.lock'
+      - '/rs/.cargo/config.toml'
+    options:
+      cache: false
   test:
     # `--profile iam` only changes where the JUnit report is written (target/nextest/iam/), not
     # the retry or concurrency policy — a custom profile inherits profile.default's overrides.
