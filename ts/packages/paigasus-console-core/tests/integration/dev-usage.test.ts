@@ -2,7 +2,9 @@
 //
 // The usage answers of the dev stack (SMA-1150), asked over real gRPC. They must show each state of the
 // usage pages: a price, no price, an estimate, "Other", a loss and a long model name.
-import { createUsageClient, disposeTransports, UsageBreakdownOrder, UsageBucket, UsageCalls, UsageDimension, UsageKind, UsageVisibility } from '@paigasus/sdk/usage';
+import { Code } from '@connectrpc/connect';
+import { CostStatus, createUsageClient, disposeTransports, UsageBreakdownOrder, UsageBucket, UsageCalls, UsageDimension, UsageKind, UsageOutcome, UsageSource, UsageVisibility } from '@paigasus/sdk/usage';
+import type { UsageRecord } from '@paigasus/sdk/usage';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { devUsageWorld, startFakeUsage, type FakeUsage } from '../../testing/index';
 
@@ -71,5 +73,88 @@ describe('devUsageWorld', () => {
   it('gives a list for each filter', async () => {
     const lists = await client().listUsageFacets(request);
     expect([lists.models.length, lists.apiKeys.length, lists.teams.length, lists.projects.length].every((count) => count > 0)).toBe(true);
+  });
+});
+
+describe('devUsageWorld records', () => {
+  const NOW_MS = Date.now();
+  const stamp = (ms: number): { seconds: bigint; nanos: number } => ({ seconds: BigInt(Math.floor(ms / 1000)), nanos: 0 });
+  const week = { scopePrn: 'prn:pgs:iam:::organization/0190a1b2-0000-7000-8000-00000000d001', since: stamp(NOW_MS - 8 * 86_400_000), until: stamp(NOW_MS + 3_600_000) };
+  const time = (record: UsageRecord): number => Number(record.occurredAt?.seconds ?? 0n);
+
+  /** Each page of one view, until the last one. */
+  async function all(extra: Record<string, unknown> = {}): Promise<readonly UsageRecord[]> {
+    const records: UsageRecord[] = [];
+    let pageToken = '';
+    do {
+      const answer = await client().listUsageRecords({ ...week, ...extra, pageToken });
+      records.push(...answer.records);
+      pageToken = answer.nextPageToken;
+    } while (pageToken !== '');
+    return records;
+  }
+
+  it('gives pages of the asked size, newest first, with no row twice', async () => {
+    const first = await client().listUsageRecords({ ...week, pageSize: 50, filter: { calls: UsageCalls.ALL } });
+    expect(first.records).toHaveLength(50);
+    expect(first.visibility).toBe(UsageVisibility.SCOPE);
+    expect(first.losses?.someMissing).toBe(true);
+    const records = await all({ filter: { calls: UsageCalls.ALL }, pageSize: 50 });
+    expect(records).toHaveLength(120);
+    expect(new Set(records.map((record) => record.id)).size).toBe(120);
+    expect(records.map(time)).toEqual([...records].map(time).sort((a, b) => b - a));
+  });
+
+  it('has each outcome and each cost status, an estimate and a record with no project', async () => {
+    const records = await all({ filter: { calls: UsageCalls.ALL } });
+    expect(new Set(records.map((record) => record.outcome))).toEqual(
+      new Set([UsageOutcome.SUCCEEDED, UsageOutcome.UPSTREAM_ERROR, UsageOutcome.GATEWAY_ERROR, UsageOutcome.CANCELLED, UsageOutcome.REFUSED]),
+    );
+    expect(new Set(records.map((record) => record.costStatus))).toEqual(new Set([CostStatus.PRICED, CostStatus.NO_PRICE, CostStatus.NO_TOKENS]));
+    expect(records.some((record) => record.usageSource === UsageSource.ESTIMATED)).toBe(true);
+    expect(records.some((record) => record.projectId === '')).toBe(true);
+  });
+
+  it('leaves system calls out by default, and gives a person no team and no project', async () => {
+    const records = await all();
+    expect(records.every((record) => record.kind === UsageKind.MODEL)).toBe(true);
+    const persons = records.filter((record) => record.apiKeyId === '');
+    expect(persons.length).toBeGreaterThan(0);
+    expect(persons.every((record) => record.teamId === '' && record.projectId === '')).toBe(true);
+    const system = await all({ filter: { calls: UsageCalls.SYSTEM } });
+    expect(system.every((record) => record.kind === UsageKind.JUDGE && record.parentId !== '')).toBe(true);
+  });
+
+  it('applies the range, each filter and the scope', async () => {
+    const records = await all();
+    const [newest] = records;
+    if (newest === undefined) throw new Error('no record');
+    expect((await all({ until: newest.occurredAt })).map((record) => record.id)).not.toContain(newest.id);
+    expect((await all({ filter: { modelName: 'llama-local' } })).every((record) => record.modelName === 'llama-local')).toBe(true);
+    expect((await all({ outcome: UsageOutcome.REFUSED })).every((record) => record.outcome === UsageOutcome.REFUSED)).toBe(true);
+    expect((await all({ onlyNoPrice: true })).every((record) => record.costStatus === CostStatus.NO_PRICE)).toBe(true);
+    expect((await all({ onlyEstimated: true })).every((record) => record.usageSource === UsageSource.ESTIMATED)).toBe(true);
+    expect((await all({ requestId: newest.requestId })).map((record) => record.id)).toEqual([newest.id]);
+    expect((await all({ filter: { apiKeyId: '0190a1e5-0000-7000-8000-0000000000b2' } })).every((record) => record.principalName === 'batch-worker')).toBe(true);
+    const project = await all({ scopePrn: 'prn:pgs:iam::0190a1b2-0000-7000-8000-00000000d001:project/0190a1c3-0000-7000-8000-00000000d004' });
+    expect(project.length).toBeGreaterThan(0);
+    expect(project.every((record) => record.projectId === '0190a1c3-0000-7000-8000-00000000d004')).toBe(true);
+    expect(await all({ filter: { teamId: '0190a1b2-0000-7000-8000-0000000000aa' } })).toEqual([]);
+  });
+
+  it('refuses a page token of another view, and a page size over 200', async () => {
+    const first = await client().listUsageRecords({ ...week, pageSize: 10 });
+    await expect(client().listUsageRecords({ ...week, pageSize: 10, onlyNoPrice: true, pageToken: first.nextPageToken })).rejects.toMatchObject({ code: Code.InvalidArgument });
+    await expect(client().listUsageRecords({ ...week, pageToken: 'nonsense' })).rejects.toMatchObject({ code: Code.InvalidArgument });
+    await expect(client().listUsageRecords({ ...week, pageSize: 201 })).rejects.toMatchObject({ code: Code.InvalidArgument });
+    expect(first.nextPageToken).toMatch(/^[A-Za-z0-9_-]{1,256}$/);
+  });
+
+  it('gives one record by its id, and not-found for another id and another scope', async () => {
+    const [record] = (await client().listUsageRecords(week)).records;
+    if (record === undefined) throw new Error('no record');
+    expect((await client().getUsageRecord({ scopePrn: week.scopePrn, id: record.id })).record?.requestId).toBe(record.requestId);
+    await expect(client().getUsageRecord({ scopePrn: week.scopePrn, id: 'abc' })).rejects.toMatchObject({ code: Code.NotFound });
+    await expect(client().getUsageRecord({ scopePrn: 'prn:pgs:iam::o:project/0190a1c3-0000-7000-8000-0000000000aa', id: record.id })).rejects.toMatchObject({ code: Code.NotFound });
   });
 });

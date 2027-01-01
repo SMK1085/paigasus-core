@@ -1,0 +1,188 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// The single requests of the dev stack (SMA-1162). The records come from their index, with no random
+// value. The times go back from the start of the stack. The two handlers do what the gateway does:
+// newest first, the exact range, each filter with AND, the scope of the PRN, pages with a token that
+// is valid for one view only, and the same not-found answer for each unknown id. The view is always
+// that of an administrator.
+import { createHash } from 'node:crypto';
+import type { MessageInitShape } from '@bufbuild/protobuf';
+import { Code } from '@connectrpc/connect';
+import {
+  CostStatus,
+  UsageCalls,
+  UsageKind,
+  UsageOutcome,
+  UsageSource,
+  UsageVisibility,
+  type GetUsageRecordRequest,
+  type ListUsageRecordsRequest,
+  type UsageRecordSchema,
+} from '@paigasus/proto/usage';
+import { usageError, type FakeUsageHandlers } from './fake-usage';
+
+type Timestamp = { readonly seconds: bigint; readonly nanos: number };
+type DevRecord = MessageInitShape<typeof UsageRecordSchema> & {
+  readonly id: string;
+  readonly occurredAt: Timestamp;
+  readonly kind: UsageKind;
+  readonly teamId: string;
+  readonly projectId: string;
+  readonly apiKeyId: string;
+  readonly principalPrn: string;
+  readonly modelName: string;
+  readonly outcome: UsageOutcome;
+  readonly usageSource: UsageSource;
+  readonly costStatus: CostStatus;
+  readonly requestId: string;
+};
+
+const COUNT = 120;
+/** 120 records go back 6 days, so the default view of 7 days holds all of them. */
+const STEP_SECONDS = 4_320;
+const DEFAULT_PAGE = 50;
+const MAX_PAGE = 200;
+
+// The dev user of the fake IAM, so that the console can find an email address.
+const PERSON = 'prn:pgs:iam:::principal/0190a1e5-0000-7000-8000-00000000d001';
+const TEAM_ID = '0190a1b2-0000-7000-8000-00000000d003';
+const PROJECT_ID = '0190a1c3-0000-7000-8000-00000000d004';
+const ACCOUNTS = [
+  { keyId: '0190a1e5-0000-7000-8000-0000000000b1', name: 'ci-bot', prefix: 'pgs_dev_ci01' },
+  { keyId: '0190a1e5-0000-7000-8000-0000000000b2', name: 'batch-worker', prefix: 'pgs_dev_bw02' },
+] as const;
+const MODELS = ['gpt-5.5', 'llama-local', 'gpt-mini-batch', 'gpt-5.5'] as const;
+
+const uuid = (group: string, index: number): string => `0190a1${group}-0000-7000-8000-${String(index).padStart(12, '0')}`;
+
+const OUTCOMES: Readonly<Record<number, UsageOutcome>> = { 5: UsageOutcome.UPSTREAM_ERROR, 7: UsageOutcome.GATEWAY_ERROR, 8: UsageOutcome.CANCELLED, 9: UsageOutcome.REFUSED };
+const HTTP_STATUS: Readonly<Partial<Record<UsageOutcome, number>>> = { [UsageOutcome.UPSTREAM_ERROR]: 502, [UsageOutcome.GATEWAY_ERROR]: 500, [UsageOutcome.REFUSED]: 429 };
+
+function record(index: number, newest: number): DevRecord {
+  const judge = index % 20 === 19;
+  const outcome = judge ? UsageOutcome.SUCCEEDED : (OUTCOMES[index % 10] ?? UsageOutcome.SUCCEEDED);
+  // Each third call is a signed-in person. A person has no team, no project and no key.
+  const person = index % 3 === 1;
+  const account = ACCOUNTS[index % 2 === 0 ? 0 : 1];
+  const modelName = MODELS[index % MODELS.length] ?? MODELS[0];
+  const noTokens = outcome === UsageOutcome.REFUSED || outcome === UsageOutcome.GATEWAY_ERROR || outcome === UsageOutcome.UPSTREAM_ERROR;
+  const costStatus = noTokens ? CostStatus.NO_TOKENS : judge || modelName === 'llama-local' ? CostStatus.NO_PRICE : CostStatus.PRICED;
+  const estimated = !noTokens && (outcome === UsageOutcome.CANCELLED || index % 11 === 3);
+  const input = 800 + index * 7;
+  const output = 150 + index * 3;
+  // One call is below one cent, and the others are above it.
+  const cost = index % 6 === 0 ? '0.000420' : `0.0${String(12_000 + index * 100)}`;
+  const status = HTTP_STATUS[outcome];
+  return {
+    id: uuid('e6', index),
+    occurredAt: { seconds: BigInt(newest - index * STEP_SECONDS), nanos: 0 },
+    kind: judge ? UsageKind.JUDGE : UsageKind.MODEL,
+    parentId: judge ? uuid('e6', index - 1) : '',
+    principalPrn: person ? PERSON : `prn:pgs:iam:::principal/${uuid('e7', index % 2)}`,
+    principalName: person ? '' : account.name,
+    apiKeyId: person ? '' : account.keyId,
+    keyPrefix: person ? '' : account.prefix,
+    teamId: person ? '' : TEAM_ID,
+    teamName: person ? '' : 'Platform Team',
+    // Each fourth call of a key has a team and no project.
+    projectId: person || index % 4 === 3 ? '' : PROJECT_ID,
+    projectName: person || index % 4 === 3 ? '' : 'Inference Gateway',
+    endpoint: 'chat/completions',
+    stream: index % 2 === 0,
+    modelName,
+    outcome,
+    ...(status === undefined ? {} : { httpStatus: status }),
+    usageSource: noTokens ? UsageSource.NONE : estimated ? UsageSource.ESTIMATED : UsageSource.REPORTED,
+    ...(noTokens ? {} : { inputTokens: BigInt(input), outputTokens: BigInt(output), cacheReadTokens: BigInt(index % 5 === 0 ? 200 : 0) }),
+    costStatus,
+    ...(costStatus === CostStatus.PRICED ? { costUsd: cost, priceInput: '2.50', priceOutput: '10.00' } : {}),
+    durationMs: BigInt(index % 13 === 0 ? 125_000 : 300 + ((index * 911) % 14_000)),
+    requestId: uuid('e8', index),
+    correlationId: uuid('e9', index),
+  };
+}
+
+const scopeOf = (prn: string): { readonly teamId: string | null; readonly projectId: string | null } => ({
+  teamId: /:team\/([^/]+)$/.exec(prn)?.[1] ?? null,
+  projectId: /:project\/([^/]+)$/.exec(prn)?.[1] ?? null,
+});
+
+const organizationOf = (prn: string): string => /organization\/([^/]+)$/.exec(prn)?.[1] ?? /^prn:pgs:iam::([^:]+):/.exec(prn)?.[1] ?? '';
+
+function inScope(prn: string, item: DevRecord): boolean {
+  const { teamId, projectId } = scopeOf(prn);
+  return (teamId === null || item.teamId === teamId) && (projectId === null || item.projectId === projectId);
+}
+
+const CALL_KINDS: Readonly<Record<UsageCalls, readonly UsageKind[]>> = {
+  [UsageCalls.UNSPECIFIED]: [UsageKind.MODEL],
+  [UsageCalls.USER]: [UsageKind.MODEL],
+  [UsageCalls.SYSTEM]: [UsageKind.JUDGE],
+  [UsageCalls.ALL]: [UsageKind.MODEL, UsageKind.JUDGE],
+};
+
+const invalid = (field: string): Error => usageError(Code.InvalidArgument, 'usage-request-invalid', undefined, false, { field });
+
+function matches(request: ListUsageRecordsRequest, item: DevRecord): boolean {
+  const filter = request.filter;
+  const at = item.occurredAt.seconds;
+  const equal = (asked: string | undefined, value: string): boolean => asked === undefined || asked === '' || asked === value;
+  return (
+    at >= (request.since?.seconds ?? 0n) &&
+    at < (request.until?.seconds ?? 0n) &&
+    inScope(request.scopePrn, item) &&
+    CALL_KINDS[filter?.calls ?? UsageCalls.USER].includes(item.kind) &&
+    equal(filter?.teamId, item.teamId) &&
+    equal(filter?.projectId, item.projectId) &&
+    equal(filter?.apiKeyId, item.apiKeyId) &&
+    equal(filter?.principalPrn, item.principalPrn) &&
+    equal(filter?.modelName, item.modelName) &&
+    equal(request.requestId, item.requestId) &&
+    (request.outcome === UsageOutcome.UNSPECIFIED || request.outcome === item.outcome) &&
+    (!request.onlyNoPrice || item.costStatus === CostStatus.NO_PRICE) &&
+    (!request.onlyEstimated || item.usageSource === UsageSource.ESTIMATED)
+  );
+}
+
+/** The part of the request that a page token belongs to. */
+function viewKey(request: ListUsageRecordsRequest): string {
+  const { pageToken: _token, pageSize: _size, filter, since, until, ...rest } = request;
+  const parts = [rest.scopePrn, rest.outcome, rest.onlyNoPrice, rest.onlyEstimated, rest.requestId, filter?.calls, filter?.teamId, filter?.projectId, filter?.apiKeyId, filter?.principalPrn, filter?.modelName, String(since?.seconds), String(until?.seconds)];
+  return createHash('sha256').update(JSON.stringify(parts)).digest('base64url').slice(0, 22);
+}
+
+export function devUsageRecords(now: Date = new Date()): Required<Pick<FakeUsageHandlers, 'listUsageRecords' | 'getUsageRecord'>> {
+  const newest = Math.floor(now.getTime() / 1000) - 60;
+  const records = Array.from({ length: COUNT }, (_, index) => record(index, newest));
+  return {
+    listUsageRecords: (request: ListUsageRecordsRequest) => {
+      if (request.pageSize < 0 || request.pageSize > MAX_PAGE) throw invalid('page_size');
+      const size = request.pageSize === 0 ? DEFAULT_PAGE : request.pageSize;
+      const view = viewKey(request);
+      let from = 0;
+      if (request.pageToken !== '') {
+        // `<index>_<view>`. The digest can have a `_`, so only the first one separates.
+        const cut = request.pageToken.indexOf('_');
+        const of = request.pageToken.slice(cut + 1);
+        from = cut > 0 ? Number(request.pageToken.slice(0, cut)) : NaN;
+        if (of !== view || !Number.isInteger(from) || from <= 0) throw invalid('page_token');
+      }
+      const found = records.filter((item) => matches(request, item));
+      const end = from + size;
+      const whole = scopeOf(request.scopePrn);
+      return {
+        visibility: UsageVisibility.SCOPE,
+        includedKinds: [...CALL_KINDS[request.filter?.calls ?? UsageCalls.USER]],
+        records: found.slice(from, end).map((item) => ({ ...item, orgId: organizationOf(request.scopePrn) })),
+        nextPageToken: end < found.length ? `${String(end)}_${view}` : '',
+        // A lost record has no team and no project, so only an organization has its number.
+        losses: { someMissing: true, ...(whole.teamId === null && whole.projectId === null ? { records: 120n } : {}) },
+      };
+    },
+    getUsageRecord: (request: GetUsageRecordRequest) => {
+      const item = records.find((entry) => entry.id === request.id && inScope(request.scopePrn, entry));
+      if (item === undefined) throw usageError(Code.NotFound, 'usage-record-not-found');
+      return { visibility: UsageVisibility.SCOPE, includedKinds: [UsageKind.MODEL, UsageKind.JUDGE], record: { ...item, orgId: organizationOf(request.scopePrn) } };
+    },
+  };
+}

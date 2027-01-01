@@ -94,6 +94,17 @@ describe('callUsage', () => {
     expect(text).not.toContain('SECRET-TEXT');
   });
 
+  it('logs the method of a failed record call, and no request', async () => {
+    const mod = await load(URL_ENV);
+    const write = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+
+    await mod.callUsage('GetUsageRecord', () => Promise.reject(usageError(Code.NotFound, 'usage-record-not-found')));
+
+    const line = JSON.parse(String(write.mock.calls[0]?.[0])) as { fields: Record<string, unknown> };
+    expect(line.fields['method']).toBe('GetUsageRecord');
+    expect(Object.keys(line.fields).sort()).toEqual(['code', 'correlation_id', 'method', 'presentation', 'reason', 'request_correlation_id']);
+  });
+
   it('throws an error that is not a ConnectError again', async () => {
     const mod = await load(URL_ENV);
     const boom = new TypeError('a real bug');

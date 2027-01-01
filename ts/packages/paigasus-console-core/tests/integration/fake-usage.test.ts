@@ -6,7 +6,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { Code, ConnectError } from '@connectrpc/connect';
 import { ErrorInfoSchema } from '@paigasus/proto';
 import { createUsageClient, disposeTransports } from '@paigasus/sdk/usage';
-import { startFakeUsage, testTls, type FakeUsage } from '../../testing/index';
+import { startFakeUsage, testTls, usageError, type FakeUsage } from '../../testing/index';
 
 let usage: FakeUsage;
 
@@ -49,9 +49,37 @@ describe('the fake UsageService', () => {
     expect(usage.calls.at(-1)).toMatchObject({ correlationId: 'c-9', request: { scopePrn: 'prn:x' } });
   });
 
-  it('has no record method', async () => {
+  it('answers ListUsageRecords and records the call', async () => {
+    usage.setHandlers({ listUsageRecords: () => ({ records: [{ id: 'r-1' }] }) });
     const client = createUsageClient({ baseUrl: usage.grpcUrl }, { bearer: 'tok' });
-    await expect(client.listUsageRecords({ scopePrn: 'prn:x' })).rejects.toMatchObject({ code: Code.Unimplemented });
+    const answer = await client.listUsageRecords({ scopePrn: 'prn:x', pageSize: 50 });
+    expect(answer.records.map((record) => record.id)).toEqual(['r-1']);
+    expect(usage.calls.map((call) => [call.method, call.request.scopePrn])).toEqual([['ListUsageRecords', 'prn:x']]);
+  });
+
+  it('answers GetUsageRecord and records the call', async () => {
+    usage.setHandlers({ getUsageRecord: (request) => ({ record: { id: request.id } }) });
+    const client = createUsageClient({ baseUrl: usage.grpcUrl }, { bearer: 'tok' });
+    const answer = await client.getUsageRecord({ scopePrn: 'prn:x', id: 'r-2' });
+    expect(answer.record?.id).toBe('r-2');
+    expect(usage.calls.map((call) => call.method)).toEqual(['GetUsageRecord']);
+  });
+
+  it('denies a record call with no handler', async () => {
+    const client = createUsageClient({ baseUrl: usage.grpcUrl }, { bearer: 'tok' });
+    await expect(client.listUsageRecords({ scopePrn: 'prn:x' })).rejects.toMatchObject({ code: Code.PermissionDenied });
+    await expect(client.getUsageRecord({ scopePrn: 'prn:x', id: 'r' })).rejects.toMatchObject({ code: Code.PermissionDenied });
+  });
+
+  it('puts the metadata of an error beside the retryable flag', async () => {
+    usage.setHandlers({
+      listUsageRecords: () => {
+        throw usageError(Code.InvalidArgument, 'usage-request-invalid', undefined, false, { field: 'page_token' });
+      },
+    });
+    const client = createUsageClient({ baseUrl: usage.grpcUrl }, { bearer: 'tok' });
+    const error: unknown = await client.listUsageRecords({ scopePrn: 'prn:x' }).catch((err: unknown) => err);
+    expect(ConnectError.from(error).findDetails(ErrorInfoSchema)[0]?.metadata).toEqual({ retryable: 'false', field: 'page_token' });
   });
 
   it('serves TLS with its own certificate', async () => {

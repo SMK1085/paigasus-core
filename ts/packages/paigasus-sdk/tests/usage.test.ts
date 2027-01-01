@@ -10,6 +10,7 @@ import { connectNodeAdapter } from '@connectrpc/connect-node';
 import { UsageService } from '@paigasus/proto/usage';
 import { createUsageClient, disposeTransports, UsageDimension, UsageVisibility } from '../src/usage.js';
 import type { Auth } from '../src/usage.js';
+import { CostStatus, UsageOutcome, UsageSource } from '../src/usage/types.js';
 
 type Seen = { readonly authorization: string | null; readonly correlationId: string | null; readonly scopePrn: string };
 
@@ -47,6 +48,10 @@ describe('createUsageClient', () => {
     const answer = await client.getUsageReport({ scopePrn: 'prn:x', breakdowns: [UsageDimension.MODEL] }, { headers: { 'paigasus-correlation-id': 'c-1' } });
     expect(answer.visibility).toBe(UsageVisibility.OWN);
     expect(seen).toEqual([{ authorization: 'Bearer tok-1', correlationId: 'c-1', scopePrn: 'prn:x' }]);
+  });
+
+  it('exports the enums of a usage record with no server guard', () => {
+    expect([UsageOutcome.REFUSED, UsageSource.ESTIMATED, CostStatus.NO_PRICE]).toEqual([5, 2, 2]);
   });
 
   it('requires the auth argument', () => {
