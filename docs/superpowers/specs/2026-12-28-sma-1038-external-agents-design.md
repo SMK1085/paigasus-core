@@ -1608,6 +1608,9 @@ on the registry, not a right of a caller.
 
 ### 11.3 The audit record of a call
 
+> **Note (SMA-1044).** Some facts of this section differ from the code. See section 4.1 of
+> `docs/superpowers/specs/2027-01-01-sma-1044-agent-call-record-design.md`.
+
 SMA-1044 builds this part. The gateway writes one record for each call that passed the
 authentication, allowed or refused. It writes the record when the call ends.
 

@@ -205,7 +205,7 @@ value.
 | `entry_path` | enum | `INTERACTIVE`. `AGENT_CALL` and `INBOX` are defined and not used. |
 | `agent_run_id` | optional string | The run id of the gateway (part 1, 8.2). Absent when the call ended before the gateway made it. |
 | `operation` | string | `run` for AG-UI. For A2A later: the method. |
-| `resume` | bool | True when the body has a `resume` key, with each value, also `null`. The parser refuses such a body today (4.1, point 1), so the record then has the reason `INPUT_REFUSED`. The record shows that a caller tried to answer an interrupt **[Call]**. Part 1 says "a value that is not empty". The parser tests only the key. |
+| `resume` | bool | True when the body has a `resume` key, with each value, also `null`. The parser refuses such a body today (4.1, point 1), so the record then has the reason `INPUT_REFUSED`. The record shows that a caller tried to answer an interrupt **[Call]**. Part 1 says "a value that is not empty". The parser tests only the key. A limit: a body with a `resume` key and a second fault (bad JSON, or a duplicate key) can have `resume` = false, because the parser checks the keys first. |
 | `approval_id` | optional string | Always absent until SMA-1083. The field number is fixed now **[ADR]**. |
 | `dropped_fields` | repeated string | The names of the top-level keys that the gateway dropped. At most 16 names, each cut to 64 bytes **[ADR]**. |
 | `dropped_fields_omitted` | uint32 | The number of names that are not in the list: `DroppedFields::omitted()` plus the names that the cut to 16 removes. |
@@ -421,7 +421,7 @@ Results of O7:
   character, so it has no line break. The gateway has one log format in production: JSON **[Read]**
   (`rs/crates/libs/paigasus-logging/src/lib.rs:33-45`, `GW/src/main.rs:142`). A test writes the
   line with a `runId` that holds a quote, a backslash, a space and `=`. The test uses
-  `capture_json` (`GW/src/test_support.rs:108`), not the text helper `capture_logs`, which is not
+  `capture_json` (`paigasus_logging::test_support`), not the text helper `capture_logs`, which is not
   the production format. Its harness uses `TracingAgentCallLog`, and it asserts first that the line
   exists. Then it parses the line with `serde_json` and compares `fields.client_run_id` with the
   exact value. The names of the dropped keys hold only `[A-Za-z0-9_.:-]` **[Read]**
