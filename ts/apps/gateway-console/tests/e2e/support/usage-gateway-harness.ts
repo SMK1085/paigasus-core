@@ -190,11 +190,15 @@ async function startStack(): Promise<{ stack: UsageStack; close: () => Promise<v
       [seed.bob.token, MODELS.cheap.name],
       [seed.bob.token, MODELS.unpriced.name],
       [seed.serviceAccountToken, MODELS.serviceOnly.name],
+      [seed.teamAccountToken, MODELS.serviceOnly.name],
     ];
     for (const [token, model] of calls) {
       const status = await chat(token, model);
       if (status !== 200) throw new Error(`the seed call of ${model} answered ${String(status)}\n${gateway.output()}`);
     }
+    // Organization B has no model, so the gateway refuses this call and still writes a record of it.
+    // The rows of SMA-1164 use it as a record of another organization.
+    await chat(seed.carol.token, MODELS.cheap.name);
 
     const main = await startConsole({ tls, idp, iam, gatewayUrl: gateway.url, gatewayGrpcUrl });
     started.unshift(() => main.close());
