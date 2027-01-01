@@ -83,8 +83,9 @@ pub(super) async fn optional_exists(connection: &mut PgConnection, deadline: Dea
 }
 
 /// The proofs that the organization had a call of this team or project, the cheapest first. A call
-/// with no name makes no label. `usage_record` has an index for the node. `usage_hourly` has none,
-/// so it can read each hourly row of the organization, and it is last: its rows stay longer than
+/// with no name makes no label. `usage_record` has an index for the node. No index of
+/// `usage_hourly` starts with the organization and the node, so it can read each hourly row of the
+/// organization, and it is last: its rows stay longer than
 /// the records. Each proof has a short limit.
 const TEAM_PROOFS: [&str; 3] = [
     "SELECT EXISTS(SELECT 1 FROM usage_label WHERE org_id = $1 AND kind = 'team' AND id = $2::text) AS found",

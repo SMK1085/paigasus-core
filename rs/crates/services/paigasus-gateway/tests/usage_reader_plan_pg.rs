@@ -171,16 +171,19 @@ async fn the_report_uses_the_organization_index() {
     assert_eq!(used(&plan).1, set(&["usage_hourly_2026_11_org_id_hour_idx"]), "{plan}");
 }
 
-/// `usage_hourly` has no index for a team or a project. So a report of a node that the
-/// organization does not have reads the hourly rows of the organization, and its time grows with
-/// them. This is why the service must refuse a foreign organization slot before a read.
+/// No index of `usage_hourly` starts with the organization and a node. So a report of a node that
+/// the organization does not have still does work that depends on stored data: PostgreSQL 16 reads
+/// the hourly rows of the organization, and PostgreSQL 18 can skip through the unique key, hour by
+/// hour. This is why the service must refuse a foreign organization slot before a read.
 #[tokio::test]
-async fn a_report_of_a_foreign_node_reads_the_rows_of_the_organization() {
+async fn a_report_of_a_foreign_node_has_no_index_of_its_own() {
     let Some(data) = data().await else { return };
     let org = id(1, 1);
     let view = UsageView::after_read_usage(UsageScope::Team { org, team: id(2, 12345) }, org).expect("a view");
     let plan = data.reader.explain_report(&view, &report_query()).await.expect("explain");
-    assert_eq!(used(&plan).1, set(&["usage_hourly_2026_11_org_id_hour_idx"]), "{plan}");
+    let either = set(&["usage_hourly_2026_11_org_id_hour_idx", "usage_hourly_2026_11_hour_kind_org_id_team_id_project_id_pr_key"]);
+    let indexes = used(&plan).1;
+    assert!(indexes.len() == 1 && indexes.is_subset(&either), "{plan}");
 }
 
 #[tokio::test]

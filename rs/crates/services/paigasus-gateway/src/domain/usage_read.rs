@@ -111,8 +111,9 @@ impl UsageView {
     /// IAM loads a team and a project by id and does not check the organization slot of the PRN.
     /// So `proven_org` must be an organization that the authentication of the caller proves, or the
     /// organization that IAM names for the node. It must not come from the PRN of the request.
-    /// Without this, the time of a read tells the caller about a foreign organization: the hourly
-    /// sums have no index for a node, so a report reads the rows of the organization of the PRN.
+    /// Without this, the time of a read tells the caller about a foreign organization: no index of
+    /// the hourly sums starts with the organization and a node, so the work of a report depends on
+    /// the stored rows of the organization of the PRN.
     ///
     /// # Errors
     ///
