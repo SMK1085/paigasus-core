@@ -571,9 +571,10 @@ deployments must not use the same `key_prefix` on one Redis. Their relays would 
 | Maximum message size | 16 KiB |
 
 - `GATEWAY_DECISIONS` keeps its 90 %. The generation bucket has 1 MiB. So the three fit on the disk.
-  With a record of about 0.5 KiB, 1 GiB holds about 2 million calls. That is 30 days only below
-  about 0.77 calls for each second for all orgs, refused calls included. Above that rate the oldest
-  records go before 30 days.
+  With a record of about 0.8 KiB (M3: 785 encoded bytes), 1 GiB holds about 1.4 million calls. That
+  is 30 days only below about 0.5 calls for each second for all orgs, refused calls included. Above
+  that rate the oldest records go before 30 days. The stored size also has the subject and the
+  headers, which M3 does not measure.
 - The account must permit 3 streams in place of 2.
 - **The identity [Owner]** (O3): a new user `gateway-agent-call-publisher` in the account
   `PAIGASUS_GATEWAY`. Its publish grants are `gateway.agent_call.>` and
@@ -747,9 +748,9 @@ test reads Redis only through `redis-cli` (the gate `repo:redis-connect-single-s
 10. **A caller can push out old records.** Each refused request gives a record, also a request over
     the rate limit **[Owner]** (O9). The limit of 500000 messages for each subject decreases the
     harm to other orgs. **It does not isolate the orgs with the decided numbers.** 1 GiB divided by
-    500000 is 2147 bytes for each message. With records of 0.5 KiB, five full subjects are larger
-    than 1 GiB. `_none` is one subject, and each signed-in person can fill it. A record near its
-    field limits is about 2 KiB (estimated), and then one org can fill the stream. With a smaller
+    500000 is 2147 bytes for each message. With records of 0.8 KiB, three full subjects are larger
+    than 1 GiB. `_none` is one subject, and each signed-in person can fill it. A record at its
+    field limits is about 3.5 KiB (M3: 3626 bytes), and then one org can fill the stream. With a smaller
     account disk the limit has less effect. `discard old` then removes the oldest records of all
     orgs. The owner accepted this limit (section 19, N1).
 11. A caller with no confirmed org leaves its record on `_none`, and a tenant does not see it (6.5).

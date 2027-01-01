@@ -1,0 +1,118 @@
+// SPDX-License-Identifier: Apache-2.0
+syntax = "proto3";
+
+package paigasus.gateway.v1;
+
+import "google/protobuf/timestamp.proto";
+import "paigasus/common/v1/audit.proto";
+
+// One call of a caller to an external agent, written once when the call ends (SMA-1044). It holds
+// no message text, tool argument, state, credential, agent URL, agent address or agent error text.
+// The delivery is at-least-once, so a reader removes duplicates by `call_id`.
+//
+// An optional field is absent when the gateway does not know the value.
+message AgentCallEvent {
+  string call_id = 1; // a UUIDv7 that the gateway makes; also the Nats-Msg-Id
+  paigasus.common.v1.AuditMetadata audit = 2; // created_at is the time when the call ended
+  google.protobuf.Timestamp started_at = 3; // the handler started, after the authentication
+  string org_id = 4; // the org uuid, only when the org is confirmed; else empty
+  string claimed_org_id = 5; // the org that the caller named, when it is not confirmed
+  string principal_prn = 6;
+  AgentCallCredentialType credential_type = 7;
+  string api_key_id = 8; // empty for an OIDC caller
+  string scope_prn = 9;
+  optional string agent_id = 10; // absent when the route lookup found no route
+  // The label of the registry. Without a route: the text of the caller, only if it matches
+  // [A-Za-z0-9_-]{1,64}, else empty.
+  string label = 11;
+  AgentCallProtocol protocol = 12;
+  optional int64 route_generation = 13;
+  AgentCallEntryPath entry_path = 14;
+  optional string agent_run_id = 15; // absent when the call ended before the gateway made it
+  string operation = 16; // "run" for AG-UI
+  bool resume = 17; // true when the body has a `resume` key, with each value
+  optional string approval_id = 18; // always absent until SMA-1083
+  reserved 19, 38; // the digests of the A2A task id and context id (SMA-1056, SMA-1070)
+  repeated string dropped_fields = 20; // dropped top-level keys: at most 16, each at most 64 bytes
+  uint32 dropped_fields_omitted = 21; // the number of dropped names that are not in the list
+  uint32 status = 22; // the HTTP status; 0 when the client closed before an answer
+  AgentCallReason reason = 23; // why the call got no stream; UNSPECIFIED when the stream started
+  bool stream = 24; // true when the answer stream started
+  AgentCallStreamEnd stream_end = 25; // UNSPECIFIED when no stream started
+  optional uint64 first_byte_ms = 26; // from started_at to the answer headers of the agent
+  uint64 duration_ms = 27; // from started_at to the end of the call
+  optional uint64 request_bytes = 28; // the body bytes read; absent for no read or a too large body
+  uint64 response_bytes = 29; // the bytes put into the answer stream; 0 for an error answer
+  uint64 events = 30;
+  uint64 dropped_events = 31;
+  string client_run_id = 32; // the runId of the run input, with no control character
+  string bound_thread_id = 33; // the value that the agent sees
+  string request_id = 34;
+  string correlation_id = 35;
+  string instance_id = 36; // a UUIDv7 of the call recorder, made at its start
+  uint64 sequence = 37; // from 1 for each instance_id and confirmed org; one counter for no org
+}
+
+enum AgentCallCredentialType {
+  AGENT_CALL_CREDENTIAL_TYPE_UNSPECIFIED = 0;
+  AGENT_CALL_CREDENTIAL_TYPE_API_KEY = 1;
+  AGENT_CALL_CREDENTIAL_TYPE_OIDC_BEARER = 2;
+  AGENT_CALL_CREDENTIAL_TYPE_OIDC_DPOP = 3;
+}
+
+enum AgentCallProtocol {
+  AGENT_CALL_PROTOCOL_UNSPECIFIED = 0;
+  AGENT_CALL_PROTOCOL_AG_UI = 1;
+  AGENT_CALL_PROTOCOL_A2A = 2;
+}
+
+enum AgentCallEntryPath {
+  AGENT_CALL_ENTRY_PATH_UNSPECIFIED = 0;
+  AGENT_CALL_ENTRY_PATH_INTERACTIVE = 1;
+  AGENT_CALL_ENTRY_PATH_AGENT_CALL = 2; // not used yet
+  AGENT_CALL_ENTRY_PATH_INBOX = 3; // not used yet
+}
+
+// Why a call got no stream. The comment gives the HTTP status of the answer.
+enum AgentCallReason {
+  AGENT_CALL_REASON_UNSPECIFIED = 0; // the stream started
+  AGENT_CALL_REASON_NO_ORG = 1; // 404: the scope names no org
+  AGENT_CALL_REASON_RATE_LIMIT = 2; // 429: the request rate of [limits]
+  AGENT_CALL_REASON_STREAM_CAP = 3; // 429: too many open streams
+  AGENT_CALL_REASON_REGISTRY_UNAVAILABLE = 4; // 503: no routes or no address list
+  AGENT_CALL_REASON_IAM_UNAVAILABLE = 5; // 503
+  AGENT_CALL_REASON_IAM_RATE_LIMIT = 6; // 429
+  AGENT_CALL_REASON_CALLER_REFUSED = 7; // 401: IAM refuses the credential of the caller
+  AGENT_CALL_REASON_ORG_REFUSED = 8; // 404: the caller has no known relation to the org
+  AGENT_CALL_REASON_NO_ROUTE = 9; // 404: the label is unknown, disabled or archived
+  AGENT_CALL_REASON_PROTOCOL = 10; // 404: the agent does not use AG-UI
+  AGENT_CALL_REASON_ENTRY_PATH = 11; // 404: the agent has no path "interactive"
+  AGENT_CALL_REASON_NO_RIGHT = 12; // 404: no InvokeAgent on the agent
+  AGENT_CALL_REASON_BODY_TOO_LARGE = 13; // 400
+  AGENT_CALL_REASON_INPUT_REFUSED = 14; // 400: the body cannot be read or breaks an input rule
+  AGENT_CALL_REASON_CREDENTIAL_UNAVAILABLE = 15; // 502: the sealed credential does not open
+  AGENT_CALL_REASON_ADDRESS_REFUSED = 16; // 502: the egress guard
+  AGENT_CALL_REASON_CONNECT = 17; // 502
+  AGENT_CALL_REASON_TIMEOUT = 18; // 502
+  AGENT_CALL_REASON_REDIRECT = 19; // 502
+  AGENT_CALL_REASON_UPSTREAM_STATUS = 20; // 502
+  AGENT_CALL_REASON_NOT_SSE = 21; // 502
+  AGENT_CALL_REASON_CREDENTIAL_REFUSED = 22; // 502: the agent answers 401 or 403
+  AGENT_CALL_REASON_CLIENT_CLOSED = 23; // 0: the client closed before an answer
+  AGENT_CALL_REASON_INTERNAL = 24; // 500, or 0 for a panic of the handler
+  AGENT_CALL_REASON_UNCLASSIFIED = 25; // a gateway defect: an error answer with no reason
+}
+
+// How the stream ended.
+enum AgentCallStreamEnd {
+  AGENT_CALL_STREAM_END_UNSPECIFIED = 0; // no stream started
+  AGENT_CALL_STREAM_END_COMPLETED = 1; // includes a run that ends with an interrupt
+  AGENT_CALL_STREAM_END_AGENT_ERROR = 2;
+  AGENT_CALL_STREAM_END_STREAM_LIMIT = 3;
+  AGENT_CALL_STREAM_END_IDLE_LIMIT = 4;
+  AGENT_CALL_STREAM_END_EVENT_REFUSED = 5;
+  AGENT_CALL_STREAM_END_BROKEN = 6; // also a panic of the relay task
+  AGENT_CALL_STREAM_END_ROUTE_CHANGED = 7;
+  AGENT_CALL_STREAM_END_REGISTRY_UNAVAILABLE = 8;
+  AGENT_CALL_STREAM_END_CLIENT_CLOSED = 9;
+}
