@@ -6,20 +6,24 @@
 //! groups, one call after the other, because the agent host applies the entries in their order. A call
 //! that fails drops its entries. No queue keeps them.
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use paigasus_observability::names;
 use tokio::sync::{mpsc, watch};
 use tokio::time::Instant;
+use uuid::Uuid;
 
 use crate::domain::agent_probe::{AgentObservations, Observation, ObservationReport};
-use crate::domain::agent_routes::AgentSourceError;
+use crate::domain::agent_routes::{AgentRoute, AgentSourceError, CredentialResult};
 
 /// The entries that the queue holds at most.
 pub const REPORT_QUEUE: usize = 256;
 /// The entries of one report call at most.
 pub const MAX_REPORT_ENTRIES: usize = 100;
+/// The entries that the holdback holds at most.
+pub const HOLDBACK_ENTRIES: usize = 10_000;
 
 /// The times of the report task.
 #[derive(Debug, Clone, Copy)]
@@ -136,6 +140,74 @@ async fn send_groups(queue: ReportQueue, source: Arc<dyn AgentObservations>, tim
     }
 }
 
+/// The last value that this replica sent for one (agent, `route_generation`), and its time.
+type Sent = HashMap<(Uuid, i64), (CredentialResult, Instant)>;
+
+/// Sends what a real call showed about the credential of an agent. A call never waits for it.
+#[derive(Clone)]
+pub struct CallReports {
+    sender: ReportSender,
+    holdback: Duration,
+    sent: Arc<Mutex<Sent>>,
+}
+
+fn lock(sent: &Mutex<Sent>) -> MutexGuard<'_, Sent> {
+    sent.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl CallReports {
+    #[must_use]
+    pub fn new(sender: ReportSender, holdback: Duration) -> Self {
+        Self {
+            sender,
+            holdback,
+            sent: Arc::default(),
+        }
+    }
+
+    /// `value` is what a call over `route` showed: `Accepted` or `Refused`.
+    ///
+    /// The known value is the last value that this replica sent in the holdback time, or else the value of
+    /// the route. The sent value is first, because the cached route can be old. A report goes out only for a
+    /// value that is not the known one. The generation is in the key: after a change of the URL or of the
+    /// credential, the stored value is "not known" again.
+    pub fn observe(&self, org: Uuid, route: &AgentRoute, value: CredentialResult) {
+        let key = (route.agent_id, route.generation);
+        let report = ObservationReport {
+            org,
+            agent_id: route.agent_id,
+            generation: route.generation,
+            observation: Observation::Credential(value),
+        };
+        // One lock for the check, the send and the insert: two calls at the same time give one report.
+        let mut sent = lock(&self.sent);
+        let now = Instant::now();
+        let last = sent.get(&key).filter(|(_, at)| now.duration_since(*at) < self.holdback);
+        if value == last.map_or(route.credential_result, |(last, _)| *last) {
+            // A route with the same value needs no holdback.
+            if value != route.credential_result {
+                count(&report, "held_back");
+            }
+            return;
+        }
+        // A report that finds no place starts no holdback, so the next call sends it.
+        if !self.sender.try_send(report.clone()) {
+            count(&report, "dropped");
+            return;
+        }
+        if sent.len() >= HOLDBACK_ENTRIES && !sent.contains_key(&key) {
+            sent.retain(|_, (_, at)| now.duration_since(*at) < self.holdback);
+            if sent.len() >= HOLDBACK_ENTRIES {
+                let oldest = sent.iter().min_by_key(|(_, (_, at))| *at).map(|(key, _)| *key);
+                if let Some(oldest) = oldest {
+                    sent.remove(&oldest);
+                }
+            }
+        }
+        sent.insert(key, (value, now));
+    }
+}
+
 /// Start each series of the probe and of the reports at 0.
 pub fn prime_agent_observation_metrics() {
     for result in ["reachable", "not_reachable", "skipped"] {
@@ -156,14 +228,14 @@ pub fn prime_agent_observation_metrics() {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
+    use std::collections::{BTreeMap, BTreeSet};
 
     use metrics_util::debugging::{DebugValue, DebuggingRecorder, Snapshotter};
     use tokio::task::JoinHandle;
     use uuid::Uuid;
 
     use super::*;
-    use crate::domain::agent_routes::CredentialResult;
+    use crate::domain::agent_routes::AgentProtocol;
     use crate::test_support::{FakeObservations, ORG_A, ReportAnswer};
 
     fn entry(n: u128) -> ObservationReport {
@@ -231,6 +303,183 @@ mod tests {
 
     fn health(result: &str) -> (String, String) {
         ("health".to_owned(), result.to_owned())
+    }
+
+    const N: CredentialResult = CredentialResult::NotKnown;
+    const A: CredentialResult = CredentialResult::Accepted;
+    const R: CredentialResult = CredentialResult::Refused;
+    const HOLDBACK: Duration = Duration::from_secs(60);
+
+    fn route(agent: u128, generation: i64, stored: CredentialResult) -> AgentRoute {
+        AgentRoute {
+            agent_id: Uuid::from_u128(agent),
+            label: "bot".to_owned(),
+            description: String::new(),
+            url: "https://agent.example.test/run".to_owned(),
+            protocol: AgentProtocol::AgUi,
+            protocol_version: "1".to_owned(),
+            generation,
+            entry_paths: BTreeSet::new(),
+            allow_system_messages: false,
+            sealed_credential: None,
+            credential_result: stored,
+        }
+    }
+
+    struct Calls {
+        reports: CallReports,
+        queue: ReportQueue,
+    }
+
+    impl Calls {
+        fn new() -> Self {
+            let (sender, queue) = report_queue();
+            Self {
+                reports: CallReports::new(sender, HOLDBACK),
+                queue,
+            }
+        }
+
+        /// One call of agent 1, generation 1: the value of the route and the value of the call.
+        fn observe(&self, stored: CredentialResult, value: CredentialResult) {
+            self.reports.observe(ORG_A, &route(1, 1, stored), value);
+        }
+
+        /// The reports in the queue: agent, generation and value.
+        fn taken(&mut self) -> Vec<(u128, i64, CredentialResult)> {
+            std::iter::from_fn(|| self.queue.0.try_recv().ok())
+                .map(|report| {
+                    assert_eq!(report.org, ORG_A);
+                    let Observation::Credential(value) = report.observation else {
+                        panic!("a credential report");
+                    };
+                    (report.agent_id.as_u128(), report.generation, value)
+                })
+                .collect()
+        }
+
+        fn values(&mut self) -> Vec<CredentialResult> {
+            self.taken().into_iter().map(|(.., value)| value).collect()
+        }
+    }
+
+    fn credential(result: &str) -> (String, String) {
+        ("credential".to_owned(), result.to_owned())
+    }
+
+    /// Acceptance criteria 10 and 12.
+    #[tokio::test(start_paused = true)]
+    async fn the_first_result_goes_out_and_the_same_result_is_held_back() {
+        let recorder = DebuggingRecorder::new();
+        let snapshotter = recorder.snapshotter();
+        let _recorder = metrics::set_default_local_recorder(&recorder);
+        let mut calls = Calls::new();
+        calls.observe(N, A);
+        assert_eq!(calls.values(), [A]);
+        tokio::time::advance(Duration::from_secs(59)).await;
+        calls.observe(N, A);
+        assert_eq!(calls.values(), []);
+        assert_eq!(report_counts(&snapshotter), BTreeMap::from([(credential("held_back"), 1)]));
+        tokio::time::advance(Duration::from_secs(2)).await;
+        calls.observe(N, A);
+        assert_eq!(calls.values(), [A]);
+
+        let mut calls = Calls::new();
+        calls.observe(R, A);
+        assert_eq!(calls.values(), [A]);
+        let mut calls = Calls::new();
+        calls.observe(A, A);
+        assert_eq!(calls.values(), []);
+        assert_eq!(report_counts(&snapshotter), BTreeMap::new());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn accepted_refused_accepted_gives_three_reports() {
+        let mut calls = Calls::new();
+        for value in [A, R, A] {
+            calls.observe(N, value);
+        }
+        assert_eq!(calls.values(), [A, R, A]);
+    }
+
+    /// SMA-1047 review focus 5: the cached route can be old.
+    #[tokio::test(start_paused = true)]
+    async fn a_different_value_goes_out_also_when_the_route_is_old() {
+        let mut calls = Calls::new();
+        calls.observe(A, R);
+        calls.observe(A, A);
+        assert_eq!(calls.values(), [R, A]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_new_route_generation_starts_again() {
+        let mut calls = Calls::new();
+        calls.reports.observe(ORG_A, &route(1, 1, N), A);
+        calls.reports.observe(ORG_A, &route(1, 2, N), A);
+        assert_eq!(calls.taken(), [(1, 1, A), (1, 2, A)]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn two_agents_have_their_own_holdback() {
+        let mut calls = Calls::new();
+        for agent in [1, 2, 1, 2] {
+            calls.reports.observe(ORG_A, &route(agent, 1, N), A);
+        }
+        assert_eq!(calls.taken(), [(1, 1, A), (2, 1, A)]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_full_queue_drops_the_report_and_starts_no_holdback() {
+        let recorder = DebuggingRecorder::new();
+        let snapshotter = recorder.snapshotter();
+        let _recorder = metrics::set_default_local_recorder(&recorder);
+        let mut calls = Calls::new();
+        for n in 0..REPORT_QUEUE as u128 {
+            assert!(calls.reports.sender.try_send(entry(n)), "{n}");
+        }
+        calls.observe(N, A);
+        assert_eq!(report_counts(&snapshotter), BTreeMap::from([(credential("dropped"), 1)]));
+        calls.queue.0.try_recv().expect("one entry");
+        calls.observe(N, A);
+        let last = std::iter::from_fn(|| calls.queue.0.try_recv().ok()).last().expect("entries");
+        assert_eq!(last.observation, Observation::Credential(A));
+        assert_eq!(report_counts(&snapshotter), BTreeMap::new());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_map_has_a_maximum() {
+        let mut calls = Calls::new();
+        let reports = calls.reports.clone();
+        let mut observe = |agent: u128| {
+            calls.reports.observe(ORG_A, &route(agent, 1, N), A);
+            assert_eq!(calls.taken().len(), 1, "{agent}");
+        };
+        let map = |reports: &CallReports| {
+            let sent = lock(&reports.sent);
+            (sent.len(), sent.contains_key(&(Uuid::from_u128(0), 1)), sent.contains_key(&(Uuid::from_u128(1), 1)))
+        };
+        observe(0);
+        tokio::time::advance(Duration::from_secs(1)).await;
+        for agent in 1..=HOLDBACK_ENTRIES as u128 {
+            observe(agent);
+        }
+        // The oldest entry is gone.
+        assert_eq!(map(&reports), (HOLDBACK_ENTRIES, false, true));
+    }
+
+    /// An entry that cannot hold back any report goes first.
+    #[tokio::test(start_paused = true)]
+    async fn an_old_entry_leaves_the_full_map_first() {
+        let mut calls = Calls::new();
+        for agent in 0..HOLDBACK_ENTRIES as u128 {
+            if agent == 5_000 {
+                tokio::time::advance(HOLDBACK).await;
+            }
+            calls.reports.observe(ORG_A, &route(agent, 1, N), A);
+            calls.taken();
+        }
+        calls.reports.observe(ORG_A, &route(20_000, 1, N), A);
+        assert_eq!(lock(&calls.reports.sent).len(), 5_001);
     }
 
     #[tokio::test(start_paused = true)]
