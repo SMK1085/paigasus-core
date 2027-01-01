@@ -1050,7 +1050,7 @@ async fn boot(
     let external_agents = match &iam {
         Some(iam) => {
             let registry = Arc::new(PgExternalAgentRegistry::new(db.clone()));
-            route_slot.install(Arc::new(AgentRoutes::new(registry.clone(), Arc::clone(iam))))?;
+            route_slot.install(Arc::new(AgentRoutes::new(registry.clone(), Arc::clone(iam), config.external_agents.probe_timing())))?;
             let admin = Arc::new(ExternalAgentAdmin::new(
                 registry,
                 Arc::clone(iam),

@@ -950,7 +950,26 @@ For each agent that it leaves out, the host logs a warning and adds 1 to
 `agent_host_agent_routes_skipped_total`. A route with a credential holds the sealed blob and its
 generation. The host cannot open the blob.
 
-IAM must know the three actions first. An older IAM gives `InvalidAction`, and the API answers 503.
+**Probe work for the gateway.** The same service has two more gRPC calls (SMA-1047). They have no REST
+route. Each one needs the IAM action `ReportAgentObservations` at Root, which the role `agent_gateway`
+holds. The calls work over all organizations, and the scope of the API key is not a rule for them.
+
+- `ClaimAgentProbes` returns the active agents whose health probe is due, also the disabled ones. One
+  call returns at most 50 agents. The answer holds no credential. `claim_secs` is the length of the
+  claim. A caller that names only probe kinds that the host does not know gets no agent.
+- `ReportAgentObservations` stores the results of the health probes, and what an agent did with its
+  credential at a real call. One call has at most 100 entries. A longer list is refused with
+  `invalid-agent-field` for the field `reports`, and the host stores none of them. The host stores the
+  entries in their order.
+
+A fence protects each stored value. The host ignores a result when the route generation changed. It
+also ignores a health result when a later claim or a new address ended the claim. An entry that is late
+or not valid adds 1 to `ignored` in the answer. It is not an error.
+
+Nothing calls the two calls before a gateway that probes. Until then, `reachability` of each external
+agent stays `not_checked`.
+
+IAM must know the actions of this section first. An older IAM gives `InvalidAction`, and the API answers 503.
 
 #### The credential of an external agent
 
