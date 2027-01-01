@@ -7,56 +7,56 @@ addenda. `charts/paigasus/README.md` holds the developer detail.
 
 ## 1. Values reference
 
-| Key | Required | Meaning |
-| -- | -- | -- |
-| `zones.<id>.enabled` | — | Turns a zone on or off. It controls six projections together (§ 4) |
-| `zones.<id>.basePath` | — | The zone's path prefix. It must start with `/`, must not end with `/`, and must be unique |
-| `zones.<id>.console.image.{repository,tag}` | — | The console image. `tag` is pinned to the published console version (for example `0.4.0`). An empty `tag` falls back to the chart `appVersion`. That is a released version of every image, but it can be older than the pinned tags. It is the fallback tag, not the deployed version |
-| `zones.<id>.console.replicas` | — | Console replicas (default 2) |
-| `zones.iam.backend.image.{repository,tag}` | — | The IAM image. `tag` is pinned to the published IAM version, like the console tags |
-| `zones.iam.backend.apiKeysPepperSecret` | yes | A Secret with key `pepper`: base64 of at least 32 bytes |
-| `zones.iam.backend.apiKeysSecretVersion` | no | Change it after you rotate the pepper Secret, so the IAM pod restarts. A rotation also ends every open invite link |
-| `zones.iam.backend.bootstrapAdmins` | no | A list of `{issuer, subject}`. IAM grants `platform_admin` at Root to each identity after its first login. Default `[]`: no user can do anything (§ 9) |
-| `zones.iam.backend.extraEnv` | no | More env entries (Kubernetes `EnvVar`) for the IAM container, for example `RUST_LOG`. Default `[]` (§ 9) |
-| `zones.iam.backend.dpop.enabled` | no | Default `false`. `true`: IAM checks the DPoP proof that the gateway sends (SMA-700). Turn it on in IAM first. Then set `GATEWAY_DPOP__ENABLED=true` on the gateway (§ 6) |
-| `zones.iam.backend.dpop.forwardedBaseUrls` | when `dpop.enabled` is true | The public URLs at which clients reach the gateway. Add any path prefix that a proxy removes. Use `https`, or `http` on `localhost`, `127.x.x.x` or `[::1]`. No query, fragment or user info (§ 6) |
-| `zones.iam.backend.grpcTls.existingSecret` | no | A Secret with the keys `tls.crt` and `tls.key`. IAM then serves TLS on its gRPC port, and every console uses `https`. Empty: plain text. Read § 13 before you set it |
-| `zones.iam.backend.grpcTls.caBundle.existingConfigMap` | no | A ConfigMap with the CA of that certificate, for the consoles and the agent host (§ 13). Set this or `existingSecret`, not both |
-| `zones.iam.backend.grpcTls.caBundle.existingSecret` | no | The same, from a Secret. It can be the certificate Secret, but only for a CA that does not change (§ 13) |
-| `zones.iam.backend.grpcTls.caBundle.key` | no | The key in that ConfigMap or Secret (default `ca.crt`) |
-| `zones.iam.backend.grpcTls.caBundle.version` | no | Change it after the CA changes, so every console and the agent host restart |
-| `agentHost.grpcTls.*` | no | The same five values for the gRPC port of the agent host (SMA-1064). The clients are gateway-console and agents-console. Read § 14 before you set them |
-| `zones.gateway.backend.url` | when `gateway` is on | The base URL of an existing gateway backend. The chart does not deploy it |
-| `zones.gateway.backend.grpcUrl` | no | The gRPC listener of that gateway, as `http://host:port` or `https://host:port`. The gateway console then shows the usage pages (§ 15). Empty: no usage pages |
-| `zones.gateway.backend.grpcTls.caBundle.*` | no | `existingConfigMap` or `existingSecret`, `key` (default `ca.crt`) and `version`: the private CA of that listener. The same meaning as for IAM (§ 15) |
-| `zones.agents.*` | no | The agents console. Off by default. It has no backend key to set: the agent host serves it. Read § 12 before you turn it on |
-| `ingress.enabled` | no | Default `true`. `false`: the chart renders no Ingress. Then set `httpRoute.enabled`, or route the traffic yourself (§ 11). It must be a boolean |
-| `ingress.host` | yes, also when `ingress.enabled` is false | The one public host. `PAIGASUS_PUBLIC_ORIGIN` is `https://<host>`. A bare host name: no scheme, no path, no port |
-| `ingress.className` | no | The IngressClass of your controller. Ignored when `ingress.enabled` is false |
-| `ingress.tlsSecretName` | when `ingress.enabled` is true | The TLS Secret for `ingress.host`. The ingress must end TLS |
-| `ingress.annotations` | no | Extra annotations. Do not add a rewrite annotation (§ 3). Ignored when `ingress.enabled` is false |
-| `httpRoute.enabled` | no | Default `false`. `true`: the chart renders one Gateway API HTTPRoute for each enabled zone (§ 11). Independent of `ingress.enabled`. It must be a boolean. `ingress.host` must then be lowercase |
-| `httpRoute.parentRefs` | when `httpRoute.enabled` is true | A non-empty list of Gateway API `ParentReference` objects, rendered as written. Each entry needs a `name`, and a `sectionName` or `port` that selects the HTTPS listener |
-| `httpRoute.timeouts` | no | `request` and `backendRequest` (durations such as `30s`, `10m`, `1h`) for the rule of every enabled zone. Default `{}` (§ 11, "Route timeouts") |
-| `httpRoute.annotations` | no | Annotations on each HTTPRoute, for example for external-dns. String values only. Default `{}` |
-| `zones.<id>.console.httpRouteTimeouts` | no | The same shape as `httpRoute.timeouts`, for one zone. A key here wins. The default of the gateway zone and the agents zone is `request: 10m` |
-| `oidc.issuer` | yes | The IdP issuer URL. It must be `https` |
-| `oidc.clientId` | yes | The console's OIDC client. By default IAM also uses it as the access-token audience. Then an ID token passes IAM's audience check, and the chart shows a warning (§ 6) |
-| `oidc.audience` | no | The access-token audience IAM accepts. Default: `oidc.clientId`. Recommended: a dedicated API audience. Follow the migration order in § 6 |
-| `oidc.acknowledgeClientIdAudience` | no | Set it to the value of `oidc.clientId` to remove the audience warning (§ 6). It does not change what IAM accepts |
-| `oidc.idTokenMarkerClaims` | no | Claim names that the IdP puts into its ID token and never into its access token. IAM refuses a token that carries one of them. Default `[]`: no such check. Zitadel: `["at_hash", "azp"]` (§ 6) |
-| `oidc.accessTokenRequiredClaims` | no | Claim names that the IdP puts into every access token and into no ID token. IAM refuses a token that does not carry one of them. Default `[]`: no such check. Zitadel: `["jti"]`. The check fails closed (§ 6) |
-| `oidc.assumeEmailVerified` | no | **Deprecated (SMA-974).** Default `false`. It has no effect since IAM `0.8.0`. IAM logs one `warn` line at boot when it is `true`, and a later release removes it. It must be `true` or `false`, not a string (§ 6) |
-| `oidc.scopes` | no | The scopes that every console requests. Empty: `openid profile email offline_access`. The list must contain `openid`, or the render fails. Keep `offline_access`, except on Keycloak when you want SSO (§ 6, "Keycloak: online tokens and session length"). Without it, Entra ID, Auth0 and Okta issue no refresh token. When set, the consoles also send it on each refresh. Entra ID needs it (§ 6) |
-| `oidc.authorizationAudience` | no | The `audience` parameter that every console sends in the authorization request. Empty: no `audience` parameter. It must equal `oidc.audience`, or the render fails. Auth0 needs it (§ 6) |
-| `oidc.existingSecret` | yes | A Secret with keys `oidc-client-secret` and `session-redis-url` |
-| `oidc.secretVersion` | no | Change it after the Secret changes, so the console pods restart |
-| `oidc.caBundle.existingConfigMap` | no | A ConfigMap with the PEM root certificates of a private IdP CA (§ 7) |
-| `oidc.caBundle.key` | no | The key in that ConfigMap (default `ca.crt`) |
-| `oidc.caBundle.version` | no | Change it after the ConfigMap changes, so every console and IAM restart |
-| `postgres.existingSecret` | yes | A Secret with key `database-url`: the complete Postgres DSN |
-| `postgres.secretVersion` | no | Change it after the Secret changes, so the IAM pod restarts |
-| `agentHost.*` | no | Deploys the agent host. It is off by default and it is not a zone. See `docs/ops/RUNBOOK-agent-host.md` section 6 and `charts/paigasus/README.md` ("The agent host") |
+| Key                                                    | Required                                  | Meaning                                                                                                                                                                                                                                                                                                                                                                                               |
+| ------------------------------------------------------ | ----------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `zones.<id>.enabled`                                   | —                                         | Turns a zone on or off. It controls six projections together (§ 4)                                                                                                                                                                                                                                                                                                                                    |
+| `zones.<id>.basePath`                                  | —                                         | The zone's path prefix. It must start with `/`, must not end with `/`, and must be unique                                                                                                                                                                                                                                                                                                             |
+| `zones.<id>.console.image.{repository,tag}`            | —                                         | The console image. `tag` is pinned to the published console version (for example `0.4.0`). An empty `tag` falls back to the chart `appVersion`. That is a released version of every image, but it can be older than the pinned tags. It is the fallback tag, not the deployed version                                                                                                                 |
+| `zones.<id>.console.replicas`                          | —                                         | Console replicas (default 2)                                                                                                                                                                                                                                                                                                                                                                          |
+| `zones.iam.backend.image.{repository,tag}`             | —                                         | The IAM image. `tag` is pinned to the published IAM version, like the console tags                                                                                                                                                                                                                                                                                                                    |
+| `zones.iam.backend.apiKeysPepperSecret`                | yes                                       | A Secret with key `pepper`: base64 of at least 32 bytes                                                                                                                                                                                                                                                                                                                                               |
+| `zones.iam.backend.apiKeysSecretVersion`               | no                                        | Change it after you rotate the pepper Secret, so the IAM pod restarts. A rotation also ends every open invite link                                                                                                                                                                                                                                                                                    |
+| `zones.iam.backend.bootstrapAdmins`                    | no                                        | A list of `{issuer, subject}`. IAM grants `platform_admin` at Root to each identity after its first login. Default `[]`: no user can do anything (§ 9)                                                                                                                                                                                                                                                |
+| `zones.iam.backend.extraEnv`                           | no                                        | More env entries (Kubernetes `EnvVar`) for the IAM container, for example `RUST_LOG`. Default `[]` (§ 9)                                                                                                                                                                                                                                                                                              |
+| `zones.iam.backend.dpop.enabled`                       | no                                        | Default `false`. `true`: IAM checks the DPoP proof that the gateway sends (SMA-700). Turn it on in IAM first. Then set `GATEWAY_DPOP__ENABLED=true` on the gateway (§ 6)                                                                                                                                                                                                                              |
+| `zones.iam.backend.dpop.forwardedBaseUrls`             | when `dpop.enabled` is true               | The public URLs at which clients reach the gateway. Add any path prefix that a proxy removes. Use `https`, or `http` on `localhost`, `127.x.x.x` or `[::1]`. No query, fragment or user info (§ 6)                                                                                                                                                                                                    |
+| `zones.iam.backend.grpcTls.existingSecret`             | no                                        | A Secret with the keys `tls.crt` and `tls.key`. IAM then serves TLS on its gRPC port, and every console uses `https`. Empty: plain text. Read § 13 before you set it                                                                                                                                                                                                                                  |
+| `zones.iam.backend.grpcTls.caBundle.existingConfigMap` | no                                        | A ConfigMap with the CA of that certificate, for the consoles and the agent host (§ 13). Set this or `existingSecret`, not both                                                                                                                                                                                                                                                                       |
+| `zones.iam.backend.grpcTls.caBundle.existingSecret`    | no                                        | The same, from a Secret. It can be the certificate Secret, but only for a CA that does not change (§ 13)                                                                                                                                                                                                                                                                                              |
+| `zones.iam.backend.grpcTls.caBundle.key`               | no                                        | The key in that ConfigMap or Secret (default `ca.crt`)                                                                                                                                                                                                                                                                                                                                                |
+| `zones.iam.backend.grpcTls.caBundle.version`           | no                                        | Change it after the CA changes, so every console and the agent host restart                                                                                                                                                                                                                                                                                                                           |
+| `agentHost.grpcTls.*`                                  | no                                        | The same five values for the gRPC port of the agent host (SMA-1064). The clients are gateway-console and agents-console. Read § 14 before you set them                                                                                                                                                                                                                                                |
+| `zones.gateway.backend.url`                            | when `gateway` is on                      | The base URL of an existing gateway backend. The chart does not deploy it                                                                                                                                                                                                                                                                                                                             |
+| `zones.gateway.backend.grpcUrl`                        | no                                        | The gRPC listener of that gateway, as `http://host:port` or `https://host:port`. The gateway console then shows the usage pages (§ 15). Empty: no usage pages                                                                                                                                                                                                                                         |
+| `zones.gateway.backend.grpcTls.caBundle.*`             | no                                        | `existingConfigMap` or `existingSecret`, `key` (default `ca.crt`) and `version`: the private CA of that listener. The same meaning as for IAM (§ 15)                                                                                                                                                                                                                                                  |
+| `zones.agents.*`                                       | no                                        | The agents console. Off by default. It has no backend key to set: the agent host serves it. Read § 12 before you turn it on                                                                                                                                                                                                                                                                           |
+| `ingress.enabled`                                      | no                                        | Default `true`. `false`: the chart renders no Ingress. Then set `httpRoute.enabled`, or route the traffic yourself (§ 11). It must be a boolean                                                                                                                                                                                                                                                       |
+| `ingress.host`                                         | yes, also when `ingress.enabled` is false | The one public host. `PAIGASUS_PUBLIC_ORIGIN` is `https://<host>`. A bare host name: no scheme, no path, no port                                                                                                                                                                                                                                                                                      |
+| `ingress.className`                                    | no                                        | The IngressClass of your controller. Ignored when `ingress.enabled` is false                                                                                                                                                                                                                                                                                                                          |
+| `ingress.tlsSecretName`                                | when `ingress.enabled` is true            | The TLS Secret for `ingress.host`. The ingress must end TLS                                                                                                                                                                                                                                                                                                                                           |
+| `ingress.annotations`                                  | no                                        | Extra annotations. Do not add a rewrite annotation (§ 3). Ignored when `ingress.enabled` is false                                                                                                                                                                                                                                                                                                     |
+| `httpRoute.enabled`                                    | no                                        | Default `false`. `true`: the chart renders one Gateway API HTTPRoute for each enabled zone (§ 11). Independent of `ingress.enabled`. It must be a boolean. `ingress.host` must then be lowercase                                                                                                                                                                                                      |
+| `httpRoute.parentRefs`                                 | when `httpRoute.enabled` is true          | A non-empty list of Gateway API `ParentReference` objects, rendered as written. Each entry needs a `name`, and a `sectionName` or `port` that selects the HTTPS listener                                                                                                                                                                                                                              |
+| `httpRoute.timeouts`                                   | no                                        | `request` and `backendRequest` (durations such as `30s`, `10m`, `1h`) for the rule of every enabled zone. Default `{}` (§ 11, "Route timeouts")                                                                                                                                                                                                                                                       |
+| `httpRoute.annotations`                                | no                                        | Annotations on each HTTPRoute, for example for external-dns. String values only. Default `{}`                                                                                                                                                                                                                                                                                                         |
+| `zones.<id>.console.httpRouteTimeouts`                 | no                                        | The same shape as `httpRoute.timeouts`, for one zone. A key here wins. The default of the gateway zone and the agents zone is `request: 10m`                                                                                                                                                                                                                                                          |
+| `oidc.issuer`                                          | yes                                       | The IdP issuer URL. It must be `https`                                                                                                                                                                                                                                                                                                                                                                |
+| `oidc.clientId`                                        | yes                                       | The console's OIDC client. By default IAM also uses it as the access-token audience. Then an ID token passes IAM's audience check, and the chart shows a warning (§ 6)                                                                                                                                                                                                                                |
+| `oidc.audience`                                        | no                                        | The access-token audience IAM accepts. Default: `oidc.clientId`. Recommended: a dedicated API audience. Follow the migration order in § 6                                                                                                                                                                                                                                                             |
+| `oidc.acknowledgeClientIdAudience`                     | no                                        | Set it to the value of `oidc.clientId` to remove the audience warning (§ 6). It does not change what IAM accepts                                                                                                                                                                                                                                                                                      |
+| `oidc.idTokenMarkerClaims`                             | no                                        | Claim names that the IdP puts into its ID token and never into its access token. IAM refuses a token that carries one of them. Default `[]`: no such check. Zitadel: `["at_hash", "azp"]` (§ 6)                                                                                                                                                                                                       |
+| `oidc.accessTokenRequiredClaims`                       | no                                        | Claim names that the IdP puts into every access token and into no ID token. IAM refuses a token that does not carry one of them. Default `[]`: no such check. Zitadel: `["jti"]`. The check fails closed (§ 6)                                                                                                                                                                                        |
+| `oidc.assumeEmailVerified`                             | no                                        | **Deprecated (SMA-974).** Default `false`. It has no effect since IAM `0.8.0`. IAM logs one `warn` line at boot when it is `true`, and a later release removes it. It must be `true` or `false`, not a string (§ 6)                                                                                                                                                                                   |
+| `oidc.scopes`                                          | no                                        | The scopes that every console requests. Empty: `openid profile email offline_access`. The list must contain `openid`, or the render fails. Keep `offline_access`, except on Keycloak when you want SSO (§ 6, "Keycloak: online tokens and session length"). Without it, Entra ID, Auth0 and Okta issue no refresh token. When set, the consoles also send it on each refresh. Entra ID needs it (§ 6) |
+| `oidc.authorizationAudience`                           | no                                        | The `audience` parameter that every console sends in the authorization request. Empty: no `audience` parameter. It must equal `oidc.audience`, or the render fails. Auth0 needs it (§ 6)                                                                                                                                                                                                              |
+| `oidc.existingSecret`                                  | yes                                       | A Secret with keys `oidc-client-secret` and `session-redis-url`                                                                                                                                                                                                                                                                                                                                       |
+| `oidc.secretVersion`                                   | no                                        | Change it after the Secret changes, so the console pods restart                                                                                                                                                                                                                                                                                                                                       |
+| `oidc.caBundle.existingConfigMap`                      | no                                        | A ConfigMap with the PEM root certificates of a private IdP CA (§ 7)                                                                                                                                                                                                                                                                                                                                  |
+| `oidc.caBundle.key`                                    | no                                        | The key in that ConfigMap (default `ca.crt`)                                                                                                                                                                                                                                                                                                                                                          |
+| `oidc.caBundle.version`                                | no                                        | Change it after the ConfigMap changes, so every console and IAM restart                                                                                                                                                                                                                                                                                                                               |
+| `postgres.existingSecret`                              | yes                                       | A Secret with key `database-url`: the complete Postgres DSN                                                                                                                                                                                                                                                                                                                                           |
+| `postgres.secretVersion`                               | no                                        | Change it after the Secret changes, so the IAM pod restarts                                                                                                                                                                                                                                                                                                                                           |
+| `agentHost.*`                                          | no                                        | Deploys the agent host. It is off by default and it is not a zone. See `docs/ops/RUNBOOK-agent-host.md` section 6 and `charts/paigasus/README.md` ("The agent host")                                                                                                                                                                                                                                  |
 
 ## 2. Refused combinations
 
@@ -165,28 +165,28 @@ pods, not for the old pods to go. The kind job waits for both (`ci/kind/run.sh`,
 
 ## 5. What restarts what
 
-| You change | Restarts | Why |
-| -- | -- | -- |
-| a value that changes a console's zone map or env | the consoles | `checksum/zonemap`, `checksum/console-env` |
-| the contents of `oidc.existingSecret` | nothing, until you change `oidc.secretVersion` | the chart cannot see the Secret |
-| the contents of `postgres.existingSecret` or the pepper Secret | nothing, until you change its version value | the same |
-| the contents of the CA ConfigMap | nothing, until you change `oidc.caBundle.version` | Node and IAM read the file once, at start |
-| the contents of `zones.iam.backend.grpcTls.existingSecret` | nothing | IAM reads the files again every 60 s (§ 13, "Renewal") |
-| `zones.iam.backend.grpcTls.existingSecret`, from empty to set or back | the IAM pod and every console. With a `caBundle`, the agent host too | the IAM pod template and `PAIGASUS_IAM_GRPC_URL` change. IAM is not available during the restart, as for `oidc.audience`. The clients get errors until they are changed too (§ 13) |
-| `zones.iam.backend.grpcTls.existingSecret`, from one Secret name to another | the IAM pod | it changes the IAM pod template. When `caBundle.existingSecret` changes too, the consoles and the agent host restart |
-| the contents of the ConfigMap or Secret of `grpcTls.caBundle` | nothing, until you change `grpcTls.caBundle.version` | the clients read the CA once, at start |
-| `zones.iam.backend.grpcTls.caBundle.version` | every console and the agent host, not IAM | `checksum/iam-grpc-ca` (`tests/ca-bundle.sh` rows T5 and T6). An external gateway needs a restart by hand |
-| the contents of `agentHost.grpcTls.existingSecret` | nothing | the agent host reads the files again every 60 s (§ 14) |
-| `agentHost.grpcTls.existingSecret`, from empty to set or back | the agent host and every console | the agent-host pod template and `PAIGASUS_AGENTS_GRPC_URL` change |
-| `agentHost.grpcTls.caBundle.version` | gateway-console and agents-console | `checksum/agent-host-grpc-ca` (`tests/ca-bundle.sh` row H5) |
-| `oidc.audience` | the IAM pod, not the consoles | it changes `IAM_AUTHN__ISSUERS` in the IAM pod template. IAM has one replica and `maxSurge: 0` (`templates/backend-deployment.yaml`). IAM is not available during the restart. |
-| `zones.iam.backend.bootstrapAdmins` or `zones.iam.backend.extraEnv` | the IAM pod, not the consoles | it changes the env in the IAM pod template (`tests/env.sh` rows B7a and B7b). IAM is not available during the restart, as for `oidc.audience` |
-| `zones.iam.backend.dpop` | the IAM pod, not the consoles | it changes the env in the IAM pod template (`tests/env.sh` row D5). IAM is not available during the restart, as for `oidc.audience`. The restart also clears the DPoP replay store |
-| `oidc.acknowledgeClientIdAudience` | nothing | it changes only the IAM Deployment's `metadata` annotation and the NOTES, not a pod template (`tests/env.sh` row W14) |
-| `oidc.idTokenMarkerClaims` | the IAM pod, not the consoles | it changes `IAM_AUTHN__ISSUERS` in the IAM pod template (`tests/env.sh` row M6). IAM is not available during the restart, as for `oidc.audience` |
-| `oidc.accessTokenRequiredClaims` | the IAM pod, not the consoles | it changes `IAM_AUTHN__ISSUERS` in the IAM pod template (`tests/env.sh` row R6). IAM is not available during the restart, as for `oidc.audience` |
-| `oidc.assumeEmailVerified` | the IAM pod, not the consoles | it changes `IAM_AUTHN__ISSUERS` in the IAM pod template. IAM is not available during the restart, as for `oidc.audience` |
-| `oidc.scopes` or `oidc.authorizationAudience` | every console, not IAM | it changes the `console-env` ConfigMap and so `checksum/console-env` (`tests/env.sh` rows O5 and O6) |
+| You change                                                                  | Restarts                                                             | Why                                                                                                                                                                                |
+| --------------------------------------------------------------------------- | -------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| a value that changes a console's zone map or env                            | the consoles                                                         | `checksum/zonemap`, `checksum/console-env`                                                                                                                                         |
+| the contents of `oidc.existingSecret`                                       | nothing, until you change `oidc.secretVersion`                       | the chart cannot see the Secret                                                                                                                                                    |
+| the contents of `postgres.existingSecret` or the pepper Secret              | nothing, until you change its version value                          | the same                                                                                                                                                                           |
+| the contents of the CA ConfigMap                                            | nothing, until you change `oidc.caBundle.version`                    | Node and IAM read the file once, at start                                                                                                                                          |
+| the contents of `zones.iam.backend.grpcTls.existingSecret`                  | nothing                                                              | IAM reads the files again every 60 s (§ 13, "Renewal")                                                                                                                             |
+| `zones.iam.backend.grpcTls.existingSecret`, from empty to set or back       | the IAM pod and every console. With a `caBundle`, the agent host too | the IAM pod template and `PAIGASUS_IAM_GRPC_URL` change. IAM is not available during the restart, as for `oidc.audience`. The clients get errors until they are changed too (§ 13) |
+| `zones.iam.backend.grpcTls.existingSecret`, from one Secret name to another | the IAM pod                                                          | it changes the IAM pod template. When `caBundle.existingSecret` changes too, the consoles and the agent host restart                                                               |
+| the contents of the ConfigMap or Secret of `grpcTls.caBundle`               | nothing, until you change `grpcTls.caBundle.version`                 | the clients read the CA once, at start                                                                                                                                             |
+| `zones.iam.backend.grpcTls.caBundle.version`                                | every console and the agent host, not IAM                            | `checksum/iam-grpc-ca` (`tests/ca-bundle.sh` rows T5 and T6). An external gateway needs a restart by hand                                                                          |
+| the contents of `agentHost.grpcTls.existingSecret`                          | nothing                                                              | the agent host reads the files again every 60 s (§ 14)                                                                                                                             |
+| `agentHost.grpcTls.existingSecret`, from empty to set or back               | the agent host and every console                                     | the agent-host pod template and `PAIGASUS_AGENTS_GRPC_URL` change                                                                                                                  |
+| `agentHost.grpcTls.caBundle.version`                                        | gateway-console and agents-console                                   | `checksum/agent-host-grpc-ca` (`tests/ca-bundle.sh` row H5)                                                                                                                        |
+| `oidc.audience`                                                             | the IAM pod, not the consoles                                        | it changes `IAM_AUTHN__ISSUERS` in the IAM pod template. IAM has one replica and `maxSurge: 0` (`templates/backend-deployment.yaml`). IAM is not available during the restart.     |
+| `zones.iam.backend.bootstrapAdmins` or `zones.iam.backend.extraEnv`         | the IAM pod, not the consoles                                        | it changes the env in the IAM pod template (`tests/env.sh` rows B7a and B7b). IAM is not available during the restart, as for `oidc.audience`                                      |
+| `zones.iam.backend.dpop`                                                    | the IAM pod, not the consoles                                        | it changes the env in the IAM pod template (`tests/env.sh` row D5). IAM is not available during the restart, as for `oidc.audience`. The restart also clears the DPoP replay store |
+| `oidc.acknowledgeClientIdAudience`                                          | nothing                                                              | it changes only the IAM Deployment's `metadata` annotation and the NOTES, not a pod template (`tests/env.sh` row W14)                                                              |
+| `oidc.idTokenMarkerClaims`                                                  | the IAM pod, not the consoles                                        | it changes `IAM_AUTHN__ISSUERS` in the IAM pod template (`tests/env.sh` row M6). IAM is not available during the restart, as for `oidc.audience`                                   |
+| `oidc.accessTokenRequiredClaims`                                            | the IAM pod, not the consoles                                        | it changes `IAM_AUTHN__ISSUERS` in the IAM pod template (`tests/env.sh` row R6). IAM is not available during the restart, as for `oidc.audience`                                   |
+| `oidc.assumeEmailVerified`                                                  | the IAM pod, not the consoles                                        | it changes `IAM_AUTHN__ISSUERS` in the IAM pod template. IAM is not available during the restart, as for `oidc.audience`                                                           |
+| `oidc.scopes` or `oidc.authorizationAudience`                               | every console, not IAM                                               | it changes the `console-env` ConfigMap and so `checksum/console-env` (`tests/env.sh` rows O5 and O6)                                                                               |
 
 A change of `oidc.caBundle.version` restarts every pod that mounts the bundle: every console and
 IAM. That is expected, as for `oidc.secretVersion`.
@@ -374,6 +374,7 @@ ingress access log. Check that the console, your proxy and your log pipeline do 
 paths under `/invite/`.
 
 **Do these steps in this order.**
+
 1. Upgrade every IAM replica to `0.8.0` or later. During a rolling update an old replica can
    still apply an invite at a first login, as in `0.7.0`.
 2. Upgrade the console after IAM. The console shows the invite controls and the accept page
@@ -458,19 +459,21 @@ Rules for clients and operators:
   - `IAM_AUTHN__DPOP__PER_SUBJECT_QUOTA`
   - `IAM_AUTHN__DPOP__IAT_WINDOW_SECS`
   - `IAM_AUTHN__DPOP__REPLAY_CAPACITY`
+
 - **A full replay store.** When the store holds `replay_capacity` entries, IAM answers DPoP
   requests with `Unavailable` (gateway 503) until entries expire. The IAM log shows the `warn`
   line "the DPoP replay store is full" with the entry count. Raise
   `IAM_AUTHN__DPOP__REPLAY_CAPACITY` in `extraEnv`. The chart sets no IAM memory limit. The
   default capacity is 200 000 entries. Measured memory at that capacity:
 
-  | Shape of the entries | Bytes per entry | Memory |
-  |---|---|---|
-  | 1000 keys, 500 subjects | 178 | 34 MiB |
-  | A distinct key, 500 subjects | 253 | 48 MiB |
-  | A distinct key and subject for each entry (the worst case) | 328 | 62 MiB |
+  | Shape of the entries                                       | Bytes per entry | Memory |
+  | ---------------------------------------------------------- | --------------- | ------ |
+  | 1000 keys, 500 subjects                                    | 178             | 34 MiB |
+  | A distinct key, 500 subjects                               | 253             | 48 MiB |
+  | A distinct key and subject for each entry (the worst case) | 328             | 62 MiB |
 
   Use the worst case (328 bytes for each entry) to size the memory of the IAM pod.
+
 - **Restarts.** A restart clears the store. A proof that the client used before the restart can
   be used again until it expires. With the defaults this is up to 120 s after the restart.
 - **The challenge.** With gateway DPoP on, every 401 of the gateway carries one
@@ -549,7 +552,7 @@ The warning has two forms:
 
 - `helm install` and `helm upgrade` print it in the release NOTES. Flux's helm-controller also
   stores the NOTES in the release. The first line is `WARNING (SMA-691): the IAM audience equals
-  oidc.clientId, so an ID token passes IAM's audience check.`
+oidc.clientId, so an ID token passes IAM's audience check.`
 - The IAM backend Deployment gets the annotation `paigasus.io/iam-audience-warning` in its
   `metadata`. A tool that renders with `helm template`, for example Argo CD, does not show NOTES.
   Read the annotation there. The annotation is not on the pod template, so it does not restart a
@@ -649,7 +652,7 @@ Keycloak item is measured.
         }
         // human.email is the Go type domain.EmailAddress. goja gives a named Go type
         // to JavaScript as an object, not as a primitive string, so convert it.
-        api.v1.claims.setClaim('email', String(user.human.email));
+        api.v1.claims.setClaim("email", String(user.human.email));
       }
       ```
 
@@ -875,8 +878,8 @@ zones:
   iam:
     backend:
       bootstrapAdmins:
-        - issuer: https://idp.example.com   # must equal oidc.issuer
-          subject: "392488538992280259"     # the IdP "sub" claim; quote it
+        - issuer: https://idp.example.com # must equal oidc.issuer
+          subject: "392488538992280259" # the IdP "sub" claim; quote it
       extraEnv:
         - name: RUST_LOG
           value: "paigasus_iam=debug,paigasus_tls=info,info"
@@ -1054,11 +1057,11 @@ renders and what it refuses.
 
 **Versions.** Three images must be new enough before you turn the zone on:
 
-| Image | Needed version | With an older version |
-| -- | -- | -- |
-| `paigasus-agent-host` | `0.6.0` or later for the agent pages, for the inbox pages (capability `agents.operations`) and for the Memory tab (capability `agents.memory`). `0.8.0` or later for the Timers tab (capability `agents.timers`) and for the options of a new agent (capability `agents.authoring`). Later than `0.10.1` for the external agents (capability `agents.external`). Later than `0.11.1` for the credential of an external agent (capability `agents.external.credential`) | Before `0.6.0` the agent pages show "Agents are not available", because the host does not report the capability `agents.registry`. A host without `agents.memory`, or with `s3` memory, shows the inbox pages with no Memory tab. A host without `agents.timers` shows no Timers tab. Without `agents.authoring`, the console hides **Create agent**, and **Bind inbox** still works. A host without `agents.external` shows no external agents. Without `agents.external.credential`, the console shows no credential field |
-| `paigasus-iam-console` | `0.8.0` or later | The console throws at its first request, because it does not know the service `agents` |
-| `paigasus-gateway-console` | `0.5.0` or later | The same as for `paigasus-iam-console` |
+| Image                      | Needed version                                                                                                                                                                                                                                                                                                                                                                                                                                                         | With an older version                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| -------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `paigasus-agent-host`      | `0.6.0` or later for the agent pages, for the inbox pages (capability `agents.operations`) and for the Memory tab (capability `agents.memory`). `0.8.0` or later for the Timers tab (capability `agents.timers`) and for the options of a new agent (capability `agents.authoring`). Later than `0.10.1` for the external agents (capability `agents.external`). Later than `0.11.1` for the credential of an external agent (capability `agents.external.credential`) | Before `0.6.0` the agent pages show "Agents are not available", because the host does not report the capability `agents.registry`. A host without `agents.memory`, or with `s3` memory, shows the inbox pages with no Memory tab. A host without `agents.timers` shows no Timers tab. Without `agents.authoring`, the console hides **Create agent**, and **Bind inbox** still works. A host without `agents.external` shows no external agents. Without `agents.external.credential`, the console shows no credential field |
+| `paigasus-iam-console`     | `0.8.0` or later                                                                                                                                                                                                                                                                                                                                                                                                                                                       | The console throws at its first request, because it does not know the service `agents`                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| `paigasus-gateway-console` | `0.5.0` or later                                                                                                                                                                                                                                                                                                                                                                                                                                                       | The same as for `paigasus-iam-console`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 
 **The agent host needs an IAM gRPC address with TLS.** `grpc_addr` needs the `[iam]` section, and the
 agent host refuses a plain-text IAM. Turn on TLS for the IAM of this chart (§ 13), or use an IAM
@@ -1167,12 +1170,12 @@ SECRET='paigasus-iam-grpc-tls'
 
 The images must be **later than** these versions:
 
-| Image | Later than |
-| -- | -- |
-| `paigasus-iam` | `0.10.0` |
-| `paigasus-iam-console` | `0.11.2` |
-| `paigasus-gateway-console` | `0.7.1` |
-| `paigasus-agents-console` | `0.8.2` |
+| Image                      | Later than |
+| -------------------------- | ---------- |
+| `paigasus-iam`             | `0.10.0`   |
+| `paigasus-iam-console`     | `0.11.2`   |
+| `paigasus-gateway-console` | `0.7.1`    |
+| `paigasus-agents-console`  | `0.8.2`    |
 
 An older IAM ignores the setting and serves plain text, and the consoles then cannot connect. An older
 console ignores `caBundle`. The agent host and the gateway need no new version for this. But a gateway
@@ -1240,8 +1243,8 @@ metadata:
   namespace: <namespace>
 spec:
   secretName: paigasus-iam-grpc-tls
-  duration: 2160h      # 90 days
-  renewBefore: 720h    # 30 days
+  duration: 2160h # 90 days
+  renewBefore: 720h # 30 days
   privateKey:
     algorithm: ECDSA
     size: 256
@@ -1430,6 +1433,7 @@ its readiness, so a new console can be Ready and show errors until IAM is up.
    proves nothing: `openssl` prints it for a plain-text port too. This command does not check the DNS
    name. Step 2 did. The second `9090` of `port-forward` is `grpcPort`. Without a `caBundle`, give the
    CA that the clients trust as `-CAfile`.
+
 3. Log in to the IAM console. It must show "Your organizations". Open the overview of the gateway
    console. In the agents console, open the **Agents** page of an organization. Do this when these
    zones are on.
@@ -1479,19 +1483,19 @@ Then do item 3 for the gateway. IAM must log `"grpc_tls":false`.
 
 ### If a check fails
 
-| What you see | Cause | What to do |
-| -- | -- | -- |
-| The IAM pod stays in `ContainerCreating`, with a `FailedMount` event | The Secret, or its key `tls.crt` or `tls.key`, does not exist | Make the Secret, or roll back |
-| IAM exits at start with `cannot use the certificate of grpc_tls` | The lines after it name the file and the cause: the file cannot be read; no certificate or no key in it; the PEM is not valid; a certificate cannot be parsed; the key cannot be used; the key does not match the first certificate | Repair the Secret (made by hand: "Renew by hand" below) and delete the IAM pod, or roll back. IAM is down until then, its HTTP API too. The log never shows key content |
-| IAM logs `the gRPC certificate is not valid now; clients will refuse it` | The certificate is expired, or its start date is in the future. IAM starts anyway | Renew it. IAM loads it without a restart. For a start date in the future no alert fires. This is the only line in the IAM log. The clients fail, and `iam_grpc_tls_handshake_failures_total` can rise |
-| `listeners bound` has no field `grpc_tls` | The IAM image is too old | Upgrade the image, or roll back |
-| `listeners bound` has `"grpc_tls":false` | IAM did not get the setting. With the chart: `grpcTls.existingSecret` is empty, or a name above it is misspelt, for example `grpcTLS`. The chart ignores such a block. Without the chart: see "Without the chart" below | Correct the values, and do the render check of step 3 |
-| A console shows "Something went wrong", and its log has `iam.call_failed` with `"code":"Internal"` | The console does not trust the certificate: a wrong CA, a missing DNS name, or an expired certificate. The console does **not** say "IAM is not available", because the SDK reports a certificate failure as `Internal` | Do the checks of step 2 again, with the CA that the pod mounts. `iam_grpc_tls_handshake_failures_total{reason="failed"}` can rise too |
-| A console pod stays in `ContainerCreating`, with a `FailedMount` event | The ConfigMap or Secret of `caBundle`, or its key, does not exist. With the certificate Secret as the source: the issuer wrote no `ca.crt` | Make the source, or name the correct key |
-| A console pod stays NotReady | Its CA file is not acceptable | See the next part |
-| The agent host exits at start and names `iam.tls ca_cert_path` | The file does not exist in the pod | Set `ca_cert_path` to `/etc/paigasus/iam-grpc-ca/<caBundle.key>` |
-| The gateway exits at start with `iam.tls mode = "tls" requires iam.grpc_addr to start with https://` | Its version is later than `0.8.0`, and its address is not `https://` | When IAM serves TLS or has a TLS proxy, use the `https://` address. When IAM is on the same host, use a loopback address and the mode `loopback_insecure`. In all other cases, turn on TLS in IAM first (step 3). Until IAM serves TLS, the previous gateway image starts with the old address. It sends the credentials in plain text |
-| The gateway or the agent host runs, and each request gives 503. For the agent host, the agents console can show "Agents are not available" | It does not trust the certificate, or it still uses the old address | Check `iam.grpc_addr` and `ca_cert_path`, and restart it. Both read the CA once, at start. For the agent host, these keys are in its `[iam]` section, and its log can show nothing about this fault |
+| What you see                                                                                                                               | Cause                                                                                                                                                                                                                               | What to do                                                                                                                                                                                                                                                                                                                             |
+| ------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| The IAM pod stays in `ContainerCreating`, with a `FailedMount` event                                                                       | The Secret, or its key `tls.crt` or `tls.key`, does not exist                                                                                                                                                                       | Make the Secret, or roll back                                                                                                                                                                                                                                                                                                          |
+| IAM exits at start with `cannot use the certificate of grpc_tls`                                                                           | The lines after it name the file and the cause: the file cannot be read; no certificate or no key in it; the PEM is not valid; a certificate cannot be parsed; the key cannot be used; the key does not match the first certificate | Repair the Secret (made by hand: "Renew by hand" below) and delete the IAM pod, or roll back. IAM is down until then, its HTTP API too. The log never shows key content                                                                                                                                                                |
+| IAM logs `the gRPC certificate is not valid now; clients will refuse it`                                                                   | The certificate is expired, or its start date is in the future. IAM starts anyway                                                                                                                                                   | Renew it. IAM loads it without a restart. For a start date in the future no alert fires. This is the only line in the IAM log. The clients fail, and `iam_grpc_tls_handshake_failures_total` can rise                                                                                                                                  |
+| `listeners bound` has no field `grpc_tls`                                                                                                  | The IAM image is too old                                                                                                                                                                                                            | Upgrade the image, or roll back                                                                                                                                                                                                                                                                                                        |
+| `listeners bound` has `"grpc_tls":false`                                                                                                   | IAM did not get the setting. With the chart: `grpcTls.existingSecret` is empty, or a name above it is misspelt, for example `grpcTLS`. The chart ignores such a block. Without the chart: see "Without the chart" below             | Correct the values, and do the render check of step 3                                                                                                                                                                                                                                                                                  |
+| A console shows "Something went wrong", and its log has `iam.call_failed` with `"code":"Internal"`                                         | The console does not trust the certificate: a wrong CA, a missing DNS name, or an expired certificate. The console does **not** say "IAM is not available", because the SDK reports a certificate failure as `Internal`             | Do the checks of step 2 again, with the CA that the pod mounts. `iam_grpc_tls_handshake_failures_total{reason="failed"}` can rise too                                                                                                                                                                                                  |
+| A console pod stays in `ContainerCreating`, with a `FailedMount` event                                                                     | The ConfigMap or Secret of `caBundle`, or its key, does not exist. With the certificate Secret as the source: the issuer wrote no `ca.crt`                                                                                          | Make the source, or name the correct key                                                                                                                                                                                                                                                                                               |
+| A console pod stays NotReady                                                                                                               | Its CA file is not acceptable                                                                                                                                                                                                       | See the next part                                                                                                                                                                                                                                                                                                                      |
+| The agent host exits at start and names `iam.tls ca_cert_path`                                                                             | The file does not exist in the pod                                                                                                                                                                                                  | Set `ca_cert_path` to `/etc/paigasus/iam-grpc-ca/<caBundle.key>`                                                                                                                                                                                                                                                                       |
+| The gateway exits at start with `iam.tls mode = "tls" requires iam.grpc_addr to start with https://`                                       | Its version is later than `0.8.0`, and its address is not `https://`                                                                                                                                                                | When IAM serves TLS or has a TLS proxy, use the `https://` address. When IAM is on the same host, use a loopback address and the mode `loopback_insecure`. In all other cases, turn on TLS in IAM first (step 3). Until IAM serves TLS, the previous gateway image starts with the old address. It sends the credentials in plain text |
+| The gateway or the agent host runs, and each request gives 503. For the agent host, the agents console can show "Agents are not available" | It does not trust the certificate, or it still uses the old address                                                                                                                                                                 | Check `iam.grpc_addr` and `ca_cert_path`, and restart it. Both read the CA once, at start. For the agent host, these keys are in its `[iam]` section, and its log can show nothing about this fault                                                                                                                                    |
 
 **A bad `PAIGASUS_IAM_GRPC_CA_PATH`.** The chart sets this variable in the consoles from `caBundle`. A
 console that cannot accept the file stays NotReady. Its log has only `readiness.runtime_failed` with
@@ -1555,6 +1559,7 @@ serves that certificate, and every new connection then fails.
    Add each other DNS name that a client uses, for example `"$IAM.$NS.svc.cluster.local"`. The command
    checks only the names that you give. If the new certificate comes from another CA, stop. Do "Change
    the CA" below.
+
 3. Keep the old pair. The directory is only for your user, because it holds a private key. Do not put it
    into a backup, a repository or a shared folder:
 
@@ -1580,6 +1585,7 @@ serves that certificate, and every new connection then fails.
 
    If you see that line and the check of the old pair then says `STOP`, the copy is complete, but the old
    pair is not good to go back to. That is normal when you repair a bad or an expired certificate.
+
 4. See which keys the Secret has. This command prints names and sizes, and no content:
 
    ```bash
@@ -1686,6 +1692,7 @@ renewal and do this work before it.
 
    Change `caBundle.version` to a new string, and upgrade the release. The consoles and the agent host
    restart. IAM does not. Put the same two CAs into the CA file of the gateway, and restart the gateway.
+
 2. Wait until every client runs with both CAs: no old console pod exists, and the agent host and the
    gateway are Ready.
 3. Issue the certificate of IAM from the new CA.
@@ -1698,6 +1705,7 @@ renewal and do this work before it.
 
    Wait for the IAM line `loaded a new gRPC certificate`. Do the checks 2 to 5 of step 4 of "Turn it on",
    with `<new-ca.pem>` as the `-CAfile`.
+
 4. Take the old CA out. Do this last: until IAM serves the new certificate, the clients need the old CA.
    First check that the new CA alone verifies the current certificate:
 
@@ -1752,14 +1760,14 @@ the CA. This section holds only the differences.
 
 ### What changes
 
-| | IAM (§ 13) | Agent host |
-| -- | -- | -- |
-| Values | `zones.iam.backend.grpcTls` | `agentHost.grpcTls` (it needs `agentHost.grpcPort`) |
-| DNS name in the certificate | `<release>-paigasus-iam-backend` | `<release>-paigasus-agent-host` |
-| Clients in the chart | every console and the agent host | gateway-console and agents-console |
-| CA variable of a console | `PAIGASUS_IAM_GRPC_CA_PATH` | `PAIGASUS_AGENTS_GRPC_CA_PATH` |
-| Start line with `grpc_tls` | `paigasus-iam listeners bound; migrating` | `paigasus-agent-host gRPC listener started` |
-| Metrics | `iam_grpc_tls_*` | `agent_host_grpc_tls_*` |
+|                             | IAM (§ 13)                                | Agent host                                          |
+| --------------------------- | ----------------------------------------- | --------------------------------------------------- |
+| Values                      | `zones.iam.backend.grpcTls`               | `agentHost.grpcTls` (it needs `agentHost.grpcPort`) |
+| DNS name in the certificate | `<release>-paigasus-iam-backend`          | `<release>-paigasus-agent-host`                     |
+| Clients in the chart        | every console and the agent host          | gateway-console and agents-console                  |
+| CA variable of a console    | `PAIGASUS_IAM_GRPC_CA_PATH`               | `PAIGASUS_AGENTS_GRPC_CA_PATH`                      |
+| Start line with `grpc_tls`  | `paigasus-iam listeners bound; migrating` | `paigasus-agent-host gRPC listener started`         |
+| Metrics                     | `iam_grpc_tls_*`                          | `agent_host_grpc_tls_*`                             |
 
 The operator writes nothing into `agentHost.configToml` for this. The chart refuses `[grpc_tls]` there, and
 near names such as `[grpc-tls]`, which the agent host does not read.
@@ -1791,6 +1799,7 @@ the images first, and turn TLS on in a second change.
    Leave `caBundle` out when a public CA signed the certificate. The agent host and all consoles restart in
    no fixed order. Until both sides are new, the agent pages and the approval page show an error. A client
    outside the chart must change to `https://` at the same time.
+
 3. Check the log of the agent host. The start line must have `"grpc_tls":true`.
 4. In the agents console, open the **Agents** page of an organization. It must show the agents, or
    "This organization has no agents.". The answer of `/v1/service-info` proves nothing here, because it uses the HTTP port.
@@ -1803,13 +1812,13 @@ time: a client that uses `https://` cannot connect to the plain-text port.
 
 ### If a check fails
 
-| What you see | Cause | What to do |
-| -- | -- | -- |
-| The agent-host pod stays in `ContainerCreating`, with a `FailedMount` event | The Secret, or its key `tls.crt` or `tls.key`, does not exist | Make the Secret, or roll back |
-| The agent host exits at start with `cannot use the certificate of grpc_tls` | The next lines name the file and the cause | Repair the Secret, or roll back |
-| The start line has no field `grpc_tls` | The agent-host image is too old | Upgrade the image, or roll back |
-| A console logs `agents.call_failed` on every call | It does not trust the certificate: a wrong CA, a missing DNS name or an expired certificate. Or one side still has the old setting | Check the CA and the name as in § 13. Compare `PAIGASUS_AGENTS_GRPC_URL` with the start line of the host |
-| A console pod stays NotReady | Its CA file is not acceptable. `healthz` makes the log name `PAIGASUS_AGENTS_GRPC_CA_PATH` | See "A bad `PAIGASUS_IAM_GRPC_CA_PATH`" in § 13. The causes are the same |
+| What you see                                                                | Cause                                                                                                                              | What to do                                                                                               |
+| --------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| The agent-host pod stays in `ContainerCreating`, with a `FailedMount` event | The Secret, or its key `tls.crt` or `tls.key`, does not exist                                                                      | Make the Secret, or roll back                                                                            |
+| The agent host exits at start with `cannot use the certificate of grpc_tls` | The next lines name the file and the cause                                                                                         | Repair the Secret, or roll back                                                                          |
+| The start line has no field `grpc_tls`                                      | The agent-host image is too old                                                                                                    | Upgrade the image, or roll back                                                                          |
+| A console logs `agents.call_failed` on every call                           | It does not trust the certificate: a wrong CA, a missing DNS name or an expired certificate. Or one side still has the old setting | Check the CA and the name as in § 13. Compare `PAIGASUS_AGENTS_GRPC_URL` with the start line of the host |
+| A console pod stays NotReady                                                | Its CA file is not acceptable. `healthz` makes the log name `PAIGASUS_AGENTS_GRPC_CA_PATH`                                         | See "A bad `PAIGASUS_IAM_GRPC_CA_PATH`" in § 13. The causes are the same                                 |
 
 The alerts `AgentHostGrpcCertificateReloadFailing` and `AgentHostGrpcCertificateExpiringSoon` watch the
 certificate. The chart installs them with `agentHost.metrics.prometheusRule.enabled`. Unlike the IAM alerts,
@@ -1821,7 +1830,7 @@ The usage and spend pages of the gateway console read the gateway over gRPC. The
 the gateway. So you give the console only the address, and the CA when the certificate comes from a
 private CA.
 
-1. Configure the gateway: `grpc_addr`, `[grpc_tls]` and `[usage]`. See
+1. Configure the gateway: `grpc_addr`, `[grpc_tls]` (`gateway.toml.example`) and `[usage]`. See
    `docs/ops/RUNBOOK-gateway-usage.md`.
 2. Set `zones.gateway.backend.grpcUrl`, for example `https://gateway.internal:8089`. Use the name that
    the certificate holds.
