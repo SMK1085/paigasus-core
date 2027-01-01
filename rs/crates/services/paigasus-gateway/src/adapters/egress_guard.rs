@@ -63,16 +63,25 @@ pub(crate) struct GuardedClients {
     pub(crate) orgs: HashMap<Uuid, OrgClients>,
 }
 
-/// True when the error chain holds the [`TargetRefused`] of the resolver.
-pub(crate) fn refused_by_resolver(error: &reqwest::Error) -> bool {
+/// True when the error chain holds a `T`. `source` of an [`std::io::Error`] skips the error inside it,
+/// so the walk also looks there, also in an `io::Error` inside an `io::Error`.
+pub(crate) fn chain_holds<T: std::error::Error + 'static>(error: &reqwest::Error) -> bool {
+    fn holds<T: std::error::Error + 'static>(error: &(dyn std::error::Error + 'static)) -> bool {
+        error.is::<T>() || error.downcast_ref::<std::io::Error>().and_then(std::io::Error::get_ref).is_some_and(|inner| holds::<T>(inner))
+    }
     let mut next: Option<&(dyn std::error::Error + 'static)> = Some(error);
     while let Some(e) = next {
-        if e.is::<TargetRefused>() || e.downcast_ref::<std::io::Error>().and_then(|io| io.get_ref()).is_some_and(|inner| inner.is::<TargetRefused>()) {
+        if holds::<T>(e) {
             return true;
         }
         next = e.source();
     }
     false
+}
+
+/// True when the error chain holds the [`TargetRefused`] of the resolver.
+pub(crate) fn refused_by_resolver(error: &reqwest::Error) -> bool {
+    chain_holds::<TargetRefused>(error)
 }
 
 /// The scheme of a target URL that [`GuardedClients::pick`] does not serve for the org.
