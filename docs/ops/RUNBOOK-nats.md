@@ -404,7 +404,7 @@ in Redis until the relay can publish.
 
 The gateway keeps one record for each call to an external agent in the stream `GATEWAY_AGENT_CALLS` in the
 account `PAIGASUS_GATEWAY`. The record, the settings, the rollout and the rollback are in
-[`RUNBOOK-external-agents.md`, section 8](RUNBOOK-external-agents.md#8-the-call-record). The grants are in
+[`RUNBOOK-external-agents.md`, section 9](RUNBOOK-external-agents.md#9-the-call-record). The grants are in
 [`ops/nats/permissions.md`](../../ops/nats/permissions.md) §11.2.
 
 **The account.** It permits 3 streams: `GATEWAY_DECISIONS`, the stream of the generation bucket and

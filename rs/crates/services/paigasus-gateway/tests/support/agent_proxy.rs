@@ -10,7 +10,7 @@
 use std::collections::HashMap;
 use std::convert::Infallible;
 use std::net::{IpAddr, SocketAddr};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -36,7 +36,7 @@ use paigasus_proto::paigasus::agents::v1 as pb;
 use paigasus_proto::paigasus::iam::v1::{IntrospectApiKeyResponse, IntrospectResponse, RoleGrantRef};
 use serde_json::{Value, json};
 use tempfile::TempDir;
-use tokio::sync::watch;
+use tokio::sync::{Semaphore, watch};
 use tonic::Status;
 use tower::ServiceExt;
 use uuid::Uuid;
@@ -284,6 +284,80 @@ impl TestAgent {
 
     pub fn seen(&self) -> Vec<Seen> {
         self.seen.lock().unwrap().clone()
+    }
+
+    pub fn url(&self) -> String {
+        format!("http://{AGENT_NAME}:{}/run", self.addr.port())
+    }
+}
+
+/// An agent that holds each request before the answer, until the test releases it. [`TestAgent`] cannot
+/// wait in its script.
+pub struct HoldingAgent {
+    pub addr: SocketAddr,
+    held: Arc<Held>,
+}
+
+struct Held {
+    open: AtomicUsize,
+    peak: AtomicUsize,
+    served: AtomicUsize,
+    released: Semaphore,
+}
+
+/// One open request. It counts as closed also when the caller goes away.
+struct Open(Arc<Held>);
+
+impl Drop for Open {
+    fn drop(&mut self) {
+        self.0.open.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+impl HoldingAgent {
+    pub async fn start() -> Self {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let held = Arc::new(Held {
+            open: AtomicUsize::new(0),
+            peak: AtomicUsize::new(0),
+            served: AtomicUsize::new(0),
+            released: Semaphore::new(0),
+        });
+        let state = Arc::clone(&held);
+        let app = Router::new().fallback(move || {
+            let held = Arc::clone(&state);
+            async move {
+                let open = held.open.fetch_add(1, Ordering::SeqCst) + 1;
+                held.peak.fetch_max(open, Ordering::SeqCst);
+                let guard = Open(held);
+                guard.0.released.acquire().await.unwrap().forget();
+                guard.0.served.fetch_add(1, Ordering::SeqCst);
+                axum::http::StatusCode::OK
+            }
+        });
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        Self { addr, held }
+    }
+
+    /// The requests that have no answer yet.
+    pub fn open(&self) -> usize {
+        self.held.open.load(Ordering::SeqCst)
+    }
+
+    /// The largest number of open requests.
+    pub fn peak(&self) -> usize {
+        self.held.peak.load(Ordering::SeqCst)
+    }
+
+    /// The requests that got an answer.
+    pub fn served(&self) -> usize {
+        self.held.served.load(Ordering::SeqCst)
+    }
+
+    /// Answer `n` more requests.
+    pub fn release(&self, n: usize) {
+        self.held.released.add_permits(n);
     }
 
     pub fn url(&self) -> String {

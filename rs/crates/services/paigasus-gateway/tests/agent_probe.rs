@@ -15,7 +15,10 @@ use paigasus_gateway::runtime::ObserverTimes;
 use paigasus_net_guard::SystemLookup;
 use paigasus_proto::paigasus::agents::v1 as pb;
 use support::agent_host::{FakeAgentHost, probe_row};
-use support::agent_proxy::{AGENT_NAME, ORG, Setup, TestAgent, TestGateway, agent_prn, echo, gateway_with, input, request, route_to, sealed_for, send};
+use support::agent_proxy::{
+    AGENT_NAME, HoldingAgent, Names, ORG, OTHER_ORG, Seen, Setup, TestAgent, TestGateway, Who, agent_prn, echo, gateway_with, input, request, route_to, sealed_for, sealed_route, send,
+};
+use support::model_iam::org_prn;
 use tempfile::TempDir;
 use tonic::Status;
 use tonic::transport::Channel;
@@ -230,4 +233,251 @@ async fn a_call_does_not_wait_for_a_report() {
     assert_eq!(call(&gateway, "bot").await, 502);
     let both = first + started.elapsed();
     assert!(both < Duration::from_secs(2), "{both:?}");
+}
+
+// ---- Acceptance criteria over HTTP ----------------------------------------------------------------
+
+/// The health reports that the fake got: the agent and the observation.
+fn health_reports(gateway: &TestGateway) -> Vec<(String, pb::AgentHealthObservation)> {
+    gateway
+        .host
+        .reports()
+        .into_iter()
+        .filter_map(|report| match report.observation {
+            Some(pb::agent_observation_report::Observation::Health(h)) => Some((report.agent_prn, h)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// `(reachable, failure)` of each health report, in the order of arrival.
+fn results(gateway: &TestGateway) -> Vec<(bool, pb::AgentProbeFailure)> {
+    health_reports(gateway).iter().map(|(_, h)| (h.reachable, h.failure())).collect()
+}
+
+const REACHABLE: (bool, pb::AgentProbeFailure) = (true, pb::AgentProbeFailure::Unspecified);
+
+fn not_reachable(failure: pb::AgentProbeFailure) -> (bool, pb::AgentProbeFailure) {
+    (false, failure)
+}
+
+fn probes_seen(agent: &TestAgent) -> Vec<Seen> {
+    let seen = agent.seen().into_iter();
+    seen.filter(|r| r.headers.get("user-agent").is_some_and(|v| v == "paigasus-gateway-probe")).collect()
+}
+
+/// Acceptance criterion 7.
+#[tokio::test]
+async fn the_number_of_open_probes_is_exactly_max_parallel() {
+    let agent = HoldingAgent::start().await;
+    let setup = Setup {
+        agents: "[agents.probe]\nmax_parallel = 8\ntimeout_ms = 30000".to_owned(),
+        ..observed()
+    };
+    let gateway = TestGateway::start(setup).await;
+    gateway.host.serve_probes((1..=50).map(|id| probe_row(ORG, id, &agent.url(), "/ping")).collect());
+
+    wait_until(|| agent.open() == 8).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(agent.open(), 8);
+    // One free place: the worker claims one row, not `max_parallel` rows.
+    agent.release(1);
+    wait_until(|| agent.served() == 1 && agent.open() >= 8).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(agent.open(), 8);
+
+    agent.release(49);
+    wait_until(|| gateway.host.reports().len() == 50).await;
+    assert_eq!((agent.peak(), agent.served()), (8, 50));
+    assert!(gateway.host.claims().iter().all(|c| (1..=8).contains(&c.max)), "{:?}", gateway.host.claims());
+}
+
+/// A server on a port that the test can close and open again.
+async fn serve_on(port: u16) -> (u16, tokio::task::JoinHandle<()>) {
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await.expect("bind");
+    let port = listener.local_addr().expect("address").port();
+    let app = axum::Router::new().fallback(|| async { "" });
+    let task = tokio::spawn(async move { axum::serve(listener, app).await.expect("serve") });
+    (port, task)
+}
+
+/// Acceptance criteria 1 and 2.
+#[tokio::test]
+async fn an_agent_that_stops_and_starts_again_changes_its_result() {
+    let (port, server) = serve_on(0).await;
+    let gateway = TestGateway::start(observed()).await;
+    let url = format!("http://{AGENT_NAME}:{port}/run");
+    let row = probe_row(ORG, 1, &url, "/ping");
+
+    gateway.host.serve_probes(vec![row.clone()]);
+    wait_until(|| results(&gateway).len() == 1).await;
+    server.abort();
+    let _ = server.await;
+    gateway.host.serve_probes(vec![row.clone()]);
+    wait_until(|| results(&gateway).len() == 2).await;
+    let (_, server) = serve_on(port).await;
+    gateway.host.serve_probes(vec![row]);
+    wait_until(|| results(&gateway).len() == 3).await;
+    server.abort();
+
+    assert_eq!(results(&gateway), [REACHABLE, not_reachable(pb::AgentProbeFailure::Connect), REACHABLE]);
+    assert!(health_reports(&gateway).iter().all(|(prn, h)| prn == &agent_prn(ORG, 1) && h.claim_id == "c-1"));
+}
+
+/// Acceptance criterion 3.
+#[tokio::test]
+async fn a_refused_call_and_a_good_probe_do_not_mix() {
+    let agent = TestAgent::start(|seen| match seen.path.as_str() {
+        "/ping" => answer(200),
+        _ => answer(401),
+    })
+    .await;
+    let gateway = TestGateway::with_agent(observed(), &agent).await;
+
+    assert_eq!(call(&gateway, "bot").await, 502);
+    wait_until(|| !credential_reports(&gateway).is_empty()).await;
+    gateway.host.serve_probes(vec![probe_row(ORG, 1, &agent.url(), "/ping")]);
+    wait_until(|| !results(&gateway).is_empty()).await;
+    let refused = (agent_prn(ORG, 1), 1, pb::AgentCredentialResult::Refused);
+    assert_eq!(credential_reports(&gateway), std::slice::from_ref(&refused));
+    assert_eq!(results(&gateway), [REACHABLE]);
+    assert_eq!(gateway.host.reports().len(), 2);
+
+    // With no health path, `/` answers 401: an answer came, and the probe says nothing about the credential.
+    gateway.host.serve_probes(vec![probe_row(ORG, 1, &agent.url(), "")]);
+    wait_until(|| results(&gateway).len() == 2).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(credential_reports(&gateway), [refused]);
+    assert_eq!(results(&gateway), [REACHABLE, REACHABLE]);
+}
+
+/// Acceptance criterion 6.
+#[tokio::test]
+async fn a_probe_of_a_refused_address_makes_no_connection() {
+    let agent = TestAgent::start(|_| answer(200)).await;
+    let setup = Setup {
+        agents: "[agents.probe]\ntimeout_ms = 1000".to_owned(),
+        ..observed()
+    };
+    let gateway = TestGateway::start(setup).await;
+    // A private literal, and an address that only the private target of the other org permits.
+    let outside = format!("https://127.0.0.1:{}/run", agent.addr.port());
+    gateway
+        .host
+        .serve_probes(vec![probe_row(ORG, 1, "https://10.1.2.3/run", "/ping"), probe_row(OTHER_ORG, 2, &outside, "/ping")]);
+
+    wait_until(|| results(&gateway).len() == 2).await;
+    let refused = not_reachable(pb::AgentProbeFailure::AddressRefused);
+    assert_eq!(results(&gateway), [refused, refused]);
+    assert!(agent.seen().is_empty());
+}
+
+/// Acceptance criterion 6.
+#[tokio::test]
+async fn a_redirect_of_a_probe_is_not_followed() {
+    let second = TestAgent::start(|_| answer(200)).await;
+    let location = second.url();
+    let first = TestAgent::start(move |_| {
+        axum::response::Response::builder()
+            .status(302)
+            .header("location", &location)
+            .body(axum::body::Body::empty())
+            .expect("an answer")
+    })
+    .await;
+    let gateway = TestGateway::start(observed()).await;
+    gateway.host.serve_probes(vec![probe_row(ORG, 1, &first.url(), "/ping")]);
+
+    wait_until(|| !results(&gateway).is_empty()).await;
+    assert_eq!(results(&gateway), [not_reachable(pb::AgentProbeFailure::Redirect)]);
+    assert_eq!((first.seen().len(), second.seen().len()), (1, 0));
+}
+
+/// Acceptance criterion 9: the worker does not read the route cache and does not load an entry.
+#[tokio::test]
+async fn the_claim_is_the_source_of_the_probes() {
+    let agent = TestAgent::start(|_| answer(200)).await;
+    let gateway = TestGateway::start(observed()).await;
+    assert!(gateway.host.calls().is_empty());
+    gateway.host.serve_probes(vec![probe_row(ORG, 1, &agent.url(), "/ping")]);
+
+    wait_until(|| !results(&gateway).is_empty()).await;
+    assert_eq!(results(&gateway), [REACHABLE]);
+    assert!(gateway.host.calls().is_empty(), "{:?}", gateway.host.calls());
+}
+
+#[tokio::test]
+async fn a_probe_has_no_credential_and_is_a_get() {
+    let agent = TestAgent::start(|seen| if seen.method == "GET" { answer(200) } else { echo(seen) }).await;
+    let gateway = TestGateway::start(observed()).await;
+    gateway.host.serve(vec![sealed_route("bot", 1, &agent.url())]);
+    gateway.iam.caller("key-a", Who::Key(10, "key-id-a", org_prn(ORG)));
+    gateway.iam.grant(10, &agent_prn(ORG, 1));
+    assert_eq!(call(&gateway, "bot").await, 200);
+    assert!(agent.seen()[0].headers.contains_key("authorization"), "the call has the credential");
+
+    gateway.host.serve_probes(vec![probe_row(ORG, 1, &agent.url(), "/ping"), probe_row(ORG, 1, &agent.url(), "")]);
+    wait_until(|| results(&gateway).len() == 2).await;
+    assert_eq!(results(&gateway), [REACHABLE, REACHABLE]);
+
+    let probes = probes_seen(&agent);
+    assert_eq!(probes.len(), 2);
+    assert_eq!(agent.seen().len(), 3, "each request of the worker has the user-agent of a probe");
+    for probe in probes {
+        assert_eq!((probe.method.as_str(), probe.body.len()), ("GET", 0));
+        assert!(!probe.headers.contains_key("authorization") && !probe.headers.contains_key("cookie"), "{:?}", probe.headers);
+    }
+}
+
+#[tokio::test]
+async fn a_gateway_that_is_not_ready_makes_no_claim() {
+    let setup = Setup {
+        agents: "denied_targets = [\"never.example.test\"]".to_owned(),
+        ready: false,
+        ..observed()
+    };
+    let names = Names::new();
+    let gateway = TestGateway::start_with(setup, Arc::clone(&names)).await;
+    // 10 ticks and more.
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert!(gateway.host.claims().is_empty(), "{:?}", gateway.host.claims());
+
+    names.set("never.example.test", "192.0.2.7");
+    wait_until(|| !gateway.host.claims().is_empty()).await;
+}
+
+#[tokio::test]
+async fn a_host_that_the_deny_list_holds_back_gives_no_report() {
+    let held = TestAgent::start(|_| answer(200)).await;
+    let control = TestAgent::start(|_| answer(200)).await;
+    // The name of the usage store does not resolve, so each target on its port can be the store.
+    let setup = Setup {
+        agents: format!(
+            "[usage]\nenabled = true\n[usage.store]\nkind = \"postgres\"\ndatabase_url = \"postgres://u:p@usage-db.invalid:{}/usage\"",
+            held.addr.port()
+        ),
+        ..observed()
+    };
+    let gateway = TestGateway::start(setup).await;
+    gateway.host.serve_probes(vec![probe_row(ORG, 1, &held.url(), "/ping"), probe_row(ORG, 2, &control.url(), "/ping")]);
+
+    wait_until(|| !results(&gateway).is_empty()).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(health_reports(&gateway).iter().map(|r| r.0.clone()).collect::<Vec<_>>(), [agent_prn(ORG, 2)]);
+    assert!(held.seen().is_empty());
+}
+
+#[tokio::test]
+async fn a_row_of_another_org_gets_no_probe() {
+    let foreign = TestAgent::start(|_| answer(200)).await;
+    let control = TestAgent::start(|_| answer(200)).await;
+    let gateway = TestGateway::start(observed()).await;
+    let mut bad = probe_row(ORG, 1, &foreign.url(), "/ping");
+    bad.agent_prn = agent_prn(OTHER_ORG, 1);
+    gateway.host.serve_probes(vec![bad, probe_row(ORG, 2, &control.url(), "/ping")]);
+
+    wait_until(|| !results(&gateway).is_empty()).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(health_reports(&gateway).iter().map(|r| r.0.clone()).collect::<Vec<_>>(), [agent_prn(ORG, 2)]);
+    assert!(foreign.seen().is_empty());
 }
