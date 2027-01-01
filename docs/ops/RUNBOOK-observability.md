@@ -360,7 +360,7 @@ below are **starting points** — tune `for:` durations and numeric thresholds p
 | `GatewayUsageStoreDrops` | `sum by (job, reason) (increase(gateway_usage_dropped_total{sink="store",reason!="shutdown"}[15m])) > 0` | warning |
 | `GatewayUsageStoreDown` | `min by (job) (gateway_usage_store_up) == 0` for 5m | warning |
 | `GatewayUsageRetentionBlocked` | `sum by (job) (increase(gateway_usage_retention_blocked_total[150m])) > 0` for 3h | warning |
-| `GatewayUsageReadsFailing` | more than 20 % of the usage reads of a replica in 10m have the result `store_unavailable`, `too_slow` or `error`, and at least 5 reads failed, for 10m | warning |
+| `GatewayUsageReadsFailing` | more than 20 % of the usage reads of a replica in 10m have the result `store_unavailable`, `too_slow`, `error` or `cancelled`, and at least 5 reads have such a result, for 10m | warning |
 | `GatewayGrpcCertificateReloadFailing` | `sum by (job, instance) (increase(gateway_grpc_tls_reload_failures_total[3m])) > 0` for 15m | warning |
 | `GatewayGrpcCertificateExpiringSoon` | `min by (job, instance) (gateway_grpc_tls_certificate_expiry_timestamp_seconds) - time() < 86400` for 5m | warning |
 | `TargetDown` | `up == 0` for 2m | critical |
@@ -2724,15 +2724,20 @@ partition), see [`RUNBOOK-gateway-usage.md`](./RUNBOOK-gateway-usage.md).
 
 ### `GatewayUsageReadsFailing` — usage reads fail (warning)
 
-**Meaning.** For 10 minutes more than 20 % of the usage reads of one replica failed, and at least 5
-reads failed. The Usage and Spend pages show an error for these reads. Chat requests are not
+**Meaning.** For 10 minutes more than 20 % of the usage reads of one replica failed or ended with no
+answer, and at least 5 reads did. The Usage and Spend pages show an error for these reads. Chat requests are not
 affected. A denied read and an IAM outage do not count.
 
 **Confirm.** Look at `gateway_usage_reads_total` by `result` for that `instance`, and at
-`gateway_usage_store_up`.
+`gateway_usage_store_up`. Also look at `gateway_usage_abandoned_reads_total`.
 
 **Remediation.**
 
+- `cancelled`: the client gave up before the answer, or the time limit of the server ended the call.
+  The console waits 10 s, and one call can take 14 s. `gateway_usage_abandoned_reads_total` counts
+  the reads of the database that ended after their call: `too_slow` or `store_unavailable` there
+  shows a slow or failed database. A read of the database goes on after a cancel, and it keeps its
+  place until it ends.
 - `store_unavailable`: the database does not answer, or it is too busy. See
   `GatewayUsageStoreDown`.
 - `too_slow`: a statement of a read stopped after 5 s, or a read reached its limit of 8 s.

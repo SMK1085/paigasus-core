@@ -896,7 +896,7 @@ tests:
           - exp_labels: { severity: warning, job: paigasus-gateway, instance: a }
             exp_annotations:
               summary: "Gateway usage reads fail"
-              description: 'For 10m more than 20 % of the usage reads of a replica failed. The Usage and Spend pages show an error for these reads. Chat requests are not affected. See RUNBOOK-observability.md, section "GatewayUsageReadsFailing".'
+              description: 'For 10m more than 20 % of the usage reads of a replica failed or ended with no answer. The Usage and Spend pages show an error for these reads. Chat requests are not affected. See RUNBOOK-observability.md, section "GatewayUsageReadsFailing".'
               runbook_url: "docs/ops/RUNBOOK-observability.md#gatewayusagereadsfailing--usage-reads-fail-warning"
 
   # GatewayUsageReadsFailing: one read of ten fails.
@@ -937,7 +937,7 @@ tests:
           - exp_labels: { severity: warning, job: paigasus-gateway, instance: a }
             exp_annotations:
               summary: "Gateway usage reads fail"
-              description: 'For 10m more than 20 % of the usage reads of a replica failed. The Usage and Spend pages show an error for these reads. Chat requests are not affected. See RUNBOOK-observability.md, section "GatewayUsageReadsFailing".'
+              description: 'For 10m more than 20 % of the usage reads of a replica failed or ended with no answer. The Usage and Spend pages show an error for these reads. Chat requests are not affected. See RUNBOOK-observability.md, section "GatewayUsageReadsFailing".'
               runbook_url: "docs/ops/RUNBOOK-observability.md#gatewayusagereadsfailing--usage-reads-fail-warning"
 
   # GatewayUsageReadsFailing: the result error counts.
@@ -954,7 +954,24 @@ tests:
           - exp_labels: { severity: warning, job: paigasus-gateway, instance: a }
             exp_annotations:
               summary: "Gateway usage reads fail"
-              description: 'For 10m more than 20 % of the usage reads of a replica failed. The Usage and Spend pages show an error for these reads. Chat requests are not affected. See RUNBOOK-observability.md, section "GatewayUsageReadsFailing".'
+              description: 'For 10m more than 20 % of the usage reads of a replica failed or ended with no answer. The Usage and Spend pages show an error for these reads. Chat requests are not affected. See RUNBOOK-observability.md, section "GatewayUsageReadsFailing".'
+              runbook_url: "docs/ops/RUNBOOK-observability.md#gatewayusagereadsfailing--usage-reads-fail-warning"
+
+  # GatewayUsageReadsFailing: the result cancelled counts, so a slow store that each caller gives up on is seen.
+  - interval: 1m
+    input_series:
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway",instance="a",method="GetUsageReport",result="cancelled"}'
+        values: '0+1x40'
+      - series: 'gateway_usage_reads_total{job="paigasus-gateway",instance="a",method="GetUsageReport",result="ok"}'
+        values: '0+1x40'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: GatewayUsageReadsFailing
+        exp_alerts:
+          - exp_labels: { severity: warning, job: paigasus-gateway, instance: a }
+            exp_annotations:
+              summary: "Gateway usage reads fail"
+              description: 'For 10m more than 20 % of the usage reads of a replica failed or ended with no answer. The Usage and Spend pages show an error for these reads. Chat requests are not affected. See RUNBOOK-observability.md, section "GatewayUsageReadsFailing".'
               runbook_url: "docs/ops/RUNBOOK-observability.md#gatewayusagereadsfailing--usage-reads-fail-warning"
 
   # GatewayUsageReadsFailing: a denied read and an IAM outage do not count.

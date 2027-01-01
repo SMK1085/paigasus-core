@@ -231,7 +231,8 @@ organization, for example `org_admin`.
 
 **The menu has the entry, but the page shows an error.** The capability follows the configuration,
 and not the database. Look at `gateway_usage_store_up` and at `gateway_usage_reads_total` by
-`result`. `store_unavailable`: see "When the database is down". `too_slow`: the time range or the
+`result`. `cancelled`: the client gave up before the answer. The console waits 10 s. Then look at
+`gateway_usage_abandoned_reads_total` for the result of the read of the database. `store_unavailable`: see "When the database is down". `too_slow`: the time range or the
 filter reads too many rows. `iam_unavailable`: the gateway cannot reach IAM.
 
 **The menu has no entry.** Usage is off, `grpc_addr` is not set (look for the warning at the start of

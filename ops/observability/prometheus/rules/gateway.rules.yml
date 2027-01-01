@@ -136,16 +136,17 @@ groups:
         labels: { severity: warning }
         annotations: { summary: "Gateway usage retention is blocked by a clock difference", description: "In two or more hourly checks, the clock of a gateway replica and the clock of the usage database differed by more than 1 hour. No usage data is deleted while this lasts, so the disk use of the database grows. See RUNBOOK-observability.md, section \"GatewayUsageRetentionBlocked\".", runbook_url: "docs/ops/RUNBOOK-observability.md#gatewayusageretentionblocked--the-usage-retention-deletes-nothing-warning" }
       - alert: GatewayUsageReadsFailing
-        # SMA-1158. Only the results that show a fault of the gateway or of the store count. An IAM outage has its own
+        # SMA-1158. Only the results that show a fault of the gateway or of the store count. `cancelled` counts too: the
+        # caller got no answer, and a slow store can show only this result. An IAM outage has its own
         # alerts, and GatewayUsageStoreDown covers a database that is down. At least 5 failed reads, because the pages
         # have few reads and one failed read must not fire. The series are primed at 0.
         expr: |
-          sum by (job, instance) (increase(gateway_usage_reads_total{result=~"store_unavailable|too_slow|error"}[10m]))
+          sum by (job, instance) (increase(gateway_usage_reads_total{result=~"store_unavailable|too_slow|error|cancelled"}[10m]))
             / sum by (job, instance) (increase(gateway_usage_reads_total[10m])) > 0.2
-          and sum by (job, instance) (increase(gateway_usage_reads_total{result=~"store_unavailable|too_slow|error"}[10m])) >= 5
+          and sum by (job, instance) (increase(gateway_usage_reads_total{result=~"store_unavailable|too_slow|error|cancelled"}[10m])) >= 5
         for: 10m
         labels: { severity: warning }
-        annotations: { summary: "Gateway usage reads fail", description: "For 10m more than 20 % of the usage reads of a replica failed. The Usage and Spend pages show an error for these reads. Chat requests are not affected. See RUNBOOK-observability.md, section \"GatewayUsageReadsFailing\".", runbook_url: "docs/ops/RUNBOOK-observability.md#gatewayusagereadsfailing--usage-reads-fail-warning" }
+        annotations: { summary: "Gateway usage reads fail", description: "For 10m more than 20 % of the usage reads of a replica failed or ended with no answer. The Usage and Spend pages show an error for these reads. Chat requests are not affected. See RUNBOOK-observability.md, section \"GatewayUsageReadsFailing\".", runbook_url: "docs/ops/RUNBOOK-observability.md#gatewayusagereadsfailing--usage-reads-fail-warning" }
       # SMA-1158. The metrics exist only when `[grpc_tls]` is set. The gateway reads the files once every 60 s.
       - alert: GatewayGrpcCertificateReloadFailing
         expr: sum by (job, instance) (increase(gateway_grpc_tls_reload_failures_total[3m])) > 0
