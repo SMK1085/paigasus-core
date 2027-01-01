@@ -183,6 +183,33 @@ connection is lost, the gateway opens a new one and tries the write one time mor
 of the store. A proxy or a server limit that ends idle connections in less than 60 s is also
 permitted.
 
+## Lost sessions
+
+A network path can drop with no reset. The server then does not know that the gateway is gone, and
+it keeps the session with its locks. With the Linux defaults, this can continue for more than 2
+hours. So the gateway sets these limits on its sessions. The server applies them.
+
+| Session | Limit between two statements of a transaction | What a lost session holds until then |
+|---|---|---|
+| Writes | 10 s | Row locks of one batch. The next try of that batch waits for them. |
+| Maintenance, one change | 10 s | The partition lock and exclusive table locks. Writes and ticks wait. |
+| Migration | 30 s | The migration lock and the locks of the tables that the migration changes. |
+| Reads | 10 s | A snapshot and read locks. No partition can be dropped. |
+
+Each limit counts only idle time. It does not end a long statement, for example a month move.
+
+The writes, the maintenance, the migration, the ping and the reads also set the TCP checks:
+`tcp_keepalives_idle = 30`, `tcp_keepalives_interval = 10`, `tcp_keepalives_count = 3` and
+`tcp_user_timeout = 15s`. The first three find a dead peer on a silent connection, in about 60
+seconds or less. `tcp_user_timeout` limits the time for which sent data stays with no
+acknowledgement. It does not count the time of a statement. A server on a Unix socket ignores these
+four settings. Between the gateway and a proxy, these settings apply to the path from the server to
+the proxy only. Then only the idle limits protect against a lost path behind the proxy.
+
+When the server ends a write session, the gateway tries the batch again. When it ends a maintenance
+session, the next tick makes the change. When it ends the migration session, the migration rolls
+back completely, and the gateway starts it again.
+
 ## Retention
 
 The gateway keeps the current month and the N full months before it. `0` keeps all. If you make the
