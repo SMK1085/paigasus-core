@@ -3,8 +3,8 @@
 // The links from the Usage and Spend tables to the Logs list (SMA-1164). A link keeps the range, the
 // calls and the filters of the source page, and adds the filter of its row. So the list holds the
 // records that the row counts. A row that the list cannot filter exactly gets no link: "Other", a row
-// with no id, the unknown model, and a model name that two rows have. A person has no filter, so the
-// table "By user" has no link. A plain module with no `server-only` and no `@connectrpc` import.
+// with no id, the unknown model, and a model name that two rows have. The table by model has no link
+// at all when it has the row "Other". A person has no filter, so the table "By user" has no link. A plain module with no `server-only` and no `@connectrpc` import.
 import { logsPath } from '../../../lib/node-tabs';
 import type { UsageScope } from '../usage/lists';
 import { MAX_MODEL, type UsageQuery, type UsageRange } from '../usage/query';
@@ -27,7 +27,8 @@ function modelLinkable(row: BreakdownRowView, rows: readonly BreakdownRowView[])
   // A model row of the tool policy judge has a name and no id. The unknown model has no name.
   if (row.other || (row.id === '' && row.name === UNKNOWN.model) || row.name.length > MAX_MODEL) return false;
   // The list filters by the name only, so it cannot give the records of one of two rows with one name.
-  return rows.filter((other) => !other.other && other.name === row.name).length === 1;
+  // "Other" holds the models after the first ones, and one of them can have this name.
+  return !rows.some((other) => other.other) && rows.filter((other) => other.name === row.name).length === 1;
 }
 
 /** `page` is the scope of the page that shows the report, and `range` the range of that report. */

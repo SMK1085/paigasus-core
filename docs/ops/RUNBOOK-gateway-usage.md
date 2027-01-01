@@ -335,8 +335,10 @@ Limits of the list:
 - The filters "Model", "Result", "No price" and "Estimated" have no index of their own. Each one
   reads along the index of the scope, so its time grows with the records of the range.
 
-The links of the Usage and Spend tables open this list with the same range and filter. The list can
-differ from the row in these cases:
+The links of the Usage and Spend tables open this list with the same range, calls and filters. The
+table "By model" has no link when it has the row "Other", that is, when the report has more than 10
+models. The list filters by the model name, and "Other" can hold a second model with the name of a
+row. The list can differ from a linked row in these cases:
 
 - The retention removed single requests of the range (see above).
 - Requests arrived after the report page was made.

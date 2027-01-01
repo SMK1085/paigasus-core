@@ -110,7 +110,7 @@ describe('reportLinks', () => {
   });
 
   it('gives no link to a row that the list cannot filter', () => {
-    const rows = [model, row('1:', '', 'Unknown model'), row('2:m2', 'm2', 'm'.repeat(129)), row('3:m3', 'm3', 'twice'), row('4:m4', 'm4', 'twice'), row('5:other', '', 'Other', { other: true })];
+    const rows = [model, row('1:', '', 'Unknown model'), row('2:m2', 'm2', 'm'.repeat(129)), row('3:m3', 'm3', 'twice'), row('4:m4', 'm4', 'twice')];
     const breakdowns = {
       model: rows,
       key: [row('0:', '', 'No API key')],
@@ -124,6 +124,19 @@ describe('reportLinks', () => {
     expect(links.rows.team).toEqual({});
     expect(links.rows.project).toEqual({});
     expect(links.rows.principal).toBeUndefined();
+  });
+
+  // "Other" holds the models after the first ones. It can hold a second model with the name of a
+  // visible row, and the list filters by the name. So the page cannot know that a link is exact.
+  it('gives no model link when the table has the row "Other"', () => {
+    const other = row('1:other', '', 'Other', { other: true });
+    const breakdowns = { model: [model, other], key: [row('0:k', KEY, 'ci-bot'), other], team: [row('0:t', TEAM, 'T'), other], project: [row('0:p', PROJECT, 'P'), other] };
+    const { links } = linksOf({}, report({ breakdowns }));
+    expect(links.rows.model).toEqual({});
+    // The other tables filter by an id, and one id is one row. "Other" holds other ids only.
+    expect(Object.keys(links.rows.key ?? {})).toEqual(['0:k']);
+    expect(Object.keys(links.rows.team ?? {})).toEqual(['0:t']);
+    expect(Object.keys(links.rows.project ?? {})).toEqual(['0:p']);
   });
 
   it('links a model of the tool policy judge, which has no id', () => {

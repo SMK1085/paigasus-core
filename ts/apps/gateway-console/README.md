@@ -155,7 +155,7 @@ A filter that the console refuses makes the `ListUsageFacets` call only. A team 
 
 ### Links from Usage and Spend
 
-A name in the tables "By model", "By API key", "By team" and "By project" opens the list with the range and the filters of the page, plus the value of the row. The Spend page also has the link "Show the requests with no price" when a request has no price. There is no link for a row "By user" (the list has no person filter), for the card "Failed", for "Other", or for a value with no ID or name. A model name that occurs in two rows, or that is longer than 128 characters, gets no link. In the own view, only model rows and the link for the requests with no price show. The runbook says when the list can differ from the row.
+A name in the tables "By model", "By API key", "By team" and "By project" opens the list with the range and the filters of the page, plus the value of the row. The Spend page also has the link "Show the requests with no price" when a request has no price. There is no link for a row "By user" (the list has no person filter), for the card "Failed", for "Other", or for a value with no ID or name. A model name that occurs in two rows, or that is longer than 128 characters, gets no link. A report table holds the first 10 rows, and "Other" holds the rest. When the table "By model" has the row "Other", no model has a link, because "Other" can hold a second model with the same name and the list filters by the name. The other tables filter by an ID, so "Other" does not change their links. In the own view, only model rows and the link for the requests with no price show. The runbook says when the list can differ from the row.
 
 ## The approval page
 

@@ -340,8 +340,17 @@ describe('the links to the requests', () => {
   });
 
   it('gives no link to the row Other and to the card Failed', async () => {
-    await show(okLoad({ breakdowns: [{ dimension: UsageDimension.MODEL, rows: [{ id: 'm1', name: 'gpt' }], other: { requests: 4n } }] }));
-    expect(within(region('By model')).getAllByRole('link')).toHaveLength(1);
+    await show(
+      okLoad({
+        breakdowns: [
+          { dimension: UsageDimension.MODEL, rows: [{ id: 'm1', name: 'gpt' }], other: { requests: 4n } },
+          { dimension: UsageDimension.TEAM, rows: [{ id: TEAM, name: 'Platform Team' }], other: { requests: 4n } },
+        ],
+      }),
+    );
+    // "Other" can hold a second model with the name of a visible row, so no model has a link.
+    expect(within(region('By model')).queryAllByRole('link')).toHaveLength(0);
+    expect(within(region('By team')).getAllByRole('link')).toHaveLength(1);
     expect(screen.getAllByText('Failed')[0]?.closest('a')).toBeNull();
   });
 
