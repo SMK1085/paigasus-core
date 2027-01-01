@@ -1214,7 +1214,8 @@ timers. Run the m0015 block before the m0014 block.
 
 Migration `m0016_create_external_agent` adds a column to `agent` and to `inbox`, and three tables for
 the external agents (SMA-1039). Each hosted agent and each inbox keeps its values. The egress sidecar
-of this release waits for the last migration, `m0017_add_agent_credential` (see the next section). Do
+of this release waits for the last migration, `m0018_add_agent_probe_work` (see the second section
+after this one). Do
 the upgrade in this order:
 
 1. Deploy the IAM that knows the actions `ManageExternalAgents` and `ReadAgentRoutes`. An older IAM
@@ -1236,7 +1237,8 @@ external agents and their change record. Run the m0016 block before the m0015 bl
 
 Migration `m0017_add_agent_credential` adds the columns for the credential of an external agent to
 `agent_external` (SMA-1045). Each existing external agent has no credential. The egress sidecar waits
-for this migration, because it is the last one. Do the upgrade in this order:
+for the last migration, `m0018_add_agent_probe_work` (see the next section). Do the upgrade in this
+order:
 
 1. Deploy the IAM that knows the action `ResealAgentCredentials` before the host. With an older IAM, only
    the two reseal calls fail: `ListExternalAgentCredentialsToReseal` and
@@ -1252,6 +1254,21 @@ for this migration, because it is the last one. Do the upgrade in this order:
 **Rollback.** See the README of the agent host, section "Rollback", `#### m0017`. The block loses the
 credentials of the external agents. An admin must set them again. Run the m0017 block before the m0016
 block.
+
+#### Upgrade order for migration m0018
+
+Migration `m0018_add_agent_probe_work` adds five columns to `agent_observation` for the health probes
+and the credential result of an external agent (SMA-1047). The egress sidecar waits for this
+migration, because it is the last one. Do the upgrade in this order:
+
+1. Deploy the new agent host. Its boot applies the migration.
+2. Deploy the new egress sidecar after the host, or together with it.
+3. Replace ALL replicas before you deploy a gateway that probes. An old replica does not reset the
+   new columns. An old replica that restarts after m0018 does not start.
+
+**Rollback.** See the README of the agent host, section "Rollback", `#### m0018`. The block loses the
+credential results and the probe schedule. It loses no value that an admin set. Run the m0018 block
+before the m0017 block.
 
 #### The credentials of external agents
 
@@ -1453,7 +1470,7 @@ credential to the old key after the command found nothing.
 1. Deploy IAM and the gateway first. An older IAM makes every Defer a Deny. This is safe. An older
    IAM also sends an empty `authorized_party` (SMA-954), so every approval is 403.
 2. Deploy the agent host with no `[approvals]` section. The boot runs all migrations.
-   The egress sidecar of the same release waits for the last migration, `m0017_add_agent_credential`. Deploy
+   The egress sidecar of the same release waits for the last migration, `m0018_add_agent_probe_work`. Deploy
    the sidecar and the host together. A new sidecar next to an old host waits with no time limit.
 3. Deploy the gateway-console confirmation page of the second release (PR 2). With the Helm chart,
    set `agentHost.grpcPort` and put `grpc_addr` with the same port in `configToml`. The chart then
@@ -1694,15 +1711,15 @@ organization in the agents console. It does not show that a user may read an inb
 
 #### Upgrade order for the operator API
 
-Do the upgrade in this order. Section 5, "Upgrade order for migration m0014" and the three sections after it, give the order for
+Do the upgrade in this order. Section 5, "Upgrade order for migration m0014" and the four sections after it, give the order for
 the migration and the sidecar. Follow it.
 
-1. Deploy the new agent host. Its boot applies m0014, m0015, m0016 and m0017. The new capabilities appear on
+1. Deploy the new agent host. Its boot applies m0014, m0015, m0016, m0017 and m0018. The new capabilities appear on
    `/v1/service-info`.
 2. Deploy the new egress sidecar after the host, or together with it.
 3. Check the host after the upgrade. `GET /v1/service-info` must list `agents.operations`. The
    table `agent_host_migrations` must hold the rows `m0014_add_replay`, `m0015_add_timer_paused`,
-   `m0016_create_external_agent` and `m0017_add_agent_credential`.
+   `m0016_create_external_agent`, `m0017_add_agent_credential` and `m0018_add_agent_probe_work`.
    No pod may wait for them.
 4. Deploy the new agents console after the host. An older host has no `agents.operations`, and the
    console hides the inbox pages for it.
