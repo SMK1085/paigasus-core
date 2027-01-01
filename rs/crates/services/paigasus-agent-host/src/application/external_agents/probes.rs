@@ -6,6 +6,7 @@
 //! **The right** is `ReportAgentObservations` at Root, for the two calls. See [`AgentRoutes`].
 
 use paigasus_agent_host_core::external_agent::{ClaimedProbe, CredentialReport, HealthReport};
+use paigasus_observability::names;
 
 use super::AgentRoutes;
 use crate::application::agents::AdminError;
@@ -23,6 +24,23 @@ pub enum ObservationReport {
     Credential(Option<CredentialReport>),
     /// An entry with no observation, or with one that this binary does not know.
     Unknown,
+}
+
+/// The values of the label `kind` of the report counter.
+const KINDS: [&str; 2] = ["health", "credential"];
+
+/// Make each series of the report counter at 0, so that `increase()` sees the first entry.
+pub fn prime_agent_observation_metrics() {
+    for kind in KINDS {
+        for applied in [true, false] {
+            metrics::counter!(names::AGENT_HOST_AGENT_OBSERVATION_REPORTS_TOTAL, "kind" => kind, "result" => result_label(applied)).increment(0);
+        }
+    }
+}
+
+/// The value of the label `result` of the report counter.
+fn result_label(applied: bool) -> &'static str {
+    if applied { "applied" } else { "ignored" }
 }
 
 /// The result of one report. An entry that is late or not valid counts as ignored.
@@ -43,7 +61,12 @@ impl AgentRoutes {
         if !health || max == 0 {
             return Ok(Vec::new());
         }
-        Ok(self.registry.claim_health_probes(max, self.timing).await?.probes)
+        let claim = self.registry.claim_health_probes(max, self.timing).await?;
+        // A claim with no row has no age. The gauge then keeps its value.
+        if let Some(age) = claim.oldest_due_age {
+            metrics::gauge!(names::AGENT_HOST_AGENT_PROBE_LAG_SECONDS).set(age.as_secs_f64());
+        }
+        Ok(claim.probes)
     }
 
     /// The length of a claim in full seconds.
@@ -61,11 +84,26 @@ impl AgentRoutes {
         }
         let mut counts = ReportCounts::default();
         for report in &reports {
-            let applied = match report {
-                ObservationReport::Health(Some(report)) => self.registry.report_health(report).await?,
-                ObservationReport::Credential(Some(report)) => self.registry.report_credential(report).await?,
-                ObservationReport::Health(None) | ObservationReport::Credential(None) | ObservationReport::Unknown => false,
+            let (kind, applied) = match report {
+                ObservationReport::Health(report) => (
+                    Some(KINDS[0]),
+                    match report {
+                        Some(report) => self.registry.report_health(report).await?,
+                        None => false,
+                    },
+                ),
+                ObservationReport::Credential(report) => (
+                    Some(KINDS[1]),
+                    match report {
+                        Some(report) => self.registry.report_credential(report).await?,
+                        None => false,
+                    },
+                ),
+                ObservationReport::Unknown => (None, false),
             };
+            if let Some(kind) = kind {
+                metrics::counter!(names::AGENT_HOST_AGENT_OBSERVATION_REPORTS_TOTAL, "kind" => kind, "result" => result_label(applied)).increment(1);
+            }
             if applied {
                 counts.applied += 1;
             } else {

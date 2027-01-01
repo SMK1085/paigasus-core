@@ -275,11 +275,16 @@ These families exist only when `[grpc_tls]` is set (SMA-1064). Each replica repo
 | `agent_host_grpc_tls_reload_failures_total` | counter | none | Reload attempts that kept the old certificate. The host reads the two files every 60 s. A file that cannot be used counts on each attempt. It starts at 0. |
 | `agent_host_grpc_tls_handshake_failures_total` | counter | `reason` (`failed`, `timeout`, `evicted`) | TLS handshakes that did not complete: a TLS error (for example a plain-text client), no end in 5 s, or closed because 512 handshakes were open. Each `reason` starts at 0. |
 
-### 2.15 The routes of the external agents
+### 2.15 The external agents
 
 | Metric | Type | Labels | Meaning |
 |---|---|---|---|
 | `agent_host_agent_routes_skipped_total` | counter | none | External agents that an answer of `ListAgentRoutes` left out. It counts one for each agent and each answer. The warning in the log names the agent and the cause. Cause 1: the row holds a word that this binary does not know. The usual reason is an old replica next to a newer release: replace the old replica. Cause 2: the agent has a credential, and the request did not set `accepts_sealed_credentials`. The gateway is then too old: it cannot send the credential, and it answers 404 for this agent. Deploy a gateway later than 0.12.0. |
+| `agent_host_agent_observation_reports_total` | counter | `kind` (`health`, `credential`), `result` (`applied`, `ignored`) | Report entries of the gateways. `ignored` means that the entry was late or not valid. The host does not count an entry that has no kind. |
+| `agent_host_agent_probe_lag_seconds` | gauge | none | The age of the oldest due health probe at the last claim that returned an agent. Each replica reports the lag of its own last claim, so a dashboard uses `max()`. The value stays when no gateway claims. |
+
+A lag above one period for some minutes means that the gateways fall behind. Then use a larger
+`max_parallel`, or add one gateway replica.
 
 ---
 

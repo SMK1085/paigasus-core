@@ -2162,3 +2162,75 @@ async fn a_report_has_at_most_100_entries() {
     assert_eq!(observation_state(&db, &id).await, before);
     assert_eq!(observe(&mut c, accepted(100)).await.expect("a report"), (100, 0));
 }
+
+/// SMA-1047: the host counts each report entry that has a kind, and the gauge of the probe lag shows
+/// the oldest due time of the last claim that returned a row.
+#[tokio::test]
+async fn the_reports_and_the_lag_have_metrics() {
+    use paigasus_observability::names::{AGENT_HOST_AGENT_OBSERVATION_REPORTS_TOTAL, AGENT_HOST_AGENT_PROBE_LAG_SECONDS};
+
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    let ids = [AgentId::new(org(), u(1)), AgentId::new(org(), u(2))];
+    for (id, (label, age)) in ids.iter().zip([("older", 90), ("newer", 5)]) {
+        register_external(&db, id, label).await;
+        let sql = format!("UPDATE agent_observation SET health_due_at = now() - interval '{age} seconds' WHERE agent_id = '{}'", id.uuid());
+        db.execute_unprepared(&sql).await.expect("set the due time");
+    }
+    let mut c = serve(&db, gateway()).await;
+
+    // The server task runs on this thread, so the local recorder gets its metrics.
+    let recorder = DebuggingRecorder::new();
+    let snapshotter = recorder.snapshotter();
+    let _guard = metrics::set_default_local_recorder(&recorder);
+    let lag = || {
+        snapshotter.snapshot().into_vec().into_iter().find_map(|(key, _, _, value)| match value {
+            DebugValue::Gauge(v) if key.key().name() == AGENT_HOST_AGENT_PROBE_LAG_SECONDS => Some(v.into_inner()),
+            _ => None,
+        })
+    };
+
+    assert_eq!(claim(&mut c, 50, &[]).await.expect("a claim").probes.len(), 2);
+    let first = lag().expect("the gauge of the lag");
+    assert!((90.0..120.0).contains(&first), "{first}");
+    // A snapshot takes the value of the gauge. So set a mark that no claim can give.
+    metrics::gauge!(AGENT_HOST_AGENT_PROBE_LAG_SECONDS).set(-1.0);
+    assert_eq!(claim(&mut c, 50, &[]).await.expect("a claim").probes, []);
+    assert_eq!(lag(), Some(-1.0), "a claim with no row does not set the gauge");
+
+    let id = &ids[0];
+    let unreadable = pb::AgentHealthObservation {
+        claim_id: "x".to_owned(),
+        reachable: true,
+        ..Default::default()
+    };
+    let stale = pb::AgentHealthObservation {
+        claim_id: "99".to_owned(),
+        reachable: true,
+        ..Default::default()
+    };
+    let reports = vec![
+        failure_entry(id, pb::AgentProbeFailure::HttpStatus.into(), 503),
+        entry(id, Some(Observed::Health(stale))),
+        entry(id, Some(Observed::Health(unreadable))),
+        credential_entry(id, pb::AgentCredentialResult::Accepted),
+        entry(id, None),
+    ];
+    assert_eq!(observe(&mut c, reports).await.expect("a report"), (2, 3));
+    let mut series: Vec<(String, u64)> = snapshotter
+        .snapshot()
+        .into_vec()
+        .into_iter()
+        .filter(|(key, ..)| key.key().name() == AGENT_HOST_AGENT_OBSERVATION_REPORTS_TOTAL)
+        .map(|(key, _, _, value)| {
+            let mut labels: Vec<_> = key.key().labels().map(|l| format!("{}={}", l.key(), l.value())).collect();
+            labels.sort_unstable();
+            match value {
+                DebugValue::Counter(n) => (labels.join(" "), n),
+                other => panic!("not a counter: {other:?}"),
+            }
+        })
+        .collect();
+    series.sort_unstable();
+    let want = [("kind=credential result=applied", 1), ("kind=health result=applied", 1), ("kind=health result=ignored", 2)];
+    assert_eq!(series, want.map(|(labels, n)| (labels.to_owned(), n)));
+}

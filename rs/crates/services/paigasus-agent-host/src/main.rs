@@ -91,6 +91,7 @@ use paigasus_agent_host::application::agents::model_admission::ModelAdmission;
 use paigasus_agent_host::application::approvals::ApprovalDesk;
 use paigasus_agent_host::application::credentials::CredentialAdmin;
 use paigasus_agent_host::application::delivery::{DeliveryAdmin, DeliveryAdminSettings};
+use paigasus_agent_host::application::external_agents::probes::prime_agent_observation_metrics;
 use paigasus_agent_host::application::external_agents::{AgentRoutes, ExternalAgentAdmin};
 use paigasus_agent_host::application::inbox_sampler::{InboxSampler, SamplerSettings, run_inbox_sampler};
 use paigasus_agent_host::application::operator::{OperatorMemory, wire_access_rule};
@@ -253,6 +254,7 @@ async fn run(config: Config) -> anyhow::Result<()> {
         prime_tool_decision_metrics();
         prime_outbox_metrics();
         prime_approval_metrics();
+        prime_agent_observation_metrics();
         prime_trace_metrics(&config.telemetry.traces.exporter_names());
     }
 
@@ -1301,6 +1303,14 @@ fn describe_agent_host_metrics() {
     describe_counter!(
         names::AGENT_HOST_AGENT_ROUTES_SKIPPED_TOTAL,
         "External agents that a route answer left out, because the row holds a word that this binary does not know, or the agent has a credential and the gateway does not accept one."
+    );
+    describe_counter!(
+        names::AGENT_HOST_AGENT_OBSERVATION_REPORTS_TOTAL,
+        "Report entries of the gateways about external agents, labeled by kind (health/credential) and result (applied/ignored)."
+    );
+    describe_gauge!(
+        names::AGENT_HOST_AGENT_PROBE_LAG_SECONDS,
+        "Age in seconds of the oldest due health probe at the last claim that returned an agent. Per-replica."
     );
     describe_histogram!(names::AGENT_HOST_SCHEDULER_PASS_DURATION_SECONDS, "Duration of one scheduler pass in seconds.");
     describe_gauge!(

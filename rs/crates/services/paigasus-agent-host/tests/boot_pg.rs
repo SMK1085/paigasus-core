@@ -242,6 +242,13 @@ async fn a_booted_host_renders_the_primed_alert_counters_at_zero() {
     assert!(sample_value(&text, "agent_host_lease_takeovers_total", &[]).abs() < f64::EPSILON);
     assert!(sample_value(&text, "agent_host_inbox_events_dead_total{", &["reason=\"max_attempts\""]).abs() < f64::EPSILON);
     assert!(sample_value(&text, "agent_host_outbox_deliveries_total{", &["kind=\"webhook\"", "result=\"dead\""]).abs() < f64::EPSILON);
+    for kind in ["health", "credential"] {
+        for result in ["applied", "ignored"] {
+            let labels = [format!("kind=\"{kind}\""), format!("result=\"{result}\"")];
+            let parts = [labels[0].as_str(), labels[1].as_str()];
+            assert!(sample_value(&text, "agent_host_agent_observation_reports_total{", &parts).abs() < f64::EPSILON, "{kind}/{result}");
+        }
+    }
 }
 
 /// The inbox of a timer boot test, with one due follow-up. Its `next_fire_at` is a minute old.
