@@ -2156,6 +2156,25 @@ async fn a_report_applies_its_entries_in_order_and_ignores_a_bad_one() {
     assert_eq!((observation.credential_result, observation.reason.as_str()), (CredentialResult::Refused, "http-503"));
 }
 
+/// The first claim gives the id 1. The stored sequence of an agent with no claim is 0, so the id 0
+/// must not match it.
+#[tokio::test]
+async fn a_report_with_the_claim_id_0_is_ignored_for_an_agent_with_no_claim() {
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    let id = AgentId::new(org(), u(1));
+    register_external(&db, &id, "support").await;
+    let before = observation_state(&db, &id).await;
+    assert_eq!(before, "not_checked not_known false true false false 0");
+    let mut c = serve(&db, gateway()).await;
+    let health = pb::AgentHealthObservation {
+        claim_id: "0".to_owned(),
+        reachable: true,
+        ..Default::default()
+    };
+    assert_eq!(observe(&mut c, vec![entry(&id, Some(Observed::Health(health)))]).await.expect("a report"), (0, 1));
+    assert_eq!(observation_state(&db, &id).await, before);
+}
+
 #[tokio::test]
 async fn a_report_has_at_most_100_entries() {
     let Some((_node, _url, db)) = migrated_postgres().await else { return };

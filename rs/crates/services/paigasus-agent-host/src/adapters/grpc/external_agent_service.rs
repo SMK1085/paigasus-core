@@ -286,6 +286,8 @@ fn failure_of(failure: i32, http_status: u32) -> Option<ProbeFailure> {
     }
 }
 
+/// `None` is an entry that is not valid. The first claim of an agent has the id 1. An agent with no
+/// claim has the stored sequence 0, so an id below 1 must not get to the store.
 fn health_report_of(agent: Option<AgentId>, route_generation: i64, health: &pb::AgentHealthObservation) -> Option<HealthReport> {
     let result = if health.reachable {
         HealthResult::Reachable
@@ -295,7 +297,7 @@ fn health_report_of(agent: Option<AgentId>, route_generation: i64, health: &pb::
     Some(HealthReport {
         agent: agent?,
         route_generation,
-        claim_seq: health.claim_id.parse::<i64>().ok()?,
+        claim_seq: health.claim_id.parse::<i64>().ok().filter(|seq| *seq > 0)?,
         result,
     })
 }
