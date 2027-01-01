@@ -477,7 +477,7 @@ async fn serve() -> anyhow::Result<()> {
     runtime::supervise(servers, shutdown_signal(), tx, limits.charge_tasks, history.tasks, lanes, usage_tasks).await
 }
 
-/// Registers `# HELP`/`# TYPE` exposition text for the 78 metric families listed below (SMA-755 counted
+/// Registers `# HELP`/`# TYPE` exposition text for the 83 metric families listed below (SMA-755 counted
 /// them; the number is a plain count, not a gate). `paigasus-gateway` emits them (spec §4.1 and later), via the `names::` consts so this can't drift from `names::ALL`. Mirrors
 /// the meanings documented in `docs/ops/RUNBOOK-observability.md` §2.3.
 fn describe_gateway_metrics() {
@@ -630,6 +630,23 @@ fn describe_gateway_metrics() {
     describe_counter!(
         names::GATEWAY_AGENT_CREDENTIAL_OPEN_FAILURES_TOTAL,
         "Sealed credentials of external agents that did not open, labeled by reason (unknown_key_id, aad_mismatch, format, internal) (SMA-1045)."
+    );
+    describe_counter!(
+        names::GATEWAY_AGENT_PROBES_TOTAL,
+        "Health probes of external agents that ended, labeled by result (reachable, not_reachable, skipped) (SMA-1047)."
+    );
+    describe_counter!(
+        names::GATEWAY_AGENT_PROBE_WORKER_PAUSES_TOTAL,
+        "Starts of a state with no health probe, labeled by reason (not_ready, host_unimplemented, task_ended) (SMA-1047)."
+    );
+    describe_histogram!(names::GATEWAY_AGENT_PROBE_DURATION_SECONDS, "Seconds of one health probe of an external agent (SMA-1047).");
+    describe_counter!(
+        names::GATEWAY_AGENT_PROBE_CLAIMS_TOTAL,
+        "Claims of probe work at the agent host, labeled by result (ok, full, failed) (SMA-1047)."
+    );
+    describe_counter!(
+        names::GATEWAY_AGENT_OBSERVATION_REPORTS_TOTAL,
+        "Observations of external agents for the agent host, labeled by kind (health, credential) and result (sent, failed, held_back, dropped) (SMA-1047)."
     );
     describe_counter!(
         names::GATEWAY_TOOL_HISTORY_STORE_ERRORS_TOTAL,
