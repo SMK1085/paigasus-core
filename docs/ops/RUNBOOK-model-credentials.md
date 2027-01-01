@@ -2044,8 +2044,9 @@ If IAM does not answer the question about the rights, the page does not show the
 | `ReadUsage` | `org_admin`, `team_admin`, `project_admin`, in their scope. `platform_admin` everywhere | All records of the scope |
 | `ReadOwnUsage` | `org_member`, in its organization. `platform_admin` everywhere | The records of the caller only |
 
-No page reads these actions yet. A rollback of IAM does not remove the actions from the stored
-policies.
+The gateway uses these actions for its usage reads (SMA-1158, see
+[`RUNBOOK-gateway-usage.md`](./RUNBOOK-gateway-usage.md), section "Read usage"). A rollback of IAM
+does not remove the actions from the stored policies.
 
 On an archived level, or below one, the page shows the lists with no controls. A person with the
 restore right of that level still sees the list of keys.

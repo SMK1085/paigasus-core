@@ -10,12 +10,41 @@
 /// The expression is split on each char outside `[a-z0-9_]`, and only the tokens with one of the
 /// three real metric prefixes are kept. That drops label keys, function names and template
 /// variables (`$__rate_interval` splits into `__rate_interval`, which fails the prefix check)
-/// without a list of them.
+/// without a list of them. The value of a label is not a metric name, so each quoted text is removed
+/// first. The value of `__name__` is a metric name and stays.
 pub fn metric_idents(expr: &str) -> Vec<String> {
-    expr.split(|c: char| !(c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_'))
+    without_label_values(expr)
+        .split(|c: char| !(c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_'))
         .filter(|token| !token.is_empty() && (token.starts_with("iam_") || token.starts_with("gateway_") || token.starts_with("agent_host_")))
         .map(str::to_owned)
         .collect()
+}
+
+/// `expr` with no quoted text, except a value of `__name__`.
+fn without_label_values(expr: &str) -> String {
+    let mut out = String::new();
+    let mut chars = expr.chars();
+    while let Some(c) = chars.next() {
+        if !matches!(c, '"' | '\'' | '`') {
+            out.push(c);
+            continue;
+        }
+        let keep = out.trim_end_matches(['=', '~', '!', ' ']).ends_with("__name__");
+        out.push(' ');
+        while let Some(inner) = chars.next() {
+            if inner == c {
+                break;
+            }
+            if keep {
+                out.push(inner);
+            }
+            if inner == '\\' && c != '`' {
+                chars.next();
+            }
+        }
+        out.push(' ');
+    }
+    out
 }
 
 /// The family name of a series name: a trailing `_bucket`, `_sum` or `_count` is removed, because
@@ -132,6 +161,18 @@ mod tests {
     fn metric_idents_drops_labels_functions_and_template_vars() {
         let expr = "histogram_quantile(0.99, sum by (le, status_class) (rate(iam_http_request_duration_seconds_bucket{job=\"iam\"}[$__rate_interval])))";
         assert_eq!(metric_idents(expr), vec!["iam_http_request_duration_seconds_bucket".to_string()]);
+    }
+
+    #[test]
+    fn metric_idents_drops_the_values_of_labels() {
+        let expr = r#"a{x="1"} + iam_a_total{result="iam_unavailable", kind=~"gateway_b|agent_host_c", q="\"iam_d"} > 0"#;
+        assert_eq!(metric_idents(expr), vec!["iam_a_total".to_string()]);
+    }
+
+    #[test]
+    fn metric_idents_keeps_the_value_of_the_name_label() {
+        let expr = r#"{__name__="iam_a_total"} or {__name__ =~ "gateway_b_total"}"#;
+        assert_eq!(metric_idents(expr), vec!["iam_a_total".to_string(), "gateway_b_total".to_string()]);
     }
 
     #[test]
