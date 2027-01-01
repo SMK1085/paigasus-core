@@ -50,6 +50,9 @@ pub fn member_principal() -> String {
     principal(7)
 }
 
+/// The id of the API key [`KEY`]. IAM gives a UUID, and a record holds no other key id.
+pub const KEY_ID: Uuid = Uuid::from_u128(0x0190a100_0000_7000_8000_0000000000e5);
+
 /// One unary gRPC answer: a message, or a status with no message.
 fn answer(outcome: Result<Vec<u8>, i32>) -> axum::response::Response {
     let builder = axum::response::Response::builder().header("content-type", "application/grpc");
@@ -106,7 +109,7 @@ pub async fn fake_iam() -> FakeModelIam {
         Ok(iam_pb::IntrospectApiKeyResponse {
             principal_prn: key_principal(),
             status: "active".to_owned(),
-            key_id: "key-1".to_owned(),
+            key_id: KEY_ID.to_string(),
             scope_prn: org_prn(ORG),
             ..Default::default()
         })
@@ -178,6 +181,11 @@ pub struct UsageGateway {
 /// A gateway with `top` before the tables of its file and `tables` at its end. `{grpc}` in `top`
 /// is a free address, the `grpc` field.
 pub async fn spawn(top: &str, tables: &str, iam: &FakeModelIam, upstream: &str) -> UsageGateway {
+    spawn_with_env(top, tables, iam, upstream, &[]).await
+}
+
+/// [`spawn`] with more environment variables.
+pub async fn spawn_with_env(top: &str, tables: &str, iam: &FakeModelIam, upstream: &str, env: &[(&str, &str)]) -> UsageGateway {
     let dir = TempDir::new().unwrap();
     let file = |name: &str, bytes: &[u8]| -> String {
         let path = dir.path().join(name);
@@ -207,7 +215,7 @@ pub async fn spawn(top: &str, tables: &str, iam: &FakeModelIam, upstream: &str) 
         "#
     );
     UsageGateway {
-        gateway: Gateway::start(dir, addr, &text),
+        gateway: Gateway::start_with_env(dir, addr, &text, env),
         grpc,
     }
 }

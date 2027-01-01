@@ -10,12 +10,15 @@ use std::time::{Duration, Instant};
 use axum::http::StatusCode;
 use paigasus_proto::paigasus::gateway::v1 as pb;
 use sea_orm::{ConnectionTrait, TransactionTrait};
+use support::MockOpenAi;
 use support::gateway_process::{ORG, closed_addr, upstream};
+use support::judge_mock::{JudgeMock, JudgeReply};
 use support::model_iam::{org_prn, project_prn, team_prn};
 use support::tcp_gate::{GateMode, TcpGate};
 use support::usage_pg::{self, connect, scalar_i64};
 use support::usage_seed::{record, tokens, write};
 use support::usage_service::*;
+use tempfile::TempDir;
 use tonic::Code;
 use tonic_types::StatusExt;
 use uuid::Uuid;
@@ -543,4 +546,91 @@ async fn a_stop_with_a_blocked_read_ends_in_time() {
     assert!(status.success(), "{status}: {}", service.gateway.log());
     let _ = read.await.expect("a task");
     assert!(client.get_usage_report(bearer(ADMIN, report_of(org_prn(ORG), today()))).await.is_err());
+}
+
+/// SMA-1173: a judged tool call of a real gateway process is a system call in the usage service.
+#[tokio::test]
+async fn a_judged_tool_call_is_in_the_system_calls() {
+    let Some((_pg, url)) = usage_pg::empty_postgres().await else { return };
+    let iam = fake_iam().await;
+    let upstream = MockOpenAi::spawn_json(
+        StatusCode::OK,
+        r#"{"id":"c","object":"chat.completion","created":1,"model":"vendor-chat","choices":[{"index":0,"message":{"role":"assistant","content":null,"tool_calls":[{"id":"call_1","type":"function","function":{"name":"fetch","arguments":"{}"}}]},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}"#,
+    )
+    .await;
+    let judge = JudgeMock::spawn(|_, _| JudgeReply::verdict(false, "", 40));
+    let policies = TempDir::new().unwrap();
+    // An empty floor: with no floor file, the policy is unavailable and no judge call goes out.
+    std::fs::write(policies.path().join("floor.cedar"), "").expect("a floor");
+    let tables = format!(
+        "{}[tool_interception]\nenabled = true\n[tool_policy]\nenabled = true\non_policy_unavailable = \"closed\"\ndefault_mode = \"enforce\"\nsource = {{ kind = \"file\", dir = \"{}\" }}\n\
+         [tool_policy.detectors.judge]\nbase_url = \"{}\"\nmodel = \"mock-judge\"\napi_key_env = \"JUDGE_API_KEY\"\nalways_tools = [\"fetch\"]\n\
+         [[tool_policy.org]]\nid = \"{ORG}\"\nmode = \"enforce\"\njudge = true\n",
+        usage_tables(&url),
+        policies.path().display(),
+        judge.base_url()
+    );
+    let mut service = spawn_with_env("grpc_addr = \"{grpc}\"", &tables, &iam, &upstream.base_url, &[("JUDGE_API_KEY", "judge-key-of-the-test")]).await;
+    service.wait_store().await;
+    let status = service
+        .gateway
+        .chat_with(r#"{"model":"chat","messages":[{"role":"user","content":"fetch it"}],"tools":[{"type":"function","function":{"name":"fetch","parameters":{"type":"object"}}}]}"#)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{}", service.gateway.log());
+    assert_eq!(judge.requests().len(), 1, "{}", service.gateway.log());
+    let mut client = service.client().await;
+
+    let of = |calls: pb::UsageCalls| pb::ListUsageRecordsRequest {
+        filter: Some(pb::UsageFilter {
+            calls: calls as i32,
+            ..Default::default()
+        }),
+        ..records_of(org_prn(ORG), today())
+    };
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let (parent, system) = loop {
+        let user = client.list_usage_records(bearer(ADMIN, of(pb::UsageCalls::User))).await.expect("user calls").into_inner();
+        let system = client.list_usage_records(bearer(ADMIN, of(pb::UsageCalls::System))).await.expect("system calls").into_inner();
+        if !user.records.is_empty() && !system.records.is_empty() {
+            assert_eq!((user.records.len(), system.records.len()), (1, 1));
+            break (user.records[0].clone(), system.records[0].clone());
+        }
+        assert!(Instant::now() < deadline, "{}", service.gateway.log());
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    assert_eq!(system.kind, pb::UsageKind::Judge as i32);
+    assert_eq!(system.parent_id, parent.id);
+    assert_eq!((&system.request_id, &system.correlation_id), (&parent.request_id, &parent.correlation_id));
+    assert_eq!((system.api_key_id.as_str(), parent.api_key_id.as_str()), (KEY_ID.to_string().as_str(), KEY_ID.to_string().as_str()));
+    assert_eq!((system.cost_status, system.cost_usd.as_deref()), (pb::CostStatus::NoPrice as i32, None));
+    assert_eq!((system.principal_prn.as_str(), system.principal_name.as_str()), ("", ""));
+    assert_eq!((system.model_name.as_str(), system.model_id.as_str()), ("mock-judge", ""));
+    assert_eq!((system.input_tokens, system.output_tokens), (Some(30), Some(10)));
+
+    let report = |calls: pb::UsageCalls| pb::GetUsageReportRequest {
+        filter: Some(pb::UsageFilter {
+            calls: calls as i32,
+            ..Default::default()
+        }),
+        ..report_of(org_prn(ORG), today())
+    };
+    let systems = client.get_usage_report(bearer(ADMIN, report(pb::UsageCalls::System))).await.expect("system report").into_inner();
+    let totals = systems.totals.expect("totals");
+    assert_eq!((totals.requests, totals.priced_requests, totals.no_price_requests, totals.cost_usd), (1, 0, 1, None));
+    let users = client.get_usage_report(bearer(ADMIN, report(pb::UsageCalls::User))).await.expect("user report").into_inner();
+    assert_eq!((users.totals.expect("totals").requests, users.excluded_system_requests), (1, Some(1)));
+
+    // A member sees their own calls only, and a judge call has no person.
+    let mine = client.list_usage_records(bearer(MEMBER, of(pb::UsageCalls::System))).await.expect("member").into_inner();
+    assert!(mine.records.is_empty(), "{:?}", mine.records);
+    let request = pb::GetUsageRecordRequest {
+        scope_prn: org_prn(ORG),
+        id: system.id.clone(),
+    };
+    client.get_usage_record(bearer(ADMIN, request.clone())).await.expect("the control: the record is there");
+    let status = client.get_usage_record(bearer(MEMBER, request)).await.unwrap_err();
+    assert_eq!((status.code(), reason(&status).as_str()), (Code::NotFound, "usage-record-not-found"));
+
+    service.until_metric("gateway_usage_records_total{kind=\"judge\"} 1").await;
+    assert!(service.stop(Duration::from_secs(30)).await.success());
 }
