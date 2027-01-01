@@ -10,6 +10,7 @@ use metrics_util::debugging::{DebugValue, Snapshotter};
 use uuid::Uuid;
 
 use crate::application::request_meter::{RequestMeter, UsageCapture};
+use crate::domain::agent_call::{AgentCallLog, AgentCallRecord};
 use crate::domain::decision_log::OsEntropy;
 use crate::domain::limits::{Clock, LimitDecision, LimitPolicy, LimitStore, LimitStoreError, LimitTicket, PeriodKey};
 use crate::domain::usage::{TokenCounts, UsageKind, UsageOutcome, UsageRecord, UsageSink, UsageSource};
@@ -176,6 +177,22 @@ impl MemorySink {
         let mut records = self.records();
         assert_eq!(records.len(), 1, "exactly one record");
         records.remove(0)
+    }
+}
+
+/// An agent call log that keeps each record.
+#[derive(Default)]
+pub(crate) struct MemoryAgentCallLog(Mutex<Vec<AgentCallRecord>>);
+
+impl AgentCallLog for MemoryAgentCallLog {
+    fn record(&self, record: AgentCallRecord) {
+        self.0.lock().expect("not poisoned").push(record);
+    }
+}
+
+impl MemoryAgentCallLog {
+    pub(crate) fn records(&self) -> Vec<AgentCallRecord> {
+        self.0.lock().expect("not poisoned").clone()
     }
 }
 
