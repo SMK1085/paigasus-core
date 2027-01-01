@@ -99,6 +99,12 @@ describe('loadLogs', () => {
     expect(listRequest()).toMatchObject(request);
   });
 
+  it('links each record in the scope of the list', async () => {
+    const id = usageRecord().id;
+    expect(ok(await loadLogs(deps(), ORG, {})).rows[0]?.href).toBe(`/gateway/orgs/${IDS.orgA}/logs/${id}`);
+    expect(ok(await loadLogs(deps(), ORG, { team: IDS.teamA1 })).rows[0]?.href).toBe(`/gateway/orgs/${IDS.orgA}/teams/${IDS.teamA1}/logs/${id}`);
+  });
+
   it('asks for the project of the query as the scope', async () => {
     const loaded = ok(await loadLogs(deps(), ORG, { project: IDS.projectA1 }));
     expect(listRequest()?.scopePrn).toBe(projectPrn(IDS.orgA, IDS.projectA1));

@@ -16,6 +16,21 @@ export const LOGS_COPY = {
   errorTitle: 'Logs are not available',
   tableLabel: 'Requests',
   pagerLabel: 'Pages of requests',
+  logs: 'Logs',
+  record: 'Request',
+  recordErrorTitle: 'The request is not available',
+  notFoundTitle: 'Request not found',
+  notFoundBody: 'This request does not exist, or it is not in your view. The gateway also removes single requests after a limited time. The Usage page shows totals for longer.',
+  partsLabel: 'Parts of the cost',
+  you: 'You',
+  userCall: 'User call',
+} as const;
+
+/** The notes below the cost of one record. */
+export const RECORD_NOTES = {
+  noPrice: 'No price. The model had no price when the call ran.',
+  estimated: 'The gateway estimated the tokens. The server sent no usage numbers.',
+  asked: 'The gateway asked for usage numbers. If the server refuses the option, turn it off in Models.',
 } as const;
 
 /** The texts of the results, also for the list of the filter bar. */

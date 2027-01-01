@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// One record of ListUsageRecords as the plain row of the table (SMA-1162). No bigint, no message object
+// One record of ListUsageRecords as the plain row of the table (SMA-1162, SMA-1163). No bigint, no message object
 // and no PRN field is in a row, so it can go to a client component. The one PRN that can be in a row is
 // the name of a person whose email address is not known.
 import { CostStatus, UsageKind, UsageOutcome, UsageSource } from '@paigasus/sdk/usage/types';
 import type { UsageRecord } from '@paigasus/sdk/usage';
+import { recordPath } from '../../../lib/node-tabs';
 import { formatUsd } from '../usage/format';
+import type { UsageScope } from '../usage/lists';
 import { LOGS_COPY } from './copy';
 import type { ResultChoice } from './query';
 
@@ -13,6 +15,8 @@ export type CostView = { readonly text: string; readonly estimated: boolean };
 
 export type LogRowView = {
   readonly id: string;
+  /** The page of the record. */
+  readonly href: string;
   /** ISO time. */
   readonly at: string;
   readonly result: ResultChoice | 'unknown';
@@ -30,7 +34,7 @@ export type LogRowView = {
   readonly durationMs: number;
 };
 
-const RESULTS: ReadonlyMap<UsageOutcome, ResultChoice> = new Map([
+export const RESULTS: ReadonlyMap<UsageOutcome, ResultChoice> = new Map([
   [UsageOutcome.SUCCEEDED, 'succeeded'],
   [UsageOutcome.UPSTREAM_ERROR, 'upstream-error'],
   [UsageOutcome.GATEWAY_ERROR, 'gateway-error'],
@@ -43,6 +47,12 @@ export function costView(record: UsageRecord): CostView {
   if (record.costStatus === CostStatus.NO_PRICE) return { text: 'No price', estimated: false };
   const amount = record.costStatus === CostStatus.PRICED ? formatUsd(record.costUsd ?? null) : null;
   return amount === null ? { text: '–', estimated: false } : { text: amount, estimated: record.usageSource === UsageSource.ESTIMATED };
+}
+
+/** The ISO time of a record, with milliseconds. */
+export function isoTime(record: UsageRecord): string {
+  const at = record.occurredAt;
+  return new Date(Number(at?.seconds ?? 0n) * 1000 + Math.floor((at?.nanos ?? 0) / 1_000_000)).toISOString();
 }
 
 const sum = (values: readonly (bigint | undefined)[]): number | null => {
@@ -80,13 +90,14 @@ function placeOf(record: UsageRecord): string | null {
   return null;
 }
 
-export function logRow(record: UsageRecord, visibility: 'scope' | 'own', emails: ReadonlyMap<string, string>): LogRowView {
-  const at = record.occurredAt;
+/** `scope` is the scope of the list, so the link of a row stays in it (a team of the filter, for example). */
+export function logRow(record: UsageRecord, visibility: 'scope' | 'own', emails: ReadonlyMap<string, string>, scope: UsageScope): LogRowView {
   const result = RESULTS.get(record.outcome) ?? 'unknown';
   const failed = result === 'upstream-error' || result === 'gateway-error' || result === 'refused';
   return {
     id: record.id,
-    at: new Date(Number(at?.seconds ?? 0n) * 1000 + Math.floor((at?.nanos ?? 0) / 1_000_000)).toISOString(),
+    href: recordPath(scope, record.id),
+    at: isoTime(record),
     result,
     httpStatus: failed ? (record.httpStatus ?? null) : null,
     model: record.modelName === '' ? '–' : record.modelName,

@@ -14,17 +14,20 @@ import { USAGE_COPY } from './copy';
  * (`store-unavailable` with `retryable` false), and a call with no answer. A deadline or a cancel has
  * no reason of the gateway.
  */
-function bodyOf(error: PaigasusError): string {
+function bodyOf(error: PaigasusError, oneRecord: boolean): string {
   if (error.rawReason === 'rate-limited') return USAGE_COPY.rateLimited;
   if (error.rawReason === 'iam-unavailable') return USAGE_COPY.permissionCheck;
-  if (error.rawReason === 'store-unavailable' && error.retryable === false) return USAGE_COPY.tooSlow;
+  if (error.rawReason === 'store-unavailable' && error.retryable === false) return oneRecord ? USAGE_COPY.recordTooSlow : USAGE_COPY.tooSlow;
   const code = error.transport.kind === 'grpc' ? error.transport.codeName : null;
-  if (error.rawReason === null && (code === 'DeadlineExceeded' || code === 'Canceled')) return USAGE_COPY.noAnswer;
+  if (error.rawReason === null && (code === 'DeadlineExceeded' || code === 'Canceled')) return oneRecord ? USAGE_COPY.recordNoAnswer : USAGE_COPY.noAnswer;
   return error.presentation === 'degraded' ? USAGE_COPY.notAnswering : USAGE_COPY.failed;
 }
 
-/** `title` names the page that failed: the Spend page has its own (SMA-1150). */
-export async function UsageSectionError({ error, title }: { readonly error: PaigasusError; readonly title: string }): Promise<ReactElement> {
-  const body = bodyOf(error);
+/**
+ * `title` names the page that failed: the Spend page has its own (SMA-1150). `oneRecord`: the page of
+ * one record has no time range, so its text does not ask for a shorter one (SMA-1163).
+ */
+export async function UsageSectionError({ error, title, oneRecord = false }: { readonly error: PaigasusError; readonly title: string; readonly oneRecord?: boolean }): Promise<ReactElement> {
+  const body = bodyOf(error, oneRecord);
   return <SectionErrorView presentation={error.presentation} headingLevel={2} title={title} body={body} tail={await errorTail(error)} />;
 }

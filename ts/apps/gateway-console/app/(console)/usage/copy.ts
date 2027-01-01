@@ -20,6 +20,8 @@ export const USAGE_COPY = {
   permissionCheck: 'The permission check did not answer. Try again in a moment.',
   tooSlow: 'The usage query took too long. Use a shorter time range.',
   noAnswer: 'The usage query did not answer in time. Try again, or use a shorter time range.',
+  recordTooSlow: 'The usage query took too long. Try again in a moment.',
+  recordNoAnswer: 'The usage query did not answer in time. Try again in a moment.',
   cancelled: 'Cancelled requests are not in this chart.',
   estimate: 'A part of this value is an estimate.',
   lastDay: 'The last day is not complete.',
