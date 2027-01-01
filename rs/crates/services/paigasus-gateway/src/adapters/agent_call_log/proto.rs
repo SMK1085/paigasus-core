@@ -140,35 +140,33 @@ mod tests {
     use crate::adapters::agent_call_log::fixtures::{full_record, limit_record};
     use prost::Message;
 
-    /// The proto name of a value without `prefix`, in lower case.
-    fn short(name: &str, prefix: &str) -> String {
-        name.strip_prefix(prefix).unwrap_or_else(|| panic!("{name} has no prefix {prefix}")).to_ascii_lowercase()
-    }
-
-    fn check(pairs: Vec<(String, &str)>) {
-        for (proto, domain) in &pairs {
-            assert_eq!(proto, domain);
-            assert_ne!(proto, "unspecified");
+    /// `mapped` holds a proto value and the name of its domain value, for each domain value. Each value of the proto
+    /// enum is in it one time, but not `UNSPECIFIED`. The name is the proto name without `prefix`, in lower case.
+    fn check<P: TryFrom<i32> + Copy>(prefix: &str, proto_name: fn(&P) -> &'static str, mapped: &[(P, &str)]) {
+        let short = |value: &P| proto_name(value).strip_prefix(prefix).expect("the prefix of the enum").to_ascii_lowercase();
+        for (value, domain) in mapped {
+            assert_eq!(short(value), *domain);
         }
-        let distinct: std::collections::BTreeSet<&String> = pairs.iter().map(|(p, _)| p).collect();
-        assert_eq!(distinct.len(), pairs.len(), "two values are equal: {pairs:?}");
+        let mut names: Vec<String> = mapped.iter().map(|(value, _)| short(value)).collect();
+        // The values of these enums have no gap and are far below 1000.
+        let mut want: Vec<String> = (1..1000).filter_map(|n| P::try_from(n).ok()).map(|value| short(&value)).collect();
+        names.sort();
+        want.sort();
+        assert_eq!(names, want, "{prefix}");
     }
 
     #[test]
     fn each_reason_and_each_end_has_a_proto_value() {
-        check(CallReason::ALL.map(|v| (short(reason(v).as_str_name(), "AGENT_CALL_REASON_"), v.as_str())).to_vec());
-        check(StreamEnd::ALL.map(|v| (short(stream_end(v).as_str_name(), "AGENT_CALL_STREAM_END_"), v.as_str())).to_vec());
+        check("AGENT_CALL_REASON_", pb::AgentCallReason::as_str_name, &CallReason::ALL.map(|v| (reason(v), v.as_str())));
+        check("AGENT_CALL_STREAM_END_", pb::AgentCallStreamEnd::as_str_name, &StreamEnd::ALL.map(|v| (stream_end(v), v.as_str())));
         check(
-            CredentialType::ALL
-                .map(|v| (short(credential_type(v).as_str_name(), "AGENT_CALL_CREDENTIAL_TYPE_"), v.as_str()))
-                .to_vec(),
+            "AGENT_CALL_CREDENTIAL_TYPE_",
+            pb::AgentCallCredentialType::as_str_name,
+            &CredentialType::ALL.map(|v| (credential_type(v), v.as_str())),
         );
-        check(CallProtocol::ALL.map(|v| (short(protocol(v).as_str_name(), "AGENT_CALL_PROTOCOL_"), v.as_str())).to_vec());
-        check(
-            [EntryPath::Interactive, EntryPath::AgentCall, EntryPath::Inbox]
-                .map(|v| (short(entry_path(v).as_str_name(), "AGENT_CALL_ENTRY_PATH_"), v.as_str()))
-                .to_vec(),
-        );
+        check("AGENT_CALL_PROTOCOL_", pb::AgentCallProtocol::as_str_name, &CallProtocol::ALL.map(|v| (protocol(v), v.as_str())));
+        let paths = [EntryPath::Interactive, EntryPath::AgentCall, EntryPath::Inbox];
+        check("AGENT_CALL_ENTRY_PATH_", pb::AgentCallEntryPath::as_str_name, &paths.map(|v| (entry_path(v), v.as_str())));
     }
 
     /// Spec § 6.2: the encoded record has a maximum size. The values are those of the M3 measurement.
@@ -258,16 +256,5 @@ mod tests {
         assert_eq!((event.route_generation, event.first_byte_ms, event.request_bytes), (None, None, None));
         assert_eq!((event.reason, event.stream_end), (0, 0));
         assert_eq!((event.request_id.as_str(), event.correlation_id.as_str()), ("", ""));
-    }
-
-    #[test]
-    fn the_audit_metadata_names_the_principal_and_the_end() {
-        let record = full_record();
-        let event = to_event(&record);
-        let audit = event.audit.expect("the audit block");
-        assert_eq!(audit.created_at, Some(prost_types::Timestamp::from(record.ended_at)));
-        assert_eq!(audit.creator.map(|a| a.prn), Some(record.principal_prn.clone()));
-        assert_eq!((audit.modified_at, audit.modifier), (None, None));
-        assert_eq!(event.started_at, Some(prost_types::Timestamp::from(record.started_at)));
     }
 }

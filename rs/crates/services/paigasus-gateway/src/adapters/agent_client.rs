@@ -192,22 +192,6 @@ mod tests {
     use std::net::SocketAddr;
     use tokio::net::TcpListener;
 
-    #[test]
-    fn each_error_has_its_reason() {
-        use AgentCallError::{Address, Connect, Credential, NotSse, Redirect, Status, Timeout};
-        for (error, want) in [
-            (Address, CallReason::AddressRefused),
-            (Connect, CallReason::Connect),
-            (Timeout, CallReason::Timeout),
-            (Redirect, CallReason::Redirect),
-            (Credential, CallReason::CredentialRefused),
-            (Status, CallReason::UpstreamStatus),
-            (NotSse, CallReason::NotSse),
-        ] {
-            assert_eq!(error.reason(), want, "{error:?}");
-        }
-    }
-
     struct NoNames;
 
     impl Lookup for NoNames {

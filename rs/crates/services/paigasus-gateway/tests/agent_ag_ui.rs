@@ -45,7 +45,13 @@ async fn run(gateway: &TestGateway, token: &str, body: &Value) -> Sent {
 
 #[track_caller]
 fn refused(sent: &Sent, status: u16, code: &str) {
-    assert_eq!((sent.status.as_u16(), sent.json()["error"]["code"].as_str()), (status, Some(code)), "{}", sent.text());
+    refused_with_log(sent, status, code, "");
+}
+
+/// [`refused`], with the captured log in the message of a failure.
+#[track_caller]
+fn refused_with_log(sent: &Sent, status: u16, code: &str, log: &str) {
+    assert_eq!((sent.status.as_u16(), sent.json()["error"]["code"].as_str()), (status, Some(code)), "{}\n{log}", sent.text());
 }
 
 /// The events of a stream. A client does not read an event with no blank line after it.
@@ -587,7 +593,7 @@ async fn the_line_agent_call_started_has_exactly_these_fields() {
 /// The line of a run that ended, and the three places of the line of a refusal. The descriptor route gives no
 /// record, so its line has no `call_id`.
 #[tokio::test]
-async fn the_two_old_lines_have_the_call_id() {
+async fn the_refusal_line_and_the_end_line_have_the_call_id() {
     let (logs, _guard) = paigasus_logging::test_support::capture_json("info", None);
     let (agent, _dropped) = holding(text_event("first")).await;
     let setup = Setup {
@@ -632,7 +638,7 @@ async fn the_two_old_lines_have_the_call_id() {
 }
 
 /// A failure of the run step with no reason would say that the client closed. The refusal of the stream cap is in
-/// [`the_two_old_lines_have_the_call_id`].
+/// `each_refusal_gives_one_record_with_its_reason` (`agent_call_record.rs`).
 #[tokio::test]
 async fn each_failure_of_the_run_step_has_its_reason() {
     let status = |status: u16| move |_: &Seen| Response::builder().status(status).body(Body::empty()).unwrap();
@@ -658,7 +664,7 @@ async fn each_failure_of_the_run_step_has_its_reason() {
         ..Setup::default()
     };
     let gateway = gateway_with(setup, routes).await;
-    for (label, want) in [
+    for (n, (label, want)) in (1_u64..).zip([
         ("sealed", CallReason::CredentialUnavailable),
         ("address", CallReason::AddressRefused),
         ("connect", CallReason::Connect),
@@ -667,12 +673,13 @@ async fn each_failure_of_the_run_step_has_its_reason() {
         ("status", CallReason::UpstreamStatus),
         ("denied", CallReason::CredentialRefused),
         ("json", CallReason::NotSse),
-    ] {
+    ]) {
         let sent = send(&gateway, call(label, &input("t"))).await;
         let r = gateway.calls.records().pop().expect("a record");
         assert_eq!((r.label.as_str(), r.reason, r.status, sent.status.as_u16()), (label, Some(want), 502, 502));
         assert_eq!((r.stream, r.stream_end, r.org_id, r.claimed_org_id), (false, None, Some(ORG), None), "{label}");
-        assert!(r.agent_id.is_some() && r.principal_prn == principal(10), "{label}");
+        assert_eq!((r.agent_id, r.principal_prn), (Some(Uuid::from_u128(n.into())), principal(10)), "{label}");
+        assert_eq!((r.first_byte_ms, r.response_bytes, r.events, r.sequence), (None, 0, 0, n), "{label}");
         assert!(r.agent_run_id.is_some(), "{label}");
         // The credential opens before the gateway binds the thread.
         assert_eq!(r.bound_thread_id.is_empty(), label == "sealed", "{label}");
@@ -935,9 +942,7 @@ async fn an_answer_that_is_no_event_stream_gives_a_fixed_error() {
         let agent = TestAgent::start(move |_| answer(status, kind)).await;
         let gateway = TestGateway::with_agent(Setup::default(), &agent).await;
         let sent = run(&gateway, "key-a", &input("t")).await;
-        // The log is in the message: one time, this call gave 503 under load, and the cause is not known.
-        let got = (sent.status.as_u16(), sent.json()["error"]["code"].as_str().map(str::to_owned));
-        assert_eq!(got, (502, Some(code.to_owned())), "{}\n{}", sent.text(), logs.text());
+        refused_with_log(&sent, 502, code, &logs.text());
         if code == "agent-credential-refused" {
             assert_eq!(sent.json()["error"]["message"], "The agent refused the authentication of the gateway.", "{status}");
         }

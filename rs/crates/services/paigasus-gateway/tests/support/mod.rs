@@ -17,6 +17,7 @@ pub mod agent_proxy;
 pub mod gateway_process;
 pub mod history_contract;
 pub mod judge_mock;
+pub mod lane;
 pub mod limits;
 pub mod limits_contract;
 pub mod mcp_mock;

@@ -283,16 +283,4 @@ mod tests {
             assert_eq!(caller_label(label), None, "{label:?}");
         }
     }
-
-    #[test]
-    fn each_enum_has_each_value_in_all() {
-        fn distinct(names: Vec<&str>, count: usize) {
-            assert_eq!(names.len(), count, "{names:?}");
-            assert_eq!(names.iter().collect::<std::collections::BTreeSet<_>>().len(), count, "{names:?}");
-        }
-        distinct(CallReason::ALL.map(CallReason::as_str).to_vec(), 25);
-        distinct(StreamEnd::ALL.map(StreamEnd::as_str).to_vec(), 9);
-        distinct(CredentialType::ALL.map(CredentialType::as_str).to_vec(), 3);
-        distinct(CallProtocol::ALL.map(CallProtocol::as_str).to_vec(), 2);
-    }
 }

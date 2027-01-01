@@ -5,14 +5,13 @@
 //! Rust Redis client. A test that needs only a dead or silent Redis uses the `paigasus-redis` test support
 //! and needs no container.
 
-use std::cell::RefCell;
-use std::collections::HashMap;
-use std::future::Future;
+mod support;
+
 use std::time::{Duration, SystemTime};
 
 use async_nats::jetstream;
 use bytes::Bytes;
-use metrics_util::debugging::{DebugValue, DebuggingRecorder, Snapshotter};
+use metrics_util::debugging::DebuggingRecorder;
 use paigasus_gateway::adapters::decision_log::gen_kv::NatsGenKv;
 use paigasus_gateway::adapters::decision_log::gen_redis::{GroupOutcome, Sample, detect, ensure_group, epoch_key, gen_key, sample};
 use paigasus_gateway::adapters::decision_log::generation::{GenKv, GenRecord, KvError, RedisView, entry_key, new_id};
@@ -28,9 +27,10 @@ use paigasus_gateway_core::decision_log::{DecisionRecord, RecordHeader, Reported
 use paigasus_gateway_core::{Basis, BlockCode, DecisionContext, ReportDecision, ReportEntry};
 use prost::Message;
 use secrecy::SecretString;
+use support::lane::{Published, Tally, messages, own_network, redis_cli};
 use testcontainers_modules::nats::Nats;
 use testcontainers_modules::redis::Redis;
-use testcontainers_modules::testcontainers::core::{ExecCommand, IntoContainerPort};
+use testcontainers_modules::testcontainers::core::IntoContainerPort;
 use testcontainers_modules::testcontainers::{ContainerAsync, ImageExt};
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
@@ -69,56 +69,7 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-type SeriesKey = (String, Vec<(String, String)>);
-
-/// A running total of the counters and the histogram counts, and the last value of each gauge.
-/// `Snapshotter::snapshot` resets each counter it reads, so a poll must add each snapshot to a total.
-struct Tally {
-    snapshotter: Snapshotter,
-    totals: RefCell<HashMap<SeriesKey, u64>>,
-    gauges: RefCell<HashMap<SeriesKey, f64>>,
-}
-
 impl Tally {
-    fn new(snapshotter: Snapshotter) -> Self {
-        Tally {
-            snapshotter,
-            totals: RefCell::new(HashMap::new()),
-            gauges: RefCell::new(HashMap::new()),
-        }
-    }
-
-    fn poll(&self) {
-        let mut totals = self.totals.borrow_mut();
-        let mut gauges = self.gauges.borrow_mut();
-        for (key, _, _, value) in self.snapshotter.snapshot().into_vec() {
-            let key = key.key();
-            let mut have: Vec<(String, String)> = key.labels().map(|l| (l.key().to_owned(), l.value().to_owned())).collect();
-            have.sort();
-            let id = (key.name().to_owned(), have);
-            match value {
-                DebugValue::Counter(n) => *totals.entry(id).or_insert(0) += n,
-                DebugValue::Histogram(samples) => *totals.entry(id).or_insert(0) += samples.len() as u64,
-                DebugValue::Gauge(v) => {
-                    gauges.insert(id, v.into_inner());
-                }
-            }
-        }
-    }
-
-    fn get(&self, name: &str, labels: &[(&str, &str)]) -> u64 {
-        self.poll();
-        let mut want: Vec<(String, String)> = labels.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect();
-        want.sort();
-        self.totals.borrow().get(&(name.to_owned(), want)).copied().unwrap_or(0)
-    }
-
-    /// The last value of the gauge `name`, or `None` before its first set.
-    fn gauge(&self, name: &str) -> Option<f64> {
-        self.poll();
-        self.gauges.borrow().get(&(name.to_owned(), Vec::new())).copied()
-    }
-
     fn dropped(&self, reason: &str) -> u64 {
         self.get("gateway_decision_log_dropped_total", &[("reason", reason)])
     }
@@ -132,16 +83,6 @@ impl Tally {
     }
 }
 
-async fn redis_cli(node: &ContainerAsync<Redis>, args: &[&str]) -> String {
-    let mut argv = vec!["redis-cli"];
-    argv.extend_from_slice(args);
-    let mut result = node.exec(ExecCommand::new(argv)).await.expect("exec redis-cli in the test container");
-    let out = result.stdout_to_vec().await.expect("redis-cli stdout");
-    let code = result.exit_code().await.expect("redis-cli exit status");
-    assert_eq!(code, Some(0), "redis-cli {args:?} failed (exit {code:?})");
-    String::from_utf8(out).expect("redis-cli output is utf-8").trim().to_string()
-}
-
 /// Make the consumer group. `redis-cli` exits 0 on a command error, so check that Redis answered `OK`.
 async fn make_group(node: &ContainerAsync<Redis>) {
     let reply = redis_cli(node, &["XGROUP", "CREATE", KEY, "relay", "0", "MKSTREAM"]).await;
@@ -149,20 +90,12 @@ async fn make_group(node: &ContainerAsync<Redis>) {
 }
 
 async fn xlen(node: &ContainerAsync<Redis>) -> u64 {
-    redis_cli(node, &["XLEN", KEY]).await.parse().expect("an integer XLEN")
+    support::lane::xlen(node, KEY).await
 }
 
 /// Poll `check` until it holds, or fail after 30 s.
-async fn wait_for<F, Fut>(what: &str, mut check: F)
-where
-    F: FnMut() -> Fut,
-    Fut: Future<Output = bool>,
-{
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
-    while !check().await {
-        assert!(tokio::time::Instant::now() < deadline, "timed out waiting for: {what}");
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+async fn wait_for(what: &str, check: impl AsyncFnMut() -> bool) {
+    support::lane::wait_for(Duration::from_secs(30), what, check).await;
 }
 
 fn settings(max_len: u64) -> WriterSettings {
@@ -493,20 +426,11 @@ async fn start_nats(port: Option<u16>, what: &str) -> Option<(ContainerAsync<Nat
         .with_cmd(["-c", "/etc/nats-test.conf"])
         .with_copy_to("/etc/nats-test.conf", RELAY_ACCOUNT_CONF.as_bytes().to_vec());
     let node = match port {
-        Some(p) => paigasus_test_docker::start_or_skip(image.with_mapped_port(p, 4222.tcp()).with_network(own_network()), what).await?,
+        Some(p) => paigasus_test_docker::start_or_skip(image.with_mapped_port(p, 4222.tcp()).with_network(own_network("dl")), what).await?,
         None => paigasus_test_docker::start_or_skip(image, what).await?,
     };
     let port = paigasus_test_docker::mapped_port(&node, 4222, what).await;
     Some((node, format!("nats://127.0.0.1:{port}")))
-}
-
-/// A Docker network for one container that a test stops. Docker gives a freed bridge address to
-/// the next container at once, and the host port of a stopped container can still forward for a
-/// short time. On the default bridge, a reconnect after `stop()` can then reach the NATS of
-/// another test and publish there.
-fn own_network() -> String {
-    let nanos = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).expect("the clock is after 1970").as_nanos();
-    format!("paigasus-dl-{}-{nanos}", std::process::id())
 }
 
 fn free_port() -> u16 {
@@ -553,27 +477,8 @@ impl Relay {
     }
 }
 
-/// One message of the stream.
-struct Published {
-    subject: String,
-    msg_id: String,
-    payload: Vec<u8>,
-}
-
 async fn stream_messages(js: &jetstream::Context) -> Vec<Published> {
-    let mut stream = js.get_stream(dl_js::STREAM).await.expect("the stream exists");
-    let last = stream.info().await.expect("stream info").state.last_sequence;
-    let mut out = Vec::new();
-    for seq in 1..=last {
-        if let Ok(m) = stream.get_raw_message(seq).await {
-            out.push(Published {
-                subject: m.subject.to_string(),
-                msg_id: m.headers.get("Nats-Msg-Id").map(|v| v.as_str().to_owned()).unwrap_or_default(),
-                payload: m.payload.to_vec(),
-            });
-        }
-    }
-    out
+    messages(js.get_stream(dl_js::STREAM).await.expect("the stream exists")).await
 }
 
 /// A client of its own for the assertions.
@@ -1287,7 +1192,7 @@ async fn a_real_permission_refusal_is_rejected_and_a_later_outage_is_not() {
         .with_cmd(["-c", "/etc/nats-test.conf"])
         .with_copy_to("/etc/nats-test.conf", NO_PUBLISH_CONF.as_bytes().to_vec())
         .with_mapped_port(port, 4222.tcp())
-        .with_network(own_network());
+        .with_network(own_network("dl"));
     let Some(nats) = paigasus_test_docker::start_or_skip(image, "decision_log_redis relay permission").await else {
         return;
     };

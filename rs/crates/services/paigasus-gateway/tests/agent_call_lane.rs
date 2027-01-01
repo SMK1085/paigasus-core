@@ -9,9 +9,6 @@
 
 mod support;
 
-use std::cell::RefCell;
-use std::collections::HashMap;
-use std::future::Future;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -20,7 +17,7 @@ use std::time::{Duration, SystemTime};
 use async_nats::jetstream;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
-use metrics_util::debugging::{DebugValue, DebuggingRecorder, Snapshotter};
+use metrics_util::debugging::DebuggingRecorder;
 use paigasus_gateway::adapters::agent_call_log::{self as call_log, AGENT_CALLS};
 use paigasus_gateway::adapters::decision_log::jetstream as dl_js;
 use paigasus_gateway::adapters::decision_log::supervised::run_supervised;
@@ -37,10 +34,10 @@ use paigasus_proto::paigasus::gateway::v1 as pb;
 use prost::Message as _;
 use support::agent_calls::Calls;
 use support::agent_proxy::{ORG, Setup, TestAgent, TestGateway, echo, gateway_with, input, request, route_to, send};
+use support::lane::{Published, Tally, messages, own_network, redis_cli, xlen};
 use support::tcp_gate::{GateMode, TcpGate};
 use testcontainers_modules::nats::Nats;
 use testcontainers_modules::redis::Redis;
-use testcontainers_modules::testcontainers::core::ExecCommand;
 use testcontainers_modules::testcontainers::{ContainerAsync, ImageExt};
 use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
 use tokio::net::{TcpListener, TcpStream};
@@ -62,112 +59,34 @@ const PUBLISHES: &str = "the relay publishes an entry";
 
 // ---- The metrics ----------------------------------------------------------------------------
 
-type SeriesKey = (String, Vec<(String, String)>);
-
-/// A running total of the counters and the histogram counts, and the last value of each gauge.
-/// `Snapshotter::snapshot` resets each counter it reads, so a poll must add each snapshot to a total.
-struct Tally {
-    snapshotter: Snapshotter,
-    totals: RefCell<HashMap<SeriesKey, u64>>,
-    gauges: RefCell<HashMap<SeriesKey, f64>>,
-}
-
-fn series(name: &str, labels: &[(&str, &str)]) -> SeriesKey {
-    let mut have: Vec<(String, String)> = labels.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect();
-    have.sort();
-    (name.to_owned(), have)
-}
-
 impl Tally {
-    fn new(recorder: &DebuggingRecorder) -> Self {
-        Tally {
-            snapshotter: recorder.snapshotter(),
-            totals: RefCell::default(),
-            gauges: RefCell::default(),
-        }
-    }
-
-    fn poll(&self) {
-        for (key, _, _, value) in self.snapshotter.snapshot().into_vec() {
-            let labels: Vec<(&str, &str)> = key.key().labels().map(|l| (l.key(), l.value())).collect();
-            let id = series(key.key().name(), &labels);
-            match value {
-                DebugValue::Counter(n) => *self.totals.borrow_mut().entry(id).or_insert(0) += n,
-                DebugValue::Histogram(samples) => *self.totals.borrow_mut().entry(id).or_insert(0) += samples.len() as u64,
-                DebugValue::Gauge(v) => {
-                    self.gauges.borrow_mut().insert(id, v.into_inner());
-                }
-            }
-        }
-    }
-
-    /// The total of a counter or a histogram, or `None` when the series does not exist.
-    fn series(&self, name: &str, labels: &[(&str, &str)]) -> Option<u64> {
-        self.poll();
-        self.totals.borrow().get(&series(name, labels)).copied()
-    }
-
-    fn get(&self, name: &str) -> u64 {
-        self.series(name, &[]).unwrap_or(0)
-    }
-
-    fn gauge(&self, name: &str, labels: &[(&str, &str)]) -> Option<f64> {
-        self.poll();
-        self.gauges.borrow().get(&series(name, labels)).copied()
-    }
-
-    /// The names of the series that start with `prefix` and have a value that is not zero.
-    fn not_zero(&self, prefix: &str) -> Vec<String> {
-        self.poll();
-        let counters = self.totals.borrow();
-        let gauges = self.gauges.borrow();
-        let counters = counters.iter().filter(|(_, n)| **n != 0).map(|(k, _)| k);
-        let gauges = gauges.iter().filter(|(_, v)| **v != 0.0).map(|(k, _)| k);
-        counters.chain(gauges).filter(|(name, _)| name.starts_with(prefix)).map(|k| format!("{k:?}")).collect()
-    }
-
     fn dropped(&self, lane: &str, reason: &str) -> u64 {
-        self.series(&format!("gateway_{lane}_log_dropped_total"), &[("reason", reason)]).unwrap_or(0)
+        self.get(&format!("gateway_{lane}_log_dropped_total"), &[("reason", reason)])
     }
 
     /// The drops of the lane for all reasons.
     fn all_dropped(&self, lane: &str) -> u64 {
-        self.poll();
-        let name = format!("gateway_{lane}_log_dropped_total");
-        self.totals.borrow().iter().filter(|((n, _), _)| *n == name).map(|(_, v)| *v).sum()
+        self.sum(&format!("gateway_{lane}_log_dropped_total"))
     }
 
     fn calls_written(&self) -> u64 {
-        self.get("gateway_agent_call_log_written_total")
+        self.get("gateway_agent_call_log_written_total", &[])
     }
 
     fn calls_published(&self) -> u64 {
-        self.get("gateway_agent_call_log_published_total")
+        self.get("gateway_agent_call_log_published_total", &[])
     }
 
     fn resets(&self) -> u64 {
-        self.get("gateway_agent_call_log_redis_resets_total")
+        self.get("gateway_agent_call_log_redis_resets_total", &[])
     }
 
     fn decisions_published(&self) -> u64 {
-        self.get("gateway_decision_log_published_total")
+        self.get("gateway_decision_log_published_total", &[])
     }
 }
 
 // ---- The containers -------------------------------------------------------------------------
-
-async fn redis_cli(node: &ContainerAsync<Redis>, args: &[&str]) -> String {
-    let mut argv = vec!["redis-cli"];
-    argv.extend_from_slice(args);
-    let mut result = node.exec(ExecCommand::new(argv)).await.expect("exec redis-cli in the test container");
-    let out = result.stdout_to_vec().await.expect("redis-cli stdout");
-    assert_eq!(result.exit_code().await.expect("redis-cli exit status"), Some(0), "redis-cli {args:?}");
-    String::from_utf8(out).expect("utf-8").trim().to_string()
-}
-
-async fn xlen(node: &ContainerAsync<Redis>, key: &str) -> u64 {
-    redis_cli(node, &["XLEN", key]).await.parse().expect("an integer XLEN")
-}
 
 /// Add `bytes` to the stream of the call lane through a Lua script, so that binary bytes pass through `redis-cli`.
 async fn xadd(node: &ContainerAsync<Redis>, bytes: &[u8]) {
@@ -176,23 +95,9 @@ async fn xadd(node: &ContainerAsync<Redis>, bytes: &[u8]) {
     redis_cli(node, &["EVAL", lua, "1", CALL_KEY, &hex]).await;
 }
 
-async fn wait_for<F, Fut>(what: &str, mut check: F)
-where
-    F: FnMut() -> Fut,
-    Fut: Future<Output = bool>,
-{
-    // The relay that waits for its stream has a backoff of at most 30 s.
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(90);
-    while !check().await {
-        assert!(tokio::time::Instant::now() < deadline, "timed out waiting for: {what}");
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-}
-
-/// A Docker network for one container that a test stops, so that no other container gets its address.
-fn own_network() -> String {
-    let nanos = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).expect("the clock is after 1970").as_nanos();
-    format!("paigasus-acl-{}-{nanos}", std::process::id())
+/// The relay that waits for its stream has a backoff of at most 30 s.
+async fn wait_for(what: &str, check: impl AsyncFnMut() -> bool) {
+    support::lane::wait_for(Duration::from_secs(90), what, check).await;
 }
 
 async fn redis(what: &str) -> Option<(ContainerAsync<Redis>, String)> {
@@ -338,28 +243,11 @@ impl Broker {
     }
 
     async fn messages(&self, stream: &str) -> Vec<Published> {
-        let Ok(mut stream) = self.op.get_stream(stream).await else {
-            return Vec::new();
-        };
-        let last = stream.info().await.expect("stream info").state.last_sequence;
-        let mut out = Vec::new();
-        for seq in 1..=last {
-            if let Ok(m) = stream.get_raw_message(seq).await {
-                out.push(Published {
-                    subject: m.subject.to_string(),
-                    msg_id: m.headers.get("Nats-Msg-Id").map(|v| v.as_str().to_owned()).unwrap_or_default(),
-                    payload: m.payload.to_vec(),
-                });
-            }
+        match self.op.get_stream(stream).await {
+            Ok(stream) => messages(stream).await,
+            Err(_) => Vec::new(),
         }
-        out
     }
-}
-
-struct Published {
-    subject: String,
-    msg_id: String,
-    payload: Vec<u8>,
 }
 
 fn call_stream() -> jetstream::stream::Config {
@@ -482,7 +370,7 @@ async fn a_call_goes_from_the_router_to_the_stream() {
     let Some(broker) = Broker::start(Grants::exact(), what).await else { return };
     broker.make_call_stream(call_stream()).await;
     let recorder = DebuggingRecorder::new();
-    let snap = Tally::new(&recorder);
+    let snap = Tally::new(recorder.snapshotter());
     let _local = metrics::set_default_local_recorder(&recorder);
     let (logs, _guard) = capture_logs_at(tracing::Level::DEBUG);
     let calls = call_lane(&logs, &redis_url, &broker.url("gwcall")).await;
@@ -501,11 +389,11 @@ async fn a_call_goes_from_the_router_to_the_stream() {
     let consumers = redis_cli(&node, &["XINFO", "CONSUMERS", CALL_KEY, "relay"]).await;
     assert!(consumers.contains(&calls.recorder.instance_id().to_string()), "{consumers}");
 
-    assert_eq!(snap.get("gateway_agent_call_log_recorded_total"), 1);
+    assert_eq!(snap.get("gateway_agent_call_log_recorded_total", &[]), 1);
     assert_eq!(snap.calls_written(), 1);
-    assert_eq!(snap.get("gateway_agent_call_log_publish_seconds"), 1);
+    assert_eq!(snap.get("gateway_agent_call_log_publish_seconds", &[]), 1);
     assert_eq!(snap.all_dropped("agent_call"), 0);
-    assert!(snap.gauge("gateway_redis_breaker_state", &[("role", "agent_call_log")]).is_some());
+    assert!(snap.labelled_gauge("gateway_redis_breaker_state", &[("role", "agent_call_log")]).is_some());
     assert_eq!(snap.not_zero("gateway_decision_log_"), Vec::<String>::new());
     // A first start is not a loss of Redis data.
     assert_eq!(snap.resets(), 0);
@@ -523,7 +411,7 @@ async fn an_unconfirmed_org_goes_to_the_shared_subject() {
     let Some(broker) = Broker::start(Grants::exact(), what).await else { return };
     broker.make_call_stream(call_stream()).await;
     let recorder = DebuggingRecorder::new();
-    let snap = Tally::new(&recorder);
+    let snap = Tally::new(recorder.snapshotter());
     let _local = metrics::set_default_local_recorder(&recorder);
     let (logs, _guard) = capture_logs_at(tracing::Level::DEBUG);
     let calls = call_lane(&logs, &redis_url, &broker.url("gwcall")).await;
@@ -552,7 +440,7 @@ async fn the_counters_exist_at_zero_only_with_the_lane_on() {
     ];
     for enabled in [false, true] {
         let recorder = DebuggingRecorder::new();
-        let snap = Tally::new(&recorder);
+        let snap = Tally::new(recorder.snapshotter());
         let _local = metrics::set_default_local_recorder(&recorder);
         // Nothing listens on port 1, so the lane needs no container here.
         let cfg = config(&format!(
@@ -572,7 +460,7 @@ async fn the_counters_exist_at_zero_only_with_the_lane_on() {
 async fn a_panic_in_a_task_of_the_call_lane_counts_a_restart() {
     for task in ["writer", "relay"] {
         let recorder = DebuggingRecorder::new();
-        let snap = Tally::new(&recorder);
+        let snap = Tally::new(recorder.snapshotter());
         let _local = metrics::set_default_local_recorder(&recorder);
         let (stop, shutdown) = watch::channel(());
         let mut stop = Some(stop);
@@ -593,7 +481,7 @@ async fn an_absent_call_stream_does_not_stop_the_decisions() {
     let Some((node, redis_url)) = redis(what).await else { return };
     let Some(broker) = Broker::start(Grants::exact(), what).await else { return };
     let recorder = DebuggingRecorder::new();
-    let snap = Tally::new(&recorder);
+    let snap = Tally::new(recorder.snapshotter());
     let _local = metrics::set_default_local_recorder(&recorder);
     let (logs, _guard) = capture_logs_at(tracing::Level::DEBUG);
     let decisions = decision_lane(&logs, &redis_url, &broker.url("gwdec")).await;
@@ -646,7 +534,7 @@ async fn a_refused_call_publish_does_not_reject_a_decision() {
     };
     broker.make_call_stream(call_stream()).await;
     let recorder = DebuggingRecorder::new();
-    let snap = Tally::new(&recorder);
+    let snap = Tally::new(recorder.snapshotter());
     let _local = metrics::set_default_local_recorder(&recorder);
     let (logs, _guard) = capture_logs_at(tracing::Level::DEBUG);
     let (gate, gated_url) = broker.gate("gwdec").await;
@@ -687,7 +575,7 @@ async fn a_refused_decision_publish_does_not_reject_a_call() {
     };
     broker.make_call_stream(call_stream()).await;
     let recorder = DebuggingRecorder::new();
-    let snap = Tally::new(&recorder);
+    let snap = Tally::new(recorder.snapshotter());
     let _local = metrics::set_default_local_recorder(&recorder);
     let (logs, _guard) = capture_logs_at(tracing::Level::DEBUG);
     let (gate, gated_url) = broker.gate("gwcall").await;
@@ -720,13 +608,13 @@ async fn a_refused_decision_publish_does_not_reject_a_call() {
 async fn a_dead_redis_of_the_call_lane_does_not_stop_the_decisions() {
     let what = "agent_call_lane dead redis";
     let Some((node, redis_url)) = redis(what).await else { return };
-    let image = Redis::default().with_tag("7.4-alpine").with_network(own_network());
+    let image = Redis::default().with_tag("7.4-alpine").with_network(own_network("acl"));
     let Some(dead) = paigasus_test_docker::start_or_skip(image, what).await else { return };
     let dead_url = format!("redis://127.0.0.1:{}", paigasus_test_docker::mapped_port(&dead, 6379, what).await);
     let Some(broker) = Broker::start(Grants::exact(), what).await else { return };
     broker.make_call_stream(call_stream()).await;
     let recorder = DebuggingRecorder::new();
-    let snap = Tally::new(&recorder);
+    let snap = Tally::new(recorder.snapshotter());
     let _local = metrics::set_default_local_recorder(&recorder);
     let (logs, _guard) = capture_logs_at(tracing::Level::DEBUG);
     let decisions = decision_lane(&logs, &redis_url, &broker.url("gwdec")).await;
@@ -757,7 +645,7 @@ async fn one_redis_for_two_lanes_with_a_broken_call_key() {
     broker.make_call_stream(call_stream()).await;
     assert_eq!(redis_cli(&node, &["SET", CALL_KEY, "x"]).await, "OK");
     let recorder = DebuggingRecorder::new();
-    let snap = Tally::new(&recorder);
+    let snap = Tally::new(recorder.snapshotter());
     let _local = metrics::set_default_local_recorder(&recorder);
     let (logs, _guard) = capture_logs_at(tracing::Level::DEBUG);
     let decisions = decision_lane(&logs, &redis_url, &broker.url("gwdec")).await;
@@ -783,7 +671,7 @@ async fn a_full_loss_of_redis_counts_one_reset() {
     let Some(broker) = Broker::start(Grants::exact(), what).await else { return };
     broker.make_call_stream(call_stream()).await;
     let recorder = DebuggingRecorder::new();
-    let snap = Tally::new(&recorder);
+    let snap = Tally::new(recorder.snapshotter());
     let _local = metrics::set_default_local_recorder(&recorder);
     let (logs, _guard) = capture_logs_at(tracing::Level::DEBUG);
     let calls = call_lane(&logs, &redis_url, &broker.url("gwcall")).await;
@@ -806,7 +694,7 @@ async fn a_group_made_after_a_failed_first_create_counts_one_reset() {
     let Some(broker) = Broker::start(Grants::exact(), what).await else { return };
     broker.make_call_stream(call_stream()).await;
     let recorder = DebuggingRecorder::new();
-    let snap = Tally::new(&recorder);
+    let snap = Tally::new(recorder.snapshotter());
     let _local = metrics::set_default_local_recorder(&recorder);
     let (logs, _guard) = capture_logs_at(tracing::Level::DEBUG);
     let calls = call_lane(&logs, &redis_url, &broker.url("gwcall")).await;
@@ -846,7 +734,7 @@ async fn a_foreign_entry_is_rejected_and_the_next_one_arrives() {
     xadd(&node, &event(ORG.to_string().to_uppercase())).await;
     xadd(&node, &good).await;
     let recorder = DebuggingRecorder::new();
-    let snap = Tally::new(&recorder);
+    let snap = Tally::new(recorder.snapshotter());
     let _local = metrics::set_default_local_recorder(&recorder);
     let (logs, _guard) = capture_logs_at(tracing::Level::DEBUG);
     let calls = call_lane(&logs, &redis_url, &broker.url("gwcall")).await;
@@ -873,7 +761,7 @@ async fn the_call_lane_warns_on_a_stream_with_no_size_limit_and_on_a_different_s
         })
         .await;
     let recorder = DebuggingRecorder::new();
-    let snap = Tally::new(&recorder);
+    let snap = Tally::new(recorder.snapshotter());
     let _local = metrics::set_default_local_recorder(&recorder);
     let (logs, _guard) = capture_logs_at(tracing::Level::DEBUG);
     let calls = call_lane(&logs, &redis_url, &broker.url("gwcall")).await;
@@ -896,7 +784,7 @@ async fn an_absent_stream_info_grant_keeps_the_records_in_redis() {
     };
     broker.make_call_stream(call_stream()).await;
     let recorder = DebuggingRecorder::new();
-    let snap = Tally::new(&recorder);
+    let snap = Tally::new(recorder.snapshotter());
     let _local = metrics::set_default_local_recorder(&recorder);
     let (logs, _guard) = capture_logs_at(tracing::Level::DEBUG);
     let calls = call_lane(&logs, &redis_url, &broker.url("gwcall")).await;
@@ -917,7 +805,7 @@ async fn a_full_backlog_drops_each_new_record() {
     let what = "agent_call_lane full backlog";
     let Some((node, redis_url)) = redis(what).await else { return };
     let recorder = DebuggingRecorder::new();
-    let snap = Tally::new(&recorder);
+    let snap = Tally::new(recorder.snapshotter());
     let _local = metrics::set_default_local_recorder(&recorder);
     let (logs, _guard) = capture_logs_at(tracing::Level::DEBUG);
     // Nothing listens on port 1: there is no NATS.
@@ -934,7 +822,7 @@ async fn a_full_backlog_drops_each_new_record() {
     wait_for("a third drop", || async { snap.dropped("agent_call", "backlog_full") == 3 }).await;
     assert_eq!(xlen(&node, CALL_KEY).await, 3);
     // The sampler of the relay sets the gauge. This lane has no generation record and no KV step.
-    wait_for("the backlog gauge", || async { snap.gauge("gateway_agent_call_log_backlog", &[]) == Some(3.0) }).await;
+    wait_for("the backlog gauge", || async { snap.gauge("gateway_agent_call_log_backlog") == Some(3.0) }).await;
     assert_eq!(snap.calls_published(), 0);
     drain(calls).await;
 }

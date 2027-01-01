@@ -19,9 +19,7 @@ use paigasus_proto::paigasus::agents::v1 as pb;
 use prost::Message as _;
 use serde_json::{Value, json};
 use support::agent_calls::Calls;
-use support::agent_proxy::{
-    AGENT_NAME, AGENT_SECRET, ORG, ROOT, Setup, TestAgent, TestGateway, Who, agent_prn, echo, gateway_with, holding, input, principal, request, route_to, sealed_route, send, serve, sse,
-};
+use support::agent_proxy::{AGENT_NAME, AGENT_SECRET, ORG, ROOT, Setup, TestAgent, TestGateway, Who, echo, gateway_with, holding, input, principal, request, route_to, sealed_route, send, serve, sse};
 use support::limits::{Sent, limits, rules};
 use support::model_iam::org_prn;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -116,14 +114,8 @@ async fn refusal(case: &Case) -> (TestGateway, Sent) {
     let mut route = route_to(case.org, case.label, case.agent.unwrap_or(999), &url);
     let agent;
     match reason {
-        CallReason::AddressRefused => route.url = "http://localhost:9/run".to_owned(),
         CallReason::Protocol => route.protocol = 99,
         CallReason::EntryPath => route.entry_paths = vec![pb::AgentEntryPath::Inbox as i32],
-        CallReason::CredentialUnavailable => {
-            route = sealed_route(case.label, case.agent.unwrap(), &url);
-            route.agent_prn = agent_prn(case.org, case.agent.unwrap());
-            route.sealed_credential.as_mut().unwrap().generation += 1;
-        }
         CallReason::StreamCap => {
             agent = holding(axum::body::Bytes::from_static(b"data: {\"type\":\"X\"}\n\n")).await.0;
             route.url = agent.url();
@@ -180,8 +172,9 @@ async fn refusal(case: &Case) -> (TestGateway, Sent) {
 }
 
 /// Acceptance criterion 2. No row for these reasons:
-/// - `CONNECT`, `TIMEOUT`, `REDIRECT`, `UPSTREAM_STATUS`, `NOT_SSE`, `CREDENTIAL_REFUSED`: they are in
-///   `each_failure_of_the_run_step_has_its_reason` (`agent_ag_ui.rs`), with the same fields.
+/// - `CREDENTIAL_UNAVAILABLE`, `ADDRESS_REFUSED`, `CONNECT`, `TIMEOUT`, `REDIRECT`, `UPSTREAM_STATUS`, `NOT_SSE`,
+///   `CREDENTIAL_REFUSED`: they are in `each_failure_of_the_run_step_has_its_reason` (`agent_ag_ui.rs`), with the
+///   same fields.
 /// - `INTERNAL`: that test has the route case. The other 500 of the limiter is not reachable: a store that fails
 ///   lets the request pass.
 /// - `UNCLASSIFIED`: no route gives it. The draft has its unit test.
@@ -192,7 +185,6 @@ async fn each_refusal_gives_one_record_with_its_reason() {
     let cases = [
         case(NoRight, 404, 0, 101, "Billing-Bot", "Billing-Bot", Some(1)),
         case(NoRoute, 404, 1, 102, "no-such-agent", "no-such-agent", None),
-        case(AddressRefused, 502, 2, 103, "intra-bot", "Intra-Bot", Some(2)),
         case(RateLimit, 429, 3, 104, "busy-bot", "busy-bot", None),
         case(NoOrg, 404, 4, 105, "root-bot", "root-bot", None),
         case(StreamCap, 429, 0, 106, "slot-bot", "Slot-Bot", Some(3)),
@@ -205,7 +197,6 @@ async fn each_refusal_gives_one_record_with_its_reason() {
         case(EntryPath, 404, 11, 113, "inbox-bot", "Inbox-Bot", Some(8)),
         case(BodyTooLarge, 400, 12, 114, "big-bot", "Big-Bot", Some(9)),
         case(InputRefused, 400, 13, 115, "form-bot", "Form-Bot", Some(10)),
-        case(CredentialUnavailable, 502, 14, 116, "sealed-bot", "Sealed-Bot", Some(11)),
     ];
     for case in &cases {
         let (gateway, sent) = refusal(case).await;

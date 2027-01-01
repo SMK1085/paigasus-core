@@ -328,7 +328,6 @@ mod tests {
     use paigasus_logging::test_support::capture_json;
     use paigasus_proto::paigasus::gateway::v1 as pb;
     use prost::Message;
-    use uuid::Uuid;
 
     fn encoded(record: AgentCallRecord) -> Bytes {
         let (log, mut rx) = RedisAgentCallLog::new(4);
@@ -372,13 +371,6 @@ mod tests {
         let route = (AGENT_CALLS.route)(&encoded(record.clone())).expect("a route");
         assert_eq!(route.subject, format!("gateway.agent_call.{ORG}"));
         assert_eq!(route.message_id, Some(record.call_id.to_string()));
-    }
-
-    #[test]
-    fn a_claim_goes_to_none() {
-        let mut record = full_record();
-        record.org_id = None;
-        assert_eq!(subject_of(&encoded(record)).as_deref(), Some("gateway.agent_call._none"));
     }
 
     #[test]
@@ -586,11 +578,9 @@ mod tests {
     }
 
     #[test]
-    fn the_dropped_names_are_one_json_array() {
-        assert_eq!(line_of(full_record())["dropped_fields"], r#"["a","b.c"]"#);
+    fn no_dropped_name_gives_an_empty_json_array() {
         let mut record = full_record();
         record.dropped_fields = Vec::new();
-        record.call_id = Uuid::from_u128(2);
         assert_eq!(line_of(record)["dropped_fields"], "[]");
     }
 

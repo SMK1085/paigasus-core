@@ -30,13 +30,13 @@ use prost::Message;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use support::MockOpenAi;
+use support::lane::{messages, redis_cli};
 use support::limits::*;
 use tempfile::TempDir;
 use testcontainers_modules::nats::Nats;
 use testcontainers_modules::redis::Redis;
 use testcontainers_modules::testcontainers::ContainerAsync;
 use testcontainers_modules::testcontainers::ImageExt;
-use testcontainers_modules::testcontainers::core::ExecCommand;
 use tower::ServiceExt;
 
 const MIB: usize = 1 << 20;
@@ -127,29 +127,12 @@ async fn stack(what: &str) -> Option<Stack> {
     })
 }
 
-async fn redis_cli(node: &ContainerAsync<Redis>, args: &[&str]) -> String {
-    let mut argv = vec!["redis-cli"];
-    argv.extend_from_slice(args);
-    let mut result = node.exec(ExecCommand::new(argv)).await.expect("exec redis-cli in the test container");
-    let out = result.stdout_to_vec().await.expect("redis-cli stdout");
-    assert_eq!(result.exit_code().await.expect("redis-cli exit status"), Some(0), "redis-cli {args:?}");
-    String::from_utf8(out).expect("utf-8").trim().to_string()
-}
-
 async fn xlen(node: &ContainerAsync<Redis>) -> u64 {
-    redis_cli(node, &["XLEN", KEY]).await.parse().expect("an integer XLEN")
+    support::lane::xlen(node, KEY).await
 }
 
-async fn wait_for<F, Fut>(what: &str, mut check: F)
-where
-    F: FnMut() -> Fut,
-    Fut: std::future::Future<Output = bool>,
-{
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(40);
-    while !check().await {
-        assert!(tokio::time::Instant::now() < deadline, "timed out waiting for: {what}");
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+async fn wait_for(what: &str, check: impl AsyncFnMut() -> bool) {
+    support::lane::wait_for(Duration::from_secs(40), what, check).await;
 }
 
 /// Wait until the writer of the decision log holds a Redis connection. `boot` spawns the connect loop
@@ -168,17 +151,10 @@ async fn wait_for_redis_writer(logs: &paigasus_logging::test_support::LogBuffer)
 
 /// The payloads of the stream, with their subjects. An empty list while the stream does not exist yet.
 async fn published(js: &jetstream::Context) -> Vec<(String, Vec<u8>)> {
-    let Ok(mut stream) = js.get_stream(dl_js::STREAM).await else {
-        return Vec::new();
-    };
-    let last = stream.info().await.expect("stream info").state.last_sequence;
-    let mut out = Vec::new();
-    for seq in 1..=last {
-        if let Ok(m) = stream.get_raw_message(seq).await {
-            out.push((m.subject.to_string(), m.payload.to_vec()));
-        }
+    match js.get_stream(dl_js::STREAM).await {
+        Ok(stream) => messages(stream).await.into_iter().map(|m| (m.subject, m.payload)).collect(),
+        Err(_) => Vec::new(),
     }
-    out
 }
 
 fn decode(payload: &[u8]) -> DecisionRecord {
