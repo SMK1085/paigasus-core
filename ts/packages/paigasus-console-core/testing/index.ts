@@ -63,7 +63,8 @@ export { modelWorldHandlers, type ModelWorldNodes, type ModelWorldSeed, type See
 export { forwardableHeaders } from './hop-by-hop';
 export { assertInstalledWasmMatchesCommitted } from './installed-wasm';
 export { describeUnread, errorNameOf, type UnreadFacts } from './unread';
-export { testTls, type TlsMaterial } from './tls';
+export { issuedTestTls, testTls, type IssuedTlsMaterial, type TlsMaterial } from './tls';
 export { startTlsTerminator, type TerminatorRoute } from './tls-terminator';
 export { devUsageWorld } from './dev-usage';
 export { startFakeUsage, usageError, type FakeUsage, type FakeUsageCall, type FakeUsageHandlers } from './fake-usage';
+export { probeUsageReport, type UsageProbe } from './usage-probe';
