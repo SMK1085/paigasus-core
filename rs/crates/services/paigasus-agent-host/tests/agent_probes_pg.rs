@@ -9,7 +9,7 @@ mod support;
 
 use std::time::Duration;
 
-use paigasus_agent_host::adapters::persistence::external_agents::PgExternalAgentRegistry;
+use paigasus_agent_host::adapters::persistence::external_agents::{PgExternalAgentRegistry, READ_CLAIMED_SQL};
 use paigasus_agent_host_core::external_agent::{
     ClaimedProbe, CredentialChange, CredentialReport, CredentialResult, ExternalAgentPatch, ExternalAgentProtocol, HealthReport, HealthResult, NewCredential, Observation, ProbeClaim, ProbeFailure,
     ProbeTiming, Reachability,
@@ -37,7 +37,7 @@ fn timing(period: u64, claim: u64) -> ProbeTiming {
     }
 }
 
-/// A claim with the default times.
+/// A claim of 30 s with a period of 60 s.
 async fn claim(db: &DatabaseConnection, max: u32) -> ProbeClaim {
     PgExternalAgentRegistry::new(db.clone()).claim_health_probes(max, timing(60, 30)).await.expect("claim")
 }
@@ -86,13 +86,18 @@ async fn set(db: &DatabaseConnection, agent: &AgentId, columns: &str) {
         .expect("set the observation");
 }
 
-/// `health_due_at` in epoch microseconds.
-async fn due_us(db: &DatabaseConnection, agent: &AgentId) -> i64 {
+/// A time column of the observation in epoch microseconds.
+async fn time_us(db: &DatabaseConnection, agent: &AgentId, column: &str) -> i64 {
     let sql = format!(
-        "SELECT (EXTRACT(EPOCH FROM health_due_at) * 1000000)::bigint AS n FROM agent_observation WHERE agent_id = '{}'",
+        "SELECT (EXTRACT(EPOCH FROM {column}) * 1000000)::bigint AS n FROM agent_observation WHERE agent_id = '{}'",
         agent.uuid()
     );
     scalar_i64(db, &sql).await
+}
+
+/// `health_due_at` in epoch microseconds.
+async fn due_us(db: &DatabaseConnection, agent: &AgentId) -> i64 {
+    time_us(db, agent, "health_due_at").await
 }
 
 /// The clock of the database in epoch microseconds.
@@ -172,9 +177,18 @@ async fn a_disabled_agent_is_claimed_and_an_archived_one_is_not() {
     assert_eq!(ids(&claim(&db, 10).await), [agent(1)]);
     let seq = format!("SELECT health_claim_seq AS n FROM agent_observation WHERE agent_id = '{}'", agent(2).uuid());
     assert_eq!(scalar_i64(&db, &seq).await, 0, "the claim does not write the archived row");
+
+    // The read of the claimed rows runs alone, because the filter of the lock hides its filter.
+    let keys = [vec![agent(1).org(), agent(2).org()].into(), vec![agent(1).uuid(), agent(2).uuid()].into()];
+    let rows = db
+        .query_all_raw(Statement::from_sql_and_values(DatabaseBackend::Postgres, READ_CLAIMED_SQL, keys))
+        .await
+        .expect("the statement runs");
+    assert_eq!(rows.iter().map(|row| row.try_get::<Uuid>("", "id").expect("an agent id")).collect::<Vec<_>>(), [agent(1).uuid()]);
 }
 
-/// Criteria 1 and 2: the next probe is due 60 s after the claim, with a jitter of 10 %.
+/// Criteria 1 and 2: the next probe is due 60 s after the claim, with a jitter of 10 %. The claim
+/// ends after 30 s.
 #[tokio::test]
 async fn the_next_due_time_counts_from_the_claim() {
     let Some((_node, _url, db)) = migrated_postgres().await else { return };
@@ -187,6 +201,8 @@ async fn the_next_due_time_counts_from_the_claim() {
 
     let mut due = Vec::new();
     for n in 1..=20 {
+        let ends = time_us(&db, &agent(n), "health_claim_expires_at").await;
+        assert!(ends >= t0 + 30_000_000 && ends <= t1 + 30_000_000, "{ends} is not the end of a claim of 30 s after {t0} to {t1}");
         due.push(due_us(&db, &agent(n)).await);
     }
     for value in &due {
@@ -241,6 +257,8 @@ async fn a_second_claim_does_not_wait_for_an_open_claim() {
         async move { claim(&db, 10).await }
     });
     wait_for_lock_waits(&db, 1).await;
+    // An open claim does not stop a write of an admin, which locks the `agent` row first.
+    db.execute_unprepared("SELECT 1 FROM agent FOR UPDATE NOWAIT").await.expect("the claim holds no lock on an agent row");
 
     let b = tokio::time::timeout(NO_WAIT, claim(&db, 10)).await.expect("claim B does not wait");
     assert_eq!(ids(&b), []);
@@ -326,6 +344,46 @@ async fn a_report_with_an_old_claim_or_generation_changes_nothing() {
     for (agent, generation, seq) in [(&id, 1, 0), (&id, 1, 2), (&other_org, 1, 1), (&id, 0, 0), (&id, 0, 2)] {
         assert!(!report(&db, health(agent, generation, seq, HealthResult::Reachable)).await, "{agent:?} {generation} {seq}");
         assert_eq!(observation_state(&db, &id).await, before, "{agent:?} {generation} {seq}");
+    }
+
+    // A generation above the stored one is also not the right one. With the right claim, the agent
+    // is due again.
+    assert!(!report(&db, health(&id, 2, 1, HealthResult::Reachable)).await);
+    assert_eq!(observation_state(&db, &id).await, "not_checked not_known false true false false 1");
+}
+
+/// Each report locks the observation row, and it holds the lock while it checks the fence.
+#[tokio::test]
+async fn a_report_holds_the_lock_of_the_observation_while_it_checks() {
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    let id = agent(1);
+    register(&db, &id, "a").await;
+    claim(&db, 10).await;
+    for credential in [false, true] {
+        let holder = db.begin().await.expect("begin");
+        holder.execute_unprepared("LOCK TABLE agent_external IN ACCESS EXCLUSIVE MODE").await.expect("lock the table");
+        // The report locks its row. Then it waits at the check, which reads `agent_external`.
+        let task = tokio::spawn({
+            let (db, id) = (db.clone(), id.clone());
+            async move {
+                if credential {
+                    report_credential(&db, &id, 1, true).await
+                } else {
+                    report(&db, health(&id, 1, 1, HealthResult::Reachable)).await
+                }
+            }
+        });
+        wait_for_lock_waits(&db, 1).await;
+
+        let sql = format!("SELECT 1 FROM agent_observation WHERE agent_id = '{}' FOR UPDATE NOWAIT", id.uuid());
+        let refused = db.execute_unprepared(&sql).await.map(drop).map_err(|e| e.to_string());
+        assert!(
+            refused.as_ref().is_err_and(|e| e.contains("could not obtain lock")),
+            "credential {credential}: the report does not hold the lock: {refused:?}"
+        );
+
+        holder.commit().await.expect("release");
+        assert!(task.await.expect("the task"), "credential {credential}: the report applies");
     }
 }
 
@@ -574,5 +632,10 @@ async fn a_report_changes_no_value_of_the_registry() {
     assert_eq!(claim(&db, 10).await.probes.len(), 1);
     assert!(report(&db, health(&id, 1, 1, HealthResult::Reachable)).await);
     assert!(report_credential(&db, &id, 1, false).await);
+    assert_eq!(values().await, before);
+
+    // The claim is right and the generation is not: the host refuses the report and makes the agent due.
+    assert!(!report(&db, health(&id, 2, 1, HealthResult::Reachable)).await);
+    assert_eq!(observation_state(&db, &id).await, "reachable refused true true false false 1");
     assert_eq!(values().await, before);
 }

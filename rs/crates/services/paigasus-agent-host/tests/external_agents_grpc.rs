@@ -589,15 +589,23 @@ async fn an_answer_holds_the_credential_result() {
     let Some((_node, _url, db)) = migrated_postgres().await else { return };
     let refused = AgentId::new(org(), u(1));
     let untouched = AgentId::new(org(), u(2));
+    let accepted = AgentId::new(org(), u(3));
     register_external(&db, &refused, "a").await;
     db.execute_unprepared("UPDATE agent_observation SET credential_result = 'refused', credential_checked_at = 'epoch'::timestamptz + interval '1000 seconds'")
         .await
         .expect("store a result");
     register_external(&db, &untouched, "b").await;
+    register_external(&db, &accepted, "c").await;
+    db.execute_unprepared(&format!(
+        "UPDATE agent_observation SET credential_result = 'accepted', credential_checked_at = now() WHERE agent_id = '{}'",
+        accepted.uuid()
+    ))
+    .await
+    .expect("store a result");
 
     let mut admin = serve(&db, key(MANAGE)).await;
     let mut observations = Vec::new();
-    for id in [&refused, &untouched] {
+    for id in [&refused, &untouched, &accepted] {
         let request = pb::GetExternalAgentRequest { agent_prn: id.as_prn().canonical() };
         let agent = admin.admin.get_external_agent(req(request)).await.expect("get").into_inner().agent.expect("the agent");
         observations.push(agent.observation.expect("the observation"));
@@ -606,11 +614,13 @@ async fn an_answer_holds_the_credential_result() {
     assert_eq!(observations[0].credential_check_time.as_ref().map(|t| t.seconds), Some(1000));
     assert_eq!(observations[1].credential_result, i32::from(pb::AgentCredentialResult::NotKnown));
     assert_eq!(observations[1].credential_check_time, None);
+    assert_eq!(observations[2].credential_result, i32::from(pb::AgentCredentialResult::Accepted));
 
     let found = routes(&mut serve(&db, key(ROUTES)).await, false).await.expect("the routes");
-    assert_eq!(found.iter().map(|r| r.label.as_str()).collect::<Vec<_>>(), ["a", "b"]);
+    assert_eq!(found.iter().map(|r| r.label.as_str()).collect::<Vec<_>>(), ["a", "b", "c"]);
     assert_eq!((found[0].credential_result, found[0].route_generation), (i32::from(pb::AgentCredentialResult::Refused), 1));
     assert_eq!(found[1].credential_result, i32::from(pb::AgentCredentialResult::NotKnown));
+    assert_eq!(found[2].credential_result, i32::from(pb::AgentCredentialResult::Accepted));
 }
 
 /// SMA-1045 spec 5.2: a gateway that does not ask for sealed credentials does not get an agent with a

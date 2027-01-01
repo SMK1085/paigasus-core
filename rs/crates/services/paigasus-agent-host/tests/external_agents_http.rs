@@ -17,7 +17,7 @@ use paigasus_agent_host::adapters::memory_commit::MemoryCommit;
 use paigasus_agent_host::adapters::persistence::external_agents::PgExternalAgentRegistry;
 use paigasus_agent_host::adapters::persistence::memory::PgMemoryStore;
 use paigasus_agent_host::application::external_agents::ExternalAgentAdmin;
-use sea_orm::DatabaseConnection;
+use sea_orm::{ConnectionTrait, DatabaseConnection};
 use serde_json::{Value, json};
 use support::inbox::migrated_postgres;
 use support::memory_registry::CountingIds;
@@ -228,6 +228,23 @@ async fn registered(app: &Router) -> (String, Value) {
     assert_eq!(status, StatusCode::CREATED, "{made}");
     let id = made["agent"].as_str().and_then(|prn| prn.rsplit('/').next()).expect("the id");
     (format!("/v1/external-agents/{id}"), made)
+}
+
+/// SMA-1047: the REST view shows the stored credential result and its time.
+#[tokio::test]
+async fn the_view_holds_the_credential_result() {
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    let app = router(&db, &["ManageExternalAgents"], true);
+    let (agent, _) = registered(&app).await;
+    db.execute_unprepared("UPDATE agent_observation SET credential_result = 'refused', credential_checked_at = 'epoch'::timestamptz + interval '1000 seconds'")
+        .await
+        .expect("store a result");
+    let (status, read) = send(&app, Method::GET, &agent, None, &[]).await;
+    assert_eq!(status, StatusCode::OK, "{read}");
+    assert_eq!(
+        (&read["observation"]["credential_result"], &read["observation"]["credential_checked_at"]),
+        (&json!("refused"), &json!("1970-01-01T00:16:40Z"))
+    );
 }
 
 #[tokio::test]
