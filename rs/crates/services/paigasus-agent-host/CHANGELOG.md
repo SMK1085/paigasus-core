@@ -18,13 +18,15 @@ external agent stays "not checked".
 - The gRPC calls `ClaimAgentProbes` and `ReportAgentObservations` (SMA-1047, #846). A gateway gets the due agents with the
   first one and reports the results with the second one. Each call needs the action `ReportAgentObservations` at Root, which
   the role `agent_gateway` holds.
+- The observation of an external agent has the new fields `credential_result` and `credential_checked_at` (gRPC:
+  `credential_check_time`).
 - The settings `external_agents.health_period_secs` and `external_agents.claim_secs`, each with the default 60.
 - The metrics `agent_host_agent_observation_reports_total` and `agent_host_agent_probe_lag_seconds`.
 
 ### Changed
 
-- A change of the URL or of the health path of an external agent clears the result of its last health probe. An archive
-  stops its probes.
+- An archive of an external agent stops its health probes. A new URL, a new credential or a removed credential sets the
+  credential result to "not known".
 
 ### Upgrade notes
 

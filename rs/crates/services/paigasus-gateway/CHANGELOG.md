@@ -12,9 +12,9 @@ manifest sets `publish = false` (SMA-658, spec § 3.1).
 
 ### Added
 
-- One audit record for each request on `POST /agents/{label}/ag-ui`, also for a refused request (SMA-1044, #848). The
-  record holds no message text, tool argument, state, credential or agent URL. By default the gateway writes it as the log
-  line `agent call record`.
+- One audit record for each request on `POST /agents/{label}/ag-ui` that passed the authentication, also for a request
+  that the gateway then refuses (SMA-1044, #848). The record holds no message text, tool argument, state, credential or
+  agent URL. By default the gateway writes it as the log line `agent call record`.
 - The block `[agents.call_log]`, **off by default**. With it, the gateway sends the records through Redis to the
   JetStream stream `GATEWAY_AGENT_CALLS` in place of the log line. An operator makes the stream and the NATS user. See
   `docs/ops/RUNBOOK-external-agents.md`, section 8.
@@ -23,9 +23,11 @@ manifest sets `publish = false` (SMA-658, spec § 3.1).
 ### Upgrade notes
 
 - No setting must change, and there is no migration.
-- **With `[agents]` on, each request on the agent route now writes the log line `agent call record`, also each request over
-  the rate limit.** The line holds text that the caller selects: the client run id and an unknown label. There is no limit
-  on these lines.
+- **With `[agents]` on, the gateway writes two new log lines at the level `info`.** `agent call started` comes before each
+  call to an agent, also with `[agents.call_log]` on. `agent call record` comes for each record, also for each request over
+  the rate limit, and only with `[agents.call_log]` off. The record line holds text that the caller selects: the client run
+  id, an unknown label and the names of dropped fields. There is no limit on these lines.
+- The lines `agent run ended` and `agent call refused` have the new field `call_id`.
 - A call continues when the gateway cannot write its record. A gateway stop loses the records of the calls that are
   still open.
 - This version does not do the health probes of the external agents. The agent host 0.13.0 has the calls for them.

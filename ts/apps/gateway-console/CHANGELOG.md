@@ -15,8 +15,10 @@ A maintainer writes this file by hand. The version source is the `version` field
 - The page "Logs" of an organization lists the single model requests, newest first, with filters (SMA-1162, #844). A member
   sees only the own requests.
 - A page for one request with the model, the caller, the tokens, the cost and the references (SMA-1163, #847).
-- The same pages for a team and for a project, with the action "Logs" in the header of the tab "Usage" (#847).
-- Links from the tables of the Usage and Spend pages to the requests behind a row (SMA-1164, #849).
+- The same pages for a team and for a project, with the action "Logs" in the header of the tab "Usage" (#847). A member
+  with no right to read the usage of the team or project gets the 403 page there.
+- Links from the tables of the Usage and Spend pages to the requests behind a row (SMA-1164, #849). The table "By user" and a row
+  "Other" have no links, and also the table by model when it has the row "Other".
 
 ### Changed
 
