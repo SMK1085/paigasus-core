@@ -14,8 +14,7 @@
 //!    call is gone.
 //!
 //! The longest time of one call is [`CALL_LIMIT`], 14 seconds. A client of the usage reads must
-//! wait 15 seconds. The console waits 10 seconds today, so it does not see an answer that takes
-//! longer.
+//! wait 15 seconds, as the console does (`USAGE_TIMEOUT_MS`).
 //!
 //! What remains: the peer address is the address of the connection. Behind a proxy, or for a client
 //! that shares the address of the console, the bound of a peer does not separate them. Clients from
@@ -52,7 +51,8 @@ pub const IAM_LIMIT: Duration = Duration::from_secs(4);
 /// The longest wait for a place at the store.
 pub const STORE_WAIT: Duration = Duration::from_secs(2);
 /// The time limit of one read at the store. It is the worst case of the reader: 2 seconds for a
-/// connection, 5 for the statements and 1 of margin.
+/// connection, 5 for the statements and 1 of margin. The reader ends each read at these limits by
+/// itself. So this limit is a second guard, and with the reader of Postgres it does not end a read.
 pub const READ_LIMIT: Duration = Duration::from_secs(8);
 /// The longest time of one call.
 pub const CALL_LIMIT: Duration = IAM_LIMIT.saturating_add(STORE_WAIT).saturating_add(READ_LIMIT);

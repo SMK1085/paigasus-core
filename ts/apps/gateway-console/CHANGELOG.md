@@ -8,6 +8,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 A maintainer writes this file by hand. The version source is the `version` field of this app's
 `package.json`. release-plz does not process this app (SMA-688, spec D1).
 
+## [0.12.0] - 2027-01-01
+
+### Added
+
+- The Usage page reads the data of the gateway (SMA-1159, #843). It needs gateway 0.15.0 with usage on and `grpc_addr`
+  set, and the setting `PAIGASUS_GATEWAY_GRPC_URL`. The Helm chart sets it with `zones.gateway.backend.grpcUrl`, and
+  the CA with `zones.gateway.backend.grpcTls.caBundle`. Without them, the console shows no usage or spend pages.
+- The page `/orgs/[org]/spend` with the spend of an organization, and the tab "Usage" of a team and of a project (SMA-1150,
+  #834). A member sees only the spend of the own calls. The tab is for administrators.
+- The checkbox "Ask for usage in chat streams" in the model form, for keys of the OpenAI family (SMA-1155, #835). It needs
+  IAM 0.17.0. **With an older IAM, the checkbox shows, but IAM does not store the value and gives no error.**
+
+### Changed
+
+- The tables of the Spend page have their rows by cost (#843).
+- A usage call has a time limit of 15 seconds, and the common errors have a clear message (#843).
+
+### Upgrade notes
+
+- Deploy IAM 0.17.0 and gateway 0.15.0 first.
+- Without the chart, an address that the console cannot parse makes each page of this console answer 500. The chart
+  refuses such an address.
+
 ## [0.11.0] - 2026-12-31
 
 ### Added

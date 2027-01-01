@@ -135,3 +135,58 @@ groups:
         for: 3h
         labels: { severity: warning }
         annotations: { summary: "Gateway usage retention is blocked by a clock difference", description: "In two or more hourly checks, the clock of a gateway replica and the clock of the usage database differed by more than 1 hour. No usage data is deleted while this lasts, so the disk use of the database grows. See RUNBOOK-observability.md, section \"GatewayUsageRetentionBlocked\".", runbook_url: "docs/ops/RUNBOOK-observability.md#gatewayusageretentionblocked--the-usage-retention-deletes-nothing-warning" }
+      - alert: GatewayUsageReadsFailing
+        # SMA-1158. The ratio is the failed reads to the reads that could succeed: `ok` and the four fault results.
+        # `cancelled` is a fault result: the caller got no answer. A call can take longer than the console waits.
+        # `denied`, `invalid` and `limited` are in neither part, because a caller can cause them at will and reads that
+        # wait for the store cause `limited`. `iam_unavailable` is not counted: GatewayUsageReadsIamUnavailable reads it.
+        # The same condition is read for the job and for each replica, and the alert has the label `job` only. The job
+        # part: the connection of the console moves between replicas, so the failed reads divide. The replica part: the
+        # healthy replicas can keep the share of the job at 20 % or less while each read of one replica fails.
+        # The window is 30m, so that the few reads of a person add up: 2 failed reads each 5 minutes are 12. At least 5
+        # failed reads, so that one page load that fails does not fire. `for` is short, because the window is long: a
+        # burst stays in it for 30m. The series are primed at 0.
+        expr: |
+          (
+            sum by (job) (increase(gateway_usage_reads_total{result=~"store_unavailable|too_slow|error|cancelled"}[30m]))
+              / sum by (job) (increase(gateway_usage_reads_total{result=~"ok|store_unavailable|too_slow|error|cancelled"}[30m])) > 0.2
+            and sum by (job) (increase(gateway_usage_reads_total{result=~"store_unavailable|too_slow|error|cancelled"}[30m])) >= 5
+          )
+          or max by (job) (
+            sum by (job, instance) (increase(gateway_usage_reads_total{result=~"store_unavailable|too_slow|error|cancelled"}[30m]))
+              / sum by (job, instance) (increase(gateway_usage_reads_total{result=~"ok|store_unavailable|too_slow|error|cancelled"}[30m])) > 0.2
+            and sum by (job, instance) (increase(gateway_usage_reads_total{result=~"store_unavailable|too_slow|error|cancelled"}[30m])) >= 5
+          )
+        for: 2m
+        labels: { severity: warning }
+        annotations: { summary: "Gateway usage reads fail", description: "In the last 30m at least 5 usage reads of the gateway, or of one of its replicas, failed or ended with no answer, and they were more than 20 % of the reads that succeeded or failed. The Usage and Spend pages show an error for these reads. Chat requests are not affected. See RUNBOOK-observability.md, section \"GatewayUsageReadsFailing\".", runbook_url: "docs/ops/RUNBOOK-observability.md#gatewayusagereadsfailing--usage-reads-fail-warning" }
+      - alert: GatewayUsageReadsIamUnavailable
+        # SMA-1158. The usage reads that got no decision from IAM. GatewayIamDependencyUnavailable does not see all of
+        # them: an IAM call that answers `Internal` counts there as `error`, and an IAM call that the 4 s limit of the
+        # IAM steps ends is not counted there at all. The form is the form of GatewayUsageReadsFailing: the condition
+        # for the job or for one replica, and one alert with the label `job`.
+        expr: |
+          (
+            sum by (job) (increase(gateway_usage_reads_total{result="iam_unavailable"}[30m]))
+              / sum by (job) (increase(gateway_usage_reads_total{result=~"ok|store_unavailable|too_slow|error|cancelled|iam_unavailable"}[30m])) > 0.2
+            and sum by (job) (increase(gateway_usage_reads_total{result="iam_unavailable"}[30m])) >= 5
+          )
+          or max by (job) (
+            sum by (job, instance) (increase(gateway_usage_reads_total{result="iam_unavailable"}[30m]))
+              / sum by (job, instance) (increase(gateway_usage_reads_total{result=~"ok|store_unavailable|too_slow|error|cancelled|iam_unavailable"}[30m])) > 0.2
+            and sum by (job, instance) (increase(gateway_usage_reads_total{result="iam_unavailable"}[30m])) >= 5
+          )
+        for: 2m
+        labels: { severity: warning }
+        annotations: { summary: "Gateway usage reads get no decision from IAM", description: "In the last 30m at least 5 usage reads of the gateway, or of one of its replicas, got no decision from IAM, and they were more than 20 % of the reads that succeeded or failed. The Usage and Spend pages show an error for these reads. This alert does not read the chat requests. See RUNBOOK-observability.md, section \"GatewayUsageReadsIamUnavailable\".", runbook_url: "docs/ops/RUNBOOK-observability.md#gatewayusagereadsiamunavailable--usage-reads-get-no-iam-decision-warning" }
+      # SMA-1158. The metrics exist only when `[grpc_tls]` is set. The gateway reads the files once every 60 s.
+      - alert: GatewayGrpcCertificateReloadFailing
+        expr: sum by (job, instance) (increase(gateway_grpc_tls_reload_failures_total[3m])) > 0
+        for: 15m
+        labels: { severity: warning }
+        annotations: { summary: "Gateway cannot reload the certificate of the usage listener", description: "For 15m, reads of the [grpc_tls] files failed again and again. The gateway still serves the old certificate. See RUNBOOK-observability.md, section \"GatewayGrpcCertificateReloadFailing\".", runbook_url: "docs/ops/RUNBOOK-observability.md#gatewaygrpccertificatereloadfailing--the-grpc-certificate-cannot-be-reloaded-warning" }
+      - alert: GatewayGrpcCertificateExpiringSoon
+        expr: min by (job, instance) (gateway_grpc_tls_certificate_expiry_timestamp_seconds) - time() < 86400
+        for: 5m
+        labels: { severity: warning }
+        annotations: { summary: "Gateway certificate of the usage listener expires soon", description: "The certificate that new connections get expires in less than one day. See RUNBOOK-observability.md, section \"GatewayGrpcCertificateExpiringSoon\".", runbook_url: "docs/ops/RUNBOOK-observability.md#gatewaygrpccertificateexpiringsoon--the-grpc-certificate-expires-soon-warning" }

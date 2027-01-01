@@ -107,7 +107,8 @@ cannot get them back. See "Retention".
 ### Read times
 
 The reader of the usage data uses its own pool of at most 4 connections for each replica
-(SMA-1156). The server stops a statement after 5 seconds. Nothing calls the reader yet.
+(SMA-1156). The server stops a statement after 5 seconds. `UsageService` calls the reader, see
+"Read usage" (SMA-1158).
 
 A test on 2026-12-31 measured the reads on PostgreSQL 16.15 (arm64) in Docker (8 CPUs, 8 GB, 1 GB
 of shared memory, default server settings) on an Apple M5 Max. The data was 3 000 000 records over 3
@@ -152,6 +153,142 @@ Sessions of the reader on the server:
   after 3 lost probes. It also ends a connection whose data is not acknowledged in 15 seconds.
 - A session whose network path drops during a statement ends at the statement limit, and then as a
   session that stays in a transaction.
+
+## Read usage
+
+The gateway serves the usage reads with `UsageService`, on a gRPC port of its own. Set
+`grpc_addr = "0.0.0.0:8089"` (`GATEWAY_GRPC_ADDR`). Without it, the gateway starts with a warning.
+It writes the usage records, but it serves no reads, and the console shows no usage pages. You can
+set it later. The records of the time before are then visible.
+
+The port carries access tokens. Set `[grpc_tls]` with `cert_path` and `key_path`, or put a TLS proxy
+in front of it. The two paths must be absolute. The gateway reads the files again every 60 s. Permit
+only the gateway console to reach this port.
+
+**A bad `[grpc_tls]` file stops the start of the whole gateway.** With usage on and `grpc_addr` set,
+the gateway reads the two files at the start. It exits when it cannot read or parse a file, or when
+the key does not match the certificate. Then it serves no chat, not only no reads. Its error output
+has `cannot use the certificate of grpc_tls` and the configuration key of the file. A certificate that is not
+valid now does not stop the start. The gateway logs an error, and clients refuse the certificate.
+
+A running gateway does not stop for a bad file. It keeps the old certificate, and the alert
+`GatewayGrpcCertificateReloadFailing` fires. Do not restart it to repair the files.
+
+The Helm chart does not deploy the gateway, so your own deployment controls a rollout. A new pod with
+a bad pair exits and does not become ready. The old pods stay only if the rollout strategy does not
+remove them before a new pod is ready. For a Kubernetes Deployment, `maxUnavailable: 0` does this.
+The strategy `Recreate` does not. An old pod that restarts reads the same bad files and does not
+start.
+
+In an emergency, remove `grpc_addr` and `[grpc_tls]`, and then start the gateway. Also remove
+`GATEWAY_GRPC_ADDR`, `GATEWAY_GRPC_TLS__CERT_PATH` and `GATEWAY_GRPC_TLS__KEY_PATH`. Remove both
+settings: `[grpc_tls]` without `grpc_addr` also stops the start. The gateway then serves chat and
+writes the usage records, but it serves no reads. Set the two settings again after you repair the
+files.
+
+Set `PAIGASUS_GATEWAY_GRPC_URL` in the gateway console. With a private CA, also set
+`PAIGASUS_GATEWAY_GRPC_CA_PATH`. This CA replaces the default roots for this connection.
+
+The reads use at most four connections for each replica. The writes and the maintenance use at most
+two. A statement stops after 5 s.
+
+**Bounds of one replica.** A read above a bound of the calls gets `rate-limited`, and the caller can
+try again. The result is `limited` in `gateway_usage_reads_total`.
+
+| What | Bound |
+|---|---|
+| Connections | 256, and 64 for one peer address |
+| Calls that authenticate | 64, and 16 for one peer address |
+| Calls of one person or API key | 4 |
+| Calls after the authentication | 32 |
+| Reads at the database | 3, and 2 for one person or API key. A read waits at most 2 s |
+| Calls of one connection | 32 |
+
+A read keeps its place at the database until it ends, also when its caller went away. A token above
+32 KiB is refused.
+
+**Connections.** The gateway limits the time of each connection. A new connection that sends no call
+for 10 s is closed. A connection that has no call for 5 minutes is also closed. These two closes send
+no `GOAWAY`. A client can lose a call that it sends at the same moment.
+
+At 10 minutes the gateway sends a `GOAWAY`. A client opens no new call on that connection after the
+`GOAWAY`. The calls in flight go on, and the console sends its next call on a new connection. A
+connection that is still open 15.5 s after that time is closed. A call ends after at most 14 s, so
+this close does not cut a call that started before the `GOAWAY`. These closes are usual traffic.
+
+Some clients report `cancelled` one time for a call that they make while the old connection ends. A
+retry works. The Rust client of `tonic` did this in a test. The client of the console did not.
+
+The gateway also sends a ping each 30 s, and it closes a connection that does not answer in 20 s.
+
+**Accept errors.** An error such as "no free file descriptor" pauses the accept for 100 ms. With no
+TLS, the log has the warning `cannot accept a usage connection`, at most one each 60 s. Look at the
+open files of the process and at its limit.
+
+**Time.** The IAM steps of one read have 4 s together: the authentication, the rights questions and
+the node read. Then the result is `iam_unavailable`. A read waits at most 2 s for a place at the
+database. The read at the database ends after at most 8 s: 2 s for a connection, 5 s for its
+statements and 1 s of margin. So one call can take 14 s. The server ends a call after 14.5 s. A client of the usage reads must wait 15 s, as the console does.
+
+**What the bounds do not stop.** The peer address is the address of the connection. Behind a proxy,
+or for a client that shares the address of the console, the bound of a peer does not separate them.
+Clients from four addresses can use all connections or all authentications. The TLS handshake has a
+bound of its own, of 512, before the peer bound. Many `limited` results with few reads in the
+console can show this. Permit only the gateway console to reach the port.
+
+**Who sees what.** `ReadUsage` on a scope gives all records of that scope. `ReadOwnUsage` on an
+organization gives a person the records of their own calls only. An API key reads only inside the
+scope of the key. For a team or a project, the gateway also reads the node from IAM with the
+credential of the caller. So `ReadUsage` on a team or a project also needs the right to read that
+node. When IAM does not give the node, read the usage at the organization scope with a team or a
+project filter. The log of the gateway has this line for a refused node read:
+`IAM allows ReadUsage, but does not give the team or the project to this caller`.
+
+**Denied questions in the IAM audit.** IAM writes an audit record for each question that it denies.
+On an organization scope, the gateway asks `ReadOwnUsage` first for a person whose role grants all
+give no `ReadUsage`: `org_member`, `team_member`, `project_member`, `gateway_user`,
+`tool_policy_reader`, `agent_event_writer`, `agent_admin`, `agent_host`, `mcp_user`,
+`model_credential_resealer`, `external_agent_registrar`, `agent_gateway`, `agent_user` and
+`agent_credential_resealer`. Each other caller gets the question `ReadUsage` first. On a team or a
+project scope, each caller gets the question `ReadUsage` first, because no own view exists there.
+
+A Usage page or a Spend page of the console sends two usage reads: the report and the filter lists.
+Each read asks its own questions. So one page load makes these records:
+
+| Person and page | Denied records of one page load |
+|---|---|
+| A person with `ReadUsage` on the scope | 0 |
+| An organization page, a person with `ReadOwnUsage` there whose grants are all in the list above | 0 |
+| An organization page, a person with `ReadOwnUsage` there, no `ReadUsage` there and a `team_admin` or `project_admin` grant, or an `org_admin` grant of another organization | 2 |
+| An organization page, a person with `ReadOwnUsage` there, no `ReadUsage` there and a role that the gateway does not know, or no role grant | 2 |
+| An organization page, a person with no `ReadUsage` and no `ReadOwnUsage` there | 4, and the page shows 403 |
+| A team page or a project page, a person with no `ReadUsage` there | 2, and the page shows 403 |
+| An organization page with a team or a project filter in the URL, a member with no `ReadUsage` there | 1, and the page shows 403 |
+
+The console does not show the tab "Usage" of a team or a project to a person with no administrator
+role there (SMA-1159). It shows the tab when it cannot list all the role grants of the person. So the
+team case and the project case of a member usually need a direct URL. SMA-1160 is the issue that
+removes the other records.
+
+**A person sees only their own calls, but must see all calls.** Look for a static policy that gives
+this person `ReadUsage` with no role grant (`PutPolicy`). The gateway cannot see such a policy. The
+person gets the own view when all their role grants are in the list above, they have at least one
+grant, and they have `ReadOwnUsage`. To correct it, give the person a role with `ReadUsage` on the
+organization, for example `org_admin`.
+
+**The menu has the entry, but the page shows an error.** The capability follows the configuration,
+and not the database. Look at `gateway_usage_reads_total` by `result`. The table in
+[`RUNBOOK-observability.md`](./RUNBOOK-observability.md), section "GatewayUsageReadsFailing", gives
+the cause of each result.
+
+**The menu has no entry.** Usage is off, `grpc_addr` is not set (look for the warning at the start of
+the gateway), `PAIGASUS_GATEWAY_GRPC_URL` is not set, or the console did not read the service info
+again.
+
+**A person sees only their own calls.** They have no `ReadUsage` on that scope. The roles
+`platform_admin`, `org_admin`, `team_admin` and `project_admin` have it.
+
+A month that the retention removed shows zero, and not an error.
 
 ## When the database is down
 

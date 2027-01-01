@@ -360,6 +360,10 @@ below are **starting points** — tune `for:` durations and numeric thresholds p
 | `GatewayUsageStoreDrops` | `sum by (job, reason) (increase(gateway_usage_dropped_total{sink="store",reason!="shutdown"}[15m])) > 0` | warning |
 | `GatewayUsageStoreDown` | `min by (job) (gateway_usage_store_up) == 0` for 5m | warning |
 | `GatewayUsageRetentionBlocked` | `sum by (job) (increase(gateway_usage_retention_blocked_total[150m])) > 0` for 3h | warning |
+| `GatewayUsageReadsFailing` | in 30m at least 5 usage reads of the gateway, or of one of its replicas, have the result `store_unavailable`, `too_slow`, `error` or `cancelled`, and they are more than 20 % of these and the `ok` reads, for 2m | warning |
+| `GatewayUsageReadsIamUnavailable` | in 30m at least 5 usage reads of the gateway, or of one of its replicas, have the result `iam_unavailable`, and they are more than 20 % of these and the `ok` and failed reads, for 2m | warning |
+| `GatewayGrpcCertificateReloadFailing` | `sum by (job, instance) (increase(gateway_grpc_tls_reload_failures_total[3m])) > 0` for 15m | warning |
+| `GatewayGrpcCertificateExpiringSoon` | `min by (job, instance) (gateway_grpc_tls_certificate_expiry_timestamp_seconds) - time() < 86400` for 5m | warning |
 | `TargetDown` | `up == 0` for 2m | critical |
 
 ### `IamDenialAuditDrops` — denial-audit rows being dropped
@@ -2718,6 +2722,156 @@ the gateway.
 **Remediation.** Repair the database or the network path. The gateway connects again by itself, and
 no restart is necessary. For the start causes (version, permissions, lock, rows in a default
 partition), see [`RUNBOOK-gateway-usage.md`](./RUNBOOK-gateway-usage.md).
+
+### `GatewayUsageReadsFailing` — usage reads fail (warning)
+
+**Meaning.** In the last 30 minutes at least 5 usage reads failed or ended with no answer. They are
+more than 20 % of the reads that succeeded or failed. The Usage and Spend pages show an error for
+these reads. Chat requests are not affected. The window is long, because the pages have few reads.
+So the alert can stay up to 30 minutes after the fault ended.
+
+The rule reads this condition two times, and one of them is sufficient:
+
+- **All replicas of one `job` together.** The connection of the console moves between replicas, so
+  the failed reads divide. One replica can then have fewer than 5 of them.
+- **One replica alone.** The healthy replicas can keep the share of the job at 20 % or less while
+  each read of one replica fails.
+
+The gateway gets one alert, with the label `job` and no label `instance`. Find the replica with the
+query in "Confirm".
+
+The alert does not count `denied`, `invalid` and `limited`: a caller can cause them at will, and
+reads that wait for the database cause `limited`. It does not count `iam_unavailable`: the alert
+`GatewayUsageReadsIamUnavailable` reads it.
+
+**The results.** Each usage read has one `result` in `gateway_usage_reads_total`.
+
+| `result` | When the gateway records it | Alert that counts it as a fault |
+|---|---|---|
+| `ok` | The read answered. A record that does not exist is also `ok` | None. Both alerts count it as a good read |
+| `denied` | No usable credential, the DPoP scheme, no right, or an API key outside its scope | No alert |
+| `invalid` | A field of the request is not valid, or the database refused a value, or the model filter is not possible for the range | No alert |
+| `limited` | A bound of the calls was full, or the read got no place at the database in 2 s | No alert |
+| `iam_unavailable` | An IAM call gave no usable decision (for example it did not answer, or it answered `Internal`), or the IAM steps did not end in 4 s | `GatewayUsageReadsIamUnavailable` |
+| `store_unavailable` | The database has no migration yet, no connection in 2 s, a failed statement, or no answer at all 6 s after the read got its connection | `GatewayUsageReadsFailing` |
+| `too_slow` | The database stopped a statement (SQLSTATE `57014`). All statements of one read have 5 s together. A database that gives no answer cannot say this | `GatewayUsageReadsFailing` |
+| `error` | Stored data that the gateway cannot read, or a defect of the gateway | `GatewayUsageReadsFailing` |
+| `cancelled` | The call ended with no answer: the client gave up, the connection closed, or the server ended the call after 14.5 s | `GatewayUsageReadsFailing` |
+
+The usage service also has a limit of 8 s for a read at the database, which gives `too_slow`. The
+reader ends each read at its own limits first, so this limit does not occur in practice.
+
+**The sign of a database that gives no answer is `store_unavailable`, together with `limited`.**
+Each read that hangs holds one of the 3 places at the database for at most 8 s. Each other read waits
+2 s for a place and then gets `limited`. A client that gives up first gives `cancelled`. A database
+that answers but is slow, or a locked table, gives `too_slow`.
+
+A client can also end its own calls, and they count as `cancelled`. So look at the other results and
+at `gateway_usage_store_up` before you look for a fault in the database.
+
+**Confirm.** Run this query with the `job` of the alert. It shows the results of each replica:
+
+```promql
+sum by (instance, result) (increase(gateway_usage_reads_total{job="<job>"}[30m]))
+```
+
+Failed reads on one replica only show a fault of that replica. Failed reads on all replicas show a
+fault that they share, for example the database. Then look at `gateway_usage_store_up` and at
+`gateway_usage_abandoned_reads_total` for each `instance`.
+
+**Remediation.**
+
+- `cancelled`: the client gave up before the answer, the connection closed, or the server ended the
+  call after 14.5 s. The console waits 15 s, and one call can take 14 s.
+  `gateway_usage_abandoned_reads_total` counts the reads of the database that ended after their
+  call: `too_slow` or `store_unavailable` there shows a slow or failed database. A read of the
+  database goes on after a cancel, and it keeps its place until it ends. This counter has no alert of its own: each read that it counts belongs to a
+  call that counts as `cancelled`, which the alert reads.
+- `store_unavailable`: the database does not answer, refuses a connection or a statement, or has no
+  migration yet. See `GatewayUsageStoreDown`, and find `a read of the usage store` in the log.
+- `too_slow`: the database stopped a statement of a read, usually because the statements of the read
+  took more than 5 s. A long time range or a large scope reads many rows. Look at the load and the
+  locks of the database, and see "Read times" in
+  [`RUNBOOK-gateway-usage.md`](./RUNBOOK-gateway-usage.md).
+- `error`: find the `usage read` lines with the result `error` in the gateway log. The warnings of
+  the reader near them name the cause. This is a defect or stored data that the gateway cannot read.
+
+### `GatewayUsageReadsIamUnavailable` — usage reads get no IAM decision (warning)
+
+**Meaning.** In the last 30 minutes at least 5 usage reads had the result `iam_unavailable`. They are
+more than 20 % of these reads and of the reads that succeeded or failed. The Usage and Spend pages
+show an error for these reads. The rule reads the condition for all replicas of one `job` together
+and for one replica alone, as `GatewayUsageReadsFailing` does. The alert has the label `job` and no
+label `instance`.
+
+**First step.** If `GatewayIamDependencyUnavailable` also fires, work on that alert.
+
+**That alert does not see each fault.** It reads the IAM calls with the result `unavailable`. An IAM
+call that answers `Internal` has the result `error` there. An IAM call that the 4 s limit of the IAM
+steps ends is not counted there at all. This occurs when `iam.call_timeout_ms` is above 4000, or when
+several slow calls of one read use the 4 s together.
+
+**Confirm.** Find the replica, and look at the IAM calls:
+
+```promql
+sum by (instance, result) (increase(gateway_usage_reads_total{job="<job>"}[30m]))
+sum by (operation, result) (increase(gateway_iam_calls_total{job="<job>"}[30m]))
+```
+
+The gateway log has the line `the IAM steps of a usage read did not end within their time limit`
+for a read that the 4 s limit ended. For most other IAM faults the gateway writes no line of its own,
+so use the metric and the log of IAM.
+
+**Remediation.** Look at the health and the log of IAM, and at the network path from the gateway to
+IAM. If IAM is only slow, look at its database and its load.
+
+### `GatewayGrpcCertificateReloadFailing` — the gRPC certificate cannot be reloaded (warning)
+
+**Meaning.** `increase(gateway_grpc_tls_reload_failures_total[3m]) > 0` for 15 minutes on one
+replica. The gateway reads `grpc_tls.cert_path` and `grpc_tls.key_path` every 60 s. Each attempt
+that fails keeps the old certificate. The listener continues to serve it until it expires.
+
+**Confirm.** Find `the gRPC certificate was not replaced` in the log of that replica. It names the
+file and the class of the fault. Look at the two files in the container.
+
+**Do not restart the gateway to repair this.** A gateway with `[grpc_tls]` does not start when it
+cannot read or parse a file, or when the key does not match the certificate. The whole gateway does
+not start, so chat stops too. The replicas that run continue to serve chat and the old certificate.
+A restart that you did not start, for example a node drain, has the same result. Repair the files
+soon.
+
+**Remediation.**
+
+1. Find the source of the two files, for example the Secret or the certificate issuer.
+2. Make sure that the certificate and the key are a pair. These two commands must print the same
+   public key: `openssl x509 -in tls.crt -noout -pubkey` and `openssl pkey -in tls.key -pubout`.
+3. Put the pair at the two paths. The next read takes it, and no restart is necessary.
+
+**Make sure that the running process took the pair.** Do these checks for each replica.
+
+- For a new certificate, the log has the INFO line `loaded a new gRPC certificate`. The line has the
+  new expiry time.
+- `gateway_grpc_tls_certificate_expiry_timestamp_seconds` shows the expiry time of that certificate.
+- `gateway_grpc_tls_reload_failures_total` does not increase for some minutes.
+
+If you put the old pair back, the gateway writes no line, because the pair did not change. Then use
+the counter.
+
+If a replica must start before you can repair the files, see "A bad `[grpc_tls]` file" in
+[RUNBOOK-gateway-usage.md](RUNBOOK-gateway-usage.md#read-usage).
+
+### `GatewayGrpcCertificateExpiringSoon` — the gRPC certificate expires soon (warning)
+
+**Meaning.** The certificate that new connections of the usage listener get expires in less than one
+day: `min by (job, instance) (gateway_grpc_tls_certificate_expiry_timestamp_seconds) - time() < 86400`.
+After it expires, the console cannot connect, and the Usage and Spend pages show an error.
+
+**Confirm.** Read the gauge for each `instance`. Then look at
+`gateway_grpc_tls_reload_failures_total`.
+
+**Remediation.** If the counter goes up, see `GatewayGrpcCertificateReloadFailing` above. If it is
+flat, the files did not change: issue a new certificate and put it at the two paths. Do not restart
+the gateway to repair this. See the warning in the entry above.
 
 ### `GatewayUsageRetentionBlocked` — the usage retention deletes nothing (warning)
 
