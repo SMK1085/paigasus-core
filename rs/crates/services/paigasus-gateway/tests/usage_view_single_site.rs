@@ -9,8 +9,8 @@
 use std::path::{Path, PathBuf};
 
 /// The files of `src/` that can name a constructor. The use case asks IAM; the domain file defines
-/// them.
-const ALLOWED: &[&str] = &["application/usage_read/access.rs", "domain/usage_read.rs"];
+/// them. `test_support.rs` makes views for unit tests and is in the test build only.
+const ALLOWED: &[&str] = &["application/usage_read/access.rs", "domain/usage_read.rs", "test_support.rs"];
 
 const CONSTRUCTORS: [&str; 3] = ["after_read_usage", "after_verified_read_usage", "after_read_own_usage"];
 
@@ -39,5 +39,7 @@ fn only_the_use_case_makes_a_usage_view() {
         .map(|path| path.strip_prefix(&src).expect("a path below src").to_string_lossy().replace('\\', "/"))
         .collect();
     callers.sort_unstable();
+    let lib = std::fs::read_to_string(src.join("lib.rs")).expect("lib.rs");
+    assert!(lib.contains("#[cfg(test)]\nmod test_support;"), "test_support.rs must stay out of the release build");
     assert_eq!(callers, ALLOWED, "a new place can make a UsageView without a check by IAM");
 }

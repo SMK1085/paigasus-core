@@ -167,6 +167,10 @@ MANIFEST = (
     ("rs/crates/services/paigasus-iam/src/application/create_user.rs", "asserts", None, "test assertion only"),
     ("rs/crates/services/paigasus-iam/src/application/invitation_accept.rs", "asserts", None,
      "test assertions only: the `reason` of a Denied audit record, taken from TenancyError::code()"),
+    ("rs/crates/services/paigasus-gateway/src/adapters/grpc/status.rs", "asserts", None,
+     "test assertions only. The production path takes each reason from ErrorReason, never from a literal"),
+    ("rs/crates/services/paigasus-gateway/src/application/usage_read/access.rs", "asserts", None,
+     "test only: the IAM reasons that a fake IAM answers with"),
     ("rs/crates/libs/paigasus-observability/src/grpc.rs", "excluded", None,
      "grpc_code_name maps tonic::Code to a METRIC LABEL; its \"internal\" collides with the "
      "registry's reason by spelling only. Single-word codes are ordinary English."),
