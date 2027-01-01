@@ -45,6 +45,8 @@ struct FakeIam {
     hang: bool,
     /// Each call of IAM takes this time.
     delay: Duration,
+    /// The node read takes this time more.
+    node_delay: Duration,
     calls: AtomicUsize,
     /// The authentications of a token that starts with `bad` which wait now.
     pending: Arc<AtomicUsize>,
@@ -109,7 +111,7 @@ impl Iam for FakeIam {
 #[async_trait]
 impl TenancyNodes for FakeIam {
     async fn stored_node(&self, _: &CallerCredential, _: NodeKind, prn: &str) -> Result<StoredNode, IamError> {
-        tokio::time::sleep(self.delay).await;
+        tokio::time::sleep(self.delay + self.node_delay).await;
         Ok(StoredNode {
             prn: prn.to_owned(),
             org_prn: org_prn(),
@@ -616,30 +618,48 @@ async fn cancel_and_resend_does_not_pass_the_store_bound() {
     assert_eq!(service.reader.views.lock().unwrap().len(), 4);
 }
 
-/// IAM answers each call just below its own limit of 2 seconds. A team read makes four calls. The
-/// store then still has its own full time, and its answer is the answer of the store.
+/// A team read makes four IAM calls. The IAM steps and the read of the store have their own times,
+/// so a slow IAM never gives an answer of the store.
 #[tokio::test(start_paused = true)]
 async fn slow_iam_does_not_take_the_time_of_the_store() {
-    let slow = || FakeIam {
+    let iam = |each: u64, node_more: u64| FakeIam {
         read_usage: true,
-        delay: Duration::from_millis(1_900),
+        delay: Duration::from_millis(each),
+        node_delay: Duration::from_millis(node_more),
         ..FakeIam::default()
     };
     let team = || pb::GetUsageReportRequest {
         scope_prn: UsageScope::Team { org: ORG, team: ORG }.prn(),
         ..report_request()
     };
-    let fast_store = service_with(slow(), FakeReader::default());
-    let started = tokio::time::Instant::now();
-    fast_store.grpc.get_usage_report(request(team())).await.expect("a slow IAM is not a slow store");
-    assert_eq!(started.elapsed().as_millis(), 7_600);
+    // One call just below the limit of one call of the IAM client, and three at a normal time: the
+    // IAM steps end well, and the store has its full time.
+    for (each, node_more, iam_millis) in [(200, 0, 800), (200, 1_700, 2_500)] {
+        let fast_store = service_with(iam(each, node_more), FakeReader::default());
+        let started = tokio::time::Instant::now();
+        fast_store.grpc.get_usage_report(request(team())).await.expect("a slow IAM is not a slow store");
+        assert_eq!(started.elapsed().as_millis(), iam_millis);
 
-    let slow_store = service_with(slow(), FakeReader { hang: true, ..FakeReader::default() });
+        let slow_store = service_with(iam(each, node_more), FakeReader { hang: true, ..FakeReader::default() });
+        let started = tokio::time::Instant::now();
+        let status = slow_store.grpc.get_usage_report(request(team())).await.unwrap_err();
+        assert_eq!((status.code(), reason(&status).as_str()), (Code::Unavailable, "store-unavailable"));
+        assert_eq!(status.get_details_error_info().unwrap().metadata["retryable"], "false");
+        assert_eq!(started.elapsed().as_millis(), iam_millis + 8_000);
+    }
+
+    // Each call just below its limit: the IAM steps together are over their own limit. The answer
+    // names IAM, and no read of the store starts.
+    let slow = service_with(iam(1_900, 0), FakeReader { hang: true, ..FakeReader::default() });
     let started = tokio::time::Instant::now();
-    let status = slow_store.grpc.get_usage_report(request(team())).await.unwrap_err();
-    assert_eq!((status.code(), reason(&status).as_str()), (Code::Unavailable, "store-unavailable"));
-    assert_eq!(status.get_details_error_info().unwrap().metadata["retryable"], "false");
-    assert_eq!(started.elapsed().as_millis(), 7_600 + 8_000);
+    let status = slow.grpc.get_usage_report(request(team())).await.unwrap_err();
+    assert_eq!((status.code(), reason(&status).as_str()), (Code::Unavailable, "iam-unavailable"));
+    assert_eq!(status.get_details_error_info().unwrap().metadata["retryable"], "true");
+    assert_eq!(started.elapsed().as_millis(), 4_000);
+    assert!(slow.reader.views.lock().unwrap().is_empty());
+    // One call that the IAM client stops at its own limit ends below the limit of the steps.
+    let one_call = Duration::from_millis(crate::config::IamClientConfig::default().call_timeout_ms);
+    assert!(IAM_LIMIT >= one_call * 2);
 }
 
 #[tokio::test]
@@ -952,7 +972,7 @@ async fn a_call_over_the_limit_has_a_typed_answer() {
     assert_eq!(status.get_details_error_info().unwrap().metadata["retryable"], "false");
     assert_eq!(started.elapsed(), READ_LIMIT);
     // The IAM steps, the wait for the store and the read.
-    assert_eq!(CALL_LIMIT, Duration::from_millis(18_500));
+    assert_eq!(CALL_LIMIT, Duration::from_secs(14));
 }
 
 const METHODS: [&str; 4] = ["GetUsageReport", "ListUsageFacets", "ListUsageRecords", "GetUsageRecord"];

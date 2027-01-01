@@ -13,8 +13,9 @@
 //!    connections. A read keeps its place until it ended or the reader gave it up, also when its
 //!    call is gone.
 //!
-//! The console gives up after 10 seconds, so it does not see an answer that takes longer. The
-//! longest time of one call is [`CALL_LIMIT`].
+//! The longest time of one call is [`CALL_LIMIT`], 14 seconds. A client of the usage reads must
+//! wait 15 seconds. The console waits 10 seconds today, so it does not see an answer that takes
+//! longer.
 //!
 //! What remains: the peer address is the address of the connection. Behind a proxy, or for a client
 //! that shares the address of the console, the bound of a peer does not separate them. Clients from
@@ -43,9 +44,11 @@ pub const STORE_READS: usize = 3;
 /// The reads of one principal at the store at one time: half of the pool. One page of the console
 /// sends 2 calls at one time.
 pub const STORE_READS_PER_PRINCIPAL: usize = 2;
-/// The time limit of the IAM steps of one call together: the authentication (2 calls), the
-/// authorization and the node read, each just below the default limit of one IAM call (2 s).
-pub const IAM_LIMIT: Duration = Duration::from_millis(8_500);
+/// The time limit of the IAM steps of one call together: the authentication, the authorization
+/// and the node read. At a normal time these calls take much less. It is two times the default
+/// limit of one IAM call (2 s), so one slow call ends at its own limit first. Several slow calls
+/// end here, with the answer that IAM is not available.
+pub const IAM_LIMIT: Duration = Duration::from_secs(4);
 /// The longest wait for a place at the store.
 pub const STORE_WAIT: Duration = Duration::from_secs(2);
 /// The time limit of one read at the store. It is the worst case of the reader: 2 seconds for a
