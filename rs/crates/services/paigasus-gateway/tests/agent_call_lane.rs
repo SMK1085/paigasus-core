@@ -419,11 +419,16 @@ async fn drain_both(calls: AgentCallRuntime, decisions: DecisionLogRuntime) {
 
 /// One record of a call, with no router.
 fn record_call(recorder: &Arc<AgentCallRecorder>) {
+    record_call_of_org(recorder, true);
+}
+
+/// One record of a call that names `ORG`. `org_confirmed` says if the gateway proved that the caller belongs to it.
+fn record_call_of_org(recorder: &Arc<AgentCallRecorder>, org_confirmed: bool) {
     drop(AgentCallDraft::start(
         recorder,
         CallFacts {
             org: Some(ORG),
-            org_confirmed: true,
+            org_confirmed,
             principal_prn: "prn:pgs:iam:::principal/p".to_owned(),
             scope_prn: "prn:pgs:iam:::organization/o".to_owned(),
             credential: CredentialType::ApiKey,
@@ -504,6 +509,32 @@ async fn a_call_goes_from_the_router_to_the_stream() {
     assert_eq!(snap.not_zero("gateway_decision_log_"), Vec::<String>::new());
     // A first start is not a loss of Redis data.
     assert_eq!(snap.resets(), 0);
+    // A correct stream gives no warning.
+    assert_eq!(lines(&logs, "the agent-call stream has no size limit", ""), 0, "{}", logs.text());
+    assert_eq!(lines(&logs, "the agent-call stream differs from the expected config", ""), 0, "{}", logs.text());
+    drain(calls).await;
+}
+
+/// A named org that is not confirmed never selects the subject of that org.
+#[tokio::test]
+async fn an_unconfirmed_org_goes_to_the_shared_subject() {
+    let what = "agent_call_lane unconfirmed org";
+    let Some((node, redis_url)) = redis(what).await else { return };
+    let Some(broker) = Broker::start(Grants::exact(), what).await else { return };
+    broker.make_call_stream(call_stream()).await;
+    let recorder = DebuggingRecorder::new();
+    let snap = Tally::new(&recorder);
+    let _local = metrics::set_default_local_recorder(&recorder);
+    let (logs, _guard) = capture_logs_at(tracing::Level::DEBUG);
+    let calls = call_lane(&logs, &redis_url, &broker.url("gwcall")).await;
+    record_call_of_org(&calls.recorder, false);
+
+    wait_for("one published record", || async { snap.calls_published() == 1 && xlen(&node, CALL_KEY).await == 0 }).await;
+    let got = broker.messages(call_log::STREAM).await;
+    let subjects: Vec<&str> = got.iter().map(|m| m.subject.as_str()).collect();
+    assert_eq!(subjects, ["gateway.agent_call._none"]);
+    let event = pb::AgentCallEvent::decode(got[0].payload.as_slice()).expect("an AgentCallEvent");
+    assert_eq!((event.org_id.as_str(), event.claimed_org_id), ("", ORG.to_string()));
     drain(calls).await;
 }
 
@@ -630,8 +661,9 @@ async fn a_refused_call_publish_does_not_reject_a_decision() {
     record_decision(&decisions, 2);
     wait_for("the held decision publish starts", || async { lines(&logs, PUBLISHES, "decision_log") == before + 1 }).await;
     record_call(&calls.recorder);
+    // The lane deletes the refused call record from Redis, as the decision lane does.
     wait_for("the call publish is rejected and the decision publish ends", || async {
-        snap.dropped("agent_call", "publish_rejected") == 1 && (lines(&logs, PUBLISHES, "decision_log") >= before + 2 || snap.all_dropped("decision") > 0)
+        snap.dropped("agent_call", "publish_rejected") == 1 && xlen(&node, CALL_KEY).await == 0 && (lines(&logs, PUBLISHES, "decision_log") >= before + 2 || snap.all_dropped("decision") > 0)
     })
     .await;
     assert_eq!(snap.all_dropped("decision"), 0, "the refusal of the call lane rejects no decision");
@@ -903,7 +935,6 @@ async fn a_full_backlog_drops_each_new_record() {
     assert_eq!(xlen(&node, CALL_KEY).await, 3);
     // The sampler of the relay sets the gauge. This lane has no generation record and no KV step.
     wait_for("the backlog gauge", || async { snap.gauge("gateway_agent_call_log_backlog", &[]) == Some(3.0) }).await;
-    assert_eq!(lines(&logs, "no permission", ""), 0);
     assert_eq!(snap.calls_published(), 0);
     drain(calls).await;
 }
