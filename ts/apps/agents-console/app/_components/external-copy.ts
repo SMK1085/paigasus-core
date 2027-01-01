@@ -19,7 +19,7 @@ export const EXTERNAL_STATUS_COPY: Readonly<Record<ExternalStatus, { readonly te
 const EXTERNAL_REASON_COPY: ReadonlyMap<string, string> = new Map([
   ['address-refused', 'The gateway does not permit the address of this agent.'],
   ['dns-failed', 'The host name of the agent does not resolve.'],
-  ['connect-failed', 'The gateway could not connect to the agent.'],
+  ['connect-failed', 'The connection to the agent failed.'],
   ['tls-failed', 'The TLS connection to the agent failed. Check its certificate.'],
   ['timeout', 'The agent did not answer in time.'],
   ['redirect', 'The health path answered with a redirect. The gateway does not follow it.'],

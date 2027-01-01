@@ -399,7 +399,6 @@ describe('the page of an external agent', () => {
   });
 });
 
-// SMA-1069. This file has no `gateway` entry in PAIGASUS_SERVICES. agent-call-page.test.tsx has one.
 describe('the observed state on the page of an external agent', () => {
   const seeded = (over: Partial<FakeExternalAgentSeed> = {}, options: Partial<FakeExternalAgentsOptions> = {}): void => {
     world({ seeds: [{ id: AGENT, label: 'planner', url: 'https://a.example.com/', ...over }], ...options });
@@ -421,7 +420,7 @@ describe('the observed state on the page of an external agent', () => {
   it.each<[string, Partial<FakeExternalAgentSeed>, string, string]>([
     ['address-refused', probed('address-refused'), 'external-agent-reason', 'The gateway does not permit the address of this agent.'],
     ['dns-failed', probed('dns-failed'), 'external-agent-reason', 'The host name of the agent does not resolve.'],
-    ['connect-failed', probed('connect-failed'), 'external-agent-reason', 'The gateway could not connect to the agent.'],
+    ['connect-failed', probed('connect-failed'), 'external-agent-reason', 'The connection to the agent failed.'],
     ['tls-failed', probed('tls-failed'), 'external-agent-reason', 'The TLS connection to the agent failed. Check its certificate.'],
     ['timeout', probed('timeout'), 'external-agent-reason', 'The agent did not answer in time.'],
     ['redirect', probed('redirect'), 'external-agent-reason', 'The health path answered with a redirect. The gateway does not follow it.'],
@@ -485,6 +484,7 @@ describe('the observed state on the page of an external agent', () => {
   });
 });
 
+// SMA-1069. This file has no `gateway` entry in PAIGASUS_SERVICES. agent-call-page.test.tsx has one.
 describe('the call page with no gateway entry', () => {
   it('gives the explanation, with no field and no error', async () => {
     const html = markup(await CallPage({ params: Promise.resolve({ org: ORG, agent: AGENT }) }));
