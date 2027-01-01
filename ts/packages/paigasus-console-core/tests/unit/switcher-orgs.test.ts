@@ -72,7 +72,7 @@ describe('switcherOrgs', () => {
   });
 
   it('gives an empty list when the principal has no organization scope', () => {
-    expect(switcherOrgs({ ok: true, value: { grantsListed: false, hiddenCount: 0, entries: [TEAM_ENTRY] } })).toEqual([]);
+    expect(switcherOrgs({ ok: true, value: { grantsListed: false, grants: [], hiddenCount: 0, entries: [TEAM_ENTRY] } })).toEqual([]);
   });
 
   // Any PaigasusError this package itself can produce works here — the case only needs an `ok:

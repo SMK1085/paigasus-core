@@ -93,6 +93,7 @@ describe('loadMyScopes', () => {
     expect(result).toEqual({
       grantsListed: false,
       hiddenCount: 0,
+      grants: [],
       entries: [
         { kind: 'organization', prn: ORG_A, orgId: IDS.orgA, label: 'Acme', lifecycle: ACTIVE, denied: false },
         { kind: 'team', prn: TEAM_A1, orgId: IDS.orgA, teamId: IDS.teamA1, label: 'Platform', lifecycle: ACTIVE, denied: false },
