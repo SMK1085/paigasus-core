@@ -159,6 +159,8 @@ fn caller(org: &str) -> ExportCaller {
         principal_prn: "prn:pgs:iam:::user/u".into(),
         org: Uuid::try_parse(org).unwrap(),
         credential: CallerCredential::Bearer("t".into()),
+        key_id: None,
+        key_prefix: None,
     }
 }
 

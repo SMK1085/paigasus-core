@@ -3,7 +3,7 @@
 //! The screen of one agent tool call (SMA-793 § 5.4): the use case behind
 //! `POST /v1/agent-tool-calls/screen`. The agent host sends one tool call; the gateway runs its
 //! detector pipeline over it and returns the findings. The screen makes no decision and writes no
-//! record.
+//! decision record. With usage on, a judge call of the screen gives one usage record (SMA-1173).
 //!
 //! The org is always the org of the caller's key scope. The request has no org field, and the
 //! HTTP adapter refuses an unknown field. The pipeline is the gateway's one pipeline: the built-in
@@ -26,7 +26,7 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
-use paigasus_gateway_core::{MessageText, OnUnavailable, TenantMode, TokenCharger};
+use paigasus_gateway_core::{CallAttribution, MessageText, OnUnavailable, TenantMode, TokenCharger};
 use paigasus_kernel::detect::{DETECTOR_ERROR, Declared, Finding, NO_SEVERITY, Severity, ToolInput};
 use paigasus_kernel::tool_policy::ToolInvocation;
 use paigasus_observability::names;
@@ -59,6 +59,15 @@ pub const MAX_TOOL_NAME_BYTES: usize = 128;
 /// knows the org of a principal).
 fn is_stored_principal(prn: &str) -> bool {
     paigasus_kernel::Prn::parse(prn).is_ok_and(|p| p.service() == "iam" && p.region().is_empty() && p.org().is_none() && p.resource_type() == "principal" && p.canonical() == prn)
+}
+
+/// Who screens: the org of the key scope, and the key. The org is never a field of the body.
+#[derive(Clone)]
+pub struct ScreenCaller {
+    pub org: Uuid,
+    /// The id of the API key, when IAM gives a UUID.
+    pub api_key_id: Option<Uuid>,
+    pub key_prefix: Option<String>,
 }
 
 /// The body of one screen request. An unknown field (for example `org`) is refused.
@@ -253,7 +262,9 @@ impl AgentScreen {
         }
     }
 
-    /// Screen one tool call of `org`. `org` must be the org of the caller's key scope.
+    /// Screen one tool call of `caller.org`, which must be the org of the caller's key scope. The
+    /// record of a judge call gets the org and the key of `caller`, and no team, project, parent
+    /// or person (SMA-1173).
     ///
     /// # Errors
     ///
@@ -263,7 +274,8 @@ impl AgentScreen {
     /// tenant policy set of an org in mode `log_only` or `enforce` is unavailable with TOML opt-ins,
     /// or when the cache serves no tenant entry (fail mode `closed` after a failed load, or an entry older than
     /// `max_stale`). The last known settings are then not used, so no content goes to a webhook.
-    pub async fn screen(&self, org: Uuid, req: ScreenRequest) -> Result<ScreenResponse, GatewayError> {
+    pub async fn screen(&self, caller: ScreenCaller, req: ScreenRequest) -> Result<ScreenResponse, GatewayError> {
+        let ScreenCaller { org, api_key_id, key_prefix } = caller;
         if req.tool.is_empty() || req.tool.len() > MAX_TOOL_NAME_BYTES || !is_stored_principal(&req.principal) {
             return Err(GatewayError::InvalidRequestSchema);
         }
@@ -282,11 +294,26 @@ impl AgentScreen {
             opt_in: opt.webhooks,
             judge: opt.judge,
         };
-        let request_id = paigasus_observability::current_ids().map(|ids| ids.request_id.to_string());
+        let ids = paigasus_observability::current_ids();
+        let request_id = ids.map(|ids| ids.request_id.to_string());
         let judge = caller.judge;
         let mut batch = DetectBatch::for_calls(Some(org), request_id, vec![subject], None, caller);
         if judge {
             batch.judge_all = true;
+            // SMA-1173: the ids of the record of a judge call. The screen has no model call, so
+            // there is no parent, team or project.
+            batch.attribution = Some(Arc::new(CallAttribution {
+                parent_id: None,
+                org_id: org,
+                team_id: None,
+                project_id: None,
+                api_key_id,
+                request_id: ids.map(|ids| ids.request_id),
+                correlation_id: ids.map(|ids| ids.correlation_id),
+                team_name: None,
+                project_name: None,
+                key_prefix,
+            }));
             // Only `tenant` billing charges the judge tokens to the org, so only then the org
             // budget admits the judge (as on the request path).
             let limits = self.limits.as_ref().filter(|_| self.settings.judge_billing == JudgeBilling::Tenant);

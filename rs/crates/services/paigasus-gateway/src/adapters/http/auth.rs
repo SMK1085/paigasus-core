@@ -453,6 +453,8 @@ pub async fn authenticate_export_caller(iam: &dyn Iam, headers: &HeaderMap, dpop
                 principal_prn: resp.principal_prn,
                 org,
                 credential: CallerCredential::ApiKey(token),
+                key_id: Some(resp.key_id),
+                key_prefix: CallerLabels::new(resp.principal_name, resp.key_prefix).key_prefix,
             }),
             KeyScope::Narrower => Err(GatewayError::DecisionExportKeyScope),
             KeyScope::NoOrg => Err(GatewayError::DecisionExportRootKey),
@@ -468,6 +470,8 @@ pub async fn authenticate_export_caller(iam: &dyn Iam, headers: &HeaderMap, dpop
         principal_prn: user.principal_prn,
         org,
         credential: CallerCredential::Bearer(token),
+        key_id: None,
+        key_prefix: None,
     })
 }
 
