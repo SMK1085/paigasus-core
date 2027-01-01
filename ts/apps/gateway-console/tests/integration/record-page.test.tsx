@@ -158,7 +158,7 @@ describe('the record page', () => {
     await expect(page(ID, 'acme')).rejects.toThrow('called notFound()');
   });
 
-  it('has its own 404 text, with one h1', async () => {
+  it('has its own 404 text, with one h1', () => {
     const html = render(<RecordNotFound />);
     expect(html.match(/<h1/g)).toHaveLength(1);
     expect(html).toContain('Request not found');
