@@ -18,7 +18,7 @@ use prost::Message;
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
-use crate::adapters::decision_log::jetstream::NO_ORG_TOKEN;
+use crate::adapters::decision_log::jetstream::subject_with_prefix;
 use crate::adapters::decision_log::lane::{Lane, LaneMetrics, LaneRoute, LossCheck, StreamMode};
 use crate::adapters::decision_log::{DropReason, LaneQueue};
 use crate::domain::agent_call::{AgentCallLog, AgentCallRecord};
@@ -83,18 +83,12 @@ pub fn stream_config() -> jetstream::stream::Config {
     }
 }
 
-/// The event is decoded only to read `org_id` and `call_id`. `claimed_org_id` never selects a subject. An `org_id`
-/// that is not a canonical lower-case UUID gives no route: it could carry a wildcard or a dot.
+/// The event is decoded only to read `org_id` and `call_id`. `claimed_org_id` never selects a subject.
+/// [`subject_with_prefix`] gives no route for a bad `org_id`.
 fn route_agent_call(bytes: &Bytes) -> Option<LaneRoute> {
     let event = pb::AgentCallEvent::decode(bytes.clone()).ok()?;
-    let token = if event.org_id.is_empty() {
-        NO_ORG_TOKEN
-    } else {
-        let canonical = Uuid::parse_str(&event.org_id).is_ok_and(|id| id.hyphenated().to_string() == event.org_id);
-        canonical.then_some(event.org_id.as_str())?
-    };
     Some(LaneRoute {
-        subject: format!("{SUBJECT_PREFIX}.{token}"),
+        subject: subject_with_prefix(SUBJECT_PREFIX, &event.org_id)?,
         message_id: (!event.call_id.is_empty()).then_some(event.call_id),
     })
 }
@@ -144,46 +138,85 @@ fn rfc3339(time: SystemTime) -> String {
 pub struct TracingAgentCallLog;
 
 impl AgentCallLog for TracingAgentCallLog {
-    fn record(&self, r: AgentCallRecord) {
+    fn record(&self, record: AgentCallRecord) {
+        // No `..`: a new field of the record does not compile until the line has it.
+        let AgentCallRecord {
+            call_id,
+            ended_at,
+            started_at,
+            org_id,
+            claimed_org_id,
+            principal_prn,
+            credential_type,
+            api_key_id,
+            scope_prn,
+            agent_id,
+            label,
+            protocol,
+            route_generation,
+            entry_path,
+            agent_run_id,
+            operation,
+            resume,
+            approval_id,
+            dropped_fields,
+            dropped_fields_omitted,
+            status,
+            reason,
+            stream,
+            stream_end,
+            first_byte_ms,
+            duration_ms,
+            request_bytes,
+            response_bytes,
+            events,
+            dropped_events,
+            client_run_id,
+            bound_thread_id,
+            request_id,
+            correlation_id,
+            instance_id,
+            sequence,
+        } = record;
         let id = |id: Option<Uuid>| id.map(|id| id.to_string());
         // `tracing` leaves a field with `None` out of the line.
         tracing::info!(
-            call_id = %r.call_id,
-            created_at = %rfc3339(r.ended_at),
-            started_at = %rfc3339(r.started_at),
-            org_id = id(r.org_id).as_deref(),
-            claimed_org_id = id(r.claimed_org_id).as_deref(),
-            principal = r.principal_prn.as_str(),
-            credential_type = r.credential_type.as_str(),
-            api_key_id = r.api_key_id.as_deref(),
-            scope_prn = r.scope_prn.as_str(),
-            agent_id = id(r.agent_id).as_deref(),
-            label = r.label.as_str(),
-            protocol = r.protocol.as_str(),
-            route_generation = r.route_generation,
-            entry_path = r.entry_path.as_str(),
-            agent_run_id = id(r.agent_run_id).as_deref(),
-            operation = r.operation,
-            resume = r.resume,
-            approval_id = r.approval_id.as_deref(),
-            dropped_fields = serde_json::Value::from(r.dropped_fields).to_string().as_str(),
-            dropped_fields_omitted = r.dropped_fields_omitted,
-            status = r.status,
-            reason = r.reason.map(|reason| reason.as_str()),
-            stream = r.stream,
-            stream_end = r.stream_end.map(|end| end.as_str()),
-            first_byte_ms = r.first_byte_ms,
-            duration_ms = r.duration_ms,
-            request_bytes = r.request_bytes,
-            response_bytes = r.response_bytes,
-            events = r.events,
-            dropped_events = r.dropped_events,
-            client_run_id = r.client_run_id.as_str(),
-            bound_thread_id = r.bound_thread_id.as_str(),
-            request_id = id(r.request_id).as_deref(),
-            correlation_id = id(r.correlation_id).as_deref(),
-            instance_id = %r.instance_id,
-            sequence = r.sequence,
+            call_id = %call_id,
+            created_at = %rfc3339(ended_at),
+            started_at = %rfc3339(started_at),
+            org_id = id(org_id).as_deref(),
+            claimed_org_id = id(claimed_org_id).as_deref(),
+            principal = principal_prn.as_str(),
+            credential_type = credential_type.as_str(),
+            api_key_id = api_key_id.as_deref(),
+            scope_prn = scope_prn.as_str(),
+            agent_id = id(agent_id).as_deref(),
+            label = label.as_str(),
+            protocol = protocol.as_str(),
+            route_generation,
+            entry_path = entry_path.as_str(),
+            agent_run_id = id(agent_run_id).as_deref(),
+            operation,
+            resume,
+            approval_id = approval_id.as_deref(),
+            dropped_fields = serde_json::Value::from(dropped_fields).to_string().as_str(),
+            dropped_fields_omitted,
+            status,
+            reason = reason.map(|reason| reason.as_str()),
+            stream,
+            stream_end = stream_end.map(|end| end.as_str()),
+            first_byte_ms,
+            duration_ms,
+            request_bytes,
+            response_bytes,
+            events,
+            dropped_events,
+            client_run_id = client_run_id.as_str(),
+            bound_thread_id = bound_thread_id.as_str(),
+            request_id = id(request_id).as_deref(),
+            correlation_id = id(correlation_id).as_deref(),
+            instance_id = %instance_id,
+            sequence,
             "agent call record"
         );
     }
@@ -194,9 +227,11 @@ impl AgentCallLog for TracingAgentCallLog {
 pub(crate) mod fixtures {
     use std::time::{Duration, SystemTime};
 
+    use paigasus_gateway_core::agui::MAX_ID_BYTES;
     use uuid::Uuid;
 
-    use crate::domain::agent_call::{AgentCallRecord, CallProtocol, CallReason, CredentialType, StreamEnd};
+    use crate::application::agent_call::{MAX_DROPPED_NAME_BYTES, MAX_DROPPED_NAMES, MAX_KEY_ID_BYTES, MAX_PRN_BYTES};
+    use crate::domain::agent_call::{AgentCallRecord, CallProtocol, CallReason, CredentialType, MAX_LABEL_BYTES, StreamEnd};
     use crate::domain::agent_routes::EntryPath;
 
     pub(crate) const ORG: Uuid = Uuid::from_u128(0x0190_a100_0000_7000_8000_0000_0000_00a1);
@@ -250,12 +285,15 @@ pub(crate) mod fixtures {
     /// Each text field at its limit and each integer at its maximum.
     pub(crate) fn limit_record() -> AgentCallRecord {
         AgentCallRecord {
-            principal_prn: "p".repeat(512),
-            scope_prn: "s".repeat(512),
-            api_key_id: Some("k".repeat(128)),
-            label: "l".repeat(64),
+            // A time with a nanosecond part gives the largest timestamp.
+            ended_at: SystemTime::UNIX_EPOCH + Duration::new(1_700_000_001, 999_999_999),
+            started_at: SystemTime::UNIX_EPOCH + Duration::new(1_700_000_000, 999_999_999),
+            principal_prn: "p".repeat(MAX_PRN_BYTES),
+            scope_prn: "s".repeat(MAX_PRN_BYTES),
+            api_key_id: Some("k".repeat(MAX_KEY_ID_BYTES)),
+            label: "l".repeat(MAX_LABEL_BYTES),
             approval_id: Some(id(8).to_string()),
-            dropped_fields: vec!["d".repeat(64); 16],
+            dropped_fields: vec!["d".repeat(MAX_DROPPED_NAME_BYTES); MAX_DROPPED_NAMES],
             dropped_fields_omitted: u32::MAX,
             status: u16::MAX,
             reason: Some(CallReason::Unclassified),
@@ -267,7 +305,7 @@ pub(crate) mod fixtures {
             response_bytes: u64::MAX,
             events: u64::MAX,
             dropped_events: u64::MAX,
-            client_run_id: "r".repeat(256),
+            client_run_id: "r".repeat(MAX_ID_BYTES),
             bound_thread_id: id(9).to_string(),
             sequence: u64::MAX,
             ..full_record()
@@ -425,66 +463,53 @@ mod tests {
         lines[0]["fields"].as_object().expect("the fields").clone()
     }
 
+    /// Each field of the record has a different value, so a field in the place of another field fails.
     #[test]
     fn the_line_has_each_field() {
-        let fields = line_of(full_record());
-        let keys: BTreeSet<&str> = fields.keys().map(String::as_str).collect();
-        let want: BTreeSet<&str> = [
-            "message",
-            "call_id",
-            "created_at",
-            "started_at",
-            "org_id",
-            "claimed_org_id",
-            "principal",
-            "credential_type",
-            "api_key_id",
-            "scope_prn",
-            "agent_id",
-            "label",
-            "protocol",
-            "route_generation",
-            "entry_path",
-            "agent_run_id",
-            "operation",
-            "resume",
-            "approval_id",
-            "dropped_fields",
-            "dropped_fields_omitted",
-            "status",
-            "reason",
-            "stream",
-            "stream_end",
-            "first_byte_ms",
-            "duration_ms",
-            "request_bytes",
-            "response_bytes",
-            "events",
-            "dropped_events",
-            "client_run_id",
-            "bound_thread_id",
-            "request_id",
-            "correlation_id",
-            "instance_id",
-            "sequence",
-        ]
-        .into();
-        assert_eq!(keys, want);
-        let record = full_record();
-        let text = |key: &str| fields[key].as_str().unwrap_or_else(|| panic!("{key} is a string")).to_owned();
-        assert_eq!(text("call_id"), record.call_id.to_string());
-        assert_eq!(text("org_id"), ORG.to_string());
-        assert_eq!(text("principal"), record.principal_prn);
-        assert_eq!(text("credential_type"), "api_key");
-        assert_eq!(text("protocol"), "ag_ui");
-        assert_eq!(text("entry_path"), "interactive");
-        assert_eq!(text("reason"), "no_right");
-        assert_eq!(text("stream_end"), "completed");
-        assert_eq!(
-            (fields["status"].as_u64(), fields["sequence"].as_u64(), fields["route_generation"].as_i64()),
-            (Some(200), Some(3), Some(7))
-        );
-        assert_eq!((fields["resume"].as_bool(), fields["stream"].as_bool()), (Some(true), Some(true)));
+        let mut record = full_record();
+        record.stream = false;
+        record.response_bytes = 201;
+        record.dropped_events = 2;
+        let want = serde_json::json!({
+            "message": "agent call record",
+            "call_id": "0190a100-0000-7000-8000-000000000001",
+            "created_at": "2023-11-14T22:13:21.500Z",
+            "started_at": "2023-11-14T22:13:20.000Z",
+            "org_id": "0190a100-0000-7000-8000-0000000000a1",
+            "claimed_org_id": "0190a100-0000-7000-8000-000000000002",
+            "principal": "prn:pgs:iam:::principal/p",
+            "credential_type": "api_key",
+            "api_key_id": "key-1",
+            "scope_prn": "prn:pgs:iam:::organization/o",
+            "agent_id": "0190a100-0000-7000-8000-000000000003",
+            "label": "weather",
+            "protocol": "ag_ui",
+            "route_generation": 7,
+            "entry_path": "interactive",
+            "agent_run_id": "0190a100-0000-7000-8000-000000000004",
+            "operation": "run",
+            "resume": true,
+            "approval_id": "approval-1",
+            "dropped_fields": r#"["a","b.c"]"#,
+            "dropped_fields_omitted": 1,
+            "status": 200,
+            "reason": "no_right",
+            "stream": false,
+            "stream_end": "completed",
+            "first_byte_ms": 12,
+            "duration_ms": 1500,
+            "request_bytes": 100,
+            "response_bytes": 201,
+            "events": 5,
+            "dropped_events": 2,
+            "client_run_id": "r1",
+            "bound_thread_id": "thread-1",
+            "request_id": "0190a100-0000-7000-8000-000000000005",
+            "correlation_id": "0190a100-0000-7000-8000-000000000006",
+            "instance_id": "0190a100-0000-7000-8000-000000000007",
+            "sequence": 3,
+        });
+        assert_eq!(serde_json::Value::Object(line_of(record)), want);
     }
 
     #[test]

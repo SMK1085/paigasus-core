@@ -180,6 +180,62 @@ mod tests {
         assert!(size < 8192, "{size} bytes");
     }
 
+    /// Each field of the record has a different value, so a field in the place of another field fails.
+    #[test]
+    fn each_field_of_the_record_goes_to_its_field_of_the_event() {
+        let mut record = full_record();
+        record.stream = false;
+        record.response_bytes = 201;
+        record.dropped_events = 2;
+        let id = |last: u8| format!("0190a100-0000-7000-8000-0000000000{last:02x}");
+        let time = |seconds, nanos| Some(prost_types::Timestamp { seconds, nanos });
+        let principal = "prn:pgs:iam:::principal/p".to_owned();
+        let want = pb::AgentCallEvent {
+            call_id: id(1),
+            audit: Some(AuditMetadata {
+                created_at: time(1_700_000_001, 500_000_000),
+                modified_at: None,
+                creator: Some(Actor { prn: principal.clone() }),
+                modifier: None,
+            }),
+            started_at: time(1_700_000_000, 0),
+            org_id: id(0xa1),
+            claimed_org_id: id(2),
+            principal_prn: principal,
+            credential_type: pb::AgentCallCredentialType::ApiKey.into(),
+            api_key_id: "key-1".to_owned(),
+            scope_prn: "prn:pgs:iam:::organization/o".to_owned(),
+            agent_id: Some(id(3)),
+            label: "weather".to_owned(),
+            protocol: pb::AgentCallProtocol::AgUi.into(),
+            route_generation: Some(7),
+            entry_path: pb::AgentCallEntryPath::Interactive.into(),
+            agent_run_id: Some(id(4)),
+            operation: "run".to_owned(),
+            resume: true,
+            approval_id: Some("approval-1".to_owned()),
+            dropped_fields: vec!["a".to_owned(), "b.c".to_owned()],
+            dropped_fields_omitted: 1,
+            status: 200,
+            reason: pb::AgentCallReason::NoRight.into(),
+            stream: false,
+            stream_end: pb::AgentCallStreamEnd::Completed.into(),
+            first_byte_ms: Some(12),
+            duration_ms: 1500,
+            request_bytes: Some(100),
+            response_bytes: 201,
+            events: 5,
+            dropped_events: 2,
+            client_run_id: "r1".to_owned(),
+            bound_thread_id: "thread-1".to_owned(),
+            request_id: id(5),
+            correlation_id: id(6),
+            instance_id: id(7),
+            sequence: 3,
+        };
+        assert_eq!(to_event(&record), want);
+    }
+
     #[test]
     fn an_absent_value_is_absent_on_the_wire() {
         let mut record = full_record();

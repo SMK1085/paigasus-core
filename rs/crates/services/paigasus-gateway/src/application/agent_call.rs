@@ -22,10 +22,10 @@ use crate::domain::limits::Clock;
 
 /// The limits of the values that IAM gives. With them, the size of a record has a bound for each answer
 /// of IAM.
-const MAX_KEY_ID_BYTES: usize = 128;
-const MAX_PRN_BYTES: usize = 512;
-const MAX_DROPPED_NAMES: usize = 16;
-const MAX_DROPPED_NAME_BYTES: usize = 64;
+pub(crate) const MAX_KEY_ID_BYTES: usize = 128;
+pub(crate) const MAX_PRN_BYTES: usize = 512;
+pub(crate) const MAX_DROPPED_NAMES: usize = 16;
+pub(crate) const MAX_DROPPED_NAME_BYTES: usize = 64;
 
 /// Gives each record its sequence number and hands it to the log.
 pub struct AgentCallRecorder {

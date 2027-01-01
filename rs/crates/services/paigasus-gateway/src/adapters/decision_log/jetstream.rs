@@ -233,16 +233,22 @@ pub fn gen_kv_config() -> jetstream::kv::Config {
     }
 }
 
-/// The subject of an event. An empty `org_id` gives `gateway.decision._none`. A canonical lower-case
-/// hyphenated UUID gives `gateway.decision.<uuid>`. Anything else gives `None`: the value could carry a
-/// wildcard or a dot, and a forged org must not reach a subject.
+/// [`subject_with_prefix`] of the decision lane.
 #[must_use]
 pub fn subject_for(org_id: &str) -> Option<String> {
+    subject_with_prefix(SUBJECT_PREFIX, org_id)
+}
+
+/// The subject of an event of the lane with the subject prefix `prefix`. An empty `org_id` gives
+/// `<prefix>._none`. A canonical lower-case hyphenated UUID gives `<prefix>.<uuid>`. Anything else gives
+/// `None`: the value could carry a wildcard or a dot, and a forged org must not reach a subject.
+#[must_use]
+pub fn subject_with_prefix(prefix: &str, org_id: &str) -> Option<String> {
     if org_id.is_empty() {
-        return Some(format!("{SUBJECT_PREFIX}.{NO_ORG_TOKEN}"));
+        return Some(format!("{prefix}.{NO_ORG_TOKEN}"));
     }
     let parsed = Uuid::parse_str(org_id).ok()?;
-    (parsed.hyphenated().to_string() == org_id).then(|| format!("{SUBJECT_PREFIX}.{org_id}"))
+    (parsed.hyphenated().to_string() == org_id).then(|| format!("{prefix}.{org_id}"))
 }
 
 /// The class of a publish error (P-14).

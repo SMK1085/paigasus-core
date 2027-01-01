@@ -244,10 +244,13 @@ pub fn without_control(text: &str) -> String {
         .collect()
 }
 
+/// The most bytes of a label that the caller gives.
+pub(crate) const MAX_LABEL_BYTES: usize = 64;
+
 /// A label that the registry did not confirm stays only when it matches `[A-Za-z0-9_-]{1,64}`.
 #[must_use]
 pub fn caller_label(text: &str) -> Option<&str> {
-    let ok = (1..=64).contains(&text.len()) && text.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
+    let ok = (1..=MAX_LABEL_BYTES).contains(&text.len()) && text.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
     ok.then_some(text)
 }
 
