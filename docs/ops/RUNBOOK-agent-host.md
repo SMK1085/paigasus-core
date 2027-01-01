@@ -283,8 +283,10 @@ These families exist only when `[grpc_tls]` is set (SMA-1064). Each replica repo
 | `agent_host_agent_observation_reports_total` | counter | `kind` (`health`, `credential`), `result` (`applied`, `ignored`) | Report entries of the gateways. `ignored` means that the entry was late or not valid. The host does not count an entry that has no kind. |
 | `agent_host_agent_probe_lag_seconds` | gauge | none | The age of the oldest due health probe at the last claim that returned an agent. Each replica reports the lag of its own last claim, so a dashboard uses `max()`. The value stays when no gateway claims, and also when the claims return no agent. So an old value does not prove a current lag. The series of a replica does not exist before its first claim that returns an agent. |
 
-A lag above one period for some minutes means that the gateways fall behind. Then use a larger
-`max_parallel`, or add one gateway replica.
+These two metrics need a gateway that probes. No gateway release does this yet. Until then, no
+gateway calls the two RPCs, and the lag series does not exist. When gateways probe, a lag above one
+period for some minutes means that the gateways fall behind. The fix is then more probe capacity in
+the gateways, or one more gateway replica.
 
 ---
 
