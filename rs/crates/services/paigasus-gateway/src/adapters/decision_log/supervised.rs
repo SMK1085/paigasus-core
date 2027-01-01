@@ -42,7 +42,7 @@ where
 {
     while !shutdown_requested(&shutdown) {
         if AssertUnwindSafe(iteration()).catch_unwind().await.is_err() {
-            tracing::error!(task, "a {}-log task iteration panicked; the task goes on", lane.adjective);
+            tracing::error!(task, "{}-log task iteration panicked; the task goes on", lane.with_article);
             counter!(lane.metrics.task_restarts, "task" => task).increment(1);
             let mut sd = shutdown.clone();
             tokio::select! {

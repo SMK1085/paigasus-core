@@ -44,6 +44,7 @@ const CLIENT_NAME: &str = "paigasus-gateway-agent-call-relay";
 /// The lane of the call records.
 pub static AGENT_CALLS: Lane = Lane {
     adjective: "agent-call",
+    with_article: "an agent-call",
     setting: "agents.call_log",
     breaker_role: AGENT_CALL_LOG_BREAKER_ROLE,
     metrics: LaneMetrics {

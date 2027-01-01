@@ -21,6 +21,8 @@ use super::redis_conn::DECISION_LOG_BREAKER_ROLE;
 pub struct Lane {
     /// The word in front of `-log`, `stream` and `subject` in the log lines, for example `decision`.
     pub adjective: &'static str,
+    /// `adjective` with its article, for a log line that starts with it, for example `a decision`.
+    pub with_article: &'static str,
     /// The settings block, for example `decision_log`. Errors and log fields name it.
     pub setting: &'static str,
     /// The `role` label of the Redis breaker series.
@@ -99,6 +101,7 @@ pub struct LaneNats<'a> {
 /// The lane of the tool decisions (SMA-755).
 pub static DECISIONS: Lane = Lane {
     adjective: "decision",
+    with_article: "a decision",
     setting: "decision_log",
     breaker_role: DECISION_LOG_BREAKER_ROLE,
     metrics: LaneMetrics {
@@ -141,6 +144,7 @@ mod tests {
 
     static TEST_LANE: Lane = Lane {
         adjective: "test",
+        with_article: "a test",
         setting: "test.lane_log",
         breaker_role: "test_lane_log",
         metrics: LaneMetrics {

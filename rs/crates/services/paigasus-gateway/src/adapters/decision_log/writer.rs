@@ -243,7 +243,7 @@ impl State {
             // A timeout drops the batch that was in flight: its result is not known, so it counts as shutdown.
             match tokio::time::timeout_at(deadline, self.write_batch(batch)).await {
                 Err(_) => self.lane.count_dropped(DropReason::Shutdown, n),
-                Ok(Err(_)) => tracing::error!("a {}-log writer batch panicked while it drained", self.lane.adjective),
+                Ok(Err(_)) => tracing::error!("{}-log writer batch panicked while it drained", self.lane.with_article),
                 Ok(Ok(())) => {}
             }
         }

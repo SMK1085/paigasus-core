@@ -538,9 +538,9 @@ impl DecisionLogTasks {
 async fn wait_task(lane: &Lane, name: &'static str, mut handle: JoinHandle<()>, grace: Duration) {
     match tokio::time::timeout(grace, &mut handle).await {
         Ok(Ok(())) => {}
-        Ok(Err(e)) => tracing::error!(task = name, error = %e, "a {}-log task ended with a panic", lane.adjective),
+        Ok(Err(e)) => tracing::error!(task = name, error = %e, "{}-log task ended with a panic", lane.with_article),
         Err(_) => {
-            tracing::warn!(task = name, "a {}-log task did not stop in time and was aborted", lane.adjective);
+            tracing::warn!(task = name, "{}-log task did not stop in time and was aborted", lane.with_article);
             handle.abort();
         }
     }
@@ -2502,7 +2502,7 @@ mod tests {
         let (took, one) = (started.elapsed(), DECISION_LOG_DRAIN_BUDGET + DECISION_LOG_DRAIN_GRACE);
         assert!(took >= one && took < one + Duration::from_millis(100), "{took:?}");
         let text = logs.text();
-        for name in ["a decision-log task did not stop", "a agent-call-log task did not stop"] {
+        for name in ["a decision-log task did not stop", "an agent-call-log task did not stop"] {
             assert_eq!(text.matches(name).count(), 1, "{name}: {text}");
         }
     }
