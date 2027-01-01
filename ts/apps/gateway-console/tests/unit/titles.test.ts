@@ -23,9 +23,13 @@ const TITLES: Readonly<Record<string, string>> = {
   '(console)/orgs/[org]/teams/[team]/page.tsx': 'Team',
   '(console)/orgs/[org]/teams/[team]/models/page.tsx': 'Models · Team',
   '(console)/orgs/[org]/teams/[team]/usage/page.tsx': 'Usage · Team',
+  '(console)/orgs/[org]/teams/[team]/logs/page.tsx': 'Logs · Team',
+  '(console)/orgs/[org]/teams/[team]/logs/[record]/page.tsx': 'Request · Team',
   '(console)/orgs/[org]/projects/[project]/page.tsx': 'Project',
   '(console)/orgs/[org]/projects/[project]/models/page.tsx': 'Models · Project',
   '(console)/orgs/[org]/projects/[project]/usage/page.tsx': 'Usage · Project',
+  '(console)/orgs/[org]/projects/[project]/logs/page.tsx': 'Logs · Project',
+  '(console)/orgs/[org]/projects/[project]/logs/[record]/page.tsx': 'Request · Project',
 };
 
 const APP_DIR = fileURLToPath(new URL('../../app', import.meta.url));

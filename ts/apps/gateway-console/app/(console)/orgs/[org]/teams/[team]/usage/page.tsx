@@ -43,7 +43,7 @@ export default async function TeamUsagePage({ params, searchParams }: Props): Pr
         { label: head.team.name, href: nodePath(node) },
         { label: 'Usage' },
       ]}
-      header={<NodeHeader name={head.team.name} status={statusColumnLabel(head.team.lifecycle)} slug={head.team.slug} manage={manage} />}
+      header={<NodeHeader name={head.team.name} status={statusColumnLabel(head.team.lifecycle)} slug={head.team.slug} manage={manage} logs={view.logs} />}
       tabs={<TabNav label="Sections" items={nodeTabs(node, { usage: view.usage })} current="usage" />}
       className="gap-4"
       data-testid="usage-page"
