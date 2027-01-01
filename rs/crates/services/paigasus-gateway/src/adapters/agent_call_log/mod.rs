@@ -318,6 +318,7 @@ mod tests {
     use super::fixtures::{ORG, full_record};
     use super::*;
     use std::collections::BTreeSet;
+    use std::path::PathBuf;
     use std::time::{Duration, SystemTime};
 
     use metrics_util::debugging::{DebugValue, DebuggingRecorder, Snapshotter};
@@ -334,6 +335,31 @@ mod tests {
 
     fn subject_of(bytes: &Bytes) -> Option<String> {
         (AGENT_CALLS.route)(bytes).map(|route| route.subject)
+    }
+
+    /// The value of `name` in the file, without quotes.
+    fn var(env: &str, name: &str) -> String {
+        let line = env.lines().find(|l| l.starts_with(&format!("{name}="))).unwrap_or_else(|| panic!("{name} is not in subjects.env"));
+        line[name.len() + 1..].trim().trim_matches('"').to_owned()
+    }
+
+    #[test]
+    fn the_call_stream_matches_subjects_env() {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../../ops/nats/subjects.env");
+        let env = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
+        assert_eq!(STREAM, var(&env, "AGENT_CALLS_STREAM_NAME"));
+        assert_eq!(format!("{SUBJECT_PREFIX}.>"), var(&env, "AGENT_CALLS_SUBJECTS"));
+        assert_eq!(INBOX_PREFIX, var(&env, "GW_CALL_PUBLISHER_INBOX_PREFIX"));
+        assert_eq!(MAX_AGE_SECS.to_string(), var(&env, "AGENT_CALLS_MAX_AGE_SECS"));
+        assert_eq!(MAX_MSGS_PER_SUBJECT.to_string(), var(&env, "AGENT_CALLS_MAX_MSGS_PER_SUBJECT"));
+        assert_eq!(DUPLICATE_WINDOW_SECS.to_string(), var(&env, "AGENT_CALLS_DUPE_WINDOW_SECS"));
+        assert_eq!(MAX_MESSAGE_SIZE.to_string(), var(&env, "AGENT_CALLS_MAX_MSG_SIZE"));
+        assert_eq!(stream_config().subjects, [var(&env, "AGENT_CALLS_SUBJECTS")]);
+        // The relay does not compare `max_bytes`: only the operator tool knows the account disk.
+        assert_eq!(var(&env, "AGENT_CALLS_MAX_BYTES"), "$(( DECISIONS_ACCOUNT_DISK_BYTES * 5 / 100 / 1048576 * 1048576 ))");
+        // The publisher reads the stream info. It has no right that names a different stream.
+        let block = env.split("GW_CALL_PUBLISHER_PUB=(").nth(1).and_then(|s| s.split(')').next()).expect("the publisher grants");
+        assert_eq!(block.trim(), r#""gateway.agent_call.>" '$JS.API.STREAM.INFO.'"$AGENT_CALLS_STREAM_NAME""#);
     }
 
     #[test]

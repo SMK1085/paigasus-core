@@ -2422,8 +2422,8 @@ minutes after the checks pass again. Read `gateway_decision_log_generation_check
   again and deploy the new creds to the gateway. Without `PUSH=1` the script does not push the account.
 - `no_bucket`: the bucket does not exist. The relay never makes it. Either nobody provisioned the bucket, or
   somebody deleted it. Make it with `PUSH=1 ops/nats/provision-decisions.sh`. The relay finds the bucket at
-  its next KV step. Publishes work while the bucket is missing, but reset detection is stopped. Check the limit of 2 streams for the account: the stream
-  `GATEWAY_DECISIONS` and the stream `KV_GATEWAY_DECISIONS_GEN` use both.
+  its next KV step. Publishes work while the bucket is missing, but reset detection is stopped. Check the limit of 3 streams for the account: the streams
+  `GATEWAY_DECISIONS`, `KV_GATEWAY_DECISIONS_GEN` and `GATEWAY_AGENT_CALLS` use all of them.
 - `timeout`: a NATS call did not answer in time. Check the NATS health.
 - `redis`: the Redis call of the check failed. Check the Redis memory and the Redis ACL.
 - `foreign_writer`: another deployment writes the same KV entry. The deployment rule is broken: two

@@ -1,20 +1,21 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
 #
-# Provisions the gateway tool decision log (SMA-755 § 5.10): the PAIGASUS_GATEWAY account, its five
-# users, the GATEWAY_DECISIONS stream and (SMA-821) the GATEWAY_DECISIONS_GEN key-value bucket. Only this script makes the
-# bucket (D20); the relay only gets it. The account
-# allows 2 streams: the decision stream and the stream KV_GATEWAY_DECISIONS_GEN of the bucket use both.
+# Provisions the gateway tool decision log (SMA-755 § 5.10): the PAIGASUS_GATEWAY account, its six
+# users, the GATEWAY_DECISIONS stream, (SMA-821) the GATEWAY_DECISIONS_GEN key-value bucket and (SMA-1044) the
+# GATEWAY_AGENT_CALLS stream of the agent call records. Only this script makes the bucket and the call stream
+# (D20); the relays only get them. The account allows 3 streams: the decision stream, the stream
+# KV_GATEWAY_DECISIONS_GEN of the bucket and the call stream use all of them.
 # It is idempotent: run it again and it changes nothing that exists. `provision.sh` calls it for a new
 # environment, and an operator can run it alone for an environment that already has the IAM account.
 #
 # Inputs are the same as `provision.sh`: OPERATOR, OUT_DIR, NATS_URL and PUSH. With PUSH unset, the
 # script makes the account, the users and the creds files and stops. With PUSH=1 it pushes the account
-# to the running broker and creates the stream and the bucket when they do not exist. It needs `nsc`,
+# to the running broker and creates the streams and the bucket when they do not exist. It needs `nsc`,
 # and with PUSH=1 also the `nats` CLI and `jq`.
 #
-# The stream and bucket values come from `subjects.env`; edit them there, never here. The relay in
-# `paigasus-gateway` makes the same stream with the same values (P-20).
+# The stream and bucket values come from `subjects.env`; edit them there, never here. The decision relay in
+# `paigasus-gateway` makes the same decision stream with the same values (P-20).
 #
 # The creds files:
 #   gateway-decision-publisher.creds   deploy with the gateway
@@ -22,6 +23,7 @@
 #   gateway-decision-exporter.creds    for the gateway export route; deploy it with the gateway
 #   gateway-decision-provisioner.creds operator artifact; never deploy
 #   agent-host-decision-publisher.creds deploy with the agent host (SMA-793)
+#   gateway-agent-call-publisher.creds  deploy with the gateway (SMA-1044)
 set -euo pipefail
 
 (( BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 3) )) || {
@@ -51,13 +53,17 @@ nsc add account --name "$GATEWAY_ACCOUNT" 2>/dev/null || echo "account $GATEWAY_
 nsc edit account --name "$GATEWAY_ACCOUNT" \
   --js-mem-storage 0 \
   --js-disk-storage "$DECISIONS_ACCOUNT_DISK_BYTES" \
-  --js-streams 2 \
+  --js-streams 3 \
   --js-consumer 32
 
-# The 10 % of the account disk that the stream leaves free must hold the generation bucket.
-if (( DECISIONS_ACCOUNT_DISK_BYTES - DECISIONS_MAX_BYTES < DECISIONS_GEN_MAX_BYTES )); then
-  echo "DECISIONS_ACCOUNT_DISK_BYTES=$DECISIONS_ACCOUNT_DISK_BYTES is too small: the 10 % left after the stream" \
-       "($(( DECISIONS_ACCOUNT_DISK_BYTES - DECISIONS_MAX_BYTES )) bytes) cannot hold the generation bucket ($DECISIONS_GEN_MAX_BYTES bytes)" >&2
+# The 10 % of the account disk that the decision stream leaves free must hold the generation bucket and the call
+# stream. A `max_bytes` of 0 means no limit to JetStream, so a call stream below 1 MiB is refused.
+if (( AGENT_CALLS_MAX_BYTES < 1048576
+      || DECISIONS_ACCOUNT_DISK_BYTES - DECISIONS_MAX_BYTES < DECISIONS_GEN_MAX_BYTES + AGENT_CALLS_MAX_BYTES )); then
+  echo "DECISIONS_ACCOUNT_DISK_BYTES=$DECISIONS_ACCOUNT_DISK_BYTES is too small: the call stream needs at least 1 MiB" \
+       "(5 % is $AGENT_CALLS_MAX_BYTES bytes), and the 10 % left after the decision stream" \
+       "($(( DECISIONS_ACCOUNT_DISK_BYTES - DECISIONS_MAX_BYTES )) bytes) must hold the generation bucket" \
+       "($DECISIONS_GEN_MAX_BYTES bytes) and the call stream" >&2
   exit 1
 fi
 
@@ -106,14 +112,16 @@ add_user gateway-decision-exporter    GW_DEC_EXPORTER_PUB    GW_DEC_EXPORTER_SUB
 add_user gateway-decision-provisioner GW_DEC_PROVISIONER_PUB GW_DEC_PROVISIONER_SUB
 # SMA-793: the agent host writes its own records with its own identity (A8).
 add_user agent-host-decision-publisher AGENT_HOST_DEC_PUBLISHER_PUB AGENT_HOST_DEC_PUBLISHER_SUB
+# SMA-1044: the gateway writes the records of the agent calls with its own identity.
+add_user gateway-agent-call-publisher GW_CALL_PUBLISHER_PUB GW_CALL_PUBLISHER_SUB edit
 
 if [ "${PUSH:-0}" != "1" ]; then
   echo "decision-log account and creds are in $OUT_DIR." \
-       "Re-run with PUSH=1 to push the account and make the stream and the bucket"
+       "Re-run with PUSH=1 to push the account and make the streams and the bucket"
   exit 0
 fi
 
-# --- 3. Push and stream ------------------------------------------------------------------------
+# --- 3. Push and streams -----------------------------------------------------------------------
 nsc push --account "$GATEWAY_ACCOUNT"
 
 # The stream is made only when it is absent: `stream add` on an existing stream with other values
@@ -127,9 +135,10 @@ prov_nats() {
 # D20 (SMA-821): refuse an existing stream that is a mirror or has sources. Before provisioning, the publisher
 # can make `GATEWAY_DECISIONS` or the bucket stream with any config (`STREAM.CREATE.GATEWAY_DECISIONS`). A mirror
 # or a source stream would copy the data of the other stream. With a second argument, the subjects of the stream
-# must be exactly that list (comma separated, sorted). Needs `jq`. Prints the reason on stderr and returns 1.
+# must be exactly that list (comma separated, sorted). With a third and a fourth argument, `max_bytes` and
+# `max_msgs_per_subject` must be those values. Needs `jq`. Prints the reason on stderr and returns 1.
 check_stream_shape() {
-  local name="$1" expected_subjects="${2:-}" info bad subjects
+  local name="$1" expected_subjects="${2:-}" expected_bytes="${3:-}" expected_per_subject="${4:-}" info bad subjects limits
   if ! info="$(prov_nats stream info "$name" --json)"; then
     echo "cannot read the stream info of $name" >&2
     return 1
@@ -145,6 +154,14 @@ check_stream_shape() {
     if [ "$subjects" != "$expected_subjects" ]; then
       echo "REFUSED: the existing stream $name has the subjects '$subjects', not '$expected_subjects'." \
            "Check who made it, delete it, and run the script again." >&2
+      return 1
+    fi
+  fi
+  if [ -n "$expected_bytes" ]; then
+    limits="$(printf '%s' "$info" | jq -r '"\(.config.max_bytes) \(.config.max_msgs_per_subject)"')"
+    if [ "$limits" != "$expected_bytes $expected_per_subject" ]; then
+      echo "REFUSED: the existing stream $name has max_bytes and max_msgs_per_subject '$limits'," \
+           "not '$expected_bytes $expected_per_subject'. This script changes no live stream." >&2
       return 1
     fi
   fi
@@ -191,6 +208,30 @@ else
     --max-bucket-size "$gen_max_bytes"
 fi
 
+# The stream of the agent call records (SMA-1044). The gateway has no create grant for it, so this script (or the
+# stream tool of a deployment) must make it. It is made only when it is absent. An existing stream must have the
+# size and the subject limit of `subjects.env`, and this script does not change it.
+if prov_nats stream info "$AGENT_CALLS_STREAM_NAME" >/dev/null 2>&1; then
+  check_stream_shape "$AGENT_CALLS_STREAM_NAME" "$AGENT_CALLS_SUBJECTS" "$AGENT_CALLS_MAX_BYTES" "$AGENT_CALLS_MAX_MSGS_PER_SUBJECT"
+  echo "stream $AGENT_CALLS_STREAM_NAME already exists; left unchanged"
+else
+  calls_max_bytes="$(cli_bytes "$AGENT_CALLS_MAX_BYTES")"
+  calls_max_msg_size="$(cli_bytes "$AGENT_CALLS_MAX_MSG_SIZE")"
+  prov_nats stream add "$AGENT_CALLS_STREAM_NAME" \
+    --subjects "$AGENT_CALLS_SUBJECTS" \
+    --storage file \
+    --retention limits \
+    --max-age "${AGENT_CALLS_MAX_AGE_SECS}s" \
+    --max-bytes "$calls_max_bytes" \
+    --max-msgs-per-subject "$AGENT_CALLS_MAX_MSGS_PER_SUBJECT" \
+    --discard old \
+    --dupe-window "${AGENT_CALLS_DUPE_WINDOW_SECS}s" \
+    --max-msg-size "$calls_max_msg_size" \
+    --replicas 1 \
+    --defaults
+fi
+
 echo "provisioned. Deploy gateway-decision-publisher.creds with the gateway."
+echo "Deploy gateway-agent-call-publisher.creds with the gateway."
 echo "Deploy agent-host-decision-publisher.creds with the agent host."
 echo "KEEP gateway-decision-reader.creds and gateway-decision-provisioner.creds OUT of any gateway deployment."
