@@ -259,6 +259,8 @@ impl OpenAiJudge {
 /// The request body. The connection asks for it only when it writes the request, so the mark is
 /// the time at which the request leaves: a connect that is slow or fails never asks for it. A
 /// closed mark gives an error and no bytes, so a call that reported "not sent" sends nothing later.
+/// A request that did not leave on a pooled connection can still go out again on a new one: the
+/// client moves the same request, and the stream was not read.
 fn marked_body(body: Vec<u8>, sent: SendMark) -> reqwest::Body {
     reqwest::Body::wrap_stream(body_stream(body, sent))
 }
@@ -981,6 +983,119 @@ mod tests {
         let read: Vec<_> = body_stream(b"body".to_vec(), ended.clone()).collect().await;
         assert!(read.len() == 1 && read[0].is_err(), "no bytes after the call ended");
         assert_eq!(ended.at(), None);
+    }
+
+    /// What the keep-alive server does with its connection after an answer.
+    #[derive(Clone, Copy)]
+    enum Then {
+        Keep,
+        Close,
+    }
+
+    /// A keep-alive judge server on its own thread. After each answer it waits for a [`Then`].
+    struct KeepAlive {
+        base: String,
+        then: std::sync::mpsc::Sender<Then>,
+        done: std::sync::mpsc::Receiver<()>,
+        connections: Arc<AtomicUsize>,
+    }
+
+    impl KeepAlive {
+        /// Returns when the server did it. It blocks the runtime thread on purpose, so on a
+        /// current-thread runtime the client cannot see a close before this returns.
+        fn then(&self, then: Then) {
+            self.then.send(then).unwrap();
+            self.done.recv_timeout(Duration::from_secs(10)).unwrap();
+        }
+
+        fn start() -> Self {
+            use std::io::{BufRead, BufReader, Read, Write};
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let base = format!("http://{}/v1", listener.local_addr().unwrap());
+            let (then, next) = std::sync::mpsc::channel();
+            let (done_tx, done) = std::sync::mpsc::channel();
+            let connections = Arc::new(AtomicUsize::new(0));
+            let count = connections.clone();
+            std::thread::spawn(move || {
+                for socket in listener.incoming() {
+                    let mut socket = BufReader::new(socket.unwrap());
+                    count.fetch_add(1, Ordering::SeqCst);
+                    loop {
+                        let mut length = 0;
+                        let mut line = String::new();
+                        while line != "\r\n" {
+                            line.clear();
+                            if socket.read_line(&mut line).unwrap_or(0) == 0 {
+                                break;
+                            }
+                            if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                                length = value.trim().parse().unwrap();
+                            }
+                        }
+                        if line != "\r\n" || socket.read_exact(&mut vec![0; length]).is_err() {
+                            break;
+                        }
+                        let body = envelope(BLOCK);
+                        let answer = format!("HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{body}", body.len());
+                        socket.get_mut().write_all(answer.as_bytes()).unwrap();
+                        match next.recv() {
+                            Ok(Then::Keep) => done_tx.send(()).unwrap(),
+                            Ok(Then::Close) => {
+                                drop(socket);
+                                done_tx.send(()).unwrap();
+                                break;
+                            }
+                            Err(_) => return,
+                        }
+                    }
+                }
+            });
+            Self { base, then, done, connections }
+        }
+    }
+
+    #[tokio::test]
+    async fn calls_use_one_pooled_connection() {
+        let server = KeepAlive::start();
+        let judge = judge_with(&server.base, settings(), 64);
+        for _ in 0..5 {
+            judge.judge(&input(), far(), &SendMark::default()).await.unwrap();
+            server.then(Then::Keep);
+        }
+        assert_eq!(server.connections.load(Ordering::SeqCst), 1);
+    }
+
+    /// The server closed the pooled connection, and the client sees it after it took that
+    /// connection for the next request. The HTTP client then sends the same request on a new
+    /// connection, and the stream body must not stop that. The log line of `hyper-util` is the
+    /// only sign of this path; a new version of the library can change it.
+    #[tokio::test]
+    async fn a_request_that_did_not_leave_goes_out_on_a_new_connection() {
+        let (logs, _guard) = paigasus_logging::test_support::capture_logs();
+        let retries = || logs.text().matches("unstarted request canceled").count();
+        let server = KeepAlive::start();
+        let judge = judge_with(&server.base, settings(), 64);
+        for attempt in 0..200 {
+            judge.judge(&input(), far(), &SendMark::default()).await.expect("the call before the close");
+            server.then(Then::Close);
+            // One turn lets the runtime read the close. Two turns cover another order of the tasks.
+            for _ in 0..1 + attempt % 2 {
+                tokio::task::yield_now().await;
+            }
+            let before = retries();
+            let sent = SendMark::default();
+            let got = judge.judge(&input(), far(), &sent).await;
+            if retries() > before {
+                got.expect("the retried call succeeds");
+                assert!(sent.at().is_some());
+                return;
+            }
+            // No retry in this attempt: the client saw the close earlier or later.
+            if got.is_ok() {
+                server.then(Then::Keep);
+            }
+        }
+        panic!("the client never sent a request again");
     }
 
     #[test]
