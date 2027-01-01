@@ -89,7 +89,9 @@ groups:
         # SMA-1044 § 10. The form and the limits of GatewayDecisionLogRelayStalled. 50000 is 50 percent of the default
         # `agents.call_log.stream_max_len`. Change it with that setting. This is the only alert that finds an absent
         # stream or an absent stream info grant early.
-        expr: (max(gateway_agent_call_log_backlog) > 0 and sum(increase(gateway_agent_call_log_published_total[5m])) == 0) or max(gateway_agent_call_log_backlog) > 50000
+        # The expression groups by `job`: the relay of one deployment that publishes does not hide the stalled relay
+        # of a different deployment. The replicas of one job sample the same Redis stream, thus max and not sum.
+        expr: (max by (job) (gateway_agent_call_log_backlog) > 0 and on (job) sum by (job) (increase(gateway_agent_call_log_published_total[5m])) == 0) or max by (job) (gateway_agent_call_log_backlog) > 50000
         for: 5m
         labels: { severity: warning }
         annotations: { summary: "Gateway agent call relay is not publishing to NATS", description: "The gateway holds records of agent calls in the Redis backlog and the relay published none to JetStream for about 10m, or the backlog is above 50000 (50 percent of the default stream_max_len). Causes: the stream GATEWAY_AGENT_CALLS is absent, the NATS user has no grant for the stream info, or NATS is not available. See RUNBOOK-observability.md, section \"GatewayAgentCallLogRelayStalled\".", runbook_url: "docs/ops/RUNBOOK-observability.md#gatewayagentcalllogrelaystalled-warning" }

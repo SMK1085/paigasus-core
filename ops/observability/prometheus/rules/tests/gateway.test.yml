@@ -936,6 +936,28 @@ tests:
         alertname: GatewayDecisionLogRelayStalled
         exp_alerts: []
 
+  # GatewayAgentCallLogRelayStalled by job: job `b` publishes, and the relay of job `a` is stalled with a small backlog.
+  # Only job `a` fires.
+  - interval: 1m
+    input_series:
+      - series: 'gateway_agent_call_log_published_total{job="a"}'
+        values: '0x20'
+      - series: 'gateway_agent_call_log_backlog{job="a"}'
+        values: '0 0 100x18'
+      - series: 'gateway_agent_call_log_published_total{job="b"}'
+        values: '0+10x20'
+      - series: 'gateway_agent_call_log_backlog{job="b"}'
+        values: '5x20'
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: GatewayAgentCallLogRelayStalled
+        exp_alerts:
+          - exp_labels: { severity: warning, job: a }
+            exp_annotations:
+              summary: "Gateway agent call relay is not publishing to NATS"
+              description: "The gateway holds records of agent calls in the Redis backlog and the relay published none to JetStream for about 10m, or the backlog is above 50000 (50 percent of the default stream_max_len). Causes: the stream GATEWAY_AGENT_CALLS is absent, the NATS user has no grant for the stream info, or NATS is not available. See RUNBOOK-observability.md, section \"GatewayAgentCallLogRelayStalled\"."
+              runbook_url: "docs/ops/RUNBOOK-observability.md#gatewayagentcalllogrelaystalled-warning"
+
   # GatewayAgentCallLogRelayStalled backlog branch: the backlog rises above 50000 at 2m while publishing continues.
   - interval: 1m
     input_series:

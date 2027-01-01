@@ -360,7 +360,7 @@ below are **starting points** — tune `for:` durations and numeric thresholds p
 | `GatewayDecisionLogRelayStalled` | `(max(gateway_decision_log_backlog) > 0 and sum(increase(gateway_decision_log_published_total[5m])) == 0) or max(gateway_decision_log_backlog) > 50000` for 5m | warning |
 | `GatewayDecisionLogRedisBreakerOpen` | `max by (job, role) (gateway_redis_breaker_state{role="decision_log"}) != 0` for 2m | warning |
 | `GatewayAgentCallLogDrops` | `sum(increase(gateway_agent_call_log_dropped_total{reason!="shutdown"}[15m])) > 0` | warning |
-| `GatewayAgentCallLogRelayStalled` | `(max(gateway_agent_call_log_backlog) > 0 and sum(increase(gateway_agent_call_log_published_total[5m])) == 0) or max(gateway_agent_call_log_backlog) > 50000` for 5m | warning |
+| `GatewayAgentCallLogRelayStalled` | `(max by (job) (gateway_agent_call_log_backlog) > 0 and on (job) sum by (job) (increase(gateway_agent_call_log_published_total[5m])) == 0) or max by (job) (gateway_agent_call_log_backlog) > 50000` for 5m | warning |
 | `GatewayAgentCallLogRedisBreakerOpen` | `max by (job, role) (gateway_redis_breaker_state{role="agent_call_log"}) != 0` for 2m | warning |
 | `GatewayAgentCallLogTaskRestarts` | `sum(increase(gateway_agent_call_log_task_restarts_total[15m])) > 0` | warning |
 | `GatewayToolInterceptionMalformedRecords` | `sum(increase(gateway_tool_interception_records_dropped_total{reason="malformed"}[15m])) > 0` | warning |
