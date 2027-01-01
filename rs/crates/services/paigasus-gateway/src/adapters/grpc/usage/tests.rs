@@ -471,7 +471,8 @@ async fn one_caller_with_many_calls_does_not_stop_a_second_caller() {
         })
         .collect();
     for task in more {
-        assert_eq!(task.await.unwrap().unwrap_err().code(), Code::ResourceExhausted);
+        let answer = tokio::time::timeout(Duration::from_secs(5), task).await.expect("refused at once");
+        assert_eq!(answer.unwrap().unwrap_err().code(), Code::ResourceExhausted);
     }
     grpc.get_usage_report(with_token("second", report_request())).await.expect("the second caller reads");
     for task in held {
