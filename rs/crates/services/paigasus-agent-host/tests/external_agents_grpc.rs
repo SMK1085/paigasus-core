@@ -1746,7 +1746,8 @@ async fn a_reseal_changes_only_the_blob_and_its_generation() {
     with_old_blob(&db, &id).await;
     db.execute_unprepared(
         "UPDATE agent SET version = 5, updated_at = now() - interval '1 day'; UPDATE agent_external SET route_generation = 4; \
-         UPDATE agent_observation SET reachability = 'not_reachable', reachability_reason = 'timeout', last_check_at = now(), last_success_at = now()",
+         UPDATE agent_observation SET reachability = 'not_reachable', reachability_reason = 'timeout', last_check_at = now(), last_success_at = now(), \
+         credential_result = 'refused', credential_checked_at = now()",
     )
     .await
     .expect("an agent with a history");

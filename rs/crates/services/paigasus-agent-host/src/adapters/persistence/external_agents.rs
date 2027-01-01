@@ -92,9 +92,17 @@ const UPDATE_EXTERNAL_SQL: &str = "UPDATE agent_external SET description = $3, u
 const WRITE_CREDENTIAL_SQL: &str = "UPDATE agent_external SET credential_blob = $3, credential_generation = credential_generation + $4, route_generation = route_generation + $5 \
      WHERE org_id = $1 AND agent_id = $2";
 
-/// A new URL or a new health path is a new place, so the old probe says nothing about it.
-const RESET_OBSERVATION_SQL: &str =
-    "UPDATE agent_observation SET reachability = 'not_checked', reachability_reason = '', last_check_at = NULL, last_success_at = NULL WHERE org_id = $1 AND agent_id = $2";
+/// A new URL or a new health path is a new place. The step of the sequence ends an open claim, so a
+/// late result for the old place does not apply. The health path is no route value, so
+/// `route_generation` alone does not stop that result.
+const RESET_PROBE_SQL: &str = "UPDATE agent_observation SET reachability = 'not_checked', reachability_reason = '', last_check_at = NULL, last_success_at = NULL, \
+     health_due_at = now(), health_claim_expires_at = NULL, health_claim_seq = health_claim_seq + 1 WHERE org_id = $1 AND agent_id = $2";
+
+/// A new URL, a new credential and a removed credential: the last call says nothing about them.
+const RESET_CREDENTIAL_RESULT_SQL: &str = "UPDATE agent_observation SET credential_result = 'not_known', credential_checked_at = NULL WHERE org_id = $1 AND agent_id = $2";
+
+/// An archived agent is never due.
+const STOP_PROBES_SQL: &str = "UPDATE agent_observation SET health_due_at = 'infinity', health_claim_expires_at = NULL WHERE org_id = $1 AND agent_id = $2";
 
 /// `$1` = org, `$2` = agent.
 pub const ARCHIVE_SQL: &str = "UPDATE agent SET archived_at = now() WHERE org_id = $1 AND id = $2 AND kind = 'external' AND archived_at IS NULL";
@@ -310,6 +318,7 @@ async fn write_credential(tx: &DatabaseTransaction, id: &AgentId, blob: Option<&
 async fn change_credential(tx: &DatabaseTransaction, id: &AgentId, blob: Option<&SealedBlob>, author: &ChangeAuthor) -> Result<ExternalAgentRecord, RegistryError> {
     tx.execute_raw(stmt(BUMP_VERSION_SQL, vec![id.org().into(), id.uuid().into()])).await.map_err(store)?;
     write_credential(tx, id, blob, RouteStep::Count).await?;
+    tx.execute_raw(stmt(RESET_CREDENTIAL_RESULT_SQL, vec![id.org().into(), id.uuid().into()])).await.map_err(store)?;
     let record = read_locked(tx, id).await?;
     let action = if blob.is_some() { ChangeAction::SetCredential } else { ChangeAction::ClearCredential };
     record_change(tx, id, record.version, action, &[], None, author).await?;
@@ -476,8 +485,11 @@ impl ExternalAgentRegistry for PgExternalAgentRegistry {
             old: Some(url_mark(&current.fields.url)),
             new: url_mark(&new.url),
         });
-        if url.is_some() || new.health_path != current.fields.health_path {
-            tx.execute_raw(stmt(RESET_OBSERVATION_SQL, key())).await.map_err(store)?;
+        if url_changes || new.health_path != current.fields.health_path {
+            tx.execute_raw(stmt(RESET_PROBE_SQL, key())).await.map_err(store)?;
+        }
+        if url_changes || new_blob.is_some() {
+            tx.execute_raw(stmt(RESET_CREDENTIAL_RESULT_SQL, key())).await.map_err(store)?;
         }
         let record = read_locked(&tx, id).await?;
         let action = match (changed.as_slice(), new.enabled) {
@@ -518,6 +530,7 @@ impl ExternalAgentRegistry for PgExternalAgentRegistry {
         }
         tx.execute_raw(stmt(ARCHIVE_SQL, vec![id.org().into(), id.uuid().into()])).await.map_err(store)?;
         write_credential(&tx, id, None, RouteStep::Keep).await?;
+        tx.execute_raw(stmt(STOP_PROBES_SQL, vec![id.org().into(), id.uuid().into()])).await.map_err(store)?;
         let record = read_locked(&tx, id).await?;
         record_change(&tx, id, record.version, ChangeAction::Archive, &[], None, author).await?;
         tx.commit().await.map_err(store)?;

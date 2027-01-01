@@ -15,7 +15,7 @@ use paigasus_agent_host_core::ids::AgentId;
 use paigasus_agent_host_core::ports::{AgentRegistry, ExternalAgentRegistry};
 use paigasus_agent_host_core::registry::{AgentFields, AgentWrite, PageRequest, RegistryError};
 use sea_orm::ConnectionTrait;
-use support::external::{URL, blob, external_fields, key_author, register};
+use support::external::{URL, blob, external_fields, key_author, observation_state, register};
 use support::inbox::{insert_agent, migrated_postgres};
 use uuid::Uuid;
 
@@ -662,6 +662,83 @@ async fn a_credential_change_keeps_the_last_health_result() {
     assert_eq!(set.observation, before);
     let clear = registry.clear_credential(&agent(1), 2, &key_author()).await.expect("clear");
     assert_eq!(clear.observation, before);
+}
+
+/// The state after a probe and a refused call, with an open claim.
+const SEED: &str = "UPDATE agent_observation SET reachability = 'reachable', reachability_reason = '', last_check_at = now(), last_success_at = now(), \
+    credential_result = 'refused', credential_checked_at = now(), health_due_at = now() + interval '1 hour', \
+    health_claim_expires_at = now() + interval '1 hour', health_claim_seq = 7";
+
+/// An admin write of [`each_admin_write_resets_what_the_spec_names`].
+#[derive(Debug)]
+enum AdminWrite {
+    Update(ExternalAgentPatch, CredentialChange),
+    SetCredential,
+    ClearCredential,
+    Archive,
+}
+
+/// Each admin write resets its part of the observation, and no other part.
+#[tokio::test]
+async fn each_admin_write_resets_what_the_spec_names() {
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    let registry = PgExternalAgentRegistry::new(db.clone());
+    let by = key_author();
+    let new_url = || patch(|p| p.url = Some("https://b.example.com/run".to_owned()));
+    let same_url = || patch(|p| p.url = Some(URL.to_owned()));
+    // The write, if the agent has a stored credential, and the state after the write.
+    let rows = [
+        (AdminWrite::Update(new_url(), CredentialChange::Keep), false, "not_checked not_known false true false false 8"),
+        (
+            AdminWrite::Update(new_url(), CredentialChange::Set(new_credential(2, 1))),
+            true,
+            "not_checked not_known false true false false 8",
+        ),
+        (
+            AdminWrite::Update(patch(|p| p.health_path = Some(Some("/new".to_owned()))), CredentialChange::Keep),
+            false,
+            "not_checked refused true true false false 8",
+        ),
+        (AdminWrite::SetCredential, false, "reachable not_known false false false true 7"),
+        (AdminWrite::ClearCredential, true, "reachable not_known false false false true 7"),
+        (
+            AdminWrite::Update(same_url(), CredentialChange::Set(new_credential(2, 1))),
+            true,
+            "reachable not_known false false false true 7",
+        ),
+        (AdminWrite::Update(same_url(), CredentialChange::Remove), true, "reachable not_known false false false true 7"),
+        (
+            AdminWrite::Update(
+                patch(|p| {
+                    p.description = Some("new".to_owned());
+                    p.enabled = Some(false);
+                }),
+                CredentialChange::Keep,
+            ),
+            false,
+            "reachable refused true false false true 7",
+        ),
+        (AdminWrite::Archive, true, "reachable refused true false true false 7"),
+    ];
+    for (n, (write, sealed, want)) in (1_u128..).zip(rows) {
+        let id = agent(n);
+        let label = format!("a{n}");
+        if sealed {
+            register_sealed(&registry, &id, &label).await;
+        } else {
+            register(&db, &id, &label).await;
+        }
+        db.execute_unprepared(&format!("{SEED} WHERE agent_id = '{}'", id.uuid())).await.expect("the seed");
+        let case = format!("row {n}: {write:?}");
+        match &write {
+            AdminWrite::Update(change, credential) => registry.update(&id, Some(1), change, credential, &by).await,
+            AdminWrite::SetCredential => registry.set_credential(&id, 1, &new_credential(2, 0), &by).await,
+            AdminWrite::ClearCredential => registry.clear_credential(&id, 1, &by).await,
+            AdminWrite::Archive => registry.archive(&id, &by).await,
+        }
+        .expect(&case);
+        assert_eq!(observation_state(&db, &id).await, want, "{case}");
+    }
 }
 
 #[tokio::test]

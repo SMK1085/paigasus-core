@@ -914,7 +914,9 @@ curl -sS -X POST http://localhost:8086/v1/external-agents \
 `version` increases with each change of a value. `route_generation` increases only with a change of
 the URL, the protocol, the protocol version, `enabled`, the entry paths, `allow_system_messages` or the
 credential. A reseal changes neither number.
-A change of the URL or of the health path clears the result of the last health probe.
+A change of the URL or of the health path clears the result of the last health probe. A change of
+the URL, a new credential and a removed credential set the credential result to not known. An archive
+stops the health probes of the agent.
 
 **Rights.** A write needs the IAM action `ManageExternalAgents` on the organization. The role
 `external_agent_registrar` holds only this action, and `agent_admin` holds it too. A read needs that action or `ReadAgents`. A caller with only

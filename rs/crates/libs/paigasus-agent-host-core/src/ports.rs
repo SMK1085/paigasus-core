@@ -317,9 +317,11 @@ pub trait ExternalAgentRegistry: Send + Sync {
     /// generation is [`RegistryError::AgentCredentialChanged`].
     async fn update(&self, id: &AgentId, version: Option<u64>, patch: &ExternalAgentPatch, credential: &CredentialChange, author: &ChangeAuthor) -> Result<ExternalAgentRecord, RegistryError>;
     /// Store or replace the credential. A wrong expected generation is
-    /// [`RegistryError::AgentCredentialChanged`]. The observation stays.
+    /// [`RegistryError::AgentCredentialChanged`]. The credential result goes back to not known. The
+    /// reachability stays.
     async fn set_credential(&self, id: &AgentId, version: u64, credential: &NewCredential, author: &ChangeAuthor) -> Result<ExternalAgentRecord, RegistryError>;
-    /// Remove the credential. With no stored credential it changes nothing. The observation stays.
+    /// Remove the credential. With no stored credential it changes nothing. The
+    /// credential result goes back to not known. The reachability stays.
     async fn clear_credential(&self, id: &AgentId, version: u64, author: &ChangeAuthor) -> Result<ExternalAgentRecord, RegistryError>;
     /// Archive an agent and remove its credential. A second archive changes nothing.
     async fn archive(&self, id: &AgentId, author: &ChangeAuthor) -> Result<ExternalAgentRecord, RegistryError>;
