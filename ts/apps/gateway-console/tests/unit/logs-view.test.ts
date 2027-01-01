@@ -6,10 +6,19 @@ import { CostStatus, UsageKind, UsageOutcome, UsageSource } from '@paigasus/sdk/
 import { costView, formatDuration, inputTokens, logRow } from '../../app/(console)/logs/view';
 import { usageRecord } from '../support/usage-answers';
 
+const SCOPE = { kind: 'organization', orgId: '0190a1a1-0000-7000-8000-0000000000a1' } as const;
 const NO_EMAILS: ReadonlyMap<string, string> = new Map();
 const PERSON = 'prn:pgs:iam:::principal/0190a1e5-0000-7000-8000-0000000000e5';
 const person = { principalPrn: PERSON, principalName: '', apiKeyId: '', keyPrefix: '' };
-const row = (partial: Parameters<typeof usageRecord>[0] = {}, visibility: 'scope' | 'own' = 'scope', emails = NO_EMAILS) => logRow(usageRecord(partial), visibility, emails);
+const row = (partial: Parameters<typeof usageRecord>[0] = {}, visibility: 'scope' | 'own' = 'scope', emails = NO_EMAILS) => logRow(usageRecord(partial), visibility, emails, SCOPE);
+
+describe('the link of a row', () => {
+  it('goes to the record in the scope of the list', () => {
+    expect(row().href).toBe(`/gateway/orgs/${SCOPE.orgId}/logs/${usageRecord().id}`);
+    const team = { kind: 'team', orgId: SCOPE.orgId, teamId: '0190a1b2-0000-7000-8000-0000000000e2' } as const;
+    expect(logRow(usageRecord(), 'scope', NO_EMAILS, team).href).toBe(`/gateway/orgs/${SCOPE.orgId}/teams/${team.teamId}/logs/${usageRecord().id}`);
+  });
+});
 
 describe('costView', () => {
   it.each([

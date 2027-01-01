@@ -30,6 +30,16 @@ export function nodePath(node: NodeRef): string {
   }
 }
 
+/** The list of the single requests of a node. */
+export function logsPath(node: NodeRef): string {
+  return `${nodePath(node)}/logs`;
+}
+
+/** The page of one usage record. The URL holds the scope path and the record id, and nothing else. */
+export function recordPath(node: NodeRef, id: string): string {
+  return `${logsPath(node)}/${encodeURIComponent(id)}`;
+}
+
 /**
  * `usage`: whether usage is available on this deployment (lib/usage.ts). Then "Usage" is the last tab.
  * The tab asks no permission: a caller with no right gets the 403 view there.

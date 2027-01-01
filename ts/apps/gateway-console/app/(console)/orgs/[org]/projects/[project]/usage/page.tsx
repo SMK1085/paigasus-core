@@ -56,6 +56,7 @@ export default async function ProjectUsagePage({ params, searchParams }: Props):
             </p>
           }
           manage={manage}
+          logs={view.logs}
         />
       }
       tabs={<TabNav label="Sections" items={nodeTabs(node, { usage: view.usage })} current="usage" />}

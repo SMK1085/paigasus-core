@@ -169,4 +169,25 @@ describe('devUsageWorld records', () => {
     await expect(client().getUsageRecord({ scopePrn: week.scopePrn, id: 'abc' })).rejects.toMatchObject({ code: Code.NotFound });
     await expect(client().getUsageRecord({ scopePrn: 'prn:pgs:iam::o:project/0190a1c3-0000-7000-8000-0000000000aa', id: record.id })).rejects.toMatchObject({ code: Code.NotFound });
   });
+
+  it('gives a record the fields of the record page, and a cost that agrees with its prices', async () => {
+    const records = await all({ filter: { calls: UsageCalls.ALL } });
+    const sent = records.filter((record) => record.outcome === UsageOutcome.SUCCEEDED);
+    expect(sent.every((record) => record.provider !== '' && record.vendorModel !== '' && record.modelId !== '' && record.modelCredentialId !== '' && record.firstByteMs !== undefined)).toBe(true);
+    expect(records.every((record) => record.endpoint === 'chat_completions')).toBe(true);
+    expect(records.some((record) => record.usageAsked && record.outcome === UsageOutcome.UPSTREAM_ERROR)).toBe(true);
+    expect(records.filter((record) => record.outcome === UsageOutcome.REFUSED).every((record) => record.errorCode === 'rate-limited')).toBe(true);
+    const priced = records.filter((record) => record.costStatus === CostStatus.PRICED);
+    for (const record of priced) {
+      const parts: readonly (readonly [bigint | undefined, string | undefined])[] = [
+        [record.inputTokens, record.priceInput],
+        [record.outputTokens, record.priceOutput],
+        [record.cacheReadTokens, record.priceCacheRead],
+      ];
+      expect(parts.every(([tokens, price]) => (tokens ?? 0n) === 0n || price !== undefined)).toBe(true);
+      const usd = parts.reduce((sum, [tokens, price]) => sum + (Number(tokens ?? 0n) * Number(price ?? 0)) / 1_000_000, 0);
+      expect(Number(record.costUsd)).toBeCloseTo(usd, 9);
+    }
+    expect(priced.some((record) => Number(record.costUsd) < 0.01)).toBe(true);
+  });
 });

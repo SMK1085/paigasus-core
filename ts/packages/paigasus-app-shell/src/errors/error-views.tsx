@@ -96,14 +96,16 @@ export function ForbiddenView({ title, body, correlationId, back }: ForbiddenVie
   );
 }
 
+export type NotFoundViewProps = { readonly back: BackLink; readonly title?: string; readonly body?: string };
+
 /**
- * The 404 view, inside the shell. The second half of the text is necessary: some pages answer 404
- * to hide that an object exists.
+ * The 404 view, inside the shell. The second half of the default text is necessary: some pages answer
+ * 404 to hide that an object exists. A page with its own object can name it in `title` and `body`.
  */
-export function NotFoundView({ back }: { readonly back: BackLink }): ReactElement {
+export function NotFoundView({ back, title = 'Page not found', body = 'The page does not exist, or you cannot see it.' }: NotFoundViewProps): ReactElement {
   return (
     <section className="p-8" data-testid="not-found-view">
-      <EmptyState headingLevel={1} title="Page not found" description="The page does not exist, or you cannot see it." />
+      <EmptyState headingLevel={1} title={title} description={body} />
       <BackToLink back={back} />
     </section>
   );

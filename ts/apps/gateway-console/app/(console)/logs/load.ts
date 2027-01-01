@@ -124,7 +124,7 @@ export async function loadLogs(deps: LogsLoadDeps, page: UsageScope, raw: RawQue
     range: parsed.range,
     scope,
     visibility: view,
-    rows: answer.records.map((record) => logRow(record, view, emails)),
+    rows: answer.records.map((record) => logRow(record, view, emails, scope)),
     nextToken: answer.nextPageToken === '' ? null : answer.nextPageToken,
     loss: lossText(answer.losses),
   };

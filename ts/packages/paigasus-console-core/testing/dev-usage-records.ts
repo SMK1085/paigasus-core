@@ -28,6 +28,13 @@ type DevRecord = MessageInitShape<typeof UsageRecordSchema> & {
 };
 
 const COUNT = 120;
+/** The cost in USD, exact: tokens times the micro-USD price for one million tokens, in 1e-12 USD. */
+function costOf(input: number, output: number, cacheRead: number): string {
+  const pico = BigInt(input) * 2_500_000n + BigInt(output) * 10_000_000n + BigInt(cacheRead) * 250_000n;
+  const digits = pico.toString().padStart(13, '0');
+  return `${digits.slice(0, -12)}.${digits.slice(-12)}`.replace(/\.?0+$/, '');
+}
+
 /** 120 records go back 6 days, so the default view of 7 days holds all of them. */
 const STEP_SECONDS = 4_320;
 const DEFAULT_PAGE = 50;
@@ -42,6 +49,10 @@ const ACCOUNTS = [
   { keyId: '0190a1e5-0000-7000-8000-0000000000b2', name: 'batch-worker', prefix: 'pgs_dev_bw02' },
 ] as const;
 const MODELS = ['gpt-5.5', 'llama-local', 'gpt-mini-batch', 'gpt-5.5'] as const;
+
+/** USD for one million tokens, as the gateway gives it: decimal text. */
+const PRICES = { input: '2.5', output: '10', cacheRead: '0.25' } as const;
+const CREDENTIAL_ID = '0190a1d2-0000-7000-8000-00000000d006';
 
 const uuid = (group: string, index: number): string => `0190a1${group}-0000-7000-8000-${String(index).padStart(12, '0')}`;
 
@@ -58,10 +69,16 @@ function record(index: number, newest: number): DevRecord {
   const noTokens = outcome === UsageOutcome.REFUSED || outcome === UsageOutcome.GATEWAY_ERROR || outcome === UsageOutcome.UPSTREAM_ERROR;
   const costStatus = noTokens ? CostStatus.NO_TOKENS : judge || modelName === 'llama-local' ? CostStatus.NO_PRICE : CostStatus.PRICED;
   const estimated = !noTokens && (outcome === UsageOutcome.CANCELLED || index % 11 === 3);
-  const input = 800 + index * 7;
-  const output = 150 + index * 3;
-  // One call is below one cent, and the others are above it.
-  const cost = index % 6 === 0 ? '0.000420' : `0.0${String(12_000 + index * 100)}`;
+  // Each sixth call is small, so that its cost is below one cent.
+  const small = index % 6 === 0;
+  const input = small ? 12 : 8_000 + index * 70;
+  const output = small ? 3 : 1_500 + index * 30;
+  const cacheRead = index % 5 === 0 && !small ? 2_000 : 0;
+  // A refused call has no route, so it has no model of the registry.
+  const routed = outcome !== UsageOutcome.REFUSED;
+  const modelIndex = (index % MODELS.length) % 3;
+  // A stream that the gateway asked for usage numbers, and that the server then refused.
+  const asked = outcome === UsageOutcome.UPSTREAM_ERROR;
   const status = HTTP_STATUS[outcome];
   return {
     id: uuid('e6', index),
@@ -77,15 +94,26 @@ function record(index: number, newest: number): DevRecord {
     // Each fourth call of a key has a team and no project.
     projectId: person || index % 4 === 3 ? '' : PROJECT_ID,
     projectName: person || index % 4 === 3 ? '' : 'Inference Gateway',
-    endpoint: 'chat/completions',
-    stream: index % 2 === 0,
+    endpoint: 'chat_completions',
+    stream: asked || index % 2 === 0,
+    usageAsked: asked,
+    ...(routed
+      ? {
+          provider: modelName === 'llama-local' ? 'local' : 'openai',
+          vendorModel: `${modelName}-2026-12`,
+          modelId: uuid('d1', modelIndex),
+          modelCredentialId: CREDENTIAL_ID,
+          credentialGeneration: 2n,
+        }
+      : { errorCode: 'rate-limited' }),
+    ...(outcome === UsageOutcome.SUCCEEDED || outcome === UsageOutcome.CANCELLED ? { firstByteMs: BigInt(120 + (index % 7) * 40) } : {}),
     modelName,
     outcome,
     ...(status === undefined ? {} : { httpStatus: status }),
     usageSource: noTokens ? UsageSource.NONE : estimated ? UsageSource.ESTIMATED : UsageSource.REPORTED,
-    ...(noTokens ? {} : { inputTokens: BigInt(input), outputTokens: BigInt(output), cacheReadTokens: BigInt(index % 5 === 0 ? 200 : 0) }),
+    ...(noTokens ? {} : { inputTokens: BigInt(input), outputTokens: BigInt(output), cacheReadTokens: BigInt(cacheRead) }),
     costStatus,
-    ...(costStatus === CostStatus.PRICED ? { costUsd: cost, priceInput: '2.50', priceOutput: '10.00' } : {}),
+    ...(costStatus === CostStatus.PRICED ? { costUsd: costOf(input, output, cacheRead), priceInput: PRICES.input, priceOutput: PRICES.output, priceCacheRead: PRICES.cacheRead } : {}),
     durationMs: BigInt(index % 13 === 0 ? 125_000 : 300 + ((index * 911) % 14_000)),
     requestId: uuid('e8', index),
     correlationId: uuid('e9', index),

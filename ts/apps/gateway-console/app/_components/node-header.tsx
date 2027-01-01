@@ -34,9 +34,11 @@ export type NodeHeaderProps = {
   /** More lines of muted text, for example "Team: X" or the gateway state line. */
   readonly extra?: ReactNode;
   readonly manage: string | null;
+  /** The list of the single requests of the node (SMA-1163). The tab "Usage" gives it. */
+  readonly logs?: string | null;
 };
 
-export function NodeHeader({ name, status, slug, extra, manage }: NodeHeaderProps): ReactElement {
+export function NodeHeader({ name, status, slug, extra, manage, logs = null }: NodeHeaderProps): ReactElement {
   return (
     <PageHeader
       title={name}
@@ -47,7 +49,19 @@ export function NodeHeader({ name, status, slug, extra, manage }: NodeHeaderProp
           {extra}
         </>
       }
-      actions={manageInIam(manage)}
+      actions={
+        logs === null ? (
+          manageInIam(manage)
+        ) : (
+          <>
+            {/* No prefetch: the list costs two calls. */}
+            <ZoneLink href={logs} prefetch={false} data-testid="node-logs" className="text-sm underline">
+              Logs
+            </ZoneLink>
+            {manageInIam(manage)}
+          </>
+        )
+      }
     />
   );
 }

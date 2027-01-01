@@ -8,8 +8,10 @@ import 'server-only';
 import type { ReactElement, ReactNode } from 'react';
 import type { ServiceState } from '@paigasus/discovery/types';
 import { currentSession, discovery } from '../../../lib/console';
+import { logsPath } from '../../../lib/node-tabs';
 import { usageCallOptions, usageClient, usageState } from '../../../lib/usage';
 import { PageError } from '../../_components/page-error';
+import { logsHref } from '../logs/query';
 import { USAGE_COPY } from './copy';
 import { callsLine, UsageFrame, UsageUnavailable } from './frame';
 import { loadUsage, type UsageScope } from './load';
@@ -21,7 +23,7 @@ export type NodeUsage =
   /** The page shows this element in place of itself: the 403 or the 404 view. */
   | { readonly kind: 'page-error'; readonly view: ReactElement }
   /** `usage`: whether the node has the tab. */
-  | { readonly kind: 'content'; readonly usage: boolean; readonly content: ReactNode };
+  | { readonly kind: 'content'; readonly usage: boolean; readonly content: ReactNode; readonly logs: string | null };
 
 export async function nodeUsage(scope: Exclude<UsageScope, { kind: 'organization' }>, path: string, searchParams: Promise<RawQuery>): Promise<NodeUsage> {
   const session = await currentSession();
@@ -31,7 +33,7 @@ export async function nodeUsage(scope: Exclude<UsageScope, { kind: 'organization
   const load = await loadUsage({ state, client, options, now: new Date() }, scope, raw);
   if (load.kind === 'page-error') return { kind: 'page-error', view: <PageError error={load.error} /> };
   const usage = state !== 'absent';
-  if (load.kind === 'unavailable') return { kind: 'content', usage, content: <UsageUnavailable /> };
+  if (load.kind === 'unavailable') return { kind: 'content', usage, content: <UsageUnavailable />, logs: null };
   const { calls } = load.query;
   const content = await UsageFrame({
     load,
@@ -47,5 +49,7 @@ export async function nodeUsage(scope: Exclude<UsageScope, { kind: 'organization
       </>
     ),
   });
-  return { kind: 'content', usage, content };
+  // The action "Logs" has the rule of the tab: it shows where the usage of the node shows. It keeps
+  // the range and the filters of the page.
+  return { kind: 'content', usage, content, logs: logsHref(logsPath(scope), load.query) };
 }

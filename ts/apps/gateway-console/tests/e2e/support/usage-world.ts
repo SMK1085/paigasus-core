@@ -93,6 +93,13 @@ export function usageHandlers(options: UsageWorldOptions = {}): FakeUsageHandler
         nextPageToken: end < all.length ? String(end) : '',
       };
     },
+    getUsageRecord: (request) => {
+      check(request.scopePrn);
+      // The gateway gives one answer for each id that it does not give.
+      const found = records(BigInt(Math.floor(Date.now() / 1000)), UsageOutcome.UNSPECIFIED).find((record) => record.id === request.id);
+      if (found === undefined) throw usageError(Code.NotFound, 'usage-record-not-found');
+      return { visibility: options.own === true ? UsageVisibility.OWN : UsageVisibility.SCOPE, record: found };
+    },
     listUsageFacets: (request) => {
       check(request.scopePrn);
       if (options.facetsFail === true) throw usageError(Code.Unavailable, 'store-unavailable');

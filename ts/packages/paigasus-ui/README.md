@@ -261,6 +261,9 @@ rows, the pages and the empty state.
 When a list must keep one record on one line, set `nowrap` on each column. For a long name in such a
 cell, use `TruncatedText` from the package root.
 
+For the fields of one object, use `FactList` with one `FactItem` for each field. Each list has the
+same label column width, so the values of several lists on a page are in one line.
+
 - Import `DataTable` and `defineDataTable` from `@paigasus/ui/data-table`. The package root does not
   export them.
 - Only the files in `src/data-table/` import the table library, `@tanstack/react-table`. A lint rule

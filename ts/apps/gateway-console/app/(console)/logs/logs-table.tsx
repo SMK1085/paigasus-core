@@ -5,6 +5,7 @@
 'use client';
 
 import type { ReactElement } from 'react';
+import { ZoneLink } from '@paigasus/app-shell';
 import { Badge, DateTime, TruncatedText, type BadgeTone, type PagerProps } from '@paigasus/ui';
 import { DataTable, defineDataTable } from '@paigasus/ui/data-table';
 import { Estimated } from '../usage/cells';
@@ -34,6 +35,15 @@ function Result({ row }: { readonly row: LogRowView }): ReactElement {
       {row.result === 'unknown' ? 'Unknown' : RESULT_TEXT[row.result]}
       {row.httpStatus === null ? null : ` ${String(row.httpStatus)}`}
     </Badge>
+  );
+}
+
+/** The time is the row header and the link to the record. No prefetch: a record page costs a call. */
+function Time({ row }: { readonly row: LogRowView }): ReactElement {
+  return (
+    <ZoneLink href={row.href} prefetch={false} className="underline">
+      <DateTime value={row.at} seconds zone={false} />
+    </ZoneLink>
   );
 }
 
@@ -75,7 +85,7 @@ const shared = (width: string) => (): { readonly className: string } => ({ class
 const table = defineDataTable<LogRowView, Context>({
   rowId: (row) => row.id,
   columns: (col) => [
-    col.accessor('at', { header: 'Time (UTC)', nowrap: true, rowHeader: true, cell: ({ row }) => <DateTime value={row.original.at} seconds zone={false} /> }),
+    col.accessor('at', { header: 'Time (UTC)', nowrap: true, rowHeader: true, cell: ({ row }) => <Time row={row.original} /> }),
     col.accessor('result', { header: 'Result', nowrap: true, cell: ({ row }) => <Result row={row.original} /> }),
     col.accessor('model', {
       header: 'Model',
