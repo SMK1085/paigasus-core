@@ -3,7 +3,19 @@
 // The usage answers of the dev stack (SMA-1150), asked over real gRPC. They must show each state of the
 // usage pages: a price, no price, an estimate, "Other", a loss and a long model name.
 import { Code } from '@connectrpc/connect';
-import { CostStatus, createUsageClient, disposeTransports, UsageBreakdownOrder, UsageBucket, UsageCalls, UsageDimension, UsageKind, UsageOutcome, UsageSource, UsageVisibility } from '@paigasus/sdk/usage';
+import {
+  CostStatus,
+  createUsageClient,
+  disposeTransports,
+  UsageBreakdownOrder,
+  UsageBucket,
+  UsageCalls,
+  UsageDimension,
+  UsageKind,
+  UsageOutcome,
+  UsageSource,
+  UsageVisibility,
+} from '@paigasus/sdk/usage';
 import type { UsageRecord } from '@paigasus/sdk/usage';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { devUsageWorld, startFakeUsage, type FakeUsage } from '../../testing/index';

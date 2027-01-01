@@ -8,17 +8,7 @@
 import { createHash } from 'node:crypto';
 import type { MessageInitShape } from '@bufbuild/protobuf';
 import { Code } from '@connectrpc/connect';
-import {
-  CostStatus,
-  UsageCalls,
-  UsageKind,
-  UsageOutcome,
-  UsageSource,
-  UsageVisibility,
-  type GetUsageRecordRequest,
-  type ListUsageRecordsRequest,
-  type UsageRecordSchema,
-} from '@paigasus/proto/usage';
+import { CostStatus, UsageCalls, UsageKind, UsageOutcome, UsageSource, UsageVisibility, type GetUsageRecordRequest, type ListUsageRecordsRequest, type UsageRecordSchema } from '@paigasus/proto/usage';
 import { usageError, type FakeUsageHandlers } from './fake-usage';
 
 type Timestamp = { readonly seconds: bigint; readonly nanos: number };
@@ -146,8 +136,12 @@ function matches(request: ListUsageRecordsRequest, item: DevRecord): boolean {
 
 /** The part of the request that a page token belongs to. */
 function viewKey(request: ListUsageRecordsRequest): string {
-  const { pageToken: _token, pageSize: _size, filter, since, until, ...rest } = request;
-  const parts = [rest.scopePrn, rest.outcome, rest.onlyNoPrice, rest.onlyEstimated, rest.requestId, filter?.calls, filter?.teamId, filter?.projectId, filter?.apiKeyId, filter?.principalPrn, filter?.modelName, String(since?.seconds), String(until?.seconds)];
+  const { filter, since, until } = request;
+  const parts = [
+    [request.scopePrn, request.outcome, request.onlyNoPrice, request.onlyEstimated, request.requestId],
+    [filter?.calls, filter?.teamId, filter?.projectId, filter?.apiKeyId, filter?.principalPrn, filter?.modelName],
+    [String(since?.seconds), String(until?.seconds)],
+  ];
   return createHash('sha256').update(JSON.stringify(parts)).digest('base64url').slice(0, 22);
 }
 
