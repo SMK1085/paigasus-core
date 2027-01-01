@@ -4,11 +4,12 @@
 // in one card. The cost is the exact text of the gateway, and the console adds up nothing.
 import { CostStatus, UsageKind, UsageOutcome, UsageSource } from '@paigasus/sdk/usage/types';
 import type { GetUsageRecordResponse, UsageRecord } from '@paigasus/sdk/usage';
-import { recordPath } from '../../../lib/node-tabs';
+import { logsPath, recordPath } from '../../../lib/node-tabs';
 import { formatCount } from '../usage/format';
 import type { UsageScope } from '../usage/lists';
 import { visibilityOf } from '../usage/view';
 import { LOGS_COPY, RECORD_NOTES, RESULT_TEXT } from './copy';
+import { isRequestId, logsHref } from './query';
 import { formatDuration, isoTime, RESULTS } from './view';
 
 export type Fact = {
@@ -29,12 +30,15 @@ export type RecordView = {
   readonly callerNote: string | null;
   readonly cost: readonly Fact[];
   readonly references: readonly Fact[];
+  /** Why the link to the parent call can show no request. null with no such link. */
+  readonly referenceNote: string | null;
   /** One line for each part of the cost. */
   readonly parts: readonly string[];
   readonly notes: readonly string[];
 };
 
 const NONE = '–';
+const DAY = 86_400_000;
 
 const STATUS: ReadonlyMap<CostStatus, string> = new Map([
   [CostStatus.PRICED, 'Priced'],
@@ -86,6 +90,23 @@ function callerOf(record: UsageRecord, own: boolean, emails: ReadonlyMap<string,
   if (record.kind === UsageKind.JUDGE) return LOGS_COPY.judge;
   if (own) return LOGS_COPY.you;
   return record.principalName !== '' ? record.principalName : (emails.get(record.principalPrn) ?? record.principalPrn);
+}
+
+/**
+ * The list of the judge calls of a user call (SMA-1174): the system calls with its request ID, on the
+ * UTC day of the record and the next day. The page makes no read to count them. A member sees no
+ * system call, so the own view has no link.
+ */
+function judgeCalls(record: UsageRecord, scope: UsageScope, own: boolean): readonly Fact[] {
+  if (own || record.kind !== UsageKind.MODEL || !isRequestId(record.requestId)) return [];
+  const at = isoTime(record);
+  const day = (ms: number): string => new Date(ms).toISOString().slice(0, 10);
+  const href = logsHref(
+    logsPath(scope),
+    { range: 'custom', from: day(Date.parse(at)), to: day(Date.parse(at) + DAY), calls: 'system', team: null, project: null, key: null, model: null },
+    { request: record.requestId },
+  );
+  return [{ ...fact('Judge calls', LOGS_COPY.showJudgeCalls), href }];
 }
 
 /** null: the answer holds no record. `scope` is the scope of the page, so the parent link stays in it. */
@@ -153,7 +174,9 @@ export function recordView(answer: GetUsageRecordResponse, scope: UsageScope, em
       fact('Request ID', record.requestId, 'id'),
       fact('Correlation ID', record.correlationId, 'id'),
       { ...fact('Parent call', record.parentId, 'id'), ...(record.parentId === '' ? {} : { href: recordPath(scope, record.parentId) }) },
+      ...judgeCalls(record, scope, visibility === 'own'),
     ],
+    referenceNote: record.parentId === '' ? null : RECORD_NOTES.parent,
     parts: partsOf(record),
     notes,
   };

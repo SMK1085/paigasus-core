@@ -198,7 +198,8 @@ for a connect failure, or for a call that ended before the request left.
 **The fields of a judge record:**
 
 - The organization, team, project, API key, request ID and correlation ID are those of the request
-  that caused the call. "Parent call" names the record of that request.
+  that caused the call. "Parent call" names the record of that request. In the console, the record of
+  that request has the link "Show the judge calls of this request".
 - There is no person. So a member who reads only their own calls sees no system call. See "Erase
   one principal" for what this means for an erase.
 - The model is `judge.model`, with no control character. A name above 128 bytes is recorded cut to
