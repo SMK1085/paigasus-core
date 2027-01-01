@@ -4,8 +4,10 @@
 // show each state of the usage pages: a price, no price, an estimate, "Other", a loss, system calls
 // that are left out and a long model name. The points come from `since` and `until` of the request.
 // Each scope gives the same numbers, and the view is always that of an administrator. A filter other
-// than "Calls" changes nothing. The rows of a breakdown obey `breakdown_order`, as at the gateway.
+// than "Calls" changes nothing in a report. The rows of a breakdown obey `breakdown_order`, as at the
+// gateway. The single requests and their filters are in dev-usage-records.ts.
 import { UsageBreakdownOrder, UsageBucket, UsageCalls, UsageDimension, UsageKind, UsageVisibility } from '@paigasus/proto/usage';
+import { devUsageRecords } from './dev-usage-records';
 import type { FakeUsageHandlers } from './fake-usage';
 
 const HOUR = 3_600;
@@ -52,7 +54,8 @@ function totals(requests: bigint, noPrice: bigint = requests / 8n, price: bigint
   };
 }
 
-const LONG_MODEL = `a-very-long-model-name-of-a-local-server/${'quantised-and-fine-tuned-'.repeat(6)}v7`;
+// At most 128 characters, as the gateway allows (SMA-1162).
+const LONG_MODEL = `a-very-long-model-name-of-a-local-server/${'quantised-and-fine-tuned-'.repeat(3)}v7`;
 
 type Row = { id: string; name: string; keyPrefix?: string; share: bigint; priced?: boolean; price?: bigint };
 
@@ -99,6 +102,7 @@ function kinds(calls: UsageCalls): UsageKind[] {
 
 export function devUsageWorld(): FakeUsageHandlers {
   return {
+    ...devUsageRecords(),
     getUsageReport: (request) => {
       const calls = request.filter?.calls ?? UsageCalls.USER;
       const since = Number(request.since?.seconds ?? 0n);

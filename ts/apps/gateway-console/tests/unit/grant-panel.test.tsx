@@ -233,6 +233,8 @@ describe('the panel', () => {
   describe('a reload that hides the PRN field', () => {
     const REFUSED = FORM_REASON_COPY[ErrorReason.MODEL_GRANT_INVALID]!;
     const refuse = (): Promise<GrantChangeState> => Promise.resolve({ ok: false, error: errorWith('invalid-input', ErrorReason.MODEL_GRANT_INVALID) });
+    // The refusal shows one commit after the answer of the reload: the reload is an urgent update, and the
+    // refusal is a transition. So each test waits for the refusal, and does not read it at once.
     const sendPrn = async (user: User): Promise<void> => {
       await screen.findByText(INCOMPLETE);
       await user.type(screen.getByLabelText('PRN'), NAMELESS.prn);
@@ -251,7 +253,7 @@ describe('the panel', () => {
       await waitFor(() => {
         expect(screen.queryByLabelText('PRN')).toBeNull();
       });
-      expect(within(screen.getByTestId('grant-result')).getByText(REFUSED)).toBeTruthy();
+      expect(await within(screen.getByTestId('grant-result')).findByText(REFUSED)).toBeTruthy();
       await workEnds();
       await grant(user);
       expect(screen.getByText('Select a team or a project.')).toBeTruthy();
@@ -267,7 +269,7 @@ describe('the panel', () => {
       await open(user, { load, put: refuse });
       await sendPrn(user);
       await screen.findByText('The grants did not load.');
-      expect(within(screen.getByTestId('grant-result')).getByText(REFUSED)).toBeTruthy();
+      expect(await within(screen.getByTestId('grant-result')).findByText(REFUSED)).toBeTruthy();
     });
 
     it('keeps the error of the list when the reload is complete and has no choice left', async () => {
@@ -280,7 +282,7 @@ describe('the panel', () => {
       await user.selectOptions(await screen.findByLabelText('Team or project'), TEAM.prn);
       await grant(user);
       await screen.findByText('There is no other team or project to grant this model to.');
-      expect(within(screen.getByTestId('grant-result')).getByText(REFUSED)).toBeTruthy();
+      expect(await within(screen.getByTestId('grant-result')).findByText(REFUSED)).toBeTruthy();
     });
   });
 

@@ -1,11 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// A fake gateway: the two read calls of UsageService that the console makes (SMA-1149). HTTP/2
+// A fake gateway: the four read calls of UsageService (SMA-1149, SMA-1162). HTTP/2
 // cleartext with connectNodeAdapter, or HTTP/2 over TLS with `tls`, as fake-agents.ts does. A test
 // scripts an answer per method; a handler throws a ConnectError (see `usageError`) for an error
 // answer. A method with no handler answers `insufficient-permissions`, as the gateway
-// denies. ListUsageRecords and GetUsageRecord have
-// no handler at all, so they answer Unimplemented.
+// denies.
 //
 // It imports NO `server-only` module, for the reason fake-iam.ts gives. The service descriptor
 // comes from @paigasus/proto.
@@ -14,23 +13,35 @@ import type { MessageInitShape } from '@bufbuild/protobuf';
 import { Code, ConnectError, type HandlerContext } from '@connectrpc/connect';
 import { connectNodeAdapter } from '@connectrpc/connect-node';
 import { ErrorInfoSchema } from '@paigasus/proto';
-import { UsageService, type GetUsageReportRequest, type GetUsageReportResponseSchema, type ListUsageFacetsRequest, type ListUsageFacetsResponseSchema } from '@paigasus/proto/usage';
+import {
+  UsageService,
+  type GetUsageRecordRequest,
+  type GetUsageRecordResponseSchema,
+  type GetUsageReportRequest,
+  type GetUsageReportResponseSchema,
+  type ListUsageFacetsRequest,
+  type ListUsageFacetsResponseSchema,
+  type ListUsageRecordsRequest,
+  type ListUsageRecordsResponseSchema,
+} from '@paigasus/proto/usage';
 import type { TlsMaterial } from './tls';
 import type { Answer } from './fake-agents';
 
 const GATEWAY_ERROR_DOMAIN = 'gateway.paigasus.io';
 
 export type FakeUsageCall = {
-  readonly method: 'GetUsageReport' | 'ListUsageFacets';
+  readonly method: 'GetUsageReport' | 'ListUsageFacets' | 'ListUsageRecords' | 'GetUsageRecord';
   readonly authorization: string | null;
   readonly correlationId: string | null;
-  readonly request: GetUsageReportRequest | ListUsageFacetsRequest;
+  readonly request: GetUsageReportRequest | ListUsageFacetsRequest | ListUsageRecordsRequest | GetUsageRecordRequest;
 };
 
 /** Scripted answers. A handler throws a ConnectError (use `usageError`) for an error answer. */
 export type FakeUsageHandlers = {
   readonly getUsageReport?: (req: GetUsageReportRequest) => Answer<MessageInitShape<typeof GetUsageReportResponseSchema>>;
   readonly listUsageFacets?: (req: ListUsageFacetsRequest) => Answer<MessageInitShape<typeof ListUsageFacetsResponseSchema>>;
+  readonly listUsageRecords?: (req: ListUsageRecordsRequest) => Answer<MessageInitShape<typeof ListUsageRecordsResponseSchema>>;
+  readonly getUsageRecord?: (req: GetUsageRecordRequest) => Answer<MessageInitShape<typeof GetUsageRecordResponseSchema>>;
 };
 
 export type FakeUsage = {
@@ -47,9 +58,16 @@ const RETRYABLE_REASONS: ReadonlySet<string> = new Set(['rate-limited', 'iam-una
 /**
  * A ConnectError shaped as the gateway shapes one: ErrorInfo with the domain `gateway.paigasus.io`.
  * `retryable` follows the gateway. Give false with `store-unavailable` for a query that took too long.
+ * `metadata` holds the other keys of the gateway, for example `field` of an invalid request.
  */
-export function usageError(code: Code, reason: string, message = 'the fake gateway refused the call', retryable: boolean = RETRYABLE_REASONS.has(reason)): ConnectError {
-  return new ConnectError(message, code, undefined, [{ desc: ErrorInfoSchema, value: { reason, domain: GATEWAY_ERROR_DOMAIN, metadata: { retryable: String(retryable) } } }]);
+export function usageError(
+  code: Code,
+  reason: string,
+  message = 'the fake gateway refused the call',
+  retryable: boolean = RETRYABLE_REASONS.has(reason),
+  metadata: Readonly<Record<string, string>> = {},
+): ConnectError {
+  return new ConnectError(message, code, undefined, [{ desc: ErrorInfoSchema, value: { reason, domain: GATEWAY_ERROR_DOMAIN, metadata: { retryable: String(retryable), ...metadata } } }]);
 }
 
 export async function startFakeUsage(opts: { handlers?: FakeUsageHandlers; tls?: Pick<TlsMaterial, 'cert' | 'key'> } = {}): Promise<FakeUsage> {
@@ -72,6 +90,16 @@ export async function startFakeUsage(opts: { handlers?: FakeUsageHandlers; tls?:
           record('ListUsageFacets', req, ctx);
           if (handlers.listUsageFacets === undefined) throw forbidden();
           return handlers.listUsageFacets(req);
+        },
+        listUsageRecords(req: ListUsageRecordsRequest, ctx: HandlerContext) {
+          record('ListUsageRecords', req, ctx);
+          if (handlers.listUsageRecords === undefined) throw forbidden();
+          return handlers.listUsageRecords(req);
+        },
+        getUsageRecord(req: GetUsageRecordRequest, ctx: HandlerContext) {
+          record('GetUsageRecord', req, ctx);
+          if (handlers.getUsageRecord === undefined) throw forbidden();
+          return handlers.getUsageRecord(req);
         },
       });
     },

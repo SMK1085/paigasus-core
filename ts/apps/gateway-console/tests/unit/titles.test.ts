@@ -17,6 +17,7 @@ const TITLES: Readonly<Record<string, string>> = {
   '(console)/orgs/[org]/playground/page.tsx': 'Playground',
   '(console)/orgs/[org]/usage/page.tsx': 'Usage',
   '(console)/orgs/[org]/spend/page.tsx': 'Spend',
+  '(console)/orgs/[org]/logs/page.tsx': 'Logs',
   '(console)/orgs/[org]/decision-trace/page.tsx': 'Decision trace',
   '(console)/orgs/[org]/teams/[team]/page.tsx': 'Team',
   '(console)/orgs/[org]/teams/[team]/models/page.tsx': 'Models · Team',

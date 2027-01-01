@@ -49,6 +49,8 @@ export type ColumnOptions<Row, Context, Value> = {
   readonly rowHeader?: boolean;
   /** The text alignment of the header and the cells. */
   readonly align?: 'start' | 'end';
+  /** The header and the cells stay on one line. A table that is then too wide scrolls to the side. */
+  readonly nowrap?: boolean;
   readonly cellProps?: (row: Row, context: Context) => CellAttributes;
 };
 

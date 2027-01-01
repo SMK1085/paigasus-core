@@ -41,10 +41,15 @@ function twoDigits(part: number): string {
   return String(part).padStart(2, '0');
 }
 
-/** For example `29 Dec 2026, 15:24 UTC`. Seconds are cut. */
-export function formatDateTime(value: DateInput): string | null {
+/**
+ * For example `29 Dec 2026, 15:24 UTC`, or `29 Dec 2026, 15:24:07 UTC` with `seconds`. The rest is cut.
+ * `zone: false` leaves out `UTC`: use it only below a header or a label that names UTC.
+ */
+export function formatDateTime(value: DateInput, { seconds = false, zone = true }: { readonly seconds?: boolean; readonly zone?: boolean } = {}): string | null {
   const date = toDate(value);
-  return date === null ? null : `${dayText(date)}, ${twoDigits(date.getUTCHours())}:${twoDigits(date.getUTCMinutes())} UTC`;
+  if (date === null) return null;
+  const tail = seconds ? `:${twoDigits(date.getUTCSeconds())}` : '';
+  return `${dayText(date)}, ${twoDigits(date.getUTCHours())}:${twoDigits(date.getUTCMinutes())}${tail}${zone ? ' UTC' : ''}`;
 }
 
 /** For example `29 Dec 2026`. The day is the day in UTC. */

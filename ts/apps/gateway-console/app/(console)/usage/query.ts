@@ -31,7 +31,8 @@ const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
 const MAX_DAYS = 366;
 const MAX_TYPED = 32;
-const MAX_MODEL = 256;
+/** The limit of the gateway. A model name of the registry is ASCII. */
+const MAX_MODEL = 128;
 
 const PRESET_DAYS = { '7d': 7, '30d': 30, '90d': 90 } as const;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -44,6 +45,9 @@ const MESSAGES = {
   long: 'Select at most 366 days.',
   value: 'A value of the filter is not valid. Select a value from the list.',
 } as const;
+
+/** The message for a value that the filter bar cannot give. The Logs page uses it too. */
+export const VALUE_MESSAGE: string = MESSAGES.value;
 
 /** Whether `message` is about the two date fields. */
 export function isDateMessage(message: string): boolean {

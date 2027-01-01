@@ -84,9 +84,11 @@ describe('parseUsageQuery', () => {
     expect(parseUsageQuery({ range: 'custom', from: '2028-01-01', to: '2028-12-31' }, NOW).ok).toBe(true);
   });
 
-  it('reads an empty value as no filter, and keeps 256 characters of a model', () => {
+  it('reads an empty value as no filter, and keeps 128 characters of a model', () => {
     expect(parseUsageQuery({ team: '', project: '', key: '', model: '' }, NOW)).toMatchObject({ ok: true, query: { team: null, project: null, key: null, model: null } });
-    expect(parseUsageQuery({ model: 'x'.repeat(256) }, NOW)).toMatchObject({ ok: true, query: { model: 'x'.repeat(256) } });
+    expect(parseUsageQuery({ model: 'x'.repeat(128) }, NOW)).toMatchObject({ ok: true, query: { model: 'x'.repeat(128) } });
+    // The gateway refuses more than 128 bytes (SMA-1162).
+    expect(parseUsageQuery({ model: 'x'.repeat(129) }, NOW).ok).toBe(false);
   });
 
   it('does not read team and project on a node page', () => {

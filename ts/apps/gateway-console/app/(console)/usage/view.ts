@@ -162,12 +162,17 @@ function breakdownRows(breakdown: UsageBreakdown, kind: BreakdownKind): readonly
   return rows;
 }
 
-function lossText(losses: UsageLosses | undefined): string | null {
+export function lossText(losses: UsageLosses | undefined): string | null {
   if (losses?.someMissing !== true) return null;
   const records = Number(losses.records ?? 0n);
   if (records <= 0) return 'Some requests can be missing.';
   const what = records === 1 ? 'request is' : 'requests are';
   return `About ${formatCount(records)} ${what} missing in this period, because the usage store was not available.`;
+}
+
+/** An unknown value is the own view, which shows less (D6). */
+export function visibilityOf(value: UsageVisibility): 'scope' | 'own' {
+  return value === UsageVisibility.SCOPE ? 'scope' : 'own';
 }
 
 export function reportView(answer: GetUsageReportResponse, range: UsageRange): ReportView {
@@ -177,8 +182,7 @@ export function reportView(answer: GetUsageReportResponse, range: UsageRange): R
     if (kind !== undefined) breakdowns[kind] = breakdownRows(breakdown, kind);
   }
   return {
-    // An unknown value is the own view, which shows less (D6).
-    visibility: answer.visibility === UsageVisibility.SCOPE ? 'scope' : 'own',
+    visibility: visibilityOf(answer.visibility),
     totals: totalsView(answer.totals),
     points: completePoints(answer.series, range),
     breakdowns,

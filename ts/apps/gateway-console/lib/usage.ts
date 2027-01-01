@@ -14,7 +14,7 @@ import { getRuntimeConfig } from './config';
 
 export const USAGE_CAPABILITY: CapabilityKey = 'gateway.usage';
 
-export type UsageMethod = 'GetUsageReport' | 'ListUsageFacets';
+export type UsageMethod = 'GetUsageReport' | 'ListUsageFacets' | 'ListUsageRecords' | 'GetUsageRecord';
 
 export type UsageResult<T> = { readonly ok: true; readonly value: T } | { readonly ok: false; readonly error: PaigasusError };
 

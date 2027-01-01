@@ -103,6 +103,9 @@ Use `<DateTime>` for a date that is an element. Use `formatDateTime` or `formatD
 a sentence. The text is always UTC, for example `29 Dec 2026, 15:24 UTC` or `29 Dec 2026`. Seconds are
 cut. The title of `<time>` holds the exact ISO time.
 
+In a table, `seconds` shows the seconds, and `zone={false}` leaves out `UTC`. Use `zone={false}` only
+when the column header or a label names UTC.
+
 - The input is an ISO text with a zone, an ISO date, a `Date` or epoch milliseconds. A date and time
   with no zone gives `null`, and `<DateTime>` then shows `fallback`.
 - A text that repeats an input value of the user stays ISO, so the user can compare it with the input.
@@ -255,6 +258,9 @@ light and in dark to that pull request.
 Use `DataTable` for a console table. It has one look for the header, the sort, the filter, the group
 rows, the pages and the empty state.
 
+When a list must keep one record on one line, set `nowrap` on each column. For a long name in such a
+cell, use `TruncatedText` from the package root.
+
 - Import `DataTable` and `defineDataTable` from `@paigasus/ui/data-table`. The package root does not
   export them.
 - Only the files in `src/data-table/` import the table library, `@tanstack/react-table`. A lint rule
@@ -306,6 +312,7 @@ A column takes these options. It takes no option of the library.
 | `headerHidden` | `boolean`                           | only a screen reader reads the header                                         |
 | `rowHeader`    | `boolean`                           | the cell is a `<th scope="row">`                                              |
 | `align`        | `'start' \| 'end'`                  | the alignment of the header and the cells                                     |
+| `nowrap`       | `boolean`                           | the header and the cells stay on one line, and a wide table scrolls           |
 | `cellProps`    | `(row, context) => attributes`      | `className`, `id`, `data-*` and `aria-*` of the `<td>`                        |
 
 A definition also has these keys:

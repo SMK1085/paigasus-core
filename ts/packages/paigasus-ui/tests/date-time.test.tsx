@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import { render, screen } from '@testing-library/react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { DateTime } from '../src/components/date-time';
 import { formatAxisDay, formatAxisHour, formatDate, formatDateTime } from '../src/lib/date-time';
@@ -63,5 +64,26 @@ describe('DateTime', () => {
     );
     expect(container.querySelector('time')).toBeNull();
     expect(container).toHaveTextContent('—Unknown');
+  });
+});
+
+describe('seconds', () => {
+  it('shows the seconds only on request', () => {
+    expect(formatDateTime('2026-12-29T15:24:07Z', { seconds: true })).toBe('29 Dec 2026, 15:24:07 UTC');
+    expect(formatDateTime('2026-12-29T15:24:07Z')).toBe('29 Dec 2026, 15:24 UTC');
+  });
+
+  it('gives DateTime the seconds, and a date only value keeps no time', () => {
+    expect(renderToStaticMarkup(<DateTime value="2026-12-29T15:24:07Z" seconds />)).toContain('29 Dec 2026, 15:24:07 UTC');
+    expect(renderToStaticMarkup(<DateTime value="2026-12-29T15:24:07Z" seconds dateOnly />)).toContain('>29 Dec 2026<');
+  });
+});
+
+describe('zone', () => {
+  it('leaves out UTC for a text whose column header or label names it', () => {
+    expect(formatDateTime('2026-12-29T15:24:07Z', { seconds: true, zone: false })).toBe('29 Dec 2026, 15:24:07');
+    const html = renderToStaticMarkup(<DateTime value="2026-12-29T15:24:07Z" seconds zone={false} />);
+    expect(html).toContain('>29 Dec 2026, 15:24:07<');
+    expect(html).toContain('title="2026-12-29T15:24:07Z"');
   });
 });

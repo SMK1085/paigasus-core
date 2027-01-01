@@ -21,6 +21,7 @@ export { EmptyState, type EmptyStateProps } from './components/empty-state';
 export { ErrorState, type ErrorStateProps } from './components/error-state';
 export { PageHeader, type PageHeaderProps } from './components/page-header';
 export { SectionCard, type SectionCardProps } from './components/section-card';
+export { TruncatedText, type TruncatedTextProps } from './components/truncated-text';
 export { StatCard, StatGrid, type StatCardProps } from './components/stat-card';
 export { cn } from './lib/cn';
 export { PRIMARY_BUTTON_CLASS, SECONDARY_BUTTON_CLASS } from './lib/button-class';
