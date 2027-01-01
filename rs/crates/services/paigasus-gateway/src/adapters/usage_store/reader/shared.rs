@@ -27,18 +27,28 @@ const LOSSES: &str = "SELECT least(coalesce(sum(records), 0), 922337203685477580
 /// check of the model filter.
 const OPTIONAL_LIMIT: Duration = Duration::from_secs(1);
 
+/// The limit of a statement when the budget of the read is used up. Postgres reads 0 as no limit.
+const STATEMENT_FLOOR: Duration = Duration::from_millis(100);
+
 /// The time that stays free after such a statement, for the rest of the read.
 const OPTIONAL_RESERVE: Duration = Duration::from_millis(500);
 
 /// The SQLSTATE `query_canceled`, which the statement timeout gives.
 pub(super) const QUERY_CANCELED: &str = "57014";
 
-/// The end of one read. A statement that the answer can do without gets only a part of the time
-/// that is left, so it cannot make the read fail.
+/// The end of the budget of one read, which starts when the read has its connection. Each
+/// statement gets the time that is left as its server limit, so the server stops a slow read, and
+/// the connection stays usable. A statement that the answer can do without gets only a part of
+/// that time, so it cannot make the read fail.
 #[derive(Clone, Copy)]
 pub(super) struct Deadline(pub(super) Instant);
 
 impl Deadline {
+    /// Sets the server limit of the next statements of the snapshot to the time that is left.
+    pub(super) async fn arm(self, connection: &mut PgConnection) -> Result<(), Error> {
+        set_limit(connection, self.0.saturating_duration_since(Instant::now()).max(STATEMENT_FLOOR)).await
+    }
+
     /// `None`: no time is left for such a statement.
     fn optional_limit(self) -> Option<Duration> {
         let left = self.0.saturating_duration_since(Instant::now()).saturating_sub(OPTIONAL_RESERVE);
@@ -47,16 +57,22 @@ impl Deadline {
     }
 }
 
+/// The server limit of each next statement of the transaction.
+async fn set_limit(connection: &mut PgConnection, limit: Duration) -> Result<(), Error> {
+    // The text holds one number of the gateway.
+    sqlx::raw_sql(AssertSqlSafe(format!("SET LOCAL statement_timeout = '{}ms'", limit.as_millis())))
+        .execute(connection)
+        .await?;
+    Ok(())
+}
+
 /// Runs one `EXISTS ... AS found` of the snapshot with its own short limit. `None`: it passed the
 /// limit, and the read goes on. The savepoint keeps the snapshot usable after that, and takes the
 /// limit away again.
 pub(super) async fn optional_exists(connection: &mut PgConnection, deadline: Deadline, query: Query<'_, Postgres, PgArguments>) -> Result<Option<bool>, Error> {
     let Some(limit) = deadline.optional_limit() else { return Ok(None) };
     let mut savepoint = connection.begin().await?;
-    // The text holds one number of the gateway.
-    sqlx::raw_sql(AssertSqlSafe(format!("SET LOCAL statement_timeout = '{}ms'", limit.as_millis())))
-        .execute(&mut *savepoint)
-        .await?;
+    set_limit(&mut savepoint, limit).await?;
     let found = query.persistent(false).fetch_one(&mut *savepoint).await;
     savepoint.rollback().await?;
     match found {
@@ -139,11 +155,12 @@ impl Names {
 }
 
 /// One query for all names, always inside the organization of the view.
-pub(super) async fn names(connection: &mut PgConnection, view: &UsageView, ids: NameIds) -> Result<Names, Error> {
+pub(super) async fn names(connection: &mut PgConnection, deadline: Deadline, view: &UsageView, ids: NameIds) -> Result<Names, Error> {
     let mut names = Names::default();
     if ids.teams.is_empty() && ids.projects.is_empty() && ids.accounts.is_empty() && ids.keys.is_empty() {
         return Ok(names);
     }
+    deadline.arm(connection).await?;
     let list = |set: BTreeSet<String>| set.into_iter().collect::<Vec<_>>();
     let rows = sqlx::query(NAMES)
         .persistent(false)
@@ -170,28 +187,34 @@ pub(super) async fn names(connection: &mut PgConnection, view: &UsageView, ids: 
 /// a project view says "some" only with a proof that the id is in the organization: the view is
 /// verified, or a stored row has both ids. Without that, a PRN with a foreign organization would
 /// show one bit of that organization.
+///
+/// The proof comes first. A view with no proof does not read the losses, so its time does not
+/// depend on whether the organization lost records.
 pub(super) async fn losses(connection: &mut PgConnection, deadline: Deadline, view: &UsageView, range: ReadRange) -> Result<Losses, Error> {
-    let records: i64 = sqlx::query(LOSSES)
-        .persistent(false)
-        .bind(view.scope().org())
-        .bind(range.since)
-        .bind(range.until)
-        .fetch_one(&mut *connection)
-        .await?
-        .try_get("records")?;
     let node: Option<([&str; 3], Uuid)> = match *view.scope() {
         UsageScope::Organization { .. } => None,
         UsageScope::Team { team, .. } => Some((TEAM_PROOFS, team)),
         UsageScope::Project { project, .. } => Some((PROJECT_PROOFS, project)),
     };
-    let some_missing = match node {
-        _ if records == 0 => false,
+    let proven = match node {
         None => true,
         Some(_) if view.verified_in_organization() => true,
         Some((proofs, id)) => has_row(connection, deadline, view, proofs, id).await?,
     };
+    if !proven {
+        return Ok(Losses::default());
+    }
+    deadline.arm(connection).await?;
+    let records: i64 = sqlx::query(LOSSES)
+        .persistent(false)
+        .bind(view.scope().org())
+        .bind(range.since)
+        .bind(range.until)
+        .fetch_one(connection)
+        .await?
+        .try_get("records")?;
     Ok(Losses {
-        some_missing,
+        some_missing: records > 0,
         records: (node.is_none() && view.own_principal().is_none()).then_some(records),
     })
 }

@@ -173,6 +173,7 @@ fn totals(row: &PgRow) -> Result<Totals, Error> {
 /// The report of one view. The caller holds one snapshot around it.
 pub(super) async fn read(connection: &mut PgConnection, deadline: Deadline, view: &UsageView, query: &ReportQuery) -> Result<UsageReport, Error> {
     let dimensions = dimensions(query);
+    deadline.arm(connection).await?;
     let rows = statement("", view, query).build().persistent(false).fetch_all(&mut *connection).await?;
 
     let mut sums = Totals::default();
@@ -240,13 +241,14 @@ pub(super) async fn read(connection: &mut PgConnection, deadline: Deadline, view
     }
 
     let excluded_system_requests = if view.visibility() == Visibility::Scope && query.filter.calls == CallsFilter::User {
+        deadline.arm(connection).await?;
         let row = excluded(view, query).build().persistent(false).fetch_one(&mut *connection).await?;
         Some(row.try_get("requests")?)
     } else {
         None
     };
 
-    let names = names(connection, view, ids).await?;
+    let names = names(connection, deadline, view, ids).await?;
     for breakdown in &mut breakdowns {
         for (index, row) in breakdown.rows.iter_mut().enumerate() {
             match breakdown.dimension {

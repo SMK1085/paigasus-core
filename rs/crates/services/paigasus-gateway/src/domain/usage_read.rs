@@ -80,6 +80,11 @@ impl UsageScope {
     }
 }
 
+/// The organization in the PRN of a team or a project is not the proven one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("the organization of the usage scope is not the organization of the caller")]
+pub struct ForeignOrganization;
+
 /// What a caller can see of a scope.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Visibility {
@@ -100,13 +105,28 @@ pub struct UsageView {
 
 impl UsageView {
     /// IAM allowed `ReadUsage` on `scope`.
-    #[must_use]
-    pub fn after_read_usage(scope: UsageScope) -> Self {
-        UsageView { scope, own: None, verified: false }
+    ///
+    /// # The precondition of a team or a project scope
+    ///
+    /// IAM loads a team and a project by id and does not check the organization slot of the PRN.
+    /// So `proven_org` must be an organization that the authentication of the caller proves, or the
+    /// organization that IAM names for the node. It must not come from the PRN of the request.
+    /// Without this, the time of a read tells the caller about a foreign organization: the hourly
+    /// sums have no index for a node, so a report reads the rows of the organization of the PRN.
+    ///
+    /// # Errors
+    ///
+    /// [`ForeignOrganization`]: the scope is a team or a project whose PRN names another
+    /// organization. An organization scope has no slot that a caller can forge.
+    pub fn after_read_usage(scope: UsageScope, proven_org: Uuid) -> Result<Self, ForeignOrganization> {
+        if !matches!(scope, UsageScope::Organization { .. }) && scope.org() != proven_org {
+            return Err(ForeignOrganization);
+        }
+        Ok(UsageView { scope, own: None, verified: false })
     }
 
     /// As [`Self::after_read_usage`], when IAM also proved that the node of `scope` is in the
-    /// organization of its PRN. A view of a team or a project then says that records are missing
+    /// organization of its PRN. This proof is the precondition of that constructor too. A view of a team or a project then says that records are missing
     /// with no stored row of that node.
     #[must_use]
     pub fn after_verified_read_usage(scope: UsageScope) -> Self {
@@ -537,7 +557,7 @@ pub enum UsageReadError {
     /// Not migrated, no connection, no free connection, or a missing table.
     #[error("the usage store is not available")]
     Unavailable,
-    /// The statement timeout stopped the query.
+    /// The server stopped a statement: the read passed its budget.
     #[error("the usage query took too long")]
     TooSlow,
     /// The database returned a value that the reader cannot read.
@@ -559,9 +579,9 @@ pub enum UsageReadError {
 /// both ids. So a view that is not verified, of a node with no stored row, shows no loss. The same
 /// holds when the search for a proof passes its short time limit.
 ///
-/// Each read has a time limit of its own. A read that gets no answer in time gives
-/// [`UsageReadError::Unavailable`], and a statement that the server stops gives
-/// [`UsageReadError::TooSlow`].
+/// Each read has a budget for its statements, from the moment that it has its connection. A read
+/// that passes it gives [`UsageReadError::TooSlow`]. A read that gets no answer at all gives
+/// [`UsageReadError::Unavailable`], one second later.
 #[async_trait]
 pub trait UsageReader: Send + Sync {
     async fn report(&self, view: &UsageView, query: &ReportQuery) -> Result<UsageReport, UsageReadError>;
@@ -648,10 +668,22 @@ mod tests {
         assert!(range("2026-12-02T00:00:00Z", "2026-12-01T00:00:00Z").starts().is_empty());
     }
 
+    /// IAM does not check the organization slot of a team or a project PRN.
+    #[test]
+    fn a_node_of_another_organization_than_the_proven_one_is_refused() {
+        let other = Uuid::from_u128(0x0c);
+        for scope in [UsageScope::Team { org: ORG, team: NODE }, UsageScope::Project { org: ORG, project: NODE }] {
+            assert_eq!(UsageView::after_read_usage(scope, other).err(), Some(ForeignOrganization));
+            assert!(UsageView::after_read_usage(scope, ORG).is_ok());
+        }
+        // IAM loads an organization by its id, so its PRN has no slot to forge.
+        assert!(UsageView::after_read_usage(UsageScope::Organization { org: ORG }, other).is_ok());
+    }
+
     #[test]
     fn the_own_view_reads_only_model_calls() {
         use UsageKind::{Judge, Model};
-        let scope = UsageView::after_read_usage(UsageScope::Organization { org: ORG });
+        let scope = UsageView::after_read_usage(UsageScope::Organization { org: ORG }, ORG).unwrap();
         let own = UsageView::after_read_own_usage(ORG, "prn:pgs:iam:::principal/00000000-0000-0000-0000-00000000000b".to_owned());
         for (view, calls, want) in [
             (&scope, CallsFilter::User, vec![Model]),
@@ -671,7 +703,7 @@ mod tests {
         assert_eq!(own.scope(), &UsageScope::Organization { org: ORG });
         assert_eq!(own.own_principal(), Some("someone"));
         assert_eq!(own.visibility(), Visibility::Own);
-        assert_eq!(UsageView::after_read_usage(UsageScope::Organization { org: ORG }).visibility(), Visibility::Scope);
+        assert_eq!(UsageView::after_read_usage(UsageScope::Organization { org: ORG }, ORG).unwrap().visibility(), Visibility::Scope);
     }
 
     /// The text that no `{:?}` of this module can show.

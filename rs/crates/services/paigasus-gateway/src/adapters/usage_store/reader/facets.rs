@@ -7,7 +7,7 @@ use sea_orm::sqlx::postgres::PgConnection;
 use sea_orm::sqlx::{Error, Postgres, QueryBuilder, Row as _};
 
 use super::scope::{push_kinds, push_range, push_view};
-use super::shared::{NameIds, names};
+use super::shared::{Deadline, NameIds, names};
 use crate::domain::usage_read::{Facet, Facets, FacetsQuery, MAX_FACETS, UsageView, kinds};
 
 const PART_MODEL: i32 = 2;
@@ -37,7 +37,8 @@ fn statement(view: &UsageView, query: &FacetsQuery) -> QueryBuilder<Postgres> {
 }
 
 /// The lists of one view. The caller holds one snapshot around it.
-pub(super) async fn read(connection: &mut PgConnection, view: &UsageView, query: &FacetsQuery) -> Result<Facets, Error> {
+pub(super) async fn read(connection: &mut PgConnection, deadline: Deadline, view: &UsageView, query: &FacetsQuery) -> Result<Facets, Error> {
+    deadline.arm(connection).await?;
     let rows = statement(view, query).build().persistent(false).fetch_all(&mut *connection).await?;
     let mut facets = Facets {
         included_kinds: kinds(view, query.calls),
@@ -75,7 +76,7 @@ pub(super) async fn read(connection: &mut PgConnection, view: &UsageView, query:
             }
         }
     }
-    let names = names(connection, view, ids).await?;
+    let names = names(connection, deadline, view, ids).await?;
     for (key, principal) in facets.api_keys.iter_mut().zip(&key_principals) {
         key.name = names.account(principal);
         key.key_prefix = names.key(&key.id);

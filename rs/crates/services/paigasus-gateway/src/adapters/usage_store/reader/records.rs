@@ -175,6 +175,7 @@ fn name_records(records: &mut [StoredRecord], names: &Names) {
 
 /// One page of the view. The caller holds one snapshot around it.
 pub(super) async fn read_page(connection: &mut PgConnection, deadline: Deadline, view: &UsageView, query: &RecordsQuery) -> Result<RecordPage, Error> {
+    deadline.arm(connection).await?;
     let rows = page_statement("", view, query).build().persistent(false).fetch_all(&mut *connection).await?;
     let mut records = rows.iter().map(record).collect::<Result<Vec<_>, _>>()?;
     let size = page_size(query) as usize;
@@ -184,7 +185,7 @@ pub(super) async fn read_page(connection: &mut PgConnection, deadline: Deadline,
         occurred_at: last.occurred_at,
         id: last.id,
     });
-    let names = names(connection, view, name_ids(&records)).await?;
+    let names = names(connection, deadline, view, name_ids(&records)).await?;
     name_records(&mut records, &names);
     let losses = losses(connection, deadline, view, query.range.rounded()).await?;
     Ok(RecordPage {
@@ -196,12 +197,13 @@ pub(super) async fn read_page(connection: &mut PgConnection, deadline: Deadline,
 }
 
 /// The record that `statement` selects. The caller holds one snapshot around it.
-pub(super) async fn read_one(connection: &mut PgConnection, view: &UsageView, mut statement: QueryBuilder<Postgres>) -> Result<Option<StoredRecord>, Error> {
+pub(super) async fn read_one(connection: &mut PgConnection, deadline: Deadline, view: &UsageView, mut statement: QueryBuilder<Postgres>) -> Result<Option<StoredRecord>, Error> {
+    deadline.arm(connection).await?;
     let Some(row) = statement.build().persistent(false).fetch_optional(&mut *connection).await? else {
         return Ok(None);
     };
     let mut records = [record(&row)?];
-    let names = names(connection, view, name_ids(&records)).await?;
+    let names = names(connection, deadline, view, name_ids(&records)).await?;
     name_records(&mut records, &names);
     let [record] = records;
     Ok(Some(record))

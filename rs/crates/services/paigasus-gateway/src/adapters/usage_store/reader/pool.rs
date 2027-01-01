@@ -33,11 +33,26 @@ const LIFETIME_LIMIT: Duration = Duration::from_secs(30 * 60);
 /// caller dropped. The server ends that statement after its timeout. This is the time on top.
 const RELEASE_MARGIN: Duration = Duration::from_secs(2);
 
+/// The server ends a session that stays this long in a transaction. A read needs milliseconds
+/// between two of its statements. Without it, a session whose network path dropped keeps its
+/// snapshot and its locks, so no partition of the usage tables can be dropped.
+const IDLE_IN_TRANSACTION_LIMIT: &str = "10s";
+
+/// The server ends a session that is idle this long. It is above the idle limit of the pool, so
+/// the reader does not use a session that the server ended.
+const IDLE_SESSION_LIMIT: &str = "120s";
+
+/// The server checks the TCP path of a session: a first probe after 30 s of silence, then each
+/// 10 s, and 3 lost probes end it. Data that the client does not acknowledge in 15 s also ends it.
+const TCP_CHECKS: &str = "SET tcp_keepalives_idle = 30; SET tcp_keepalives_interval = 10; SET tcp_keepalives_count = 3; \
+    SET tcp_user_timeout = '15s'";
+
 /// Makes the pool. It opens no connection.
 pub(super) fn read_pool(options: PgConnectOptions, statement_timeout: Duration, idle_limit: Duration) -> PgPool {
     let session = format!(
         "SET TIME ZONE 'UTC'; SET default_transaction_read_only = on; SET application_name = 'paigasus-gateway-usage-read'; \
-         SET statement_timeout = '{}ms'",
+         SET statement_timeout = '{}ms'; SET idle_in_transaction_session_timeout = '{IDLE_IN_TRANSACTION_LIMIT}'; \
+         SET idle_session_timeout = '{IDLE_SESSION_LIMIT}'; {TCP_CHECKS}",
         statement_timeout.as_millis()
     );
     let release_limit = statement_timeout + RELEASE_MARGIN;

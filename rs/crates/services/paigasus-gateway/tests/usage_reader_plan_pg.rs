@@ -100,7 +100,7 @@ fn november() -> ReadRange {
 }
 
 fn org_view() -> UsageView {
-    UsageView::after_read_usage(UsageScope::Organization { org: id(1, 1) })
+    UsageView::after_read_usage(UsageScope::Organization { org: id(1, 1) }, id(1, 1)).expect("a view")
 }
 
 fn report_query() -> ReportQuery {
@@ -171,12 +171,24 @@ async fn the_report_uses_the_organization_index() {
     assert_eq!(used(&plan).1, set(&["usage_hourly_2026_11_org_id_hour_idx"]), "{plan}");
 }
 
+/// `usage_hourly` has no index for a team or a project. So a report of a node that the
+/// organization does not have reads the hourly rows of the organization, and its time grows with
+/// them. This is why the service must refuse a foreign organization slot before a read.
+#[tokio::test]
+async fn a_report_of_a_foreign_node_reads_the_rows_of_the_organization() {
+    let Some(data) = data().await else { return };
+    let org = id(1, 1);
+    let view = UsageView::after_read_usage(UsageScope::Team { org, team: id(2, 12345) }, org).expect("a view");
+    let plan = data.reader.explain_report(&view, &report_query()).await.expect("explain");
+    assert_eq!(used(&plan).1, set(&["usage_hourly_2026_11_org_id_hour_idx"]), "{plan}");
+}
+
 #[tokio::test]
 async fn each_record_list_uses_its_index() {
     let Some(data) = data().await else { return };
     let org = id(1, 1);
-    let team_view = UsageView::after_read_usage(UsageScope::Team { org, team: id(2, 999) });
-    let project_view = UsageView::after_read_usage(UsageScope::Project { org, project: id(3, 999) });
+    let team_view = UsageView::after_read_usage(UsageScope::Team { org, team: id(2, 999) }, org).expect("a view");
+    let project_view = UsageView::after_read_usage(UsageScope::Project { org, project: id(3, 999) }, org).expect("a view");
     let own_view = UsageView::after_read_own_usage(org, person(999));
     let none = ReadFilter::default;
     let cases = [

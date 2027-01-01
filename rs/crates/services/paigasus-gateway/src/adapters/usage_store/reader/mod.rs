@@ -66,20 +66,19 @@ fn read_error(error: &Error) -> UsageReadError {
     }
 }
 
-/// The longest time of one whole read: the connection and each statement. The server ends one slow
-/// statement after its timeout, but a connection that the network forgot gives no answer at all.
-/// The limit is the wait for a connection and one statement, 7 s by default. That is below the 8 s
-/// of a call of the usage service.
-fn read_limit(statement_timeout: Duration) -> Duration {
-    READ_ACQUIRE_TIMEOUT + statement_timeout
-}
+/// The time on top of the budget of a read, after which the client ends it. The server ends a slow
+/// statement first. So this end is for a connection that gives no answer at all.
+const BACKSTOP: Duration = Duration::from_secs(1);
 
 /// The reader of one replica.
 pub struct PgUsageReader {
     pool: PgPool,
     health: Arc<StoreHealth>,
     warns: WarnLimiter<()>,
-    limit: Duration,
+    /// The time of all statements of one read, from the moment that the read has its connection.
+    /// It is the statement timeout: 5 s by default. With the wait for a connection and
+    /// [`BACKSTOP`], a read ends after 8 s, which is the limit of a call of the usage service.
+    budget: Duration,
 }
 
 impl PgUsageReader {
@@ -97,7 +96,7 @@ impl PgUsageReader {
             pool: pool::read_pool(options, statement_timeout, idle_limit),
             health,
             warns: WarnLimiter::new(WARN_WINDOW),
-            limit: read_limit(statement_timeout),
+            budget: statement_timeout,
         }
     }
 
@@ -119,13 +118,14 @@ impl PgUsageReader {
 
     /// The connection of one read, and the end of that read.
     async fn start(&self) -> Result<(PoolConnection<Postgres>, Deadline), UsageReadError> {
-        let deadline = Deadline(Instant::now() + self.limit);
-        Ok((self.connection().await?, deadline))
+        // The wait for a connection has its own limit, and it takes nothing of the budget.
+        let connection = self.connection().await?;
+        Ok((connection, Deadline(Instant::now() + self.budget)))
     }
 
     /// The answer of a read that ran up to its end. A read with no answer closes its connection
     /// and does not give it back: a statement can still wait on it. The server ends each slow
-    /// statement itself and says so, so this end means that no answer came.
+    /// statement at the end of the budget and says so, so this end means that no answer came.
     fn finish<T>(&self, connection: PoolConnection<Postgres>, read: Result<Result<T, Error>, Elapsed>) -> Result<T, UsageReadError> {
         match read {
             Ok(answer) => answer.map_err(|e| self.failed(&e)),
@@ -191,7 +191,7 @@ impl UsageReader for PgUsageReader {
             snapshot.commit().await?;
             Ok((report, refused))
         };
-        let read = tokio::time::timeout_at(deadline.0, read).await;
+        let read = tokio::time::timeout_at(deadline.0 + BACKSTOP, read).await;
         match self.finish(connection, read)? {
             (_, true) => Err(UsageReadError::FilterNotPossible),
             (report, false) => Ok(report),
@@ -203,11 +203,11 @@ impl UsageReader for PgUsageReader {
         let (mut connection, deadline) = self.start().await?;
         let read = async {
             let mut snapshot = connection.begin_with(SNAPSHOT).await?;
-            let facets = facets::read(&mut snapshot, view, query).await?;
+            let facets = facets::read(&mut snapshot, deadline, view, query).await?;
             snapshot.commit().await?;
             Ok(facets)
         };
-        let read = tokio::time::timeout_at(deadline.0, read).await;
+        let read = tokio::time::timeout_at(deadline.0 + BACKSTOP, read).await;
         self.finish(connection, read)
     }
 
@@ -220,7 +220,7 @@ impl UsageReader for PgUsageReader {
             snapshot.commit().await?;
             Ok(page)
         };
-        let read = tokio::time::timeout_at(deadline.0, read).await;
+        let read = tokio::time::timeout_at(deadline.0 + BACKSTOP, read).await;
         self.finish(connection, read)
     }
 
@@ -234,11 +234,11 @@ impl UsageReader for PgUsageReader {
         let (mut connection, deadline) = self.start().await?;
         let read = async {
             let mut snapshot = connection.begin_with(SNAPSHOT).await?;
-            let record = records::read_one(&mut snapshot, view, statement).await?;
+            let record = records::read_one(&mut snapshot, deadline, view, statement).await?;
             snapshot.commit().await?;
             Ok(record)
         };
-        let read = tokio::time::timeout_at(deadline.0, read).await;
+        let read = tokio::time::timeout_at(deadline.0 + BACKSTOP, read).await;
         self.finish(connection, read)
     }
 }

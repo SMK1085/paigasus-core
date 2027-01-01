@@ -134,17 +134,24 @@ helps in both cases.
 
 Time limits of one read:
 
-- The server stops one statement after 5 seconds. The read then fails as too slow.
-- One whole read, with the wait for a connection, ends after 7 seconds. A read that got no answer
-  in that time fails as not available, and the gateway closes its connection. A statement that the
-  server stops gives its own error first, so this limit mostly means a connection that went silent.
-  The log line is `a read of the usage store got no answer in time`.
+- A read waits at most 2 seconds for a connection. It then fails as not available.
+- All statements of one read together have 5 seconds. The server stops a statement at the end of
+  that time, and the read fails as too slow.
+- A read that gets no answer at all ends 1 second later and fails as not available. The gateway
+  closes its connection. The log line is `a read of the usage store got no answer in time`.
 - Two checks have a limit of 1 second, and the read goes on when they pass it. A team or a project
   view then shows no "records are missing" note. A report with a model filter that no hourly sum
   matches then answers 0. Without the limit it says that it cannot filter by that name. This
   happens in an organization with very many rows.
 
-A connection that went silent can stay open on the server until the server's TCP keepalive ends it.
+Sessions of the reader on the server:
+
+- The server ends a session that stays 10 seconds in a transaction, and a session that is idle for
+  120 seconds.
+- The server probes a silent TCP path after 30 seconds, then each 10 seconds, and ends the session
+  after 3 lost probes. It also ends a connection whose data is not acknowledged in 15 seconds.
+- A session whose network path drops during a statement ends at the statement limit, and then as a
+  session that stays in a transaction.
 
 ## When the database is down
 

@@ -17,10 +17,10 @@ use paigasus_gateway::domain::usage_read::{
 use paigasus_iam_core::model_registry::{Prices, parse_price};
 use paigasus_logging::test_support::capture_logs;
 use sea_orm::sqlx::postgres::PgConnectOptions;
-use sea_orm::{ConnectionTrait as _, TransactionTrait as _};
+use sea_orm::{ConnectionTrait as _, DatabaseConnection, TransactionTrait as _};
 use sea_orm_migration::MigratorTrait as _;
 use support::tcp_gate::{GateMode, TcpGate};
-use support::usage_pg::{self, execute, scalar_i64};
+use support::usage_pg::{self, execute, scalar_i64, scalar_text};
 use support::usage_seed::{
     A, B, TEN, api_key, at, december, expected, lost, model, of_judge, of_key, org, person, project, range, record, seed_two_tenants, service_account, team, tenant, time, tokens, v7, with_model,
     write,
@@ -70,19 +70,29 @@ async fn a_read_session_is_utc_and_has_the_timeout() {
     assert_eq!(pool_text(&reader, "SHOW TimeZone").await, "UTC");
     assert_eq!(pool_text(&reader, "SHOW statement_timeout").await, "5s");
     assert_eq!(pool_text(&reader, "SHOW application_name").await, "paigasus-gateway-usage-read");
+    for (setting, value) in [
+        ("SHOW idle_in_transaction_session_timeout", "10s"),
+        ("SHOW idle_session_timeout", "2min"),
+        ("SHOW tcp_keepalives_idle", "30"),
+        ("SHOW tcp_keepalives_interval", "10"),
+        ("SHOW tcp_keepalives_count", "3"),
+        ("SHOW tcp_user_timeout", "15000"),
+    ] {
+        assert_eq!(pool_text(&reader, setting).await, value, "{setting}");
+    }
 }
 
 /// The view of the whole organization.
 fn org_view(o: u128) -> UsageView {
-    UsageView::after_read_usage(UsageScope::Organization { org: org(o) })
+    UsageView::after_read_usage(UsageScope::Organization { org: org(o) }, org(o)).expect("a view")
 }
 
 fn team_view(o: u128, team_id: Uuid) -> UsageView {
-    UsageView::after_read_usage(UsageScope::Team { org: org(o), team: team_id })
+    UsageView::after_read_usage(UsageScope::Team { org: org(o), team: team_id }, org(o)).expect("a view")
 }
 
 fn project_view(o: u128, project_id: Uuid) -> UsageView {
-    UsageView::after_read_usage(UsageScope::Project { org: org(o), project: project_id })
+    UsageView::after_read_usage(UsageScope::Project { org: org(o), project: project_id }, org(o)).expect("a view")
 }
 
 fn own_view(o: u128, n: u128) -> UsageView {
@@ -312,6 +322,83 @@ async fn four_silent_reads_do_not_block_the_next_read() {
     }
     // At once: the four connections are closed and hold no place.
     report(&reader, &org_view(A), &query(december(), ReadFilter::default(), &[])).await;
+    // The server saw no close. It ends each session that stays in its transaction, and with it the
+    // snapshot and the locks of that session.
+    let in_transaction = "SELECT count(*)::bigint AS n FROM pg_stat_activity WHERE datname = current_database() \
+        AND application_name = 'paigasus-gateway-usage-read' AND state = 'idle in transaction'";
+    // The reads ended no later than 6 s after their statements, and the limit is 10 s.
+    for _ in 0..60 {
+        if scalar_i64(&db, in_transaction).await == 0 {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    panic!("{} sessions stay in a transaction", scalar_i64(&db, in_transaction).await);
+}
+
+const READER_SESSIONS: &str = "SELECT coalesce(string_agg(pid::text, ',' ORDER BY pid), '') AS v FROM pg_stat_activity \
+    WHERE datname = current_database() AND application_name = 'paigasus-gateway-usage-read'";
+
+/// Waits until `count` statements of the reader wait on a lock.
+async fn wait_for_blocked_reads(db: &DatabaseConnection, count: i64) {
+    let waiting = "SELECT count(*)::bigint AS n FROM pg_stat_activity \
+        WHERE datname = current_database() AND application_name = 'paigasus-gateway-usage-read' AND wait_event_type = 'Lock'";
+    for _ in 0..200 {
+        if scalar_i64(db, waiting).await == count {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("{count} statements do not wait");
+}
+
+/// Each statement is inside the server limit, and the sum of them is not. The server stops the
+/// read first, so the answer is "too slow" and the connections stay.
+#[tokio::test]
+async fn a_read_over_its_budget_is_too_slow_and_keeps_its_connection() {
+    let Some(((_pg, url, db), reader)) = database().await else { return };
+    seed_two_tenants(&url).await;
+    let sums = db.begin().await.expect("begin");
+    sums.execute_unprepared("LOCK TABLE usage_hourly IN ACCESS EXCLUSIVE MODE").await.expect("lock");
+    let names = db.begin().await.expect("begin");
+    names.execute_unprepared("LOCK TABLE usage_label IN ACCESS EXCLUSIVE MODE").await.expect("lock");
+    let reader = Arc::new(reader);
+    let reads: Vec<_> = (0..4)
+        .map(|_| {
+            let reader = Arc::clone(&reader);
+            tokio::spawn(async move { reader.report(&org_view(A), &query(december(), ReadFilter::default(), &[Dimension::Team])).await })
+        })
+        .collect();
+    wait_for_blocked_reads(&db, 4).await;
+    let sessions = scalar_text(&db, READER_SESSIONS).await.expect("sessions");
+    assert_eq!(sessions.split(',').count(), 4);
+    tokio::time::sleep(Duration::from_millis(3500)).await;
+    sums.rollback().await.expect("rollback");
+    for read in reads {
+        let got = tokio::time::timeout(Duration::from_secs(12), read).await.expect("an end").expect("the task");
+        assert_eq!(got.err(), Some(UsageReadError::TooSlow));
+    }
+    names.rollback().await.expect("rollback");
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(scalar_text(&db, READER_SESSIONS).await.as_deref(), Some(sessions.as_str()), "the same four sessions");
+}
+
+/// A caller can put a foreign organization in a PRN where a check is missing. The time of such a
+/// read must not tell whether that organization lost records: with no proof, the losses are not
+/// read. A lock stands for the time of that read.
+#[tokio::test]
+async fn a_view_with_no_proof_never_reads_the_losses() {
+    let Some(((_pg, url, db), reader)) = database().await else { return };
+    seed_two_tenants(&url).await;
+    let lock = db.begin().await.expect("begin");
+    lock.execute_unprepared("LOCK TABLE usage_loss IN ACCESS EXCLUSIVE MODE").await.expect("lock");
+    for view in [team_view(B, team(A, 1)), project_view(B, project(A, 1))] {
+        let report = reader.report(&view, &query(december(), ReadFilter::default(), &[])).await;
+        assert_eq!(report.map(|r| r.losses), Ok(Losses::default()), "{:?}", view.scope());
+        let page = reader.records(&view, &page_query(10, None)).await;
+        assert_eq!(page.map(|p| p.losses), Ok(Losses::default()), "{:?}", view.scope());
+    }
+    lock.rollback().await.expect("rollback");
 }
 
 #[tokio::test]
@@ -755,7 +842,7 @@ async fn a_verified_scope_shows_a_loss_with_no_stored_row() {
     for scope in [UsageScope::Team { org: org(A), team: team(A, 9) }, UsageScope::Project { org: org(A), project: project(A, 9) }] {
         assert_eq!(losses_of(&reader, &UsageView::after_verified_read_usage(scope)).await, (true, true), "{scope:?}");
         // What remains: with no proof and no stored row there is no bit.
-        assert_eq!(losses_of(&reader, &UsageView::after_read_usage(scope)).await, (false, false), "{scope:?}");
+        assert_eq!(losses_of(&reader, &UsageView::after_read_usage(scope, org(A)).expect("a view")).await, (false, false), "{scope:?}");
     }
 }
 
