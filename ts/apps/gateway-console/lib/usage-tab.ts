@@ -29,8 +29,9 @@ function givesReadUsage(grant: OwnGrant, node: TabbedNode, parentTeamId: string 
   }
 }
 
-/** True also when the console does not know the grants: the gateway then decides on the tab. */
+/** True also when the console does not know all the grants: the gateway then decides on the tab. */
 export function mayReadNodeUsage(scopes: IamResult<MyScopes>, node: TabbedNode, parentTeamId: string | null): boolean {
-  if (!scopes.ok || !scopes.value.grantsListed) return true;
+  // A list that was not read, or that was cut, can miss the administrator grant.
+  if (!scopes.ok || !scopes.value.grantsComplete) return true;
   return scopes.value.grants.some((grant) => givesReadUsage(grant, node, parentTeamId));
 }

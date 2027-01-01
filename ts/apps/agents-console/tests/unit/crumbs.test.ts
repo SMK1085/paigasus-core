@@ -14,6 +14,7 @@ const scopes = (orgId: string): Parameters<typeof orgNameOf>[0] => ({
     entries: [{ kind: 'organization', prn: `prn:pgs:iam::${orgId}:organization/${orgId}`, orgId, label: 'Acme', lifecycle: null, denied: false }],
     hiddenCount: 0,
     grantsListed: true,
+    grantsComplete: true,
     grants: [],
   },
 });

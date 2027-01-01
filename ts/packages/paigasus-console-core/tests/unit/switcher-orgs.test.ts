@@ -22,6 +22,7 @@ const TEAM_ENTRY: ScopeEntry = { kind: 'team', prn: `prn:pgs:iam::${ORG_A}:team/
 
 const SCOPES: MyScopes = {
   grantsListed: true,
+  grantsComplete: true,
   grants: [],
   hiddenCount: 0,
   entries: [
@@ -49,6 +50,7 @@ describe('switcherOrgs', () => {
     const archived = { status: NodeStatus.ARCHIVED, effectiveStatus: NodeStatus.ARCHIVED };
     const value: MyScopes = {
       grantsListed: true,
+      grantsComplete: true,
       grants: [],
       hiddenCount: 0,
       entries: [
@@ -72,7 +74,7 @@ describe('switcherOrgs', () => {
   });
 
   it('gives an empty list when the principal has no organization scope', () => {
-    expect(switcherOrgs({ ok: true, value: { grantsListed: false, grants: [], hiddenCount: 0, entries: [TEAM_ENTRY] } })).toEqual([]);
+    expect(switcherOrgs({ ok: true, value: { grantsListed: false, grantsComplete: false, grants: [], hiddenCount: 0, entries: [TEAM_ENTRY] } })).toEqual([]);
   });
 
   // Any PaigasusError this package itself can produce works here — the case only needs an `ok:

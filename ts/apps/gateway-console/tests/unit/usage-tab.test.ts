@@ -17,9 +17,9 @@ const ROOT = 'prn:pgs:iam:::root/platform';
 const TEAM_NODE = { kind: 'team', orgId: ORG, teamId: TEAM } as const;
 const PROJECT_NODE = { kind: 'project', orgId: ORG, projectId: PROJECT } as const;
 
-const scopes = (grants: readonly (readonly [string, string])[], grantsListed = true): IamResult<MyScopes> => ({
+const scopes = (grants: readonly (readonly [string, string])[], grantsListed = true, grantsComplete = grantsListed): IamResult<MyScopes> => ({
   ok: true,
-  value: { entries: [], hiddenCount: 0, grantsListed, grants: grants.map(([roleKey, scopePrn]) => ({ roleKey, scopePrn })) },
+  value: { entries: [], hiddenCount: 0, grantsListed, grantsComplete, grants: grants.map(([roleKey, scopePrn]) => ({ roleKey, scopePrn })) },
 });
 
 describe('mayReadNodeUsage', () => {
@@ -56,6 +56,11 @@ describe('mayReadNodeUsage', () => {
 
   it('a person with no grant has no tab', () => {
     expect(mayReadNodeUsage(scopes([]), TEAM_NODE, null)).toBe(false);
+  });
+
+  it('shows the tab when the list of grants is cut: the administrator grant can be in the part that is not there', () => {
+    expect(mayReadNodeUsage(scopes([['org_member', organizationPrn(ORG)]], true, false), TEAM_NODE, null)).toBe(true);
+    expect(mayReadNodeUsage(scopes([], true, false), PROJECT_NODE, TEAM)).toBe(true);
   });
 
   it('shows the tab when the console cannot know the grants: the gateway then decides', () => {
