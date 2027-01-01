@@ -10,7 +10,13 @@ const OTHER = '0190a100-0000-7000-8000-00000000000b';
 
 const scopes = (orgId: string): Parameters<typeof orgNameOf>[0] => ({
   ok: true,
-  value: { entries: [{ kind: 'organization', prn: `prn:pgs:iam::${orgId}:organization/${orgId}`, orgId, label: 'Acme', lifecycle: null, denied: false }], hiddenCount: 0, grantsListed: true },
+  value: {
+    entries: [{ kind: 'organization', prn: `prn:pgs:iam::${orgId}:organization/${orgId}`, orgId, label: 'Acme', lifecycle: null, denied: false }],
+    hiddenCount: 0,
+    grantsListed: true,
+    grantsComplete: true,
+    grants: [],
+  },
 });
 
 describe('the trails', () => {

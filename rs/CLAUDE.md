@@ -120,11 +120,12 @@ The root CLAUDE.md holds the repo-wide rules and the two gate-checked blocks. --
     Agent host: `memory.s3.extra_ca_bundle_path` (SMA-829), `outbox.webhook.extra_ca_bundle_path`,
     `outbox.smtp.extra_ca_bundle_path` (SMA-792) and `telemetry.traces.exporters[].extra_ca_bundle_path` (SMA-798,
     the OTLP client in `paigasus-telemetry`).
-  - **Ten REPLACE it.** IAM: `outbox.publisher.root_ca_bundle`. Gateway: `iam.tls.ca_cert_path`,
+  - **Twelve REPLACE it.** IAM: `outbox.publisher.root_ca_bundle`. Gateway: `iam.tls.ca_cert_path`,
     `iam_events.nats.ca_file` (old name `tool_policy.nats.ca_file`), `decision_log.nats.ca_file` and
     `decision_log.export.ca_file`. Agent host: `iam.tls.ca_cert_path`, `gateway.ca_file` (SMA-851),
-    `nats.ca_file` and `permissions.decisions.ca_file`. The consoles: the variable `PAIGASUS_IAM_GRPC_CA_PATH`
-    (SMA-972), for the connection to IAM only. `NODE_EXTRA_CA_CERTS` of the consoles belongs to Node and ADDS.
+    `nats.ca_file` and `permissions.decisions.ca_file`. The consoles: the variables `PAIGASUS_IAM_GRPC_CA_PATH`
+    (SMA-972), `PAIGASUS_AGENTS_GRPC_CA_PATH` (SMA-1064) and `PAIGASUS_GATEWAY_GRPC_CA_PATH` (SMA-1149), each for
+    its own connection only. `NODE_EXTRA_CA_CERTS` of the consoles belongs to Node and ADDS.
 
   reqwest 0.13 (SMA-809) verifies through `rustls-platform-verifier`: `add_root_certificate` calls are ADDED to
   the OS store, there is no compiled-in webpki floor, and on Linux an empty system store with no extra bundle is

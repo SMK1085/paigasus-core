@@ -7,7 +7,7 @@ import { Code } from '@connectrpc/connect';
 import { organizationPrn, projectPrn, teamPrn } from '@paigasus/console-core';
 import { devUsageWorld, startFakeUsage, usageError, type FakeUsage } from '@paigasus/console-core/testing';
 import { createUsageClient, disposeTransports } from '@paigasus/sdk/usage';
-import { UsageCalls, UsageDimension } from '@paigasus/sdk/usage/types';
+import { UsageBreakdownOrder, UsageCalls, UsageDimension } from '@paigasus/sdk/usage/types';
 import { breakdownsOf, loadUsage, type UsageLoadDeps, type UsageScope } from '../../app/(console)/usage/load';
 import { parseUsageQuery } from '../../app/(console)/usage/query';
 import { IDS } from './support';
@@ -47,8 +47,14 @@ describe('loadUsage', () => {
       filter: { calls: UsageCalls.ALL, modelName: 'gpt', teamId: IDS.teamA1 },
       breakdowns: [UsageDimension.MODEL, UsageDimension.API_KEY, UsageDimension.PROJECT],
       breakdownLimit: 0,
+      breakdownOrder: UsageBreakdownOrder.REQUESTS,
     });
     expect(usage.calls.find((call) => call.method === 'ListUsageFacets')?.request).toMatchObject({ calls: UsageCalls.ALL });
+  });
+
+  it('sends the order that the page asks for', async () => {
+    await loadUsage(deps(), ORG, {}, { principals: true, order: UsageBreakdownOrder.COST });
+    expect(usage.calls.find((call) => call.method === 'GetUsageReport')?.request).toMatchObject({ breakdownOrder: UsageBreakdownOrder.COST });
   });
 
   it('sends the range as UTC seconds and the call options', async () => {

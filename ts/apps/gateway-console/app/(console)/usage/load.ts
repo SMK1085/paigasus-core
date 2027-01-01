@@ -10,7 +10,7 @@ import type { NavEntryState } from '@paigasus/app-shell';
 import { organizationPrn, projectPrn, teamPrn } from '@paigasus/console-core';
 import type { PaigasusError } from '@paigasus/sdk/errors/types';
 import type { ListUsageFacetsResponse, UsageClient, UsageFacet } from '@paigasus/sdk/usage';
-import { UsageCalls, UsageDimension, UsageVisibility } from '@paigasus/sdk/usage/types';
+import { UsageBreakdownOrder, UsageCalls, UsageDimension, UsageVisibility } from '@paigasus/sdk/usage/types';
 import { callUsage, type UsageResult } from '../../../lib/usage';
 import { USAGE_COPY } from './copy';
 import { optionName } from './names';
@@ -133,8 +133,14 @@ async function listsFor(
   return facetsView(null, query);
 }
 
-/** `principals: true` also asks for the breakdown by principal (Spend). */
-export async function loadUsage(deps: UsageLoadDeps, page: UsageScope, raw: RawQuery, { principals = false }: { readonly principals?: boolean } = {}): Promise<UsageLoad> {
+export type UsageLoadOptions = {
+  /** true: also ask for the breakdown by principal (Spend). */
+  readonly principals?: boolean;
+  /** The order of the rows of each breakdown. The Spend page asks for the cost (R21, R31). */
+  readonly order?: UsageBreakdownOrder;
+};
+
+export async function loadUsage(deps: UsageLoadDeps, page: UsageScope, raw: RawQuery, { principals = false, order = UsageBreakdownOrder.REQUESTS }: UsageLoadOptions = {}): Promise<UsageLoad> {
   const { client } = deps;
   if (deps.state === 'absent' || client === null) return { kind: 'unavailable' };
   const node = page.kind !== 'organization';
@@ -166,6 +172,7 @@ export async function loadUsage(deps: UsageLoadDeps, page: UsageScope, raw: RawQ
           filter: { calls, teamId: query.team ?? '', apiKeyId: query.key ?? '', modelName: query.model ?? '' },
           breakdowns: [...breakdownsOf(scope, principals)],
           breakdownLimit: 0,
+          breakdownOrder: order,
         },
         deps.options,
       ),

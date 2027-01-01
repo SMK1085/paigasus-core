@@ -82,6 +82,42 @@ describe('reportView', () => {
     ]);
   });
 
+  it('keeps the order of the gateway: a row with no price stays after a row with a cost of 0', () => {
+    const rows =
+      reportView(
+        answer({
+          breakdowns: [
+            {
+              dimension: UsageDimension.MODEL,
+              rows: [
+                { id: 'free', name: 'free', totals: { requests: 1n, pricedRequests: 1n, costUsd: '0' } },
+                { id: 'unpriced', name: 'unpriced', totals: { requests: 50n, noPriceRequests: 50n } },
+              ],
+            },
+          ],
+        }),
+        DAYS,
+      ).breakdowns.model ?? [];
+    expect(rows.map((row) => [row.name, row.totals.costUsd])).toEqual([
+      ['free', '0'],
+      ['unpriced', null],
+    ]);
+  });
+
+  it('shows the name of a model row that has no id', () => {
+    const view = reportView(
+      answer({
+        breakdowns: [
+          { dimension: UsageDimension.MODEL, rows: [{ id: '', name: 'judge-model' }] },
+          { dimension: UsageDimension.TEAM, rows: [{ id: '', name: 'ignored' }] },
+        ],
+      }),
+      DAYS,
+    );
+    expect(view.breakdowns.model?.map((row) => row.name)).toEqual(['judge-model']);
+    expect(view.breakdowns.team?.map((row) => row.name)).toEqual(['No team']);
+  });
+
   it('names a row with no id and a row with no name, and marks a service account', () => {
     const view = reportView(
       answer({

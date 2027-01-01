@@ -55,6 +55,7 @@ describe('no zone hand-rolls the session cookie name', () => {
         'lib/paging.ts',
         'lib/route-checks.ts',
         'lib/settings-path.ts',
+        'lib/usage-tab.ts',
         'lib/usage.ts',
         'proxy.ts',
       ].sort(),

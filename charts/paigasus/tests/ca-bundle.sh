@@ -469,5 +469,96 @@ if [ "$AG_ROWS" -lt "$AG_ROWS_WANT" ]; then
   echo "FAIL [agent tls rows]: $AG_ROWS agent-host gRPC TLS row(s) ran, want $AG_ROWS_WANT"; ec=1
 fi
 
+# The gateway gRPC address and its CA (SMA-1159): zones.gateway.backend.grpcUrl and
+# grpcTls.caBundle. Only gateway-console gets them, in its pod env and not in a shared ConfigMap.
+GW=zones.gateway.backend
+
+# check_gateway_grpc <label> <url or ""> <CA kind or ""> <CA file or ""> <render>
+check_gateway_grpc() {
+  local out
+  if ! out="$(URL="$2" KIND="$3" KEY="$4" python3 -c '
+import os, sys, yaml
+url, kind, key = os.environ["URL"], os.environ["KIND"], os.environ["KEY"]
+mount = "/etc/paigasus/gateway-grpc-ca"
+with open(sys.argv[1]) as fh:
+    docs = [d for d in yaml.safe_load_all(fh) if d]
+bad = []
+for d in docs:
+    if d.get("kind") == "ConfigMap":
+        bad += ["ConfigMap %s holds %s" % (d["metadata"]["name"], k) for k in d.get("data", {}) if k.startswith("PAIGASUS_GATEWAY_GRPC")]
+deps = {d["spec"]["template"]["metadata"]["labels"]["app.kubernetes.io/name"]: d["spec"]["template"] for d in docs if d.get("kind") == "Deployment"}
+if "gateway-console" not in deps:
+    bad.append("no gateway-console Deployment")
+for name, tpl in deps.items():
+    spec = tpl["spec"]
+    c = spec["containers"][0]
+    env = {e["name"]: e.get("value") for e in c.get("env", []) if e["name"].startswith("PAIGASUS_GATEWAY_GRPC")}
+    vols = [v for v in spec.get("volumes", []) if v["name"] == "gateway-grpc-ca"]
+    mounts = [m for m in c.get("volumeMounts", []) if m["name"] == "gateway-grpc-ca"]
+    want = {}
+    if name == "gateway-console" and url:
+        want["PAIGASUS_GATEWAY_GRPC_URL"] = url
+        if kind:
+            want["PAIGASUS_GATEWAY_GRPC_CA_PATH"] = mount + "/" + key
+    if env != want:
+        bad.append("%s env %r, want %r" % (name, env, want))
+    if name == "gateway-console" and kind:
+        source = {"configMap": {"name": "gw-ca"}, "secret": {"secretName": "gw-ca"}}[kind]
+        source["items"] = [{"key": key, "path": key}]
+        if vols != [{"name": "gateway-grpc-ca", kind: source}]:
+            bad.append("%s volume %r" % (name, vols))
+        if mounts != [{"name": "gateway-grpc-ca", "mountPath": mount, "readOnly": True}]:
+            bad.append("%s mount %r" % (name, mounts))
+    elif vols or mounts:
+        bad.append("%s has the volume or the mount" % name)
+print("OK" if not bad else "; ".join(bad))' "$5" 2>&1)"; then
+    echo "FAIL [$1]: the checker failed"; printf '%s\n' "$out"; ec=1
+  elif [ "$out" = "OK" ]; then echo "  ok [$1]"; else echo "FAIL [$1]: $out"; ec=1; fi
+}
+
+GW_URL=https://gw.example.test:8089
+if render "G1" "${TLS_BASE[@]}" --set "$GW.grpcUrl=$GW_URL" --set "$GW.grpcTls.caBundle.existingConfigMap=gw-ca"; then
+  check_gateway_grpc "G1 config-map" "$GW_URL" configMap ca.crt "$TMP/G1.yaml"
+fi
+if render "G2" "${TLS_BASE[@]}" --set "$GW.grpcUrl=$GW_URL" --set "$GW.grpcTls.caBundle.existingSecret=gw-ca" --set "$GW.grpcTls.caBundle.key=root.pem"; then
+  check_gateway_grpc "G2 secret" "$GW_URL" secret root.pem "$TMP/G2.yaml"
+fi
+if render "G3" "${TLS_BASE[@]}" --set "$GW.grpcUrl=$GW_URL"; then
+  check_gateway_grpc "G3 address with no CA" "$GW_URL" "" "" "$TMP/G3.yaml"
+fi
+if render "G4" "${TLS_BASE[@]}"; then
+  check_gateway_grpc "G4 unset" "" "" "" "$TMP/G4.yaml"
+fi
+# --reuse-values from a release made before the two values existed.
+cp -R "$CHART" "$TMP/chart-no-gateway-grpc"
+python3 -c '
+import sys, yaml
+with open(sys.argv[1]) as fh:
+    values = yaml.safe_load(fh)
+for name in ("grpcUrl", "grpcTls"):
+    del values["zones"]["gateway"]["backend"][name]
+with open(sys.argv[1], "w") as fh:
+    yaml.safe_dump(values, fh)' "$TMP/chart-no-gateway-grpc/values.yaml" || { echo "FAIL [chart-no-gateway-grpc]: cannot remove the values"; ec=1; }
+for extra in "" "--set $GW.grpcTls=null"; do
+  # shellcheck disable=SC2086
+  if CHART="$TMP/chart-no-gateway-grpc" render "G5" "${TLS_BASE[@]}" $extra; then
+    check_gateway_grpc "G5 reuse-values $extra" "" "" "" "$TMP/G5.yaml"
+  fi
+done
+if render "G6-1" "${TLS_BASE[@]}" --set "$GW.grpcUrl=$GW_URL" --set "$GW.grpcTls.caBundle.existingConfigMap=gw-ca" --set "$GW.grpcTls.caBundle.version=1" \
+  && render "G6-2" "${TLS_BASE[@]}" --set "$GW.grpcUrl=$GW_URL" --set "$GW.grpcTls.caBundle.existingConfigMap=gw-ca" --set "$GW.grpcTls.caBundle.version=2"; then
+  if ! out="$(python3 -c '
+import sys, yaml
+def templates(path):
+    with open(path) as fh:
+        docs = [d for d in yaml.safe_load_all(fh) if d]
+    return {d["spec"]["template"]["metadata"]["labels"]["app.kubernetes.io/name"]: d["spec"]["template"] for d in docs if d.get("kind") == "Deployment"}
+a, b = templates(sys.argv[1]), templates(sys.argv[2])
+got = sorted(n for n in a if a[n] != b.get(n))
+print("OK" if got == ["gateway-console"] else "the changed pod templates are " + repr(got))' "$TMP/G6-1.yaml" "$TMP/G6-2.yaml" 2>&1)"; then
+    echo "FAIL [G6 version]: the checker failed"; printf '%s\n' "$out"; ec=1
+  elif [ "$out" = "OK" ]; then echo "  ok [G6 version]"; else echo "FAIL [G6 version]: $out"; ec=1; fi
+fi
+
 if [ "$ec" -eq 0 ]; then echo "== chart ca-bundle OK =="; fi
 exit "$ec"
