@@ -22,7 +22,7 @@ use crate::adapters::http::usage::cached_prompt_tokens;
 use crate::adapters::upstream::{ExtraCaError, build_extra_ca_client};
 use crate::application::bearer::bearer_header;
 use crate::config::JudgeConfig;
-use crate::domain::judge::{Category, JudgeError, JudgeFailure, JudgeInput, JudgeModel, JudgeUsed, TokenUsage, Verdict};
+use crate::domain::judge::{Category, JudgeError, JudgeFailure, JudgeInput, JudgeModel, JudgeUsed, SendMark, TokenUsage, Verdict};
 
 /// The call returns this long before the deadline of the caller.
 const DEADLINE_MARGIN: Duration = Duration::from_millis(10);
@@ -341,13 +341,14 @@ impl JudgeModel for OpenAiJudge {
         &self.model
     }
 
-    async fn judge(&self, input: &JudgeInput, deadline: Instant) -> Result<Verdict, JudgeError> {
+    async fn judge(&self, input: &JudgeInput, deadline: Instant, sent: &SendMark) -> Result<Verdict, JudgeError> {
         // Less than the margin left: send nothing. `checked_sub` cannot panic on an early instant.
         let now = Instant::now();
         let bound = deadline.checked_sub(DEADLINE_MARGIN).filter(|b| *b > now).ok_or(JudgeError::from(JudgeFailure::Timeout))?;
         // D15: a full `max_in_flight` fails at once. It never waits for a permit.
         let _permit = self.in_flight.try_acquire().map_err(|_| JudgeError::from(JudgeFailure::Overloaded))?;
         let body = self.request_body(input);
+        sent.mark();
         // The bound covers the send and the body read.
         timeout_at(bound, self.exchange(body)).await.map_err(|_| JudgeError {
             failure: JudgeFailure::Timeout,
@@ -371,7 +372,7 @@ mod tests {
     use tokio::sync::{Barrier, Notify};
 
     use super::*;
-    use crate::domain::judge::{JudgeFinding, JudgeUsed};
+    use crate::domain::judge::{JudgeFinding, JudgeUsed, SendMark};
 
     const KEY: &str = "sk-judge-CANARYKEY-0001";
     const MODEL: &str = "openai/gpt-oss-safeguard-20b:groq";
@@ -521,7 +522,7 @@ mod tests {
     #[tokio::test]
     async fn a_good_block_and_a_good_allow_parse() {
         let m = mock_reply(200, envelope(BLOCK)).await;
-        let v = judge_at(&m).judge(&input(), far()).await.unwrap();
+        let v = judge_at(&m).judge(&input(), far(), &SendMark::default()).await.unwrap();
         assert_eq!(
             v,
             Verdict {
@@ -657,14 +658,18 @@ mod tests {
         ] {
             let len = body.len();
             let m = mock_reply(200, body).await;
-            assert_eq!(judge_at(&m).judge(&input(), far()).await, Err(failed(JudgeFailure::Shape, JudgeUsed::Answer)), "{len} bytes");
+            assert_eq!(
+                judge_at(&m).judge(&input(), far(), &SendMark::default()).await,
+                Err(failed(JudgeFailure::Shape, JudgeUsed::Answer)),
+                "{len} bytes"
+            );
         }
     }
 
     #[tokio::test]
     async fn a_status_used_nothing() {
         let m = mock_reply(429, envelope(BLOCK)).await;
-        assert_eq!(judge_at(&m).judge(&input(), far()).await, Err(failed(JudgeFailure::Status, JudgeUsed::Nothing)));
+        assert_eq!(judge_at(&m).judge(&input(), far(), &SendMark::default()).await, Err(failed(JudgeFailure::Status, JudgeUsed::Nothing)));
     }
 
     #[tokio::test]
@@ -673,7 +678,7 @@ mod tests {
         let addr = listener.local_addr().unwrap();
         drop(listener);
         let closed = judge_with(&format!("http://{addr}/v1"), settings(), 64);
-        assert_eq!(closed.judge(&input(), far()).await, Err(failed(JudgeFailure::Transport, JudgeUsed::Nothing)));
+        assert_eq!(closed.judge(&input(), far(), &SendMark::default()).await, Err(failed(JudgeFailure::Transport, JudgeUsed::Nothing)));
     }
 
     #[tokio::test]
@@ -685,7 +690,10 @@ mod tests {
         })
         .await;
         let deadline = Instant::now() + Duration::from_millis(300);
-        assert_eq!(judge_at(&m).judge(&input(), deadline).await, Err(failed(JudgeFailure::Timeout, JudgeUsed::Prompt)));
+        assert_eq!(
+            judge_at(&m).judge(&input(), deadline, &SendMark::default()).await,
+            Err(failed(JudgeFailure::Timeout, JudgeUsed::Prompt))
+        );
         // The headers arrive, and the body does not end before the bound.
         let m = mock(|_, _| {
             let body = Body::from_stream(futures::stream::once(async {
@@ -696,7 +704,10 @@ mod tests {
         })
         .await;
         let deadline = Instant::now() + Duration::from_millis(300);
-        assert_eq!(judge_at(&m).judge(&input(), deadline).await, Err(failed(JudgeFailure::Timeout, JudgeUsed::Prompt)));
+        assert_eq!(
+            judge_at(&m).judge(&input(), deadline, &SendMark::default()).await,
+            Err(failed(JudgeFailure::Timeout, JudgeUsed::Prompt))
+        );
         // The connection closes in the body.
         let m = mock(|_, _| {
             let body = Body::from_stream(futures::stream::iter([
@@ -706,7 +717,7 @@ mod tests {
             std::future::ready(reply(200, body))
         })
         .await;
-        assert_eq!(judge_at(&m).judge(&input(), far()).await, Err(failed(JudgeFailure::Transport, JudgeUsed::Prompt)));
+        assert_eq!(judge_at(&m).judge(&input(), far(), &SendMark::default()).await, Err(failed(JudgeFailure::Transport, JudgeUsed::Prompt)));
         // The connection closes before an answer, after the request went out.
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -718,17 +729,84 @@ mod tests {
             }
         });
         let cut = judge_with(&format!("http://{addr}/v1"), settings(), 64);
-        assert_eq!(cut.judge(&input(), far()).await, Err(failed(JudgeFailure::Transport, JudgeUsed::Prompt)));
+        assert_eq!(cut.judge(&input(), far(), &SendMark::default()).await, Err(failed(JudgeFailure::Transport, JudgeUsed::Prompt)));
     }
 
     #[tokio::test]
     async fn no_time_and_no_slot_used_nothing() {
         let m = mock_reply(200, envelope(BLOCK)).await;
-        let late = judge_at(&m).judge(&input(), Instant::now() + Duration::from_millis(5)).await;
+        let late = judge_at(&m).judge(&input(), Instant::now() + Duration::from_millis(5), &SendMark::default()).await;
         assert_eq!(late, Err(failed(JudgeFailure::Timeout, JudgeUsed::Nothing)));
-        let full = judge_with(&m.base, settings(), 0).judge(&input(), far()).await;
+        let full = judge_with(&m.base, settings(), 0).judge(&input(), far(), &SendMark::default()).await;
         assert_eq!(full, Err(failed(JudgeFailure::Overloaded, JudgeUsed::Nothing)));
         assert_eq!(m.hits(), 0);
+    }
+
+    #[tokio::test]
+    async fn a_sent_request_is_marked() {
+        let verdict = mock_reply(200, envelope(BLOCK)).await;
+        let error = mock_reply(500, String::new()).await;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        drop(listener);
+        let slow = mock(|_, _| async {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            reply(200, envelope(BLOCK))
+        })
+        .await;
+        for (name, judge, wait) in [
+            ("verdict", judge_at(&verdict), Duration::from_secs(30)),
+            ("status 500", judge_at(&error), Duration::from_secs(30)),
+            ("closed port", judge_with(&format!("http://{addr}/v1"), settings(), 64), Duration::from_secs(30)),
+            ("time-out", judge_at(&slow), Duration::from_millis(300)),
+        ] {
+            let sent = SendMark::default();
+            let before = Instant::now();
+            let _ = judge.judge(&input(), before + wait, &sent).await;
+            let at = sent.at().unwrap_or_else(|| panic!("{name}: no mark"));
+            assert!(at >= before && at <= Instant::now(), "{name}");
+            // Only the first mark counts.
+            tokio::time::sleep(Duration::from_millis(2)).await;
+            sent.mark();
+            assert_eq!(sent.at(), Some(at), "{name}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_call_that_is_not_sent_has_no_mark() {
+        let m = mock_reply(200, envelope(BLOCK)).await;
+        let late = SendMark::default();
+        let _ = judge_at(&m).judge(&input(), Instant::now() + Duration::from_millis(5), &late).await;
+        assert_eq!(late.at(), None, "below the margin");
+        let full = SendMark::default();
+        let _ = judge_with(&m.base, settings(), 0).judge(&input(), far(), &full).await;
+        assert_eq!(full.at(), None, "no free slot");
+        assert_eq!(m.hits(), 0);
+    }
+
+    #[tokio::test]
+    async fn a_dropped_call_keeps_its_mark() {
+        let arrived = Arc::new(Notify::new());
+        let a = arrived.clone();
+        let m = mock(move |_, _| {
+            let a = a.clone();
+            async move {
+                a.notify_one();
+                tokio::time::sleep(Duration::from_secs(30)).await;
+                reply(200, envelope(BLOCK))
+            }
+        })
+        .await;
+        let judge = judge_at(&m);
+        let sent = SendMark::default();
+        let input = input();
+        tokio::select! {
+            got = judge.judge(&input, far(), &sent) => panic!("the mock holds its answer: {got:?}"),
+            // The request is at the mock: drop the future of the call.
+            () = async { tokio::time::timeout(Duration::from_secs(10), arrived.notified()).await.unwrap() } => {}
+        }
+        assert!(sent.at().is_some());
+        assert_eq!(m.hits(), 1);
     }
 
     #[test]
@@ -795,7 +873,7 @@ mod tests {
         }
         // Through the adapter: a near miss is the `shape` error, never a block.
         let m = mock_reply(200, envelope(r#"{"block":"true","score":"0.9","category":"eval_gaming","reason":"r"}"#)).await;
-        assert_eq!(judge_at(&m).judge(&input(), far()).await, Err(failed(JudgeFailure::Shape, BILLED)));
+        assert_eq!(judge_at(&m).judge(&input(), far(), &SendMark::default()).await, Err(failed(JudgeFailure::Shape, BILLED)));
     }
 
     #[tokio::test]
@@ -806,32 +884,36 @@ mod tests {
         let both = json!({"choices": [{"message": {"content": BLOCK, "refusal": "no"}}]}).to_string();
         assert_eq!(parsed(both.as_bytes()), Err(JudgeFailure::Refused));
         let m = mock_reply(200, body).await;
-        assert_eq!(judge_at(&m).judge(&input(), far()).await, Err(failed(JudgeFailure::Refused, JudgeUsed::Answer)));
+        assert_eq!(judge_at(&m).judge(&input(), far(), &SendMark::default()).await, Err(failed(JudgeFailure::Refused, JudgeUsed::Answer)));
     }
 
     #[tokio::test]
     async fn statuses_and_transport() {
         for status in [429, 500, 401, 201] {
             let m = mock_reply(status, envelope(BLOCK)).await;
-            assert_eq!(judge_at(&m).judge(&input(), far()).await, Err(failed(JudgeFailure::Status, JudgeUsed::Nothing)), "{status}");
+            assert_eq!(
+                judge_at(&m).judge(&input(), far(), &SendMark::default()).await,
+                Err(failed(JudgeFailure::Status, JudgeUsed::Nothing)),
+                "{status}"
+            );
         }
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         drop(listener);
         let closed = judge_with(&format!("http://{addr}/v1"), settings(), 64);
-        assert_eq!(closed.judge(&input(), far()).await, Err(failed(JudgeFailure::Transport, JudgeUsed::Nothing)));
+        assert_eq!(closed.judge(&input(), far(), &SendMark::default()).await, Err(failed(JudgeFailure::Transport, JudgeUsed::Nothing)));
     }
 
     #[tokio::test]
     async fn a_body_over_the_cap_is_shape() {
         let pad = " ".repeat(MAX_RESPONSE_BYTES);
         let m = mock_reply(200, format!("{}{pad}", envelope(BLOCK))).await;
-        assert_eq!(judge_at(&m).judge(&input(), far()).await, Err(failed(JudgeFailure::Shape, JudgeUsed::Answer)));
+        assert_eq!(judge_at(&m).judge(&input(), far(), &SendMark::default()).await, Err(failed(JudgeFailure::Shape, JudgeUsed::Answer)));
         // At the cap exactly, the body is read.
         let body = envelope(BLOCK);
         let fill = " ".repeat(MAX_RESPONSE_BYTES - body.len());
         let m = mock_reply(200, format!("{body}{fill}")).await;
-        assert!(judge_at(&m).judge(&input(), far()).await.is_ok());
+        assert!(judge_at(&m).judge(&input(), far(), &SendMark::default()).await.is_ok());
     }
 
     #[tokio::test]
@@ -843,7 +925,7 @@ mod tests {
         .await;
         let judge = judge_at(&m);
         let start = Instant::now();
-        let got = judge.judge(&input(), start + Duration::from_millis(300)).await;
+        let got = judge.judge(&input(), start + Duration::from_millis(300), &SendMark::default()).await;
         let took = start.elapsed();
         assert_eq!(got, Err(failed(JudgeFailure::Timeout, JudgeUsed::Prompt)));
         assert!(took < Duration::from_millis(300), "{took:?}");
@@ -857,12 +939,12 @@ mod tests {
         let now = Instant::now();
         let past = now.checked_sub(Duration::from_secs(1)).unwrap_or(now);
         for deadline in [now + Duration::from_millis(5), now + DEADLINE_MARGIN, now, past] {
-            assert_eq!(judge.judge(&input(), deadline).await, Err(failed(JudgeFailure::Timeout, JudgeUsed::Nothing)));
+            assert_eq!(judge.judge(&input(), deadline, &SendMark::default()).await, Err(failed(JudgeFailure::Timeout, JudgeUsed::Nothing)));
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
         assert_eq!(m.hits(), 0, "no request is sent");
         // The permit is not used up: a later call with time left goes through.
-        assert!(judge.judge(&input(), far()).await.is_ok());
+        assert!(judge.judge(&input(), far(), &SendMark::default()).await.is_ok());
         assert_eq!(m.hits(), 1);
     }
 
@@ -883,7 +965,7 @@ mod tests {
         for _ in 0..20 {
             let now = Instant::now();
             for deadline in [now + Duration::from_millis(5), now + DEADLINE_MARGIN, now] {
-                assert_eq!(judge.judge(&input(), deadline).await, Err(failed(JudgeFailure::Timeout, JudgeUsed::Nothing)));
+                assert_eq!(judge.judge(&input(), deadline, &SendMark::default()).await, Err(failed(JudgeFailure::Timeout, JudgeUsed::Nothing)));
             }
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
@@ -909,26 +991,28 @@ mod tests {
         let judge = Arc::new(judge_with(&m.base, settings(), 1));
         let first = tokio::spawn({
             let j = judge.clone();
-            async move { j.judge(&input(), far()).await }
+            async move { j.judge(&input(), far(), &SendMark::default()).await }
         });
         // Every wait has a bound, so a broken adapter fails this test and does not hang it.
         let limit = Duration::from_secs(10);
         tokio::time::timeout(limit, gate.wait()).await.expect("the first request reaches the mock and holds the permit");
         let start = Instant::now();
-        let second = tokio::time::timeout(limit, judge.judge(&input(), far())).await.expect("an overloaded call returns at once");
+        let second = tokio::time::timeout(limit, judge.judge(&input(), far(), &SendMark::default()))
+            .await
+            .expect("an overloaded call returns at once");
         assert_eq!(second, Err(failed(JudgeFailure::Overloaded, JudgeUsed::Nothing)));
         assert!(start.elapsed() < Duration::from_millis(100), "at once");
         release.notify_one();
         assert!(tokio::time::timeout(limit, first).await.expect("the first call ends").unwrap().is_ok());
         assert_eq!(m.hits(), 1, "the overloaded call sent nothing");
         // The permit comes back after the first call.
-        assert!(judge.judge(&input(), far()).await.is_ok());
+        assert!(judge.judge(&input(), far(), &SendMark::default()).await.is_ok());
     }
 
     #[tokio::test]
     async fn the_request_carries_the_schema_and_the_settings() {
         let m = mock_reply(200, envelope(BLOCK)).await;
-        judge_at(&m).judge(&input(), far()).await.unwrap();
+        judge_at(&m).judge(&input(), far(), &SendMark::default()).await.unwrap();
         let rec = m.only();
         let body: Value = serde_json::from_slice(&rec.body).unwrap();
         assert_eq!(body["model"], MODEL);
@@ -958,7 +1042,7 @@ mod tests {
             token_field: TokenField::MaxTokens,
         };
         let m = mock_reply(200, envelope(BLOCK)).await;
-        judge_with(&m.base, other, 64).judge(&input(), far()).await.unwrap();
+        judge_with(&m.base, other, 64).judge(&input(), far(), &SendMark::default()).await.unwrap();
         let body: Value = serde_json::from_slice(&m.only().body).unwrap();
         assert!(body.get("response_format").is_none());
         assert_eq!(body["max_tokens"], 64);
@@ -973,7 +1057,7 @@ mod tests {
     async fn a_temperature_of_none_is_not_sent() {
         let s = RequestSettings { temperature: None, ..settings() };
         let m = mock_reply(200, envelope(BLOCK)).await;
-        judge_with(&m.base, s, 64).judge(&input(), far()).await.unwrap();
+        judge_with(&m.base, s, 64).judge(&input(), far(), &SendMark::default()).await.unwrap();
         let body: Value = serde_json::from_slice(&m.only().body).unwrap();
         assert!(body.get("temperature").is_none());
         assert_eq!(body["max_completion_tokens"], 512);
@@ -990,7 +1074,7 @@ mod tests {
         .unwrap();
         let judge = OpenAiJudge::from_config(&cfg, SecretString::from(KEY)).unwrap();
         assert_eq!(judge.model_id(), MODEL);
-        judge.judge(&input(), far()).await.unwrap();
+        judge.judge(&input(), far(), &SendMark::default()).await.unwrap();
         let rec = m.only();
         assert_eq!(rec.path, "/v1/chat/completions", "a trailing slash gives one slash");
         let body: Value = serde_json::from_slice(&rec.body).unwrap();
@@ -1005,7 +1089,7 @@ mod tests {
     async fn the_key_is_in_the_authorization_header_only() {
         let m = mock_reply(200, envelope(BLOCK)).await;
         let judge = judge_at(&m);
-        judge.judge(&input(), far()).await.unwrap();
+        judge.judge(&input(), far(), &SendMark::default()).await.unwrap();
         let rec = m.only();
         assert_eq!(rec.headers.get("authorization").unwrap(), &format!("Bearer {KEY}"));
         let in_header: Vec<_> = rec
@@ -1051,7 +1135,7 @@ mod tests {
     #[tokio::test]
     async fn redirects_are_not_followed() {
         let m = mock(|_, _| std::future::ready(Response::builder().status(302).header("location", "/v1/other").body(Body::from(envelope(BLOCK))).unwrap())).await;
-        assert_eq!(judge_at(&m).judge(&input(), far()).await, Err(failed(JudgeFailure::Status, JudgeUsed::Nothing)));
+        assert_eq!(judge_at(&m).judge(&input(), far(), &SendMark::default()).await, Err(failed(JudgeFailure::Status, JudgeUsed::Nothing)));
         assert_eq!(m.hits(), 1);
     }
 }

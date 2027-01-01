@@ -1551,7 +1551,7 @@ mod tests {
     use crate::application::detectors::judge::JudgeDetector;
     use crate::application::detectors::judge_cache::JudgeCache;
     use crate::config::JudgeBilling;
-    use crate::domain::judge::{Category, JudgeError, JudgeInput, JudgeModel, Verdict};
+    use crate::domain::judge::{Category, JudgeError, JudgeInput, JudgeModel, SendMark, Verdict};
     use crate::domain::limits::SystemClock;
 
     /// The indices of the subjects that the judge got from one run with the band `select`, one
@@ -1796,7 +1796,7 @@ mod tests {
         fn model_id(&self) -> &str {
             "slow-model"
         }
-        async fn judge(&self, _input: &JudgeInput, _deadline: Instant) -> Result<Verdict, JudgeError> {
+        async fn judge(&self, _input: &JudgeInput, _deadline: Instant, _sent: &SendMark) -> Result<Verdict, JudgeError> {
             tokio::time::sleep(self.0).await;
             Ok(Verdict {
                 block: false,

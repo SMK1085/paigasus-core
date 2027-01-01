@@ -28,7 +28,7 @@ use crate::application::charge_guard::ChargeSource;
 use crate::application::warn_limit::WarnLimiter;
 use crate::config::JudgeBilling;
 use crate::domain::detectors::{DetectBatch, Detector, DetectorError, Subject};
-use crate::domain::judge::{DETECTOR_JUDGE, JUDGE_BLOCK, JudgeError, JudgeFailure, JudgeFinding, JudgeInput, JudgeModel, PROMPT_VERSION, TokenUsage};
+use crate::domain::judge::{DETECTOR_JUDGE, JUDGE_BLOCK, JudgeError, JudgeFailure, JudgeFinding, JudgeInput, JudgeModel, PROMPT_VERSION, SendMark, TokenUsage};
 use crate::domain::limits::MAX_TOKENS_PER_CHARGE;
 
 /// One warn per failure member in this window, per process (D7).
@@ -135,7 +135,9 @@ impl JudgeDetector {
             let outcome = if hit.block { "cache_block" } else { "cache_allow" };
             return (verdict_finding(&hit).into_iter().collect(), Some(outcome));
         }
-        match self.model.judge(&input, batch.deadline).await {
+        // The mark of the send. Nothing reads it yet: the usage record of the judge does.
+        let sent = SendMark::default();
+        match self.model.judge(&input, batch.deadline, &sent).await {
             Ok(v) => {
                 self.bill(batch, &input, v.usage);
                 let cached = CachedVerdict {
@@ -641,7 +643,7 @@ mod tests {
             "gate"
         }
 
-        async fn judge(&self, input: &JudgeInput, _deadline: Instant) -> Result<Verdict, JudgeError> {
+        async fn judge(&self, input: &JudgeInput, _deadline: Instant, _sent: &SendMark) -> Result<Verdict, JudgeError> {
             let now = self.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
             self.max.fetch_max(now, Ordering::SeqCst);
             if self.entered.fetch_add(1, Ordering::SeqCst) < 4 {

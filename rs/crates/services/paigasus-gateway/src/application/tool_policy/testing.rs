@@ -22,7 +22,7 @@ use crate::application::decision_log::DecisionRecorder;
 use crate::config::ToolPolicySettings;
 use crate::domain::decision_log::{MemoryDecisionLog, OsEntropy};
 use crate::domain::detectors::{BuiltInStage, DetectBatch, Detector, DetectorError, PipelineOutput, WebhookFailure, failure_finding};
-use crate::domain::judge::{JudgeError, JudgeInput, JudgeModel, Verdict};
+use crate::domain::judge::{JudgeError, JudgeInput, JudgeModel, SendMark, Verdict};
 use crate::domain::limits::SystemClock;
 use crate::domain::tool_policy::{PolicySource, PolicyText, SourceError, TenantPolicies, TenantSettings};
 use paigasus_kernel::detect::{Finding, Severity};
@@ -481,7 +481,9 @@ impl JudgeModel for FakeModel {
         Self::MODEL_ID
     }
 
-    async fn judge(&self, input: &JudgeInput, _deadline: tokio::time::Instant) -> Result<Verdict, JudgeError> {
+    async fn judge(&self, input: &JudgeInput, _deadline: tokio::time::Instant, sent: &SendMark) -> Result<Verdict, JudgeError> {
+        // Each call counts as sent, also a scripted failure.
+        sent.mark();
         self.calls.fetch_add(1, Ordering::SeqCst);
         let mut state = self.state.lock().unwrap();
         state.inputs.push(input.clone());

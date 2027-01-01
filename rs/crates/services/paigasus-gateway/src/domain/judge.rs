@@ -4,7 +4,7 @@
 //! The text of a request is never logged. `JudgeInput` prints lengths and a count only.
 
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use async_trait::async_trait;
 use paigasus_gateway_core::MessageText;
@@ -232,14 +232,32 @@ pub const JUDGE_OUTCOMES: [&str; 15] = [
     "panicked",
 ];
 
+/// Set by the adapter when the request leaves (SMA-1171). Only the first mark counts.
+#[derive(Debug, Default)]
+pub struct SendMark(OnceLock<tokio::time::Instant>);
+
+impl SendMark {
+    /// Record that the request leaves now.
+    pub fn mark(&self) {
+        self.0.get_or_init(tokio::time::Instant::now);
+    }
+
+    /// When the request left, or `None` when no request left.
+    #[must_use]
+    pub fn at(&self) -> Option<tokio::time::Instant> {
+        self.0.get().copied()
+    }
+}
+
 /// The judge model port.
 #[async_trait]
 pub trait JudgeModel: Send + Sync {
     /// The model identifier. It is part of the cache key.
     fn model_id(&self) -> &str;
 
-    /// Judge one input before `deadline`.
-    async fn judge(&self, input: &JudgeInput, deadline: tokio::time::Instant) -> Result<Verdict, JudgeError>;
+    /// Judge one input before `deadline`. An implementation marks `sent` directly before it sends
+    /// the request. A call that sends nothing leaves the mark empty.
+    async fn judge(&self, input: &JudgeInput, deadline: tokio::time::Instant, sent: &SendMark) -> Result<Verdict, JudgeError>;
 }
 
 #[cfg(test)]
