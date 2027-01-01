@@ -16,7 +16,7 @@ use paigasus_agent_host::adapters::persistence::external_agents::PgExternalAgent
 use paigasus_agent_host::application::external_agents::sealer::{AgentCredentialSealer, SealerError};
 use paigasus_agent_host::application::external_agents::{AgentRoutes, ExternalAgentAdmin};
 use paigasus_agent_host_core::external_agent::{
-    ChangeAction, ChangeAuthor, ChangeCredential, ChangeRecord, CredentialChange, ExternalAgentFields, ExternalAgentPatch, ExternalAgentRecord, NewCredential, ProbeClaim, ProbeTiming,
+    ChangeAction, ChangeAuthor, ChangeCredential, ChangeRecord, CredentialChange, ExternalAgentFields, ExternalAgentPatch, ExternalAgentRecord, HealthReport, NewCredential, ProbeClaim, ProbeTiming,
     ResealCandidate, ResealWrite, SealedBlob,
 };
 use paigasus_agent_host_core::ids::AgentId;
@@ -889,6 +889,10 @@ impl ExternalAgentRegistry for SpyRegistry {
 
     async fn claim_health_probes(&self, max: u32, timing: ProbeTiming) -> Result<ProbeClaim, RegistryError> {
         self.inner.claim_health_probes(max, timing).await
+    }
+
+    async fn report_health(&self, report: &HealthReport) -> Result<bool, RegistryError> {
+        self.inner.report_health(report).await
     }
 }
 

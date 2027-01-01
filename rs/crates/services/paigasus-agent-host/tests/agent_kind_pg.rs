@@ -279,6 +279,23 @@ async fn the_claim_of_probes_does_not_take_a_hosted_agent() {
     assert_eq!(ids(external_agents::READ_CLAIMED_SQL, "id", keys).await, [external().uuid()]);
 }
 
+/// Each of the two statements of a health report runs alone on the two agents.
+#[tokio::test]
+async fn a_report_does_not_change_a_hosted_agent() {
+    let Some((_node, db)) = hosted_with_side_rows().await else { return };
+    let changed = async |sql: &str, agent: &AgentId, values: Vec<Value>| {
+        let values = key(agent).into_iter().chain(values).collect();
+        db.execute_raw(stmt(sql, values)).await.expect("run").rows_affected()
+    };
+    // The stored generation is 1, and the stored sequence is 0.
+    let apply = || vec![1_i64.into(), 0_i64.into(), "reachable".into(), "".into()];
+    let requeue = || vec![99_i64.into(), 0_i64.into()];
+    assert_eq!(changed(external_agents::APPLY_HEALTH_SQL, &hosted(), apply()).await, 0);
+    assert_eq!(changed(external_agents::APPLY_HEALTH_SQL, &external(), apply()).await, 1);
+    assert_eq!(changed(external_agents::REQUEUE_SQL, &hosted(), requeue()).await, 0);
+    assert_eq!(changed(external_agents::REQUEUE_SQL, &external(), requeue()).await, 1);
+}
+
 #[tokio::test]
 async fn the_row_lock_of_an_external_write_does_not_take_a_hosted_agent() {
     let Some((_node, db)) = two_kinds().await else { return };

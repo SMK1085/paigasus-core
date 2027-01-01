@@ -15,7 +15,8 @@ use uuid::Uuid;
 
 use crate::claim::{Claim, ClaimConfig};
 use crate::external_agent::{
-    ChangeAuthor, ChangeRecord, CredentialChange, ExternalAgentFields, ExternalAgentPatch, ExternalAgentRecord, NewCredential, ProbeClaim, ProbeTiming, ResealCandidate, ResealWrite, SealedBlob,
+    ChangeAuthor, ChangeRecord, CredentialChange, ExternalAgentFields, ExternalAgentPatch, ExternalAgentRecord, HealthReport, NewCredential, ProbeClaim, ProbeTiming, ResealCandidate, ResealWrite,
+    SealedBlob,
 };
 pub use crate::fault::FaultPoint;
 use crate::ids::{AgentId, EventId, InboxId, PrincipalId, ThreadId, TimerId};
@@ -348,6 +349,12 @@ pub trait ExternalAgentRegistry: Send + Sync {
     /// leaves out an agent that one of them holds. An agent with a stored word that this binary does
     /// not know is claimed, but the answer leaves it out.
     async fn claim_health_probes(&self, max: u32, timing: ProbeTiming) -> Result<ProbeClaim, RegistryError>;
+    /// Store the result of a claimed health probe and end its claim. `false` means that the fence
+    /// refused the report: a later claim or a new address took the sequence, the route generation
+    /// changed, or no active external agent has the id. When only the generation changed, the agent
+    /// is due again at once. A stored report keeps the due time, the credential result and each value
+    /// of an admin. No report adds a change row.
+    async fn report_health(&self, report: &HealthReport) -> Result<bool, RegistryError>;
 }
 
 /// What this host can run. The registry checks the model and the tools of an agent against it.

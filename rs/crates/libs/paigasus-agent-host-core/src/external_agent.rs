@@ -295,6 +295,58 @@ pub struct ProbeClaim {
     pub oldest_due_age: Option<Duration>,
 }
 
+/// Why a probe did not reach the agent. The list is closed, so no caller can store free text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProbeFailure {
+    /// The gateway does not permit the address.
+    AddressRefused,
+    Dns,
+    Connect,
+    Tls,
+    Timeout,
+    Redirect,
+    /// The agent answered with this HTTP status. Make it with [`ProbeFailure::http`].
+    HttpStatus(u16),
+}
+
+impl ProbeFailure {
+    /// The failure for an HTTP status. `None` outside 100 to 599.
+    #[must_use]
+    pub fn http(status: u32) -> Option<Self> {
+        u16::try_from(status).ok().filter(|s| (100..=599).contains(s)).map(Self::HttpStatus)
+    }
+
+    /// The stored code.
+    #[must_use]
+    pub fn code(self) -> String {
+        match self {
+            Self::AddressRefused => "address-refused".to_owned(),
+            Self::Dns => "dns-failed".to_owned(),
+            Self::Connect => "connect-failed".to_owned(),
+            Self::Tls => "tls-failed".to_owned(),
+            Self::Timeout => "timeout".to_owned(),
+            Self::Redirect => "redirect".to_owned(),
+            Self::HttpStatus(status) => format!("http-{status}"),
+        }
+    }
+}
+
+/// The result of one health probe.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HealthResult {
+    Reachable,
+    NotReachable(ProbeFailure),
+}
+
+/// The report of a claimed health probe. The two numbers are the values of the claim.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HealthReport {
+    pub agent: AgentId,
+    pub route_generation: i64,
+    pub claim_seq: i64,
+    pub result: HealthResult,
+}
+
 /// What the gateway observed. No admin writes it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Observation {
@@ -551,6 +603,29 @@ mod tests {
         let change = CredentialChange::Set(NewCredential { blob, expected_generation: 3 });
         let text = format!("{change:?}");
         assert!(text.contains("SealedBlob(58 bytes)") && !text.contains("171"), "{text}");
+    }
+
+    #[test]
+    fn each_failure_has_its_code() {
+        let rows = [
+            (ProbeFailure::AddressRefused, "address-refused"),
+            (ProbeFailure::Dns, "dns-failed"),
+            (ProbeFailure::Connect, "connect-failed"),
+            (ProbeFailure::Tls, "tls-failed"),
+            (ProbeFailure::Timeout, "timeout"),
+            (ProbeFailure::Redirect, "redirect"),
+            (ProbeFailure::http(503).expect("a status"), "http-503"),
+        ];
+        for (failure, code) in rows {
+            assert_eq!(failure.code(), code);
+        }
+        // 65636 is 100 after a cast to `u16`.
+        for status in [0, 99, 600, 65_636] {
+            assert_eq!(ProbeFailure::http(status), None, "{status}");
+        }
+        for status in [100, 599] {
+            assert!(ProbeFailure::http(status).is_some(), "{status}");
+        }
     }
 
     #[test]

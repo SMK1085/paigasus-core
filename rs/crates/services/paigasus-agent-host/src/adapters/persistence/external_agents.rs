@@ -11,6 +11,9 @@
 //!
 //! **A claim of health probes** locks only rows of `agent_observation`, and it never waits for a
 //! row lock (SMA-1047). It reads the values of the agents in a new statement after the lock.
+//!
+//! **A report** locks only the row of `agent_observation`, and it waits for that lock. An admin write
+//! locks the `agent` row first and that row second. A report locks no second row, so no deadlock occurs.
 
 use std::time::Duration;
 
@@ -18,7 +21,7 @@ use async_trait::async_trait;
 use jiff::Timestamp;
 use paigasus_agent_host_core::external_agent::{
     ChangeAction, ChangeAuthor, ChangeCredential, ChangeRecord, ClaimedProbe, CredentialChange, CredentialResult, EntryPath, ExternalAgentFields, ExternalAgentPatch, ExternalAgentProtocol,
-    ExternalAgentRecord, NewCredential, Observation, ProbeClaim, ProbeTiming, Reachability, ResealCandidate, ResealWrite, SealedBlob, UrlChange, UrlMark,
+    ExternalAgentRecord, HealthReport, HealthResult, NewCredential, Observation, ProbeClaim, ProbeTiming, Reachability, ResealCandidate, ResealWrite, SealedBlob, UrlChange, UrlMark,
 };
 use paigasus_agent_host_core::ids::{AgentId, PrincipalId};
 use paigasus_agent_host_core::ports::ExternalAgentRegistry;
@@ -156,6 +159,33 @@ pub const READ_CLAIMED_SQL: &str = "SELECT a.org_id, a.id, o.health_claim_seq, x
      JOIN agent_observation o ON o.org_id = k.org_id AND o.agent_id = k.agent_id \
      JOIN agent_external x ON x.org_id = k.org_id AND x.agent_id = k.agent_id \
      JOIN agent a ON a.org_id = k.org_id AND a.id = k.agent_id WHERE a.kind = 'external' AND a.archived_at IS NULL";
+
+/// `$1` = org, `$2` = agent. The lock of a report. The checks are in the next statement, because a
+/// statement that waits here reads the other tables as they were before the wait.
+const LOCK_OBSERVATION_SQL: &str = "SELECT 1 AS locked FROM agent_observation WHERE org_id = $1 AND agent_id = $2 FOR UPDATE";
+
+/// The side tables of a report, for an external agent that is not archived.
+macro_rules! of_active_external {
+    () => {
+        " FROM agent_external x JOIN agent a ON a.org_id = x.org_id AND a.id = x.agent_id \
+         WHERE o.org_id = $1 AND o.agent_id = $2 AND x.org_id = o.org_id AND x.agent_id = o.agent_id AND a.kind = 'external' AND a.archived_at IS NULL "
+    };
+}
+
+/// `$3` = generation, `$4` = claim, `$5` = reachability, `$6` = reason.
+pub const APPLY_HEALTH_SQL: &str = concat!(
+    "UPDATE agent_observation o SET reachability = $5::text, reachability_reason = $6, last_check_at = now(), \
+     last_success_at = CASE WHEN $5::text = 'reachable' THEN now() ELSE o.last_success_at END, health_claim_expires_at = NULL",
+    of_active_external!(),
+    "AND x.route_generation = $3 AND o.health_claim_seq = $4"
+);
+
+/// `$3` = generation, `$4` = claim. The claim is right and the route changed: probe again at once.
+pub const REQUEUE_SQL: &str = concat!(
+    "UPDATE agent_observation o SET health_claim_expires_at = NULL, health_due_at = now()",
+    of_active_external!(),
+    "AND x.route_generation <> $3 AND o.health_claim_seq = $4"
+);
 
 /// The registry of external agents on a Postgres pool.
 #[derive(Debug, Clone)]
@@ -675,5 +705,26 @@ impl ExternalAgentRegistry for PgExternalAgentRegistry {
             probes,
             oldest_due_age: Some(oldest_due_age),
         })
+    }
+
+    async fn report_health(&self, report: &HealthReport) -> Result<bool, RegistryError> {
+        let key = || vec![report.agent.org().into(), report.agent.uuid().into()];
+        let fence = || [key(), vec![report.route_generation.into(), report.claim_seq.into()]].concat();
+        let (reachability, reason) = match report.result {
+            HealthResult::Reachable => (Reachability::Reachable, String::new()),
+            HealthResult::NotReachable(failure) => (Reachability::NotReachable, failure.code()),
+        };
+        let tx = self.db.begin().await.map_err(store)?;
+        if tx.query_one_raw(stmt(LOCK_OBSERVATION_SQL, key())).await.map_err(store)?.is_none() {
+            return Ok(false);
+        }
+        let mut values = fence();
+        values.extend([reachability.as_str().into(), reason.into()]);
+        let applied = tx.execute_raw(stmt(APPLY_HEALTH_SQL, values)).await.map_err(store)?.rows_affected() > 0;
+        if !applied {
+            tx.execute_raw(stmt(REQUEUE_SQL, fence())).await.map_err(store)?;
+        }
+        tx.commit().await.map_err(store)?;
+        Ok(applied)
     }
 }

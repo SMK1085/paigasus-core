@@ -10,11 +10,13 @@ mod support;
 use std::time::Duration;
 
 use paigasus_agent_host::adapters::persistence::external_agents::PgExternalAgentRegistry;
-use paigasus_agent_host_core::external_agent::{ClaimedProbe, CredentialChange, ExternalAgentPatch, ExternalAgentProtocol, ProbeClaim, ProbeTiming};
+use paigasus_agent_host_core::external_agent::{
+    ClaimedProbe, CredentialChange, ExternalAgentPatch, ExternalAgentProtocol, HealthReport, HealthResult, NewCredential, Observation, ProbeClaim, ProbeFailure, ProbeTiming, Reachability,
+};
 use paigasus_agent_host_core::ids::AgentId;
 use paigasus_agent_host_core::ports::ExternalAgentRegistry;
-use sea_orm::{ConnectionTrait, DatabaseConnection, TransactionTrait};
-use support::external::{URL, external_fields, key_author, register};
+use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, Statement, TransactionTrait};
+use support::external::{URL, blob, external_fields, key_author, observation_state, register};
 use support::inbox::migrated_postgres;
 use support::scalar_i64;
 use uuid::Uuid;
@@ -44,6 +46,26 @@ fn ids(claim: &ProbeClaim) -> Vec<AgentId> {
     let mut ids: Vec<_> = claim.probes.iter().map(|p| p.agent.clone()).collect();
     ids.sort_by_key(AgentId::uuid);
     ids
+}
+
+/// A report of a health probe.
+fn health(agent: &AgentId, route_generation: i64, claim_seq: i64, result: HealthResult) -> HealthReport {
+    HealthReport {
+        agent: agent.clone(),
+        route_generation,
+        claim_seq,
+        result,
+    }
+}
+
+/// Send a report. `false` means that the fence refused it.
+async fn report(db: &DatabaseConnection, report: HealthReport) -> bool {
+    PgExternalAgentRegistry::new(db.clone()).report_health(&report).await.expect("report")
+}
+
+/// The stored observation.
+async fn observation(db: &DatabaseConnection, agent: &AgentId) -> Observation {
+    PgExternalAgentRegistry::new(db.clone()).get(agent.uuid()).await.expect("get").expect("the agent").observation
 }
 
 /// Set columns of the observation of an agent.
@@ -247,4 +269,200 @@ async fn a_claim_during_a_change_of_the_health_path_gets_the_new_path() {
     let after = claim(&db, 10).await;
     // One step for the reset, and one for the claim.
     assert_eq!(after.probes.iter().map(|p| (p.health_path.as_deref(), p.claim_seq)).collect::<Vec<_>>(), [(Some("/new"), 2)]);
+}
+
+#[tokio::test]
+async fn a_health_result_is_stored() {
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    let id = agent(1);
+    register(&db, &id, "a").await;
+    set(&db, &id, "credential_result = 'refused'").await;
+
+    claim(&db, 10).await;
+    let due = due_us(&db, &id).await;
+    assert!(report(&db, health(&id, 1, 1, HealthResult::Reachable)).await);
+    assert_eq!(due_us(&db, &id).await, due, "the report does not set the due time");
+    // No claim is open, and the credential result stays (criterion 3).
+    assert_eq!(observation_state(&db, &id).await, "reachable refused false false false false 1");
+    let first = observation(&db, &id).await;
+    assert_eq!((first.reachability, first.reason.as_str()), (Reachability::Reachable, ""));
+    assert!(first.last_check_at.is_some(), "the time of the check");
+    assert_eq!(first.last_success_at, first.last_check_at);
+
+    set(&db, &id, "health_due_at = now() - interval '1 second'").await;
+    claim(&db, 10).await;
+    let due = due_us(&db, &id).await;
+    assert!(report(&db, health(&id, 1, 2, HealthResult::NotReachable(ProbeFailure::Timeout))).await);
+    assert_eq!(due_us(&db, &id).await, due, "the report does not set the due time");
+    assert_eq!(observation_state(&db, &id).await, "not_reachable refused false false false false 2");
+    let second = observation(&db, &id).await;
+    assert_eq!((second.reachability, second.reason.as_str()), (Reachability::NotReachable, "timeout"));
+    assert!(second.last_check_at > first.last_check_at, "{second:?}");
+    assert_eq!(second.last_success_at, first.last_success_at);
+}
+
+#[tokio::test]
+async fn a_report_with_an_old_claim_or_generation_changes_nothing() {
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    let id = agent(1);
+    register(&db, &id, "a").await;
+    claim(&db, 10).await;
+    let before = observation_state(&db, &id).await;
+    assert_eq!(before, "not_checked not_known false false false true 1");
+
+    let other_org = AgentId::new(Uuid::from_u128(0x600), id.uuid());
+    // The two rows with the generation 0: only the right claim can make the agent due again.
+    for (agent, generation, seq) in [(&id, 1, 0), (&id, 1, 2), (&other_org, 1, 1), (&id, 0, 0), (&id, 0, 2)] {
+        assert!(!report(&db, health(agent, generation, seq, HealthResult::Reachable)).await, "{agent:?} {generation} {seq}");
+        assert_eq!(observation_state(&db, &id).await, before, "{agent:?} {generation} {seq}");
+    }
+}
+
+/// The end of a claim only permits a second claim. The sequence is the fence.
+#[tokio::test]
+async fn an_ended_claim_applies_until_a_second_claim() {
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    let id = agent(1);
+    register(&db, &id, "a").await;
+    claim(&db, 10).await;
+    set(&db, &id, "health_claim_expires_at = now() - interval '1 second', health_due_at = now() - interval '1 second'").await;
+    assert!(report(&db, health(&id, 1, 1, HealthResult::Reachable)).await);
+
+    assert_eq!(claim(&db, 10).await.probes.len(), 1);
+    assert!(!report(&db, health(&id, 1, 1, HealthResult::NotReachable(ProbeFailure::Connect))).await);
+    assert_eq!(observation(&db, &id).await.reachability, Reachability::Reachable);
+}
+
+#[tokio::test]
+async fn a_report_after_a_route_change_makes_the_agent_due() {
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    let id = agent(1);
+    register(&db, &id, "a").await;
+    claim(&db, 10).await;
+    let patch = ExternalAgentPatch {
+        enabled: Some(false),
+        ..Default::default()
+    };
+    PgExternalAgentRegistry::new(db.clone())
+        .update(&id, None, &patch, &CredentialChange::Keep, &key_author())
+        .await
+        .expect("disable");
+
+    assert!(!report(&db, health(&id, 1, 1, HealthResult::Reachable)).await);
+    assert_eq!(observation(&db, &id).await.reachability, Reachability::NotChecked);
+    let next = claim(&db, 10).await;
+    assert_eq!(next.probes.iter().map(|p| (p.claim_seq, p.route_generation)).collect::<Vec<_>>(), [(2, 2)]);
+}
+
+#[tokio::test]
+async fn a_report_for_an_archived_agent_changes_nothing() {
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    let id = agent(1);
+    register(&db, &id, "a").await;
+    claim(&db, 10).await;
+    PgExternalAgentRegistry::new(db.clone()).archive(&id, &key_author()).await.expect("archive");
+    for generation in [1, 99] {
+        assert!(!report(&db, health(&id, generation, 1, HealthResult::Reachable)).await, "{generation}");
+        // The fifth value: the due time is `infinity`.
+        assert_eq!(observation_state(&db, &id).await, "not_checked not_known false false true false 1", "{generation}");
+    }
+}
+
+/// The health path is no route value, so only the step of the sequence refuses the late result.
+#[tokio::test]
+async fn a_late_result_for_the_old_health_path_changes_nothing() {
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    let id = agent(1);
+    let registry = PgExternalAgentRegistry::new(db.clone());
+    let mut fields = external_fields();
+    fields.health_path = Some("/old".to_owned());
+    registry.register(&id, "a", &fields, None, 50, &key_author()).await.expect("register");
+    assert_eq!(claim(&db, 10).await.probes.iter().map(|p| p.claim_seq).collect::<Vec<_>>(), [1]);
+
+    let holder = db.begin().await.expect("begin");
+    holder.execute_unprepared("LOCK TABLE agent_change IN SHARE MODE").await.expect("lock the table");
+    // The update makes its writes. Then it waits at the insert into `agent_change`.
+    let update = tokio::spawn({
+        let id = id.clone();
+        async move {
+            let patch = ExternalAgentPatch {
+                health_path: Some(Some("/new".to_owned())),
+                ..Default::default()
+            };
+            registry.update(&id, None, &patch, &CredentialChange::Keep, &key_author()).await
+        }
+    });
+    wait_for_lock_waits(&db, 1).await;
+    // The report waits for the observation row of the update.
+    let late = tokio::spawn({
+        let (db, late) = (db.clone(), health(&id, 1, 1, HealthResult::Reachable));
+        async move { PgExternalAgentRegistry::new(db).report_health(&late).await }
+    });
+    wait_for_lock_waits(&db, 2).await;
+
+    holder.commit().await.expect("release");
+    update.await.expect("the task").expect("the update");
+    assert_eq!(late.await.expect("the task"), Ok(false));
+    assert_eq!(observation(&db, &id).await.reachability, Reachability::NotChecked);
+    let after = claim(&db, 10).await;
+    assert_eq!(after.probes.iter().map(|p| (p.health_path.as_deref(), p.claim_seq)).collect::<Vec<_>>(), [(Some("/new"), 3)]);
+}
+
+/// The new credential changes the generation and not the sequence. So the report must read the
+/// generation after its wait.
+#[tokio::test]
+async fn a_health_report_that_waits_for_a_new_credential_is_not_stored() {
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    let id = agent(1);
+    register(&db, &id, "a").await;
+    assert_eq!(claim(&db, 10).await.probes.iter().map(|p| (p.claim_seq, p.route_generation)).collect::<Vec<_>>(), [(1, 1)]);
+
+    let holder = db.begin().await.expect("begin");
+    holder.execute_unprepared("LOCK TABLE agent_change IN SHARE MODE").await.expect("lock the table");
+    let write = tokio::spawn({
+        let (registry, id) = (PgExternalAgentRegistry::new(db.clone()), id.clone());
+        async move {
+            let credential = NewCredential {
+                blob: blob(1),
+                expected_generation: 0,
+            };
+            registry.set_credential(&id, 1, &credential, &key_author()).await
+        }
+    });
+    wait_for_lock_waits(&db, 1).await;
+    let late = tokio::spawn({
+        let (db, late) = (db.clone(), health(&id, 1, 1, HealthResult::Reachable));
+        async move { PgExternalAgentRegistry::new(db).report_health(&late).await }
+    });
+    wait_for_lock_waits(&db, 2).await;
+
+    holder.commit().await.expect("release");
+    assert_eq!(write.await.expect("the task").expect("the write").route_generation, 2);
+    assert_eq!(late.await.expect("the task"), Ok(false));
+    // Not checked, due now, and no open claim.
+    assert_eq!(observation_state(&db, &id).await, "not_checked not_known false true false false 1");
+}
+
+/// Criteria 4 and 13: the probe work changes no value of an admin, and it adds no change row.
+#[tokio::test]
+async fn a_report_changes_no_value_of_the_registry() {
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    let id = agent(1);
+    register(&db, &id, "a").await;
+    let values = async || {
+        let sql = format!(
+            "SELECT to_jsonb(a)::text AS agent, to_jsonb(x)::text AS external, (SELECT count(*) FROM agent_change) AS changes \
+             FROM agent a JOIN agent_external x ON x.org_id = a.org_id AND x.agent_id = a.id WHERE a.id = '{}'",
+            id.uuid()
+        );
+        let row = db.query_one_raw(Statement::from_string(DatabaseBackend::Postgres, sql)).await.expect("query").expect("the agent");
+        let text = |column: &str| row.try_get::<String>("", column).expect("a text");
+        (text("agent"), text("external"), row.try_get::<i64>("", "changes").expect("a count"))
+    };
+    let before = values().await;
+    assert_eq!(before.2, 1, "the registration");
+
+    assert_eq!(claim(&db, 10).await.probes.len(), 1);
+    assert!(report(&db, health(&id, 1, 1, HealthResult::Reachable)).await);
+    assert_eq!(values().await, before);
 }

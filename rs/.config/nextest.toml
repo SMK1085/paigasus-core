@@ -260,8 +260,9 @@ filter = 'package(=paigasus-agent-host) and binary(external_agents_pg)'
 retries = 0
 
 [[profile.default.overrides]]
-# SMA-1047: `agent_probes_pg` has race tests (a claim of health probes against a second claim and
-# against an admin write). A retry would hide a failure. The same rule as for `agent_registry_pg`.
+# SMA-1047: `agent_probes_pg` has race tests (a claim of health probes against a second claim, and
+# a claim and a report against an admin write). A retry would hide a failure. The same rule as for
+# `agent_registry_pg`.
 filter = 'package(=paigasus-agent-host) and binary(agent_probes_pg)'
 retries = 0
 
