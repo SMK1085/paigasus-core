@@ -27,7 +27,10 @@ use paigasus_observability::names;
 use paigasus_proto::paigasus::agents::v1 as pb;
 use serde_json::{Value, json};
 use support::agent_calls::Calls;
-use support::agent_proxy::{AGENT_NAME, Names, ORG, OTHER_ORG, PLATFORM, ROOT, Seen, Setup, TestAgent, TestGateway, Who, agent_prn, principal, route_to, sealed_for, sealed_to, sse};
+use support::agent_proxy::{
+    AGENT_HEADER, AGENT_NAME, AGENT_SECRET, Names, ORG, OTHER_ORG, OnDrop, PLATFORM, ROOT, Seen, Setup, TestAgent, TestGateway, Who, agent_prn, echo, gateway_with, holding, input, principal, request,
+    route_to, sealed_for, sealed_route, sealed_to, send, serve, sse,
+};
 use support::limits::{Sent, limits, rules};
 use support::model_iam::{OTHER_PUBLIC_KEY, org_prn};
 use tower::ServiceExt;
@@ -35,28 +38,6 @@ use uuid::Uuid;
 
 const RUN: &str = "/agents/bot/ag-ui";
 const SECRET: &str = "canary-agent-secret-9e1f";
-
-fn input(thread: &str) -> Value {
-    json!({"threadId": thread, "runId": "client-run", "messages": [{"id": "m1", "role": "user", "content": "canary-content-77"}], "tools": [], "context": [], "state": {}})
-}
-
-fn request(method: &str, path: &str, token: &str, headers: &[(&str, &str)], body: impl Into<Body>) -> Request<Body> {
-    let mut builder = Request::builder().method(method).uri(path);
-    if !token.is_empty() {
-        builder = builder.header("authorization", if token.contains(' ') { token.to_owned() } else { format!("Bearer {token}") });
-    }
-    for (name, value) in headers {
-        builder = builder.header(*name, *value);
-    }
-    builder.body(body.into()).unwrap()
-}
-
-async fn send(gateway: &TestGateway, request: Request<Body>) -> Sent {
-    let answer = gateway.app.clone().oneshot(request).await.unwrap();
-    let (status, headers) = (answer.status(), answer.headers().clone());
-    let body = axum::body::to_bytes(answer.into_body(), usize::MAX).await.unwrap();
-    Sent { status, headers, body }
-}
 
 async fn run(gateway: &TestGateway, token: &str, body: &Value) -> Sent {
     send(gateway, request("POST", RUN, token, &[("content-type", "application/json")], body.to_string())).await
@@ -75,13 +56,6 @@ fn events(text: &str) -> Vec<Value> {
         .filter_map(|e| e.strip_prefix("data: "))
         .map(|e| serde_json::from_str(&e.replace("\ndata: ", "\n")).unwrap())
         .collect()
-}
-
-/// An agent that starts and finishes a run with the ids of its input.
-fn echo(seen: &Seen) -> Response {
-    let body = seen.json();
-    let event = |kind: &str| format!("data: {}\n\n", json!({"type": kind, "threadId": body["threadId"], "runId": body["runId"]}));
-    sse(event("RUN_STARTED") + &event("RUN_FINISHED"))
 }
 
 /// The line of the log for each ended run.
@@ -692,6 +666,8 @@ async fn each_failure_of_the_run_step_has_its_reason() {
         let sent = send(&gateway, call(label, &input("t"))).await;
         let r = gateway.calls.records().pop().expect("a record");
         assert_eq!((r.label.as_str(), r.reason, r.status, sent.status.as_u16()), (label, Some(want), 502, 502));
+        assert_eq!((r.stream, r.stream_end, r.org_id, r.claimed_org_id), (false, None, Some(ORG), None), "{label}");
+        assert!(r.agent_id.is_some() && r.principal_prn == principal(10), "{label}");
         assert!(r.agent_run_id.is_some(), "{label}");
         // The credential opens before the gateway binds the thread.
         assert_eq!(r.bound_thread_id.is_empty(), label == "sealed", "{label}");
@@ -988,15 +964,6 @@ fn text_event(text: &str) -> Bytes {
     Bytes::from(format!("data: {}\n\n", json!({"type": "TEXT_MESSAGE_CONTENT", "messageId": "m", "delta": text})))
 }
 
-/// Tells when the answer body of the agent is dropped.
-struct OnDrop(Arc<AtomicBool>);
-
-impl Drop for OnDrop {
-    fn drop(&mut self) {
-        self.0.store(true, Ordering::SeqCst);
-    }
-}
-
 async fn wait_for(flag: &AtomicBool) {
     tokio::time::timeout(Duration::from_secs(5), async {
         while !flag.load(Ordering::SeqCst) {
@@ -1005,22 +972,6 @@ async fn wait_for(flag: &AtomicBool) {
     })
     .await
     .expect("the request to the agent ends");
-}
-
-/// An agent that sends `first` and then nothing, and the flag of its end.
-async fn holding(first: Bytes) -> (TestAgent, Arc<AtomicBool>) {
-    let dropped = Arc::new(AtomicBool::new(false));
-    let flag = Arc::clone(&dropped);
-    let agent = TestAgent::start(move |_| {
-        let (guard, first) = (OnDrop(Arc::clone(&flag)), first.clone());
-        let body = futures::stream::once(async move { Ok::<_, Infallible>(first) }).chain(futures::stream::once(async move {
-            let _guard = guard;
-            std::future::pending::<Result<Bytes, Infallible>>().await
-        }));
-        sse(Body::from_stream(body))
-    })
-    .await;
-    (agent, dropped)
 }
 
 #[tokio::test]
@@ -1167,15 +1118,6 @@ async fn a_finished_run_frees_its_slot_when_the_agent_holds_the_connection() {
         assert_eq!(sent.text(), "data: {\"type\":\"RUN_FINISHED\",\"runId\":\"r\"}\n\n");
     }
     wait_for(&dropped).await;
-}
-
-/// The router on a real port.
-async fn serve(gateway: &TestGateway) -> std::net::SocketAddr {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let app = gateway.app.clone();
-    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    addr
 }
 
 /// Acceptance criterion 4: a closed client connection closes the connection to the agent in less than 1 s.
@@ -1482,28 +1424,6 @@ async fn raw_events_and_the_error_text_of_the_agent_do_not_reach_the_client() {
 }
 
 // ---- The credential of the agent (SMA-1045) -----------------------------------------------------------
-
-/// The credential of an agent in the registry.
-const AGENT_SECRET: &str = "canary-agent-credential";
-const AGENT_HEADER: &str = "Bearer canary-agent-credential";
-
-/// The route of the agent `id` with its sealed credential. The generation of the credential differs from the
-/// generation of the route.
-fn sealed_route(label: &str, id: u128, url: &str) -> pb::AgentRoute {
-    pb::AgentRoute {
-        sealed_credential: Some(sealed_for(ORG, id, url, 7, AGENT_SECRET)),
-        ..route_to(ORG, label, id, url)
-    }
-}
-
-/// The gateway with `routes`, and the key `key-a` with a right on each agent of [`ORG`].
-async fn gateway_with(setup: Setup, routes: Vec<pb::AgentRoute>) -> TestGateway {
-    let gateway = TestGateway::start(setup).await;
-    gateway.host.serve(routes);
-    gateway.iam.caller("key-a", Who::Key(10, "key-id-a", org_prn(ORG)));
-    gateway.iam.grant(10, &org_prn(ORG));
-    gateway
-}
 
 fn call(label: &str, body: &Value) -> Request<Body> {
     request("POST", &format!("/agents/{label}/ag-ui"), "key-a", &[("content-type", "application/json")], body.to_string())

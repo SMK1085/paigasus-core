@@ -750,6 +750,7 @@ mod tests {
     use tokio::sync::watch;
 
     use super::*;
+    use crate::adapters::agent_client::StreamBroken;
     use crate::application::agent_call::CallFacts;
     use crate::application::agent_routes::AgentRouteSettings;
     use crate::domain::agent_call::CredentialType;
@@ -780,6 +781,10 @@ mod tests {
     const FINISHED: &str = "data: {\"type\":\"RUN_FINISHED\",\"runId\":\"r\"}\n\n";
     const RAW: &str = "data: {\"type\":\"RAW\",\"event\":1}\n\n";
     const TEXT: &str = "data: {\"type\":\"X\"}\n\n";
+    /// A step that breaks the connection to the agent.
+    const BREAK: &str = "break the connection";
+    /// A step that makes the relay task panic.
+    const PANIC: &str = "panic the relay";
 
     /// The registry: the generation of the agent `bot`, or `None` for a disabled agent, or its complete route, or
     /// an outage.
@@ -890,7 +895,11 @@ mod tests {
             draft.stream_started();
             let upstream = stream::iter(steps).then(|(secs, text)| async move {
                 tokio::time::sleep(Duration::from_secs(secs)).await;
-                Ok(Bytes::from_static(text.as_bytes()))
+                match text {
+                    BREAK => Err(StreamBroken),
+                    PANIC => panic!("an upstream that panics in the relay task"),
+                    _ => Ok(Bytes::from_static(text.as_bytes())),
+                }
             });
             let relay = Relay {
                 upstream: upstream.chain(stream::pending()).boxed(),
@@ -1132,6 +1141,127 @@ mod tests {
             run.registry(registry);
             let (events, .., outcome) = run.finish().await;
             assert_eq!((kinds(&events), outcome.as_str()), (vec!["RUN_FINISHED"], "completed"));
+        }
+    }
+
+    // ---- The record of a stream (SMA-1044) -----------------------------------------------------------
+
+    /// What ends the stream from outside.
+    enum Outside {
+        Nothing,
+        Registry(u64, Registry),
+        Closes,
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn each_stream_end_gives_one_record_at_the_end() {
+        const ERROR: &str = "data: {\"type\":\"RUN_ERROR\",\"message\":\"m\"}\n\n";
+        let repeat = |secs, text| std::iter::repeat_n((secs, text), 10_000).collect::<Vec<_>>();
+        // The steps of the agent, what else happens, the end, and the time of the end in seconds. A run with a
+        // final event of the agent waits [`AFTER_END`] for an agent that holds its connection.
+        let cases = [
+            (vec![(10, FINISHED)], Outside::Nothing, StreamEnd::Completed, 15),
+            (vec![(10, ERROR)], Outside::Nothing, StreamEnd::AgentError, 15),
+            (repeat(20, TEXT), Outside::Nothing, StreamEnd::StreamLimit, 3600),
+            (vec![(0, TEXT)], Outside::Nothing, StreamEnd::IdleLimit, 600),
+            (vec![(10, "data: nope\n\n")], Outside::Nothing, StreamEnd::EventRefused, 10),
+            (vec![(10, BREAK)], Outside::Nothing, StreamEnd::Broken, 10),
+            (vec![(10, PANIC)], Outside::Nothing, StreamEnd::Broken, 10),
+            (repeat(10, TEXT), Outside::Registry(100, Registry::Bot(None)), StreamEnd::RouteChanged, 120),
+            (repeat(10, TEXT), Outside::Registry(400, Registry::Down), StreamEnd::RegistryUnavailable, 690),
+            (repeat(10, TEXT), Outside::Closes, StreamEnd::ClientClosed, 55),
+        ];
+        assert!(StreamEnd::ALL.iter().all(|end| cases.iter().any(|c| c.2 == *end)), "a case for each end");
+        for (steps, outside, end, secs) in cases {
+            let panics = steps.iter().any(|(_, text)| *text == PANIC);
+            let mut run = Running::start(steps).await;
+            let mut frames = std::mem::replace(&mut run.frames, stream::empty().boxed());
+            let (stop, mut stopped) = tokio::sync::oneshot::channel::<()>();
+            // The client reads all the time, until it goes away.
+            let client = tokio::spawn(async move {
+                let mut got = Vec::new();
+                loop {
+                    tokio::select! {
+                        biased;
+                        _ = &mut stopped => return got,
+                        frame = frames.next() => match frame {
+                            Some(frame) => got.push(frame),
+                            None => return got,
+                        },
+                    }
+                }
+            });
+            // One second before the end, the stream is open.
+            let last = Duration::from_secs(secs);
+            match &outside {
+                Outside::Registry(at, state) => {
+                    tokio::time::sleep(Duration::from_secs(*at)).await;
+                    run.registry(state.clone());
+                    tokio::time::sleep(last - Duration::from_secs(at + 1)).await;
+                }
+                Outside::Closes => tokio::time::sleep(last).await,
+                Outside::Nothing => tokio::time::sleep(last - Duration::from_secs(1)).await,
+            }
+            assert!(run.calls.records().is_empty(), "{end:?}: a record while the stream is open");
+            let mut stop = Some(stop);
+            if let Outside::Closes = outside {
+                let _ = stop.take().expect("one time").send(());
+            }
+            let got = client.await.expect("the client");
+            // The relay task can be behind the client. A bound, so that a missing record fails the test.
+            for _ in 0..1000 {
+                if !run.calls.records().is_empty() {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+            let records = run.calls.records();
+            assert_eq!(records.len(), 1, "{end:?}");
+            let r = &records[0];
+            assert_eq!((r.reason, r.status, r.stream, r.stream_end), (None, 200, true, Some(end)), "{end:?}");
+            assert_eq!(r.duration_ms, secs * 1000, "{end:?}");
+            // The route goes into the draft at the admission, which this harness does not run.
+            assert_eq!((r.org_id, r.claimed_org_id), (Some(ORG), None), "{end:?}");
+            assert!(r.agent_run_id.is_some() && !r.bound_thread_id.is_empty(), "{end:?}");
+            let text = run.logs.text();
+            let outcome = if panics { CLIENT_CLOSED } else { end.as_str() };
+            assert_eq!(
+                text.matches(&format!("outcome=\"{outcome}\"")).count() + text.matches(&format!("\"outcome\":\"{outcome}\"")).count(),
+                1,
+                "{end:?}: {text}"
+            );
+            if panics {
+                let last = got.last().expect("a frame of the gateway");
+                assert!(std::str::from_utf8(last).unwrap().contains("The gateway lost the stream."), "{last:?}");
+            }
+            // The record does not change later.
+            tokio::time::sleep(Duration::from_secs(1000)).await;
+            assert_eq!(run.calls.records().len(), 1, "{end:?}");
+        }
+    }
+
+    /// The comments and the final error frame of the gateway are bytes of the answer.
+    #[tokio::test(start_paused = true)]
+    async fn the_bytes_are_the_bytes_of_the_answer() {
+        // The steps, the number of comments, and whether the gateway ends the run.
+        for (steps, want_comments, ended_by_gateway) in [
+            (vec![(0, TEXT)], 39, true),
+            (vec![(0, TEXT), (100, FINISHED), (0, "")], 6, false),
+            (vec![(10, "data: nope\n\n")], 0, true),
+        ] {
+            let mut run = Running::start(steps).await;
+            let (mut bytes, mut comments, mut last) = (0, 0, Bytes::new());
+            while let Some(frame) = run.frames.next().await {
+                bytes += frame.len() as u64;
+                comments += usize::from(frame == KEEPALIVE);
+                last = frame;
+            }
+            assert_eq!(comments, want_comments);
+            let last = std::str::from_utf8(&last).unwrap();
+            assert_eq!(last.contains("RUN_ERROR"), ended_by_gateway, "{last}");
+            let records = run.calls.records();
+            assert_eq!(records.len(), 1);
+            assert_eq!(records[0].response_bytes, bytes, "{want_comments} {ended_by_gateway}");
         }
     }
 }
