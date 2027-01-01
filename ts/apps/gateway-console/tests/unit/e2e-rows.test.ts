@@ -25,6 +25,7 @@
 // SMA-1159 adds R54-R60: the usage pages with the real gateway and the real IAM
 // (usage-gateway.spec.ts, usage-gateway).
 // SMA-1162 adds R61: the Logs page (logs.spec.ts).
+// SMA-1163 adds R62: the record page and the logs of a team (logs.spec.ts).
 import { readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -94,6 +95,7 @@ const ROWS = [
   'R59',
   'R60',
   'R61',
+  'R62',
 ];
 
 describe('the e2e tier covers every row this zone ships', () => {
