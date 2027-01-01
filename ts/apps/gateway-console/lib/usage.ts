@@ -32,10 +32,16 @@ export async function usageClient(): Promise<UsageClient | null> {
   return createUsageClient({ baseUrl, ...(ca === undefined ? {} : { caCertPem: ca.pem }) }, { bearer: accessToken });
 }
 
-/** The header with the correlation id of this request, for each call. */
+/**
+ * The time limit of one usage call. The worst case of the gateway is 14 s (4 s for IAM, 2 s for a
+ * place at the store, 8 s for the read), so the console waits longer than that (SMA-1159).
+ */
+export const USAGE_TIMEOUT_MS = 15_000;
+
+/** The time limit and the header with the correlation id of this request, for each call. */
 export async function usageCallOptions(): Promise<CallOptions> {
   const id = await requestCorrelationId();
-  return id === null ? {} : { headers: { [CORRELATION_HEADER]: id } };
+  return { timeoutMs: USAGE_TIMEOUT_MS, ...(id === null ? {} : { headers: { [CORRELATION_HEADER]: id } }) };
 }
 
 /**
