@@ -58,7 +58,7 @@ const KINDS: ReadonlyMap<UsageDimension, BreakdownKind> = new Map([
   [UsageDimension.PRINCIPAL, 'principal'],
 ]);
 
-const UNKNOWN: Readonly<Record<BreakdownKind, string>> = { model: 'Unknown model', key: 'No API key', team: 'No team', project: 'No project', principal: 'No user' };
+export const UNKNOWN: Readonly<Record<BreakdownKind, string>> = { model: 'Unknown model', key: 'No API key', team: 'No team', project: 'No project', principal: 'No user' };
 
 /** The exact sum of two decimal texts. Null means "no price", not zero. */
 function addDecimals(left: string | null, right: string | null): string | null {

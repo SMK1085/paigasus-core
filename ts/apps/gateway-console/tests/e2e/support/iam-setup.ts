@@ -13,6 +13,8 @@ export const PEOPLE = {
   ada: { subject: 'ada', email: 'ada@example.test' },
   bob: { subject: 'bob', email: 'bob@example.test' },
   carol: { subject: 'carol', email: 'carol@example.test' },
+  // A team administrator with no organization role (SMA-1164).
+  dana: { subject: 'dana', email: 'dana@example.test' },
 } as const satisfies Record<string, FakeUser>;
 
 /** The models of organization A. USD per one million tokens; `null`: no price. */
@@ -33,8 +35,11 @@ export type Seed = {
   readonly ada: Person;
   readonly bob: Person;
   readonly carol: Person;
+  readonly dana: Person;
   /** The API key of a service account of organization A. */
   readonly serviceAccountToken: string;
+  /** The API key of a service account of the team of organization A. */
+  readonly teamAccountToken: string;
   /** The API key that the gateway uses for its own calls to IAM. */
   readonly gatewayToken: string;
 };
@@ -80,7 +85,7 @@ export async function seedIam(httpUrl: string, idp: FakeIdp): Promise<Seed> {
   const madeTeam = await admin<{ prn: string }>('POST', `/v1/organizations/${orgA.id}/teams`, { slug: 'platform', name: 'Platform Team' });
   const team = { prn: madeTeam.prn, id: uuidOf(madeTeam.prn) };
 
-  const [ada, bob, carol] = [await person(PEOPLE.ada), await person(PEOPLE.bob), await person(PEOPLE.carol)];
+  const [ada, bob, carol, dana] = [await person(PEOPLE.ada), await person(PEOPLE.bob), await person(PEOPLE.carol), await person(PEOPLE.dana)];
   await grant(ada.prn, 'org_admin', orgA.prn);
   await grant(ada.prn, 'gateway_user', orgA.prn);
   await admin('POST', '/v1/memberships', { principal_prn: bob.prn, node_prn: orgA.prn });
@@ -90,6 +95,9 @@ export async function seedIam(httpUrl: string, idp: FakeIdp): Promise<Seed> {
   await grant(bob.prn, 'team_member', team.prn);
   await grant(bob.prn, 'gateway_user', orgA.prn);
   await grant(carol.prn, 'org_admin', orgB.prn);
+  // The call of carol makes the one record of organization B (SMA-1164).
+  await grant(carol.prn, 'gateway_user', orgB.prn);
+  await grant(dana.prn, 'team_admin', team.prn);
 
   const gatewayAccount = await serviceAccount(platformOrg.prn, 'paigasus-gateway');
   const gatewayToken = await gatewayAccount.token();
@@ -97,6 +105,9 @@ export async function seedIam(httpUrl: string, idp: FakeIdp): Promise<Seed> {
   const bot = await serviceAccount(orgA.prn, 'ci-bot');
   await grant(bot.prn, 'gateway_user', orgA.prn);
   const serviceAccountToken = await bot.token();
+  const teamBot = await serviceAccount(team.prn, 'team-bot');
+  await grant(teamBot.prn, 'gateway_user', team.prn);
+  const teamAccountToken = await teamBot.token();
 
   // One vendor key, with no base URL: the gateway then calls its `upstream.openai.base_url`.
   const credential = await admin<{ id?: string; credential?: { id: string } }>('PUT', `/v1/organizations/${orgA.id}/model-credentials/openai-main`, {
@@ -107,7 +118,7 @@ export async function seedIam(httpUrl: string, idp: FakeIdp): Promise<Seed> {
   const credentialId = credential.credential?.id ?? credential.id;
   if (credentialId === undefined) throw new Error('IAM returned no credential id');
   for (const model of Object.values(MODELS)) {
-    await admin('PUT', `/v1/organizations/${orgA.id}/models/${model.name}`, {
+    const saved = await admin<{ model: { id: string } }>('PUT', `/v1/organizations/${orgA.id}/models/${model.name}`, {
       credential_id: credentialId,
       vendor_model: model.name,
       state: 'active',
@@ -115,9 +126,11 @@ export async function seedIam(httpUrl: string, idp: FakeIdp): Promise<Seed> {
       context_window_tokens: 128_000,
       ...(model.price !== null && { prices: { input: model.price, output: model.price } }),
     });
+    // A key of a team can call a model of the organization only with a grant of the model to the team.
+    if (model === MODELS.serviceOnly) await admin('PUT', `/v1/models/${saved.model.id}/grants/teams/${team.id}`);
   }
 
-  return { orgA, orgB, team, platform, ada, bob, carol, serviceAccountToken, gatewayToken };
+  return { orgA, orgB, team, platform, ada, bob, carol, dana, serviceAccountToken, teamAccountToken, gatewayToken };
 }
 
 export type AuditEntry = { readonly action: string; readonly resource_prn: string | null; readonly outcome: string };

@@ -26,7 +26,7 @@ export type HeaderProps = {
 function HeaderCell({ column, sort }: { readonly column: LayerColumn; readonly sort: HeaderSort | null }): ReactElement | null {
   const options = column.columnDef.meta?.options;
   if (options === undefined) return null;
-  const className = cn(options.align === 'end' && 'text-right', options.nowrap === true && 'whitespace-nowrap') || undefined;
+  const className = cn(options.align === 'end' && 'text-right', options.nowrap === true && 'whitespace-nowrap', options.nowrap === 'cells' && 'sm:whitespace-nowrap') || undefined;
   // A hidden name would give a button that the user cannot see.
   if (options.headerHidden === true) {
     return (

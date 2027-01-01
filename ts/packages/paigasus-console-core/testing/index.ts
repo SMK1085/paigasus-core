@@ -67,4 +67,4 @@ export { issuedTestTls, testTls, type IssuedTlsMaterial, type TlsMaterial } from
 export { startTlsTerminator, type TerminatorRoute } from './tls-terminator';
 export { devUsageWorld } from './dev-usage';
 export { startFakeUsage, usageError, type FakeUsage, type FakeUsageCall, type FakeUsageHandlers } from './fake-usage';
-export { probeUsageReport, type UsageProbe } from './usage-probe';
+export { probeRecordPage, probeUsageRecord, probeUsageReport, type UsageProbe } from './usage-probe';

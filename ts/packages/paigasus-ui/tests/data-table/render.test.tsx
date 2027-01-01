@@ -303,4 +303,18 @@ describe('a column with nowrap', () => {
     expect(cells[0]).toHaveClass('whitespace-nowrap', 'font-mono');
     expect(cells[1]).not.toHaveClass('whitespace-nowrap');
   });
+
+  it("with 'cells', lets the header wrap on a narrow window and keeps the cells on one line", () => {
+    const narrow = defineDataTable<Person>({
+      rowId: (row) => row.id,
+      columns: (col) => [col.accessor('name', { header: 'Name', rowHeader: true, nowrap: 'cells' }), col.accessor('age', { header: 'Age', align: 'end', nowrap: 'cells' })],
+    });
+    render(<DataTable table={narrow} rows={PEOPLE.slice(0, 1)} mode={COMPLETE} label="People" />);
+    for (const header of screen.getAllByRole('columnheader')) {
+      expect(header).toHaveClass('sm:whitespace-nowrap');
+      expect(header).not.toHaveClass('whitespace-nowrap');
+    }
+    expect(screen.getByRole('rowheader')).toHaveClass('whitespace-nowrap');
+    expect(screen.getByRole('cell')).toHaveClass('whitespace-nowrap');
+  });
 });

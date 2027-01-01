@@ -7,6 +7,7 @@ import { cleanup, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ZoneProvider } from '@paigasus/app-shell';
 import type { PaigasusError } from '@paigasus/sdk/errors';
+import { reportLinks } from '../../app/(console)/logs/links';
 import { UsageFrame } from '../../app/(console)/usage/frame';
 import type { FacetsView, UsageLoad } from '../../app/(console)/usage/load';
 import { parseUsageQuery, type RawQuery } from '../../app/(console)/usage/query';
@@ -16,12 +17,23 @@ import { expectNoAxeViolations } from '../support/axe';
 import { answer, point, UsageDimension, UsageVisibility } from '../support/usage-answers';
 
 vi.mock('next/link', () => ({
-  default: ({ href, children }: { href: string; children?: ReactNode }) => <a href={href}>{children}</a>,
+  default: ({ href, prefetch, children }: { href: string; prefetch?: boolean; children?: ReactNode }) => (
+    <a href={href} data-prefetch={String(prefetch)}>
+      {children}
+    </a>
+  ),
 }));
 
 afterEach(cleanup);
 
-const PATH = '/gateway/orgs/0190a100-0000-7000-8000-00000000000a/spend';
+const ORG = '0190a100-0000-7000-8000-00000000000a';
+const PATH = `/gateway/orgs/${ORG}/spend`;
+// A link of the same zone has no base path: Next adds it.
+const LOGS = `/orgs/${ORG}/logs`;
+const KEY = '0190a1e5-0000-7000-8000-0000000000b1';
+const TEAM = '0190a1b2-0000-7000-8000-00000000d003';
+const PROJECT = '0190a1c3-0000-7000-8000-00000000d004';
+const LONG = 'a-local-server/' + 'quantised-and-fine-tuned-'.repeat(4);
 const NOW = new Date('2026-12-31T23:30:00Z');
 const FACETS: FacetsView = { models: [], keys: [], teams: [], projects: [], failed: false, view: 'scope' };
 const PRICED = { requests: 44n, pricedRequests: 2n, noPriceRequests: 42n, costUsd: '3.00' };
@@ -34,9 +46,9 @@ const ALL = [
       { id: 'm2', name: 'local', totals: { requests: 42n, noPriceRequests: 42n } },
     ],
   },
-  { dimension: UsageDimension.API_KEY, rows: [{ id: 'k1', name: 'seeded-bot', keyPrefix: 'pgs_9z', totals: PRICED }] },
-  { dimension: UsageDimension.TEAM, rows: [{ id: 't1', name: 'Team one', totals: PRICED }] },
-  { dimension: UsageDimension.PROJECT, rows: [{ id: 'p1', name: 'Project one', totals: PRICED }] },
+  { dimension: UsageDimension.API_KEY, rows: [{ id: KEY, name: 'seeded-bot', keyPrefix: 'pgs_9z', totals: PRICED }] },
+  { dimension: UsageDimension.TEAM, rows: [{ id: TEAM, name: 'Team one', totals: PRICED }] },
+  { dimension: UsageDimension.PROJECT, rows: [{ id: PROJECT, name: 'Project one', totals: PRICED }] },
   { dimension: UsageDimension.PRINCIPAL, rows: [{ id: 'prn:user', name: 'spend-bot', totals: PRICED }], other: PRICED },
 ];
 
@@ -52,7 +64,12 @@ function load(input: AnswerInput = {}, raw: RawQuery = {}): UsageLoad {
 
 async function show(value: UsageLoad): Promise<ReturnType<typeof render>> {
   if (value.kind === 'unavailable' || value.kind === 'page-error') throw new Error('the frame does not show this load');
-  const frame = await UsageFrame({ load: value, path: PATH, page: 'spend', children: (report, range) => <SpendBody report={report} range={range} /> });
+  const frame = await UsageFrame({
+    load: value,
+    path: PATH,
+    page: 'spend',
+    children: (report, range) => <SpendBody report={report} range={range} links={reportLinks(report, { kind: 'organization', orgId: ORG }, value.query, range)} />,
+  });
   return render(
     <ZoneProvider zone="gateway" zones={{ gateway: '/gateway' }}>
       {frame}
@@ -228,5 +245,47 @@ describe('axe', () => {
   it('has no violation for the administrator view', async () => {
     const view = await show(load());
     await expectNoAxeViolations(view.container);
+  });
+});
+
+describe('the links to the requests', () => {
+  const link = (name: string, text: string): HTMLAnchorElement => within(region(name)).getByRole('link', { name: text });
+
+  it('links the name of a model, key, team and project row, with no prefetch', async () => {
+    await show(load());
+    const at = '1798761600';
+    for (const [name, text, query] of [
+      ['By model', 'gpt', `model=gpt&at=${at}`],
+      ['By API key', 'seeded-bot', `key=${KEY}&at=${at}`],
+      ['By team', 'Team one', `team=${TEAM}&at=${at}`],
+      ['By project', 'Project one', `project=${PROJECT}&at=${at}`],
+    ] as const) {
+      expect(link(name, text).getAttribute('href')).toBe(`${LOGS}?${query}`);
+      expect(link(name, text).getAttribute('data-prefetch')).toBe('false');
+    }
+  });
+
+  it('gives no link in the table by user', async () => {
+    await show(load());
+    expect(within(region('By user')).getByText('spend-bot')).toBeTruthy();
+    expect(within(region('By user')).queryByRole('link')).toBeNull();
+  });
+
+  it('has a link to the requests with no price when there are such requests', async () => {
+    await show(load());
+    const noPrice = screen.getByRole('link', { name: 'Show the requests with no price' });
+    expect(noPrice.getAttribute('href')).toBe(`${LOGS}?noprice=1&at=1798761600`);
+    expect(noPrice.getAttribute('data-prefetch')).toBe('false');
+    cleanup();
+    await show(load({ totals: { requests: 2n, pricedRequests: 2n, costUsd: '3.00' } }));
+    expect(screen.queryByRole('link', { name: 'Show the requests with no price' })).toBeNull();
+  });
+
+  it('cuts a long name on one line, with the whole name in the title', async () => {
+    await show(load({ breakdowns: [{ dimension: UsageDimension.MODEL, rows: [{ id: 'm1', name: LONG, totals: PRICED }] }] }));
+    const name = within(region('By model')).getByText(LONG);
+    expect(name.getAttribute('title')).toBe(LONG);
+    expect(name.className).toContain('truncate');
+    for (const cell of within(region('By model')).getAllByRole('cell')) expect(cell.className).toContain('whitespace-nowrap');
   });
 });

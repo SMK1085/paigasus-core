@@ -315,7 +315,7 @@ A column takes these options. It takes no option of the library.
 | `headerHidden` | `boolean`                           | only a screen reader reads the header                                         |
 | `rowHeader`    | `boolean`                           | the cell is a `<th scope="row">`                                              |
 | `align`        | `'start' \| 'end'`                  | the alignment of the header and the cells                                     |
-| `nowrap`       | `boolean`                           | the header and the cells stay on one line, and a wide table scrolls           |
+| `nowrap`       | `boolean \| 'cells'`                | one line; `'cells'`: the header wraps below `sm`. A wide table scrolls        |
 | `cellProps`    | `(row, context) => attributes`      | `className`, `id`, `data-*` and `aria-*` of the `<td>`                        |
 
 A definition also has these keys:

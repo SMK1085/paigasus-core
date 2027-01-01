@@ -110,6 +110,14 @@ The reader of the usage data uses its own pool of at most 4 connections for each
 (SMA-1156). The server stops a statement after 5 seconds. `UsageService` calls the reader, see
 "Read usage" (SMA-1158).
 
+The gateway console calls the reader through `UsageService`:
+
+| Console page | Calls for one render |
+|---|---|
+| Usage, Spend, and the Usage tab of a team or a project | `GetUsageReport` and `ListUsageFacets` |
+| Logs | `ListUsageRecords` and `ListUsageFacets` |
+| One request | `GetUsageRecord` |
+
 A test on 2026-12-31 measured the reads on PostgreSQL 16.15 (arm64) in Docker (8 CPUs, 8 GB, 1 GB
 of shared memory, default server settings) on an Apple M5 Max. The data was 3 000 000 records over 3
 months and 20 organizations, and 11 900 000 hourly rows over 12 months (about one for each record).
@@ -289,6 +297,64 @@ again.
 `platform_admin`, `org_admin`, `team_admin` and `project_admin` have it.
 
 A month that the retention removed shows zero, and not an error.
+
+## The Logs pages
+
+The gateway console shows single requests: `/gateway/orgs/<org>/logs`, and `…/logs` of a team or a
+project. `ts/apps/gateway-console/README.md` says what each page shows.
+
+Who sees what:
+
+- A caller with `ReadUsage` on the scope sees each request of the scope.
+  For a team or a project, the caller also needs the right to read the node in IAM (see "Read
+  usage"). The console reads a team or project filter of an organization page at the scope of the
+  node. So it does not use the organization scope with a filter for a caller who cannot read the node.
+- A caller with only `ReadOwnUsage` on the organization sees their own requests on the organization
+  pages. Calls of API keys are not included.
+- A caller with no right gets the 403 view. A member who opens the logs of a team or a project gets
+  it too.
+- IAM cannot delete a team or a project. It can only archive one. The usage rows, the links and the
+  lists of an archived team or project work as before.
+- A team or project ID in the URL that IAM does not know gets the 403 view. IAM does not say if the
+  ID exists.
+- A request that does not exist, that is not in the view of the caller, or that the retention
+  removed gets the same 404 view, "Request not found".
+- A team or project list holds calls of API keys only, because a call of a signed-in person has no
+  team and no project.
+
+Limits of the list:
+
+- A page holds at most 50 requests. "Older" goes one page back in time. "Newest" goes to the first
+  page. A list of one page is not the full range.
+- An "Older" link holds the end of the range and a token of the gateway. A changed link, or a token
+  with another range, scope or filter, shows "This page link is not valid any more."
+- A range is at most 366 days. The record retention limits how old a request can be (see
+  "Retention"). The page shows no retention date. It shows one general line when the range starts
+  more than 31 days ago.
+- The Usage and Spend totals come from the hourly sums, which the gateway keeps for longer. So a
+  report can count requests that the list does not have.
+- The list says when requests of the range are missing because the store was not available. The
+  page of one request has no such note.
+- "System calls" shows an empty list: the gateway writes no records of the tool policy judge now.
+- The filters "Model", "Result", "No price" and "Estimated" have no index of their own. Each one
+  reads along the index of the scope, so its time grows with the records of the range.
+
+The links of the Usage and Spend tables open this list with the same range, calls and filters. The
+table "By model" has no link when it has the row "Other", that is, when the report has more than 10
+models. The list filters by the model name, and "Other" can hold a second model with the name of a
+row. The list can differ from a linked row in these cases:
+
+- The retention removed single requests of the range (see above).
+- Requests arrived after the report page was made.
+- A model row: the list filters by the model name. The hourly sums hold no name for a refused call
+  that reached no model, so the row does not count it. The list shows it.
+
+When a person sees `The usage query took too long`:
+
+1. Ask for a shorter time range. The Logs page also accepts a team, a project or an API key filter,
+   which uses an index.
+2. Look at `gateway_usage_reads_total{result="too_slow"}` for the method.
+3. The page of one request has no range. There the person tries again.
 
 ## When the database is down
 

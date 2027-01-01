@@ -11,6 +11,7 @@ import { currentSession, discovery } from '../../../lib/console';
 import { logsPath } from '../../../lib/node-tabs';
 import { usageCallOptions, usageClient, usageState } from '../../../lib/usage';
 import { PageError } from '../../_components/page-error';
+import { reportLinks } from '../logs/links';
 import { logsHref } from '../logs/query';
 import { USAGE_COPY } from './copy';
 import { callsLine, UsageFrame, UsageUnavailable } from './frame';
@@ -39,15 +40,18 @@ export async function nodeUsage(scope: Exclude<UsageScope, { kind: 'organization
     load,
     path,
     page: 'node',
-    children: (report, range) => (
-      <>
-        <UsageBody report={report} range={range} titlePrefix="Usage" />
-        <p className="text-sm">{USAGE_COPY.spendSubtitle}</p>
-        {/* The line above the cards names what the usage numbers include. The spend has its own rule. */}
-        {calls === 'user' || report.visibility === 'own' ? null : <p className="text-muted-foreground text-sm">{callsLine({ page: 'spend', calls, excludedSystem: 0, systemHref: path })}</p>}
-        <SpendBody report={report} range={range} titlePrefix="Spend" />
-      </>
-    ),
+    children: (report, range) => {
+      const links = reportLinks(report, scope, load.query, range);
+      return (
+        <>
+          <UsageBody report={report} range={range} links={links} titlePrefix="Usage" />
+          <p className="text-sm">{USAGE_COPY.spendSubtitle}</p>
+          {/* The line above the cards names what the usage numbers include. The spend has its own rule. */}
+          {calls === 'user' || report.visibility === 'own' ? null : <p className="text-muted-foreground text-sm">{callsLine({ page: 'spend', calls, excludedSystem: 0, systemHref: path })}</p>}
+          <SpendBody report={report} range={range} links={links} titlePrefix="Spend" />
+        </>
+      );
+    },
   });
   // The action "Logs" has the rule of the tab: it shows where the usage of the node shows. It keeps
   // the range and the filters of the page.

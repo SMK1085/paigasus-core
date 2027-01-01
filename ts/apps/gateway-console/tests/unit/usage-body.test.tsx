@@ -8,6 +8,7 @@ import { cleanup, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ZoneProvider } from '@paigasus/app-shell';
 import type { PaigasusError } from '@paigasus/sdk/errors';
+import { reportLinks } from '../../app/(console)/logs/links';
 import { UsageFrame } from '../../app/(console)/usage/frame';
 import type { FacetsView, UsageLoad } from '../../app/(console)/usage/load';
 import { parseUsageQuery, type RawQuery, type UsageRange } from '../../app/(console)/usage/query';
@@ -17,20 +18,31 @@ import { answer, point, UsageDimension, UsageVisibility } from '../support/usage
 import { expectNoAxeViolations } from '../support/axe';
 
 vi.mock('next/link', () => ({
-  default: ({ href, children }: { href: string; children?: ReactNode }) => <a href={href}>{children}</a>,
+  default: ({ href, prefetch, children }: { href: string; prefetch?: boolean; children?: ReactNode }) => (
+    <a href={href} data-prefetch={String(prefetch)}>
+      {children}
+    </a>
+  ),
 }));
 
 afterEach(cleanup);
 
-const PATH = '/gateway/orgs/0190a100-0000-7000-8000-00000000000a/usage';
+const ORG = '0190a100-0000-7000-8000-00000000000a';
+const PATH = `/gateway/orgs/${ORG}/usage`;
+// A link of the same zone has no base path: Next adds it.
+const LOGS = `/orgs/${ORG}/logs`;
+const KEY = '0190a1e5-0000-7000-8000-0000000000b1';
+const TEAM = '0190a1b2-0000-7000-8000-00000000d003';
+const PROJECT = '0190a1c3-0000-7000-8000-00000000d004';
+const LONG = 'a-local-server/' + 'quantised-and-fine-tuned-'.repeat(4);
 const NOW = new Date('2026-12-31T23:30:00Z');
 const FACETS: FacetsView = { models: [{ value: 'gpt', label: 'gpt' }], keys: [], teams: [], projects: [], failed: false, view: 'scope' };
 
 const ALL_BREAKDOWNS = [
   { dimension: UsageDimension.MODEL, rows: [{ id: 'm1', name: 'gpt', totals: { requests: 3n, succeeded: 2n, upstreamErrors: 1n, estimatedRequests: 1n, inputTokens: 100n } }] },
-  { dimension: UsageDimension.API_KEY, rows: [{ id: 'k1', name: 'other-bot', keyPrefix: 'pgs_9z', totals: { requests: 3n } }] },
-  { dimension: UsageDimension.TEAM, rows: [{ id: 't1', name: 'Team one', totals: { requests: 3n, inputTokens: 100n, estimatedRequests: 1n } }] },
-  { dimension: UsageDimension.PROJECT, rows: [{ id: 'p1', name: 'Project one', totals: { requests: 3n } }] },
+  { dimension: UsageDimension.API_KEY, rows: [{ id: KEY, name: 'other-bot', keyPrefix: 'pgs_9z', totals: { requests: 3n } }] },
+  { dimension: UsageDimension.TEAM, rows: [{ id: TEAM, name: 'Team one', totals: { requests: 3n, inputTokens: 100n, estimatedRequests: 1n } }] },
+  { dimension: UsageDimension.PROJECT, rows: [{ id: PROJECT, name: 'Project one', totals: { requests: 3n } }] },
 ];
 
 type AnswerInput = NonNullable<Parameters<typeof answer>[0]>;
@@ -53,7 +65,12 @@ function okLoad(input: AnswerInput = {}, raw: RawQuery = {}): UsageLoad {
 
 async function show(load: UsageLoad): Promise<ReturnType<typeof render>> {
   if (load.kind === 'unavailable' || load.kind === 'page-error') throw new Error('the frame does not show this load');
-  const frame = await UsageFrame({ load, path: PATH, page: 'usage', children: (report, range) => <UsageBody report={report} range={range} /> });
+  const frame = await UsageFrame({
+    load,
+    path: PATH,
+    page: 'usage',
+    children: (report, range) => <UsageBody report={report} range={range} links={reportLinks(report, { kind: 'organization', orgId: ORG }, load.query, range)} />,
+  });
   return render(
     <ZoneProvider zone="gateway" zones={{ gateway: '/gateway' }}>
       {frame}
@@ -298,7 +315,60 @@ describe('the names of a tenant', () => {
   ])('shows %s as text', async (_name, name, shown) => {
     const view = await show(okLoad({ breakdowns: [{ dimension: UsageDimension.MODEL, rows: [{ id: 'a', name }] }] }));
     const text = within(region('By model')).getByText(shown);
-    expect(text.className).toContain('wrap-anywhere');
+    // One line with the whole text in the title (SMA-1164).
+    expect(text.className).toContain('truncate');
+    expect(text.getAttribute('title')).toBe(shown);
     expect(view.container.querySelector('img')).toBeNull();
+  });
+});
+
+describe('the links to the requests', () => {
+  const link = (name: string, text: string): HTMLAnchorElement => within(region(name)).getByRole('link', { name: text });
+
+  it('links the name of a model, key, team and project row, with no prefetch', async () => {
+    await show(okLoad());
+    const at = '1798761600';
+    for (const [name, text, query] of [
+      ['By model', 'gpt', `model=gpt&at=${at}`],
+      ['By API key', 'other-bot', `key=${KEY}&at=${at}`],
+      ['By team', 'Team one', `team=${TEAM}&at=${at}`],
+      ['By project', 'Project one', `project=${PROJECT}&at=${at}`],
+    ] as const) {
+      expect(link(name, text).getAttribute('href')).toBe(`${LOGS}?${query}`);
+      expect(link(name, text).getAttribute('data-prefetch')).toBe('false');
+    }
+  });
+
+  it('gives no link to the row Other and to the card Failed', async () => {
+    await show(
+      okLoad({
+        breakdowns: [
+          { dimension: UsageDimension.MODEL, rows: [{ id: 'm1', name: 'gpt' }], other: { requests: 4n } },
+          { dimension: UsageDimension.TEAM, rows: [{ id: TEAM, name: 'Platform Team' }], other: { requests: 4n } },
+        ],
+      }),
+    );
+    // "Other" can hold a second model with the name of a visible row, so no model has a link.
+    expect(within(region('By model')).queryAllByRole('link')).toHaveLength(0);
+    expect(within(region('By team')).getAllByRole('link')).toHaveLength(1);
+    expect(screen.getAllByText('Failed')[0]?.closest('a')).toBeNull();
+  });
+
+  it('cuts a long name on one line, with the whole name in the title', async () => {
+    await show(okLoad({ breakdowns: [{ dimension: UsageDimension.MODEL, rows: [{ id: 'm1', name: LONG }] }] }));
+    const name = within(region('By model')).getByText(LONG);
+    expect(name.getAttribute('title')).toBe(LONG);
+    expect(name.className).toContain('truncate');
+    // On a narrow window the name column is narrow and the headers wrap, so the table scrolls less.
+    expect(name.closest('th')?.className).toContain('min-w-14 sm:min-w-32');
+    for (const header of within(region('By model')).getAllByRole('columnheader').slice(1)) {
+      expect(header.className.split(' ')).toContain('sm:whitespace-nowrap');
+      expect(header.className.split(' ')).not.toContain('whitespace-nowrap');
+    }
+    // The numbers stay on one line and are never cut.
+    for (const cell of within(region('By model')).getAllByRole('cell')) {
+      expect(cell.className).toContain('whitespace-nowrap');
+      expect(cell.className).not.toContain('truncate');
+    }
   });
 });
