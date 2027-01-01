@@ -4,9 +4,11 @@
 //! of the routes of the external agents.
 
 mod address;
+mod observations;
 mod source;
 mod thread_key;
 
 pub use address::{AgentHostAddress, LookupRules};
+pub use observations::GrpcAgentObservations;
 pub use source::{AGENT_ROUTES_DECODE_LIMIT, GrpcAgentRouteSource, LinkCredential};
 pub use thread_key::ThreadKey;

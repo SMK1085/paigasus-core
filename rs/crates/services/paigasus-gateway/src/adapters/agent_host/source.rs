@@ -173,7 +173,7 @@ fn credential_result_of(result: pb::AgentCredentialResult) -> CredentialResult {
 }
 
 /// The id of the agent PRN `text`. The agent must belong to `org`.
-fn agent_id_of(org: Uuid, text: &str) -> Result<Uuid, AgentSourceError> {
+pub(super) fn agent_id_of(org: Uuid, text: &str) -> Result<Uuid, AgentSourceError> {
     let prn = Prn::parse(text).map_err(|_| AgentSourceError::Decode("agent_prn is not a PRN"))?;
     if prn.service() != "agents" || prn.resource_type() != "agent" {
         return Err(AgentSourceError::Decode("agent_prn is not the PRN of an agent"));

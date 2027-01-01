@@ -1,6 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! The health probe of the external agents (SMA-1047): the result of one probe.
+//! The health probe of the external agents (SMA-1047): the probe work that the agent host gives, the
+//! results, and the port to the agent host.
+
+use std::fmt;
+use std::time::Duration;
+
+use async_trait::async_trait;
+use uuid::Uuid;
+
+use crate::domain::agent_routes::{AgentSourceError, CredentialResult};
 
 /// Why a probe did not reach an agent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -40,4 +49,67 @@ pub enum ProbeResult {
     NotReachable(ProbeFailure),
     /// A fault of the gateway. It gives no report.
     GatewayNotReady,
+}
+
+/// One claimed agent. Its `Debug` does not show the URL or the path.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ProbeWork {
+    pub org: Uuid,
+    pub agent_id: Uuid,
+    pub url: String,
+    pub health_path: Option<String>,
+    /// The `route_generation` of the claim.
+    pub generation: i64,
+    /// Only the agent host reads this text. The report sends it back.
+    pub claim_id: String,
+}
+
+impl fmt::Debug for ProbeWork {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ProbeWork")
+            .field("org", &self.org)
+            .field("agent_id", &self.agent_id)
+            .field("generation", &self.generation)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The answer of one claim.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClaimedWork {
+    /// The number of rows in the answer, with the rows that cannot be probed.
+    pub returned: usize,
+    pub work: Vec<ProbeWork>,
+    /// The length of the claim.
+    pub claim: Duration,
+}
+
+/// What the gateway observed about one agent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Observation {
+    Health {
+        claim_id: String,
+        result: Result<(), ProbeFailure>,
+    },
+    /// What a real call showed about the credential.
+    Credential(CredentialResult),
+}
+
+/// One entry of a report to the agent host.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ObservationReport {
+    pub org: Uuid,
+    pub agent_id: Uuid,
+    /// The `route_generation` of the probe or of the route.
+    pub generation: i64,
+    pub observation: Observation,
+}
+
+/// The probe work and the reports of the agent host.
+#[async_trait]
+pub trait AgentObservations: Send + Sync {
+    /// Claim `max` probes at most.
+    async fn claim(&self, max: u32) -> Result<ClaimedWork, AgentSourceError>;
+    /// Send the entries in their order. The agent host applies them in this order.
+    async fn report(&self, reports: &[ObservationReport]) -> Result<(), AgentSourceError>;
 }
