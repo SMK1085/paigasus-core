@@ -191,6 +191,18 @@ describe('recordView', () => {
     expect(judge.notes).toEqual([]);
   });
 
+  // The note under the fact list gives the reason, so a line for each kind of token adds nothing.
+  it('a judge record has no line for a part of the cost, and a user call with no price keeps its lines', () => {
+    const unpriced = { costStatus: CostStatus.NO_PRICE, costUsd: undefined, inputTokens: 600n, outputTokens: 50n, cacheReadTokens: 400n, priceInput: undefined, priceOutput: undefined };
+    expect(view({ ...unpriced, kind: UsageKind.JUDGE }).parts).toEqual([]);
+    expect(view({ ...unpriced, kind: UsageKind.MODEL }).parts).toEqual(['600 input tokens: no price', '400 cache read tokens: no price', '50 output tokens: no price']);
+  });
+
+  it('says whose key, team and project a judge record names', () => {
+    expect(view({ kind: UsageKind.JUDGE }).callerNote).toBe('The key, team and project are those of the call that the judge checked.');
+    expect(view({ kind: UsageKind.MODEL }).callerNote).toBeNull();
+  });
+
   it('links a judge call to its parent in the same scope', () => {
     const judge = recordView(answer({ kind: UsageKind.JUDGE, parentId: PARENT }), { kind: 'team', orgId: ORG, teamId: TEAM }, NO_EMAILS) as RecordView;
     expect(fact(judge, 'request', 'Call')?.value).toBe('Tool policy judge');

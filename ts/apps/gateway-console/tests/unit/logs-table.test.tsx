@@ -106,6 +106,22 @@ describe('LogsTable', () => {
     expect(cells()).toEqual(['31 Dec 2026, 10:00:05', 'Upstream error 502', 'gptsystem', 'ci-botpgs_1a2b', '–', '–', '–', 'No price', '12.4 s']);
   });
 
+  // The mark takes no width from the name: it is a second line, as the key prefix of a caller is.
+  it('puts the mark of a system call on a second line below the model name', () => {
+    inZone(<LogsTable rows={[{ ...ROW, model: 'judge-model', system: true }]} pager={null} own={false} />);
+    const name = screen.getByText('judge-model');
+    const mark = screen.getByText('system');
+    expect(mark.className).toContain('block');
+    expect(mark.parentElement).toBe(name.parentElement);
+    expect(name.parentElement?.tagName).toBe('TD');
+  });
+
+  it('has no mark when each row of the list is a system call', () => {
+    inZone(<LogsTable rows={[{ ...ROW, system: true }]} pager={null} own={false} mark={false} />);
+    expect(screen.queryByText('system')).toBeNull();
+    expect(cells()[2]).toBe('gpt');
+  });
+
   it('marks estimated tokens and cost with est.', () => {
     inZone(<LogsTable rows={[{ ...ROW, estimated: true, cost: { text: '$1.50', estimated: true } }]} pager={null} own={false} />);
     expect(cells().slice(5, 8)).toEqual(['1,200est.', '40est.', '$1.50est.']);

@@ -31,6 +31,8 @@ export const RECORD_NOTES = {
   noPrice: 'No price. The model had no price when the call ran.',
   /** A call of the tool policy judge has no price by design (SMA-1172). */
   systemNoPrice: 'The operator pays for this call. It has no price here.',
+  /** Below the card "Caller": a judge record takes these fields from the call that caused it. */
+  systemCaller: 'The key, team and project are those of the call that the judge checked.',
   estimated: 'The gateway estimated the tokens. The server sent no usage numbers.',
   asked: 'The gateway asked for usage numbers. If the server refuses the option, turn it off in Models.',
 } as const;
