@@ -148,9 +148,11 @@ pub async fn fake_iam() -> FakeModelIam {
     iam
 }
 
-/// The `[usage]` tables for a Postgres store at `database_url`.
+/// The `[usage]` tables for a Postgres store at `database_url`. No retention: the seeded records
+/// have a fixed date, and the boot tick of a gateway deletes records that are older than the
+/// retention.
 pub fn usage_tables(database_url: &str) -> String {
-    format!("[usage]\nenabled = true\n[usage.store]\nkind = \"postgres\"\ndatabase_url = \"{database_url}\"\n")
+    format!("[usage]\nenabled = true\n[usage.store]\nkind = \"postgres\"\ndatabase_url = \"{database_url}\"\nrecord_retention_months = 0\nrollup_retention_months = 0\n")
 }
 
 pub struct UsageGateway {

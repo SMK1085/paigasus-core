@@ -107,6 +107,8 @@ async fn an_administrator_and_a_member_see_different_views() {
     let all = client.get_usage_report(bearer(ADMIN, by_model(org_prn(ORG)))).await.expect("admin").into_inner();
     assert_eq!(all.visibility, pb::UsageVisibility::Scope as i32);
     assert_eq!(all.totals.as_ref().expect("totals").requests, 3);
+    // The control of the two absent numbers in the own view.
+    assert!(all.excluded_system_requests.is_some() && all.losses.expect("losses").records.is_some());
     let own = client.get_usage_report(bearer(MEMBER, by_model(org_prn(ORG)))).await.expect("member").into_inner();
     assert_eq!(own.visibility, pb::UsageVisibility::Own as i32);
     assert_eq!((own.totals.as_ref().expect("totals").requests, models(&own)), (2, vec!["mine-cheap".to_owned()]));
@@ -132,6 +134,16 @@ async fn an_administrator_and_a_member_see_different_views() {
     assert_eq!((status.code(), reason(&status).as_str()), (Code::NotFound, "usage-record-not-found"));
 }
 
+/// The seeded records are there: three of [`ORG`] and one of [`OTHER`]. A test that expects no
+/// data calls this, so that an empty store cannot make it pass.
+async fn assert_seeded(url: &str) {
+    let db = connect(url).await;
+    for (org, records) in [(ORG, 3), (OTHER, 1)] {
+        let sql = format!("SELECT count(*)::bigint AS n FROM usage_record WHERE org_id = '{org}'");
+        assert_eq!(scalar_i64(&db, &sql).await, records, "{org}");
+    }
+}
+
 /// IAM allows the administrator of [`ORG`] on each PRN. A slot of another organization must read
 /// nothing, with each method.
 #[tokio::test]
@@ -141,39 +153,41 @@ async fn a_forged_organization_slot_reads_nothing() {
     let mut service = spawn_serving(&url, &iam, &upstream.base_url).await;
     service.wait_store().await;
     seed(&url).await;
+    assert_seeded(&url).await;
     let mut client = service.client().await;
     let (since, until) = december();
-    for scope in [team_prn(OTHER, TEAM), project_prn(OTHER, PROJECT)] {
+    for (real, forged) in [(team_prn(ORG, TEAM), team_prn(OTHER, TEAM)), (project_prn(ORG, PROJECT), project_prn(OTHER, PROJECT))] {
         for token in [ADMIN, KEY] {
+            // The control: the same four calls with the real slot give the data.
+            let report = client.get_usage_report(bearer(token, report_of(real.clone(), december()))).await.expect("a report").into_inner();
+            assert_eq!(report.totals.expect("totals").requests, 3, "{real}");
+            let request = pb::ListUsageFacetsRequest {
+                scope_prn: real.clone(),
+                since,
+                until,
+                calls: 0,
+            };
+            let facets = client.list_usage_facets(bearer(token, request.clone())).await.expect("facets").into_inner();
+            assert!(!facets.models.is_empty(), "{real}");
+            let page = client.list_usage_records(bearer(token, records_of(real.clone(), december()))).await.expect("a page").into_inner();
+            assert_eq!(page.records.len(), 3, "{real}");
+            let record = pb::GetUsageRecordRequest {
+                scope_prn: real.clone(),
+                id: page.records[0].id.clone(),
+            };
+            client.get_usage_record(bearer(token, record.clone())).await.expect("the record");
+
+            let request = pb::ListUsageFacetsRequest { scope_prn: forged.clone(), ..request };
+            let record = pb::GetUsageRecordRequest { scope_prn: forged.clone(), ..record };
             let answers = [
-                client.get_usage_report(bearer(token, report_of(scope.clone(), december()))).await.map(drop),
-                client
-                    .list_usage_facets(bearer(
-                        token,
-                        pb::ListUsageFacetsRequest {
-                            scope_prn: scope.clone(),
-                            since,
-                            until,
-                            calls: 0,
-                        },
-                    ))
-                    .await
-                    .map(drop),
-                client.list_usage_records(bearer(token, records_of(scope.clone(), december()))).await.map(drop),
-                client
-                    .get_usage_record(bearer(
-                        token,
-                        pb::GetUsageRecordRequest {
-                            scope_prn: scope.clone(),
-                            id: Uuid::nil().to_string(),
-                        },
-                    ))
-                    .await
-                    .map(drop),
+                client.get_usage_report(bearer(token, report_of(forged.clone(), december()))).await.map(drop),
+                client.list_usage_facets(bearer(token, request)).await.map(drop),
+                client.list_usage_records(bearer(token, records_of(forged.clone(), december()))).await.map(drop),
+                client.get_usage_record(bearer(token, record)).await.map(drop),
             ];
             for answer in answers {
                 let status = answer.expect_err("a forged slot");
-                assert_eq!((status.code(), reason(&status).as_str()), (Code::PermissionDenied, "insufficient-permissions"), "{scope}");
+                assert_eq!((status.code(), reason(&status).as_str()), (Code::PermissionDenied, "insufficient-permissions"), "{forged}");
             }
         }
     }
@@ -189,6 +203,7 @@ async fn no_parameter_shows_another_person() {
     let mut service = spawn_serving(&url, &iam, &upstream.base_url).await;
     service.wait_store().await;
     seed(&url).await;
+    assert_seeded(&url).await;
     let mut client = service.client().await;
     let (since, until) = december();
 
@@ -201,7 +216,9 @@ async fn no_parameter_shows_another_person() {
         model_name: String::new(),
     };
     let calls = [pb::UsageCalls::Unspecified, pb::UsageCalls::User, pb::UsageCalls::System, pb::UsageCalls::All];
+    // Each filter, and the calls that it gives to the administrator and to the member.
     let mut filters: Vec<pb::UsageFilter> = calls.iter().map(|c| pb::UsageFilter { calls: *c as i32, ..none.clone() }).collect();
+    let counts: [(usize, usize); 10] = [(3, 2), (3, 2), (0, 0), (3, 2), (3, 2), (3, 2), (0, 0), (1, 0), (1, 0), (0, 0)];
     filters.extend([
         pb::UsageFilter {
             team_id: TEAM.to_string(),
@@ -236,7 +253,8 @@ async fn no_parameter_shows_another_person() {
         }
     };
     let dimensions = vec![1, 2, 3, 4, 5];
-    for filter in &filters {
+    assert_eq!(filters.len(), counts.len());
+    for (filter, (admin_calls, member_calls)) in filters.iter().zip(counts) {
         let request = pb::GetUsageReportRequest {
             scope_prn: org_prn(ORG),
             since,
@@ -246,8 +264,11 @@ async fn no_parameter_shows_another_person() {
             breakdown_limit: 50,
             breakdown_order: pb::UsageBreakdownOrder::Cost as i32,
         };
+        // The control: the same request gives the administrator the data of the filter.
+        let all = client.get_usage_report(bearer(ADMIN, request.clone())).await.expect("a report").into_inner();
+        assert_eq!(all.totals.as_ref().expect("totals").requests, admin_calls as i64, "{filter:?}");
         let report = client.get_usage_report(bearer(MEMBER, request)).await.expect("a report").into_inner();
-        assert!(report.totals.as_ref().is_some_and(|t| t.requests <= 2), "{report:?}");
+        assert_eq!(report.totals.as_ref().expect("totals").requests, member_calls as i64, "{filter:?}");
         clean(&report.visibility, prost::Message::encode_to_vec(&report), "report");
 
         let request = pb::ListUsageRecordsRequest {
@@ -262,8 +283,10 @@ async fn no_parameter_shows_another_person() {
             page_size: 200,
             page_token: String::new(),
         };
+        let all = client.list_usage_records(bearer(ADMIN, request.clone())).await.expect("a page").into_inner();
+        assert_eq!(all.records.len(), admin_calls, "{filter:?}");
         let page = client.list_usage_records(bearer(MEMBER, request)).await.expect("a page").into_inner();
-        assert!(page.records.len() <= 2, "{}", page.records.len());
+        assert_eq!(page.records.len(), member_calls, "{filter:?}");
         clean(&page.visibility, prost::Message::encode_to_vec(&page), "records");
     }
     for c in calls {
@@ -287,6 +310,8 @@ async fn no_parameter_shows_another_person() {
         page_token: page.next_page_token,
         ..first
     };
+    // The control: the token is good for its owner.
+    client.list_usage_records(bearer(ADMIN, next.clone())).await.expect("the next page");
     let status = client.list_usage_records(bearer(MEMBER, next)).await.unwrap_err();
     assert_eq!((status.code(), reason(&status).as_str()), (Code::InvalidArgument, "usage-request-invalid"));
 
@@ -359,7 +384,8 @@ async fn usage_without_a_grpc_address_still_writes() {
     let mut service = spawn("", &usage_tables(&url), &iam, &upstream.base_url).await;
     service.wait_store().await;
     assert_eq!(service.gateway.chat().await, StatusCode::OK);
-    assert!(!service.capabilities().await.contains("gateway.usage"));
+    let capabilities = service.capabilities().await;
+    assert!(capabilities.contains("gateway.") && !capabilities.contains("gateway.usage"), "{capabilities}");
     let log = service.gateway.log();
     assert!(log.contains("serves no usage reads"), "{log}");
     assert!(service.stop(Duration::from_secs(30)).await.success());
@@ -374,9 +400,12 @@ async fn usage_off_opens_no_port() {
     let mut service = spawn("grpc_addr = \"{grpc}\"", "", &iam, &upstream.base_url).await;
     service.gateway.wait_ready().await;
     assert_eq!(service.gateway.chat().await, StatusCode::OK);
-    assert!(!service.capabilities().await.contains("gateway.usage"));
+    // Each check has its control: the answers are there, and other names are in them.
+    let capabilities = service.capabilities().await;
+    assert!(capabilities.contains("gateway.") && !capabilities.contains("gateway.usage"), "{capabilities}");
     assert!(tokio::net::TcpStream::connect(service.grpc).await.is_err(), "{}", service.gateway.log());
-    assert!(!service.metrics().await.contains("gateway_usage_"), "no usage series with usage off");
+    let metrics = service.metrics().await;
+    assert!(metrics.contains("gateway_iam_calls_total") && !metrics.contains("gateway_usage_"), "{metrics}");
 }
 
 #[tokio::test]

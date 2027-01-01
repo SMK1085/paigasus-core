@@ -277,6 +277,9 @@ mod tests {
             }
             .allow("ReadUsage", scope);
             assert_eq!(view_of(&iam, scope).await.unwrap_err(), GatewayError::AuthzDenied);
+            // The control: the same right with the stored node of this organization gives a view.
+            let control = FakeIam::default().allow("ReadUsage", scope);
+            view_of(&control, scope).await.expect("the real node");
         }
     }
 
@@ -290,6 +293,7 @@ mod tests {
         }
         .allow("ReadUsage", scope);
         assert_eq!(view_of(&iam, scope).await.unwrap_err(), GatewayError::AuthzDenied);
+        view_of(&FakeIam::default().allow("ReadUsage", scope), scope).await.expect("the control: the asked node");
     }
 
     #[tokio::test]
@@ -421,5 +425,7 @@ mod tests {
         .key(org_scope(ORG_A).prn())
         .allow("ReadUsage", scope);
         assert_eq!(view_of(&iam, scope).await.unwrap_err(), GatewayError::AuthzDenied);
+        let control = FakeIam::default().key(org_scope(ORG_A).prn()).allow("ReadUsage", scope);
+        view_of(&control, scope).await.expect("the control: a team of the organization of the key");
     }
 }
