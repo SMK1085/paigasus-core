@@ -1,0 +1,780 @@
+// SPDX-License-Identifier: Apache-2.0
+
+use std::collections::BTreeMap;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+
+use chrono::DateTime;
+use metrics_util::debugging::{DebugValue, DebuggingRecorder};
+use paigasus_proto::paigasus::iam::v1::{IntrospectApiKeyResponse, IntrospectResponse};
+use tonic::Code;
+use tonic_types::StatusExt;
+use uuid::Uuid;
+
+use super::*;
+use crate::adapters::iam::client::CredentialSummary;
+use crate::adapters::iam::{CallerCredential, DpopContext, IamError, IamHealth, NodeKind, StoredNode};
+use crate::application::usage_read::limits::{CALL_LIMIT, MAX_CALLS, MAX_CALLS_PER_PRINCIPAL};
+use crate::domain::usage::{UsageKind, UsageOutcome, UsageSource};
+use crate::domain::usage_cost::CostStatus;
+use crate::domain::usage_read::*;
+
+const ORG: Uuid = Uuid::from_u128(0x0190_a100_0000_7000_8000_0000_0000_00a1);
+const SINCE: i64 = 1_795_996_800;
+
+fn org_prn() -> String {
+    UsageScope::Organization { org: ORG }.prn()
+}
+
+fn person() -> String {
+    "prn:pgs:iam:::principal/0190a100-0000-7000-8000-0000000000e5".to_owned()
+}
+
+/// What IAM allows. Each token is a person.
+#[derive(Default)]
+struct FakeIam {
+    read_usage: bool,
+    read_own: bool,
+    /// The authentication does not answer.
+    hang: bool,
+    calls: AtomicUsize,
+}
+
+#[async_trait]
+impl Iam for FakeIam {
+    async fn health(&self) -> Result<IamHealth, IamError> {
+        unreachable!("no readiness here")
+    }
+    async fn introspect_api_key(&self, _: &str) -> Result<IntrospectApiKeyResponse, IamError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        if self.hang {
+            std::future::pending::<()>().await;
+        }
+        Ok(IntrospectApiKeyResponse::default())
+    }
+    async fn introspect_token(&self, _: &str, _: Option<DpopContext>) -> Result<IntrospectResponse, IamError> {
+        Ok(IntrospectResponse {
+            principal_prn: person(),
+            status: "active".to_owned(),
+            ..Default::default()
+        })
+    }
+    async fn is_authorized_self(&self, _: &CallerCredential, _: &str, action: &str, _: &str) -> Result<bool, IamError> {
+        Ok(match action {
+            "ReadUsage" => self.read_usage,
+            _ => self.read_own,
+        })
+    }
+    async fn authorize_audited(&self, _: &CallerCredential, _: &str, _: &str, _: &str, _: &BTreeMap<String, String>) -> Result<bool, IamError> {
+        unreachable!("a usage read writes no audit row")
+    }
+    async fn list_model_credentials(&self, _: &CallerCredential, _: &str) -> Result<Vec<CredentialSummary>, IamError> {
+        unreachable!("no vendor key here")
+    }
+}
+
+#[async_trait]
+impl TenancyNodes for FakeIam {
+    async fn stored_node(&self, _: &CallerCredential, _: NodeKind, prn: &str) -> Result<StoredNode, IamError> {
+        Ok(StoredNode {
+            prn: prn.to_owned(),
+            org_prn: org_prn(),
+        })
+    }
+}
+
+/// A reader that records each view and gives fixed answers.
+#[derive(Default)]
+struct FakeReader {
+    views: Mutex<Vec<UsageView>>,
+    records: Mutex<Vec<RecordsQuery>>,
+    error: Option<UsageReadError>,
+    hang: bool,
+}
+
+impl FakeReader {
+    async fn seen(&self, view: &UsageView) -> Result<(), UsageReadError> {
+        self.views.lock().unwrap().push(view.clone());
+        if self.hang {
+            std::future::pending::<()>().await;
+        }
+        self.error.map_or(Ok(()), Err)
+    }
+}
+
+fn totals(base: i64) -> Totals {
+    Totals {
+        requests: base,
+        succeeded: base + 1,
+        upstream_errors: base + 2,
+        gateway_errors: base + 3,
+        cancelled: base + 4,
+        refused: base + 5,
+        input_tokens: base + 6,
+        output_tokens: base + 7,
+        cache_read_tokens: base + 8,
+        cache_write_tokens: base + 9,
+        cost_usd: Some(format!("{base}.5")),
+        estimated_cost_usd: Some(format!("{base}.25")),
+        priced_requests: base + 10,
+        no_price_requests: base + 11,
+        estimated_requests: base + 12,
+    }
+}
+
+fn pb_totals(base: i64) -> pb::UsageTotals {
+    pb::UsageTotals {
+        requests: base,
+        succeeded: base + 1,
+        upstream_errors: base + 2,
+        gateway_errors: base + 3,
+        cancelled: base + 4,
+        refused: base + 5,
+        input_tokens: base + 6,
+        output_tokens: base + 7,
+        cache_read_tokens: base + 8,
+        cache_write_tokens: base + 9,
+        cost_usd: Some(format!("{base}.5")),
+        estimated_cost_usd: Some(format!("{base}.25")),
+        priced_requests: base + 10,
+        no_price_requests: base + 11,
+        estimated_requests: base + 12,
+    }
+}
+
+fn at(seconds: i64) -> Option<prost_types::Timestamp> {
+    Some(prost_types::Timestamp { seconds, nanos: 0 })
+}
+
+fn time(seconds: i64) -> DateTime<chrono::Utc> {
+    DateTime::from_timestamp(seconds, 0).unwrap()
+}
+
+fn record() -> StoredRecord {
+    let id = |n: u128| Uuid::from_u128(n);
+    StoredRecord {
+        id: id(1),
+        occurred_at: time(SINCE),
+        kind: UsageKind::Judge,
+        parent_id: Some(id(2)),
+        org_id: ORG,
+        team_id: Some(id(3)),
+        project_id: Some(id(4)),
+        principal_prn: Some("principal".to_owned()),
+        api_key_id: Some(id(5)),
+        endpoint: "endpoint".to_owned(),
+        stream: true,
+        model_name: "model-name".to_owned(),
+        model_id: Some(id(6)),
+        model_credential_id: Some(id(7)),
+        credential_generation: Some(8),
+        provider: Some("provider".to_owned()),
+        vendor_model: Some("vendor-model".to_owned()),
+        outcome: UsageOutcome::UpstreamError,
+        http_status: Some(503),
+        error_code: Some("error-code".to_owned()),
+        usage_source: UsageSource::Estimated,
+        usage_asked: true,
+        input_tokens: Some(11),
+        output_tokens: Some(12),
+        cache_read_tokens: Some(13),
+        cache_write_tokens: Some(14),
+        price_input: Some("1.1".to_owned()),
+        price_output: Some("1.2".to_owned()),
+        price_cache_read: Some("1.3".to_owned()),
+        price_cache_write: Some("1.4".to_owned()),
+        cost_usd: Some("1.5".to_owned()),
+        cost_status: CostStatus::NoPrice,
+        duration_ms: 15,
+        first_byte_ms: Some(16),
+        request_id: Some(id(9)),
+        correlation_id: Some(id(10)),
+        team_name: Some("team-name".to_owned()),
+        project_name: Some("project-name".to_owned()),
+        principal_name: Some("principal-name".to_owned()),
+        key_prefix: Some("key-prefix".to_owned()),
+    }
+}
+
+#[async_trait]
+impl UsageReader for FakeReader {
+    async fn report(&self, view: &UsageView, query: &ReportQuery) -> Result<UsageReport, UsageReadError> {
+        self.seen(view).await?;
+        Ok(UsageReport {
+            included_kinds: &UsageKind::ALL,
+            bucket: Bucket::Day,
+            totals: totals(100),
+            series: vec![Point {
+                start: time(SINCE),
+                totals: totals(200),
+            }],
+            breakdowns: query
+                .breakdowns
+                .iter()
+                .map(|dimension| Breakdown {
+                    dimension: *dimension,
+                    rows: vec![BreakdownRow {
+                        id: "row-id".to_owned(),
+                        name: "row-name".to_owned(),
+                        key_prefix: "row-prefix".to_owned(),
+                        totals: totals(300),
+                    }],
+                    other: Some(totals(400)),
+                })
+                .collect(),
+            // The fake gives both numbers also for an own view: the service must drop them.
+            losses: Losses {
+                some_missing: true,
+                records: Some(21),
+            },
+            excluded_system_requests: Some(22),
+        })
+    }
+
+    async fn facets(&self, view: &UsageView, _: &FacetsQuery) -> Result<Facets, UsageReadError> {
+        self.seen(view).await?;
+        let facet = |name: &str| {
+            vec![Facet {
+                id: format!("{name}-id"),
+                name: format!("{name}-name"),
+                key_prefix: format!("{name}-prefix"),
+            }]
+        };
+        Ok(Facets {
+            included_kinds: &[UsageKind::Model],
+            models: facet("model"),
+            api_keys: facet("key"),
+            teams: facet("team"),
+            projects: facet("project"),
+        })
+    }
+
+    async fn records(&self, view: &UsageView, query: &RecordsQuery) -> Result<RecordPage, UsageReadError> {
+        self.records.lock().unwrap().push(query.clone());
+        self.seen(view).await?;
+        Ok(RecordPage {
+            included_kinds: &[UsageKind::Judge],
+            records: vec![record()],
+            next: Some(RecordKey {
+                occurred_at: time(SINCE),
+                id: Uuid::from_u128(1),
+            }),
+            losses: Losses {
+                some_missing: true,
+                records: Some(21),
+            },
+        })
+    }
+
+    async fn record(&self, view: &UsageView, id: Uuid) -> Result<Option<StoredRecord>, UsageReadError> {
+        self.seen(view).await?;
+        Ok((id == Uuid::from_u128(1)).then(record))
+    }
+}
+
+struct Service {
+    grpc: UsageGrpc,
+    iam: Arc<FakeIam>,
+    reader: Arc<FakeReader>,
+}
+
+fn service_with(iam: FakeIam, reader: FakeReader) -> Service {
+    let (iam, reader) = (Arc::new(iam), Arc::new(reader));
+    let grpc = UsageGrpc::new(iam.clone(), iam.clone(), reader.clone(), ReadLimits::default());
+    Service { grpc, iam, reader }
+}
+
+fn service() -> Service {
+    service_with(
+        FakeIam {
+            read_usage: true,
+            ..FakeIam::default()
+        },
+        FakeReader::default(),
+    )
+}
+
+fn own_service() -> Service {
+    service_with(FakeIam { read_own: true, ..FakeIam::default() }, FakeReader::default())
+}
+
+fn request<T>(message: T) -> Request<T> {
+    let mut request = Request::new(message);
+    request.metadata_mut().insert("authorization", "Bearer the-token".parse().unwrap());
+    request
+}
+
+fn report_request() -> pb::GetUsageReportRequest {
+    pb::GetUsageReportRequest {
+        scope_prn: org_prn(),
+        since: at(SINCE),
+        until: at(SINCE + 86_400),
+        breakdowns: vec![1, 2, 3, 4, 5],
+        ..Default::default()
+    }
+}
+
+fn facets_request() -> pb::ListUsageFacetsRequest {
+    pb::ListUsageFacetsRequest {
+        scope_prn: org_prn(),
+        since: at(SINCE),
+        until: at(SINCE + 86_400),
+        calls: 0,
+    }
+}
+
+fn records_request() -> pb::ListUsageRecordsRequest {
+    pb::ListUsageRecordsRequest {
+        scope_prn: org_prn(),
+        since: at(SINCE),
+        until: at(SINCE + 86_400),
+        ..Default::default()
+    }
+}
+
+fn record_request(id: &str) -> pb::GetUsageRecordRequest {
+    pb::GetUsageRecordRequest {
+        scope_prn: org_prn(),
+        id: id.to_owned(),
+    }
+}
+
+/// The status of each of the four calls, or `Ok`.
+async fn all_calls(grpc: &UsageGrpc) -> [Result<(), Status>; 4] {
+    [
+        grpc.get_usage_report(request(report_request())).await.map(drop),
+        grpc.list_usage_facets(request(facets_request())).await.map(drop),
+        grpc.list_usage_records(request(records_request())).await.map(drop),
+        grpc.get_usage_record(request(record_request(&Uuid::from_u128(1).to_string()))).await.map(drop),
+    ]
+}
+
+fn reason(status: &Status) -> String {
+    status.get_details_error_info().expect("an ErrorInfo").reason
+}
+
+#[tokio::test]
+async fn the_view_of_iam_reaches_the_reader() {
+    for (service, visibility) in [(service(), Visibility::Scope), (own_service(), Visibility::Own)] {
+        for answer in all_calls(&service.grpc).await {
+            answer.expect("an answer");
+        }
+        let views = service.reader.views.lock().unwrap();
+        assert_eq!(views.len(), 4);
+        for view in views.iter() {
+            assert_eq!((view.visibility(), view.scope().prn()), (visibility, org_prn()));
+            assert_eq!(view.own_principal().map(str::to_owned), (visibility == Visibility::Own).then(person));
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_denied_call_does_not_reach_the_reader() {
+    let service = service_with(FakeIam::default(), FakeReader::default());
+    for answer in all_calls(&service.grpc).await {
+        let status = answer.expect_err("a denial");
+        assert_eq!((status.code(), reason(&status).as_str()), (Code::PermissionDenied, "insufficient-permissions"));
+    }
+    assert!(service.reader.views.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_call_with_no_credential_asks_nothing() {
+    let service = service();
+    let status = service.grpc.get_usage_report(Request::new(report_request())).await.unwrap_err();
+    assert_eq!((status.code(), reason(&status).as_str()), (Code::Unauthenticated, "missing-authorization"));
+    assert_eq!(service.iam.calls.load(Ordering::SeqCst), 0);
+    assert!(service.reader.views.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn an_invalid_request_does_not_reach_the_reader() {
+    let service = service();
+    let invalid = pb::GetUsageReportRequest { since: None, ..report_request() };
+    let status = service.grpc.get_usage_report(request(invalid)).await.unwrap_err();
+    assert_eq!((status.code(), reason(&status).as_str()), (Code::InvalidArgument, "usage-request-invalid"));
+    assert_eq!(status.get_details_error_info().unwrap().metadata["field"], "since");
+    assert!(service.reader.views.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn an_error_of_the_reader_is_the_answer() {
+    let service = service_with(
+        FakeIam {
+            read_usage: true,
+            ..FakeIam::default()
+        },
+        FakeReader {
+            error: Some(UsageReadError::Unavailable),
+            ..FakeReader::default()
+        },
+    );
+    for answer in all_calls(&service.grpc).await {
+        let status = answer.expect_err("an error");
+        assert_eq!((status.code(), reason(&status).as_str()), (Code::Unavailable, "store-unavailable"));
+    }
+}
+
+#[tokio::test]
+async fn a_page_token_goes_to_the_next_page_of_its_query_only() {
+    let service = service();
+    let first = service.grpc.list_usage_records(request(records_request())).await.unwrap().into_inner();
+    let next = pb::ListUsageRecordsRequest {
+        page_token: first.next_page_token.clone(),
+        ..records_request()
+    };
+    service.grpc.list_usage_records(request(next.clone())).await.unwrap();
+    assert_eq!(
+        service.reader.records.lock().unwrap()[1].before,
+        Some(RecordKey {
+            occurred_at: time(SINCE),
+            id: Uuid::from_u128(1)
+        })
+    );
+
+    let other = pb::ListUsageRecordsRequest { only_no_price: true, ..next };
+    let status = service.grpc.list_usage_records(request(other)).await.unwrap_err();
+    assert_eq!(status.get_details_error_info().unwrap().metadata["field"], "page_token");
+    assert_eq!(service.reader.records.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn a_missing_record_is_not_found() {
+    let service = service();
+    for id in [Uuid::from_u128(2).to_string(), "not-an-id".to_owned()] {
+        let status = service.grpc.get_usage_record(request(record_request(&id))).await.unwrap_err();
+        assert_eq!((status.code(), reason(&status).as_str()), (Code::NotFound, "usage-record-not-found"), "{id}");
+    }
+    // A caller with no right learns nothing about an id.
+    let denied = service_with(FakeIam::default(), FakeReader::default());
+    let status = denied.grpc.get_usage_record(request(record_request("not-an-id"))).await.unwrap_err();
+    assert_eq!(status.code(), Code::PermissionDenied);
+}
+
+#[tokio::test]
+async fn each_field_of_the_answer_is_converted() {
+    let service = service();
+    let report = service.grpc.get_usage_report(request(report_request())).await.unwrap().into_inner();
+    let breakdown = |dimension: i32| pb::UsageBreakdown {
+        dimension,
+        rows: vec![pb::UsageBreakdownRow {
+            id: "row-id".to_owned(),
+            name: "row-name".to_owned(),
+            key_prefix: "row-prefix".to_owned(),
+            totals: Some(pb_totals(300)),
+        }],
+        other: Some(pb_totals(400)),
+    };
+    assert_eq!(
+        report,
+        pb::GetUsageReportResponse {
+            visibility: pb::UsageVisibility::Scope as i32,
+            included_kinds: vec![1, 2],
+            bucket: pb::UsageBucket::Day as i32,
+            totals: Some(pb_totals(100)),
+            series: vec![pb::UsagePoint {
+                start: at(SINCE),
+                totals: Some(pb_totals(200))
+            }],
+            breakdowns: [1, 2, 3, 4, 5].map(breakdown).to_vec(),
+            losses: Some(pb::UsageLosses {
+                some_missing: true,
+                records: Some(21)
+            }),
+            excluded_system_requests: Some(22),
+        }
+    );
+
+    let facets = service.grpc.list_usage_facets(request(facets_request())).await.unwrap().into_inner();
+    let facet = |name: &str| {
+        vec![pb::UsageFacet {
+            id: format!("{name}-id"),
+            name: format!("{name}-name"),
+            key_prefix: format!("{name}-prefix"),
+        }]
+    };
+    assert_eq!(
+        facets,
+        pb::ListUsageFacetsResponse {
+            visibility: pb::UsageVisibility::Scope as i32,
+            included_kinds: vec![1],
+            models: facet("model"),
+            api_keys: facet("key"),
+            teams: facet("team"),
+            projects: facet("project"),
+        }
+    );
+
+    let id = |n: u128| Uuid::from_u128(n).to_string();
+    let want = pb::UsageRecord {
+        id: id(1),
+        occurred_at: at(SINCE),
+        kind: pb::UsageKind::Judge as i32,
+        parent_id: id(2),
+        org_id: ORG.to_string(),
+        team_id: id(3),
+        project_id: id(4),
+        principal_prn: "principal".to_owned(),
+        api_key_id: id(5),
+        endpoint: "endpoint".to_owned(),
+        stream: true,
+        model_name: "model-name".to_owned(),
+        model_id: id(6),
+        model_credential_id: id(7),
+        credential_generation: Some(8),
+        provider: "provider".to_owned(),
+        vendor_model: "vendor-model".to_owned(),
+        outcome: pb::UsageOutcome::UpstreamError as i32,
+        http_status: Some(503),
+        error_code: "error-code".to_owned(),
+        usage_source: pb::UsageSource::Estimated as i32,
+        usage_asked: true,
+        input_tokens: Some(11),
+        output_tokens: Some(12),
+        cache_read_tokens: Some(13),
+        cache_write_tokens: Some(14),
+        price_input: Some("1.1".to_owned()),
+        price_output: Some("1.2".to_owned()),
+        price_cache_read: Some("1.3".to_owned()),
+        price_cache_write: Some("1.4".to_owned()),
+        cost_usd: Some("1.5".to_owned()),
+        cost_status: pb::CostStatus::NoPrice as i32,
+        duration_ms: 15,
+        first_byte_ms: Some(16),
+        request_id: id(9),
+        correlation_id: id(10),
+        team_name: "team-name".to_owned(),
+        project_name: "project-name".to_owned(),
+        principal_name: "principal-name".to_owned(),
+        key_prefix: "key-prefix".to_owned(),
+    };
+    let page = service.grpc.list_usage_records(request(records_request())).await.unwrap().into_inner();
+    assert!(!page.next_page_token.is_empty());
+    assert_eq!(page.records, std::slice::from_ref(&want));
+    assert_eq!((page.visibility, page.included_kinds), (pb::UsageVisibility::Scope as i32, vec![2]));
+    assert_eq!(
+        page.losses,
+        Some(pb::UsageLosses {
+            some_missing: true,
+            records: Some(21)
+        })
+    );
+    let one = service.grpc.get_usage_record(request(record_request(&id(1)))).await.unwrap().into_inner();
+    assert_eq!(one.record, Some(want));
+    assert_eq!((one.visibility, one.included_kinds), (pb::UsageVisibility::Scope as i32, vec![1, 2]));
+}
+
+#[tokio::test]
+async fn the_own_view_has_no_loss_number_and_no_system_count() {
+    let service = own_service();
+    let report = service.grpc.get_usage_report(request(report_request())).await.unwrap().into_inner();
+    assert_eq!(report.visibility, pb::UsageVisibility::Own as i32);
+    assert_eq!(report.excluded_system_requests, None);
+    assert_eq!(report.losses, Some(pb::UsageLosses { some_missing: true, records: None }));
+    let page = service.grpc.list_usage_records(request(records_request())).await.unwrap().into_inner();
+    assert_eq!(page.losses, Some(pb::UsageLosses { some_missing: true, records: None }));
+    let one = service.grpc.get_usage_record(request(record_request(&Uuid::from_u128(1).to_string()))).await.unwrap().into_inner();
+    // The own view reads no call of the judge.
+    assert_eq!((one.visibility, one.included_kinds), (pb::UsageVisibility::Own as i32, vec![1]));
+}
+
+/// Lets the other tasks run until `done` is true. It fails instead of a wait with no end.
+async fn until(done: impl Fn() -> bool) {
+    for _ in 0..10_000 {
+        if done() {
+            return;
+        }
+        tokio::task::yield_now().await;
+    }
+    panic!("the calls did not arrive");
+}
+
+/// Starts `n` calls that wait in the reader, and gives their tasks.
+async fn waiting_calls(grpc: &Arc<UsageGrpc>, reader: &FakeReader, n: usize) -> Vec<tokio::task::JoinHandle<()>> {
+    let before = reader.views.lock().unwrap().len();
+    let tasks: Vec<_> = (0..n)
+        .map(|_| {
+            let grpc = grpc.clone();
+            tokio::spawn(async move {
+                let _ = grpc.get_usage_report(request(report_request())).await;
+            })
+        })
+        .collect();
+    until(|| reader.views.lock().unwrap().len() >= before + n).await;
+    tasks
+}
+
+#[tokio::test]
+async fn the_fifth_call_of_a_principal_is_refused_and_a_cancelled_call_gives_its_place_back() {
+    let service = service_with(
+        FakeIam {
+            read_usage: true,
+            ..FakeIam::default()
+        },
+        FakeReader { hang: true, ..FakeReader::default() },
+    );
+    let grpc = Arc::new(service.grpc);
+    let tasks = waiting_calls(&grpc, &service.reader, MAX_CALLS_PER_PRINCIPAL).await;
+    let status = grpc.get_usage_report(request(report_request())).await.unwrap_err();
+    assert_eq!((status.code(), reason(&status).as_str()), (Code::ResourceExhausted, "rate-limited"));
+    assert_eq!(service.reader.views.lock().unwrap().len(), MAX_CALLS_PER_PRINCIPAL);
+
+    for task in tasks {
+        task.abort();
+        let _ = task.await;
+    }
+    waiting_calls(&grpc, &service.reader, MAX_CALLS_PER_PRINCIPAL).await;
+}
+
+#[tokio::test]
+async fn a_full_replica_refuses_before_the_authentication() {
+    let service = service_with(FakeIam { hang: true, ..FakeIam::default() }, FakeReader::default());
+    let grpc = Arc::new(service.grpc);
+    for _ in 0..MAX_CALLS {
+        let grpc = grpc.clone();
+        tokio::spawn(async move {
+            let _ = grpc.get_usage_report(request(report_request())).await;
+        });
+    }
+    until(|| service.iam.calls.load(Ordering::SeqCst) >= MAX_CALLS).await;
+    let status = grpc.get_usage_report(request(report_request())).await.unwrap_err();
+    assert_eq!((status.code(), reason(&status).as_str()), (Code::ResourceExhausted, "rate-limited"));
+    assert_eq!(service.iam.calls.load(Ordering::SeqCst), MAX_CALLS);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_call_over_the_limit_has_a_typed_answer() {
+    // In the authentication: IAM is not available.
+    let iam = service_with(FakeIam { hang: true, ..FakeIam::default() }, FakeReader::default());
+    let started = tokio::time::Instant::now();
+    let status = iam.grpc.get_usage_report(request(report_request())).await.unwrap_err();
+    assert_eq!((status.code(), reason(&status).as_str()), (Code::Unavailable, "iam-unavailable"));
+    assert_eq!(started.elapsed().as_secs(), CALL_LIMIT.as_secs());
+
+    // In the read: the query took too long, and a retry does not help.
+    let read = service_with(
+        FakeIam {
+            read_usage: true,
+            ..FakeIam::default()
+        },
+        FakeReader { hang: true, ..FakeReader::default() },
+    );
+    let started = tokio::time::Instant::now();
+    let status = read.grpc.get_usage_report(request(report_request())).await.unwrap_err();
+    assert_eq!((status.code(), reason(&status).as_str()), (Code::Unavailable, "store-unavailable"));
+    assert_eq!(status.get_details_error_info().unwrap().metadata["retryable"], "false");
+    assert_eq!(started.elapsed().as_secs(), CALL_LIMIT.as_secs());
+    // A read takes at most 8 s, and the console waits 10 s.
+    assert!(CALL_LIMIT > Duration::from_secs(8) && CALL_LIMIT < Duration::from_secs(10));
+}
+
+const METHODS: [&str; 4] = ["GetUsageReport", "ListUsageFacets", "ListUsageRecords", "GetUsageRecord"];
+const RESULTS: [&str; 8] = ["ok", "denied", "invalid", "limited", "iam_unavailable", "store_unavailable", "too_slow", "error"];
+
+/// The name, the labels and the value of one series.
+type Series = (String, Vec<(String, String)>, DebugValue);
+
+fn series(snapshot: metrics_util::debugging::Snapshot) -> Vec<Series> {
+    snapshot
+        .into_vec()
+        .into_iter()
+        .map(|(key, _, _, value)| {
+            let labels = key.key().labels().map(|l| (l.key().to_owned(), l.value().to_owned())).collect();
+            (key.key().name().to_owned(), labels, value)
+        })
+        .collect()
+}
+
+#[test]
+fn the_series_of_the_metrics_start_at_zero() {
+    let recorder = DebuggingRecorder::new();
+    let snapshotter = recorder.snapshotter();
+    metrics::with_local_recorder(&recorder, prime_usage_read_metrics);
+    let series = series(snapshotter.snapshot());
+    assert_eq!(series.len(), METHODS.len() * RESULTS.len());
+    for method in METHODS {
+        for result in RESULTS {
+            let want = vec![("method".to_owned(), method.to_owned()), ("result".to_owned(), result.to_owned())];
+            assert!(
+                series
+                    .iter()
+                    .any(|(name, labels, value)| name == "gateway_usage_reads_total" && *labels == want && *value == DebugValue::Counter(0)),
+                "{method} {result}"
+            );
+        }
+    }
+}
+
+/// Each result has its label, and no label and no log line holds a value of a tenant.
+#[test]
+fn no_tenant_value_is_in_a_metric_or_a_log() {
+    let (logs, _capture) = paigasus_logging::test_support::capture_logs();
+    let recorder = DebuggingRecorder::new();
+    let snapshotter = recorder.snapshotter();
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().start_paused(true).build().unwrap();
+    metrics::with_local_recorder(&recorder, || {
+        runtime.block_on(async {
+            let allowed = || FakeIam {
+                read_usage: true,
+                ..FakeIam::default()
+            };
+            let failing = |error| {
+                service_with(
+                    allowed(),
+                    FakeReader {
+                        error: Some(error),
+                        ..FakeReader::default()
+                    },
+                )
+            };
+            let filtered = pb::GetUsageReportRequest {
+                filter: Some(pb::UsageFilter {
+                    model_name: "secret-model".to_owned(),
+                    principal_prn: person(),
+                    ..Default::default()
+                }),
+                ..report_request()
+            };
+            let ok = service();
+            ok.grpc.get_usage_report(request(filtered.clone())).await.unwrap();
+            let _ = ok.grpc.get_usage_record(request(record_request(&Uuid::from_u128(2).to_string()))).await;
+            let _ = ok.grpc.get_usage_report(request(pb::GetUsageReportRequest { since: None, ..filtered.clone() })).await;
+            let _ = service_with(FakeIam::default(), FakeReader::default()).grpc.get_usage_report(request(filtered.clone())).await;
+            let _ = failing(UsageReadError::Unavailable).grpc.get_usage_report(request(filtered.clone())).await;
+            let _ = failing(UsageReadError::TooSlow).grpc.get_usage_report(request(filtered.clone())).await;
+            let _ = failing(UsageReadError::InvalidData).grpc.get_usage_report(request(filtered.clone())).await;
+            let _ = service_with(FakeIam { hang: true, ..FakeIam::default() }, FakeReader::default())
+                .grpc
+                .get_usage_report(request(filtered.clone()))
+                .await;
+            let limits = UsageGrpc {
+                limits: Arc::new(ReadLimits::default()),
+                ..service().grpc
+            };
+            let held: Vec<_> = (0..MAX_CALLS).map(|_| limits.limits.enter()).collect();
+            let _ = limits.get_usage_report(request(filtered)).await;
+            drop(held);
+        });
+    });
+    let series = series(snapshotter.snapshot());
+    let mut results: Vec<&str> = series
+        .iter()
+        .filter(|(name, _, value)| name == "gateway_usage_reads_total" && *value != DebugValue::Counter(0))
+        .filter_map(|(_, labels, _)| labels.iter().find(|(k, _)| k == "result").map(|(_, v)| v.as_str()))
+        .collect();
+    results.sort_unstable();
+    results.dedup();
+    let mut want = RESULTS.to_vec();
+    want.sort_unstable();
+    assert_eq!(results, want);
+    assert!(series.iter().any(|(name, ..)| name == "gateway_usage_read_duration_seconds"));
+    let text = logs.text();
+    assert!(text.contains("usage read"), "{text}");
+    for value in ["secret-model", "0190a100", "prn:", "the-token", "row-name"] {
+        assert!(!text.contains(value), "{value}: {text}");
+        for (_, labels, _) in &series {
+            assert!(!labels.iter().any(|(_, v)| v.contains(value)), "{value}: {labels:?}");
+        }
+    }
+}

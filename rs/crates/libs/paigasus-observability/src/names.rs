@@ -220,6 +220,10 @@ pub const GATEWAY_USAGE_STORE_UP: &str = "gateway_usage_store_up";
 /// Maintenance ticks of the usage store that deleted nothing because the clock of the gateway and the clock
 /// of the database differ (SMA-1148).
 pub const GATEWAY_USAGE_RETENTION_BLOCKED_TOTAL: &str = "gateway_usage_retention_blocked_total";
+/// SMA-1158: usage reads of `UsageService`, labeled `method` and `result`.
+pub const GATEWAY_USAGE_READS_TOTAL: &str = "gateway_usage_reads_total";
+/// SMA-1158: the time of one usage read, labeled `method`.
+pub const GATEWAY_USAGE_READ_DURATION_SECONDS: &str = "gateway_usage_read_duration_seconds";
 // Agent host HTTP
 pub const AGENT_HOST_HTTP_REQUESTS_TOTAL: &str = "agent_host_http_requests_total";
 pub const AGENT_HOST_HTTP_REQUEST_DURATION_SECONDS: &str = "agent_host_http_request_duration_seconds";
@@ -1189,6 +1193,8 @@ pub const ALL: &[&str] = &[
     GATEWAY_USAGE_QUEUE_DEPTH,
     GATEWAY_USAGE_STORE_UP,
     GATEWAY_USAGE_RETENTION_BLOCKED_TOTAL,
+    GATEWAY_USAGE_READS_TOTAL,
+    GATEWAY_USAGE_READ_DURATION_SECONDS,
     IAM_HTTP_REQUESTS_TOTAL,
     IAM_HTTP_REQUEST_DURATION_SECONDS,
     IAM_HTTP_INFLIGHT_REQUESTS,

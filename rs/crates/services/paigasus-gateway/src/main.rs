@@ -440,12 +440,17 @@ async fn serve() -> anyhow::Result<()> {
     runtime::supervise(servers, shutdown_signal(), tx, limits.charge_tasks, history.tasks, decision_log.tasks, usage_tasks).await
 }
 
-/// Registers `# HELP`/`# TYPE` exposition text for the 63 metric families listed below (SMA-755 counted
+/// Registers `# HELP`/`# TYPE` exposition text for the 65 metric families listed below (SMA-755 counted
 /// them; the number is a plain count, not a gate). `paigasus-gateway` emits them (spec §4.1 and later), via the `names::` consts so this can't drift from `names::ALL`. Mirrors
 /// the meanings documented in `docs/ops/RUNBOOK-observability.md` §2.3.
 fn describe_gateway_metrics() {
     use metrics::{describe_counter, describe_gauge, describe_histogram};
 
+    describe_counter!(
+        names::GATEWAY_USAGE_READS_TOTAL,
+        "Usage reads of the gRPC UsageService, labeled by method and result (ok, denied, invalid, limited, iam_unavailable, store_unavailable, too_slow, error)."
+    );
+    describe_histogram!(names::GATEWAY_USAGE_READ_DURATION_SECONDS, "Time of one usage read in seconds, labeled by method.");
     describe_counter!(
         names::GATEWAY_HTTP_REQUESTS_TOTAL,
         "HTTP requests handled by the gateway's HTTP router, labeled by route, method, and status_class."
@@ -457,7 +462,7 @@ fn describe_gateway_metrics() {
     describe_gauge!(names::GATEWAY_HTTP_INFLIGHT_REQUESTS, "Requests currently being handled on the gateway HTTP router.");
     describe_counter!(
         names::GATEWAY_IAM_CALLS_TOTAL,
-        "Calls the gateway makes to IAM for its caller (introspect/introspect_token/authorize/list_model_credentials), labeled by operation and result."
+        "Calls the gateway makes to IAM for its caller (introspect/introspect_token/authorize/list_model_credentials/get_node), labeled by operation and result."
     );
     describe_histogram!(names::GATEWAY_IAM_CALL_DURATION_SECONDS, "Latency of gateway-to-IAM calls in seconds.");
     describe_counter!(
