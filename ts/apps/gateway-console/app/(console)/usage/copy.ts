@@ -9,6 +9,7 @@ export const USAGE_COPY = {
   subtitle: 'Requests and tokens.',
   spendSubtitle: 'Calculated from the prices in Models. It is not an invoice.',
   empty: 'No requests in this period.',
+  noPriceRequests: 'Show the requests with no price',
   removeFilters: 'Remove all filters',
   refused: 'The gateway refused this filter. Change it and try again.',
   listsFailed: 'The filter lists are not available. Try again in a moment.',

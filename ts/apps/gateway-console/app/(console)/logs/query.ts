@@ -113,10 +113,15 @@ export function logsHref(path: string, usage: UsageQuery, filter: Partial<LogsFi
   ]);
 }
 
+/**
+ * The URL of the list for exactly `range`. A preset gets `at`, so the list calculates the same range
+ * also after its next hour or day starts. A custom range has fixed dates and needs no `at`.
+ */
+export function rangeHref(path: string, usage: UsageQuery, range: UsageRange, filter: Partial<LogsFilter> = {}): string {
+  return withParams(logsHref(path, usage, filter), [['at', usage.range === 'custom' ? null : String(range.until.getTime() / 1000)]]);
+}
+
 /** The URL of the page after this one. */
 export function olderHref(path: string, query: LogsQuery, range: UsageRange, nextToken: string): string {
-  return withParams(logsHref(path, query.usage, query.filter), [
-    ['at', query.usage.range === 'custom' ? null : String(range.until.getTime() / 1000)],
-    ['pageToken', nextToken],
-  ]);
+  return withParams(rangeHref(path, query.usage, range, query.filter), [['pageToken', nextToken]]);
 }

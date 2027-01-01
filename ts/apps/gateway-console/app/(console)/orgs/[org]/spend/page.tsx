@@ -15,6 +15,7 @@ import { currentSession, discovery, iamClients } from '../../../../../lib/consol
 import { GATEWAY_BASE_PATH, HOME_CRUMB } from '../../../../../lib/nav';
 import { nodePath } from '../../../../../lib/node-tabs';
 import { usageCallOptions, usageClient, usageState } from '../../../../../lib/usage';
+import { reportLinks } from '../../../logs/links';
 import { USAGE_COPY } from '../../../usage/copy';
 import { UsageFrame, UsageUnavailable } from '../../../usage/frame';
 import { loadUsage } from '../../../usage/load';
@@ -37,7 +38,8 @@ export default async function OrganizationSpendPage({ params, searchParams }: Pr
 
   const state = usageState(await discovery().getServiceState('gateway', session.accessToken));
   const [client, options, raw] = await Promise.all([state === 'absent' ? null : usageClient(), usageCallOptions(), searchParams]);
-  let load = await loadUsage({ state, client, options, now: new Date() }, { kind: 'organization', orgId: head.orgId }, raw, { principals: true, order: UsageBreakdownOrder.COST });
+  const scope = { kind: 'organization', orgId: head.orgId } as const;
+  let load = await loadUsage({ state, client, options, now: new Date() }, scope, raw, { principals: true, order: UsageBreakdownOrder.COST });
   if (load.kind === 'page-error') return <PageError error={load.error} />;
   if (load.kind === 'ok' && load.report.visibility === 'scope' && load.report.breakdowns.principal !== undefined) {
     const principal = await namePrincipals(clients.users, organizationPrn(head.orgId), load.report.breakdowns.principal);
@@ -45,6 +47,8 @@ export default async function OrganizationSpendPage({ params, searchParams }: Pr
   }
 
   const path = `${GATEWAY_BASE_PATH}/orgs/${head.orgId}/spend`;
+  // A `const`, so that the function of the frame reads the narrowed type.
+  const shown = load;
   return (
     <ConsolePage
       crumbs={[HOME_CRUMB, { label: head.organization.name, href: nodePath({ kind: 'organization', orgId: head.orgId }) }, { label: 'Spend' }]}
@@ -52,7 +56,11 @@ export default async function OrganizationSpendPage({ params, searchParams }: Pr
       className="gap-4"
       data-testid="spend-page"
     >
-      {load.kind === 'unavailable' ? <UsageUnavailable /> : await UsageFrame({ load, path, page: 'spend', children: (report, range) => <SpendBody report={report} range={range} /> })}
+      {shown.kind === 'unavailable' ? (
+        <UsageUnavailable />
+      ) : (
+        await UsageFrame({ load: shown, path, page: 'spend', children: (report, range) => <SpendBody report={report} range={range} links={reportLinks(report, scope, shown.query, range)} /> })
+      )}
     </ConsolePage>
   );
 }
