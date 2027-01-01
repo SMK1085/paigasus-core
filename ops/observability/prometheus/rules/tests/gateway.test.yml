@@ -1052,6 +1052,31 @@ tests:
         alertname: GatewayAgentCallLogTaskRestarts
         exp_alerts: []
 
+  # GatewayAgentCallLogRelayStalled quiet: an idle lane. The backlog is 0 and published stays flat for 20m.
+  - interval: 1m
+    input_series:
+      - series: 'gateway_agent_call_log_published_total'
+        values: '5x20'
+      - series: 'gateway_agent_call_log_backlog'
+        values: '0x20'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: GatewayAgentCallLogRelayStalled
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: GatewayAgentCallLogRelayStalled
+        exp_alerts: []
+
+  # GatewayAgentCallLogTaskRestarts quiet near the threshold: one restart at 3m leaves the 15m window.
+  - interval: 1m
+    input_series:
+      - series: 'gateway_agent_call_log_task_restarts_total{task="relay"}'
+        values: '0 0 0 1x27'
+    alert_rule_test:
+      - eval_time: 19m
+        alertname: GatewayAgentCallLogTaskRestarts
+        exp_alerts: []
+
   # The call lane is off: its series do not exist (SMA-1044). No alert of the call lane fires, also while the
   # decision lane is stalled and its breaker is open.
   - interval: 1m

@@ -2614,14 +2614,19 @@ message in `nats stream info GATEWAY_AGENT_CALLS` with the maximum age of 30 day
 `reason="shutdown"`, because each deploy can drop the records that are still in the queue.
 
 **Confirm:** read `gateway_agent_call_log_dropped_total` by `reason`. `queue_full`: the writer is slower
-than the calls. `redis_unavailable`, `write_error` and `breaker_open`: Redis is down or slow.
+than the calls. `closed`: a record came after the queue closed at a shutdown. `redis_unavailable`,
+`write_error` and `breaker_open`: Redis is down or slow.
 `backlog_full`: the Redis stream holds `agents.call_log.stream_max_len` entries, because the relay does
 not publish. `publish_rejected` and `redis_deleted`: see the relay logs.
 
 **An absent publish grant deletes the records.** If the NATS user `gateway-agent-call-publisher` has no
 publish grant for `gateway.agent_call.>`, the broker refuses each publish. The relay then deletes each
 record from Redis and counts `publish_rejected`. This alert fires, and the stall alert does not. The
-deleted records are lost. Repair the grant with `PUSH=1 ops/nats/provision-decisions.sh`.
+deleted records are lost. The log line is `the agent-call-log NATS publisher has no permission to publish`.
+Run `PUSH=1 ops/nats/provision-decisions.sh` again, deploy the new `gateway-agent-call-publisher.creds` to the
+gateway, and then restart the gateway. The script writes the file to `$OUT_DIR` and does not deliver it. The
+grants are in the file, and a live connection keeps the old grants until it connects again. Until then the
+relay deletes each record. Without `PUSH=1` the script does not push the account.
 
 **Remediation:** make Redis healthy, or repair the relay (see `GatewayAgentCallLogRelayStalled`). Most
 dropped records are lost. The line `agent call started` in the gateway log is a second trace of a call.
@@ -2641,13 +2646,26 @@ threshold in `ops/observability/prometheus/rules/gateway.rules.yml` too.
   `PUSH=1 ops/nats/provision-decisions.sh`, or with the stream tool of the deployment.
 - The NATS user has no grant for `$JS.API.STREAM.INFO.GATEWAY_AGENT_CALLS`. The relay then waits,
   although a publish can work.
+- The NATS user has no subscribe grant for `_INBOX_GW_CALL.>`, or the grant names another inbox prefix. No
+  answer of the broker arrives. The gateway writes no log line that names this grant.
+- Another JetStream stream holds `gateway.agent_call.>` (for example after a drift of `GATEWAY_AGENT_CALLS`).
+  The broker refuses each publish with code 10060 and stores nothing. The relay logs `another JetStream stream
+  holds the agent-call subject; the relay keeps the event in Redis`. Repair the subjects of the streams.
 - NATS is not available, or the credentials of the lane are wrong.
+
+When the relay cannot get the stream, it logs `the relay cannot get the agent-call stream; it waits for the
+stream`.
 
 The decision log uses its own lane and goes on in each of these cases. With low traffic, this alert is
 the only early signal: the drop alert fires only when the Redis backlog is full.
 
 **Remediation:** repair the cause. The relay then publishes the backlog. The records wait in Redis while
 the backlog is below `stream_max_len`.
+
+For a missing grant (stream info or inbox): run `PUSH=1 ops/nats/provision-decisions.sh` again, deploy the new
+`gateway-agent-call-publisher.creds` to the gateway, and then restart the gateway. The script writes the file
+to `$OUT_DIR` and does not deliver it. The grants are in the file, and a live connection keeps the old grants
+until it connects again. Without `PUSH=1` the script does not push the account.
 
 #### `GatewayAgentCallLogRedisBreakerOpen` (warning)
 
