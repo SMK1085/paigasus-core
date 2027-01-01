@@ -171,6 +171,12 @@ The reads use at most four connections for each replica, and the writer uses at 
 statement stops after 5 s. One replica serves at most 32 reads at the same time, and 4 for one
 person or API key. A read above these limits gets `rate-limited`.
 
+The listener also keeps at most 256 connections, and it closes each connection above that. At most
+16 calls authenticate at the same time, before they take a read place. A new call ends the oldest
+one, and that one gets `rate-limited`. A token above 32 KiB is refused. Many `limited` results in
+`gateway_usage_reads_total`, with few reads in the console, can show that a client with no valid
+credential sends calls to the port. Permit only the gateway console to reach it.
+
 **Who sees what.** `ReadUsage` on a scope gives all records of that scope. `ReadOwnUsage` on an
 organization gives a person the records of their own calls only. An API key reads only inside the
 scope of the key. For a team or a project, the gateway asks IAM for its organization with the
