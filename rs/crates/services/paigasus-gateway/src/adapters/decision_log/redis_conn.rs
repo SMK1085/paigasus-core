@@ -74,11 +74,11 @@ pub async fn connect_lane_redis(lane: &'static Lane, url: SecretString, slot: Re
         match attempt {
             Ok(handle) => {
                 slot.set(handle);
-                tracing::info!("{} connected to Redis", lane.log_name);
+                tracing::info!("the {} log connected to Redis", lane.adjective);
                 return;
             }
             Err(err) => {
-                tracing::warn!(kind = ?err.kind(), retry_in_secs = backoff.as_secs(), "{} cannot connect to Redis", lane.log_name);
+                tracing::warn!(kind = ?err.kind(), retry_in_secs = backoff.as_secs(), "the {} log cannot connect to Redis", lane.adjective);
             }
         }
         tokio::select! {

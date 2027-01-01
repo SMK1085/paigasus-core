@@ -116,6 +116,8 @@ enum Outcome {
 struct Inner {
     carry: Vec<Entry>,
     group_ready: bool,
+    /// The relay saw `NOGROUP`, and no group call succeeded after it ([`pending_reset`]).
+    loss_pending: bool,
     stream_ready: bool,
     backoff: Duration,
     next_claim: Instant,
@@ -233,6 +235,12 @@ fn reset_metric(loss: LossCheck, outcome: GroupOutcome) -> Option<&'static str> 
     }
 }
 
+/// The counter that gets 1 after a successful group call. A seen `NOGROUP` waits in `pending` until one group call
+/// succeeds, so a failed first attempt does not lose the count. The first group of the process has no loss pending.
+fn pending_reset(loss: LossCheck, pending: &mut bool, outcome: GroupOutcome) -> Option<&'static str> {
+    if std::mem::take(pending) { reset_metric(loss, outcome) } else { None }
+}
+
 fn entries_of(reply: Option<StreamReadReply>) -> Vec<Entry> {
     let mut out = Vec::new();
     for key in reply.into_iter().flat_map(|r| r.keys) {
@@ -261,19 +269,23 @@ impl State {
 
     /// `NOGROUP`: Redis lost the stream and the group (§ 5.8). The relay makes the group again, and a new
     /// generation with it. With a generation record it counts nothing: the sampler's check counts the loss (SMA-821).
-    /// Without one it counts the loss here ([`reset_metric`]).
+    /// Without one it counts the loss when a group call succeeds ([`State::group_made`]).
     async fn handle_nogroup(&self, conn: &mut paigasus_redis::RedisHandle, inner: &mut Inner) {
+        inner.loss_pending = true;
         match gen_redis::ensure_group(conn, &self.s.key, self.s.group, &new_id()).await {
-            Ok(outcome) => {
-                inner.group_ready = true;
-                if let Some(metric) = reset_metric(self.lane.loss, outcome) {
-                    counter!(metric).increment(1);
-                }
-            }
+            Ok(outcome) => self.group_made(inner, outcome),
             Err(err) => {
                 inner.group_ready = false;
                 tracing::warn!(lane = self.lane.setting, kind = ?err.kind(), "the relay cannot make the consumer group again");
             }
+        }
+    }
+
+    /// A group call succeeded.
+    fn group_made(&self, inner: &mut Inner, outcome: GroupOutcome) {
+        inner.group_ready = true;
+        if let Some(metric) = pending_reset(self.lane.loss, &mut inner.loss_pending, outcome) {
+            counter!(metric).increment(1);
         }
     }
 
@@ -478,7 +490,7 @@ impl State {
         let mut conn = handle.clone();
         if !inner.group_ready {
             match gen_redis::ensure_group(&mut conn, &self.s.key, self.s.group, &new_id()).await {
-                Ok(_) => inner.group_ready = true,
+                Ok(outcome) => self.group_made(&mut inner, outcome),
                 Err(err) => {
                     tracing::warn!(lane = self.lane.setting, kind = ?err.kind(), "the relay cannot make the consumer group");
                     self.backoff(&mut inner, &mut shutdown).await;
@@ -714,6 +726,7 @@ pub async fn run_lane_relay(lane: &'static Lane, slot: RedisSlot, js: jetstream:
         inner: Mutex::new(Inner {
             carry: Vec::new(),
             group_ready: false,
+            loss_pending: false,
             stream_ready: false,
             backoff: s.backoff_start,
             next_claim: now + s.claim_every,
@@ -859,5 +872,25 @@ mod tests {
         assert_eq!(reset_metric(count, GroupOutcome::Created), Some("resets"));
         assert_eq!(reset_metric(count, GroupOutcome::Exists), None);
         assert_eq!(reset_metric(LossCheck::GenerationRecord, GroupOutcome::Created), None);
+    }
+
+    #[test]
+    fn a_seen_nogroup_counts_one_time_at_the_first_successful_group_call() {
+        let count = LossCheck::CountNoGroup("resets");
+        // (the lane, a NOGROUP waits, the outcome, the counter that gets 1)
+        let cases = [
+            (count, true, GroupOutcome::Created, Some("resets")),
+            (count, true, GroupOutcome::Exists, None),
+            // The first group of the process is not a loss.
+            (count, false, GroupOutcome::Created, None),
+            (count, false, GroupOutcome::Exists, None),
+            (LossCheck::GenerationRecord, true, GroupOutcome::Created, None),
+            (LossCheck::GenerationRecord, false, GroupOutcome::Created, None),
+        ];
+        for (loss, was, outcome, metric) in cases {
+            let mut pending = was;
+            assert_eq!(pending_reset(loss, &mut pending, outcome), metric, "{loss:?} {was} {outcome:?}");
+            assert!(!pending, "a successful group call ends the wait: {loss:?} {was} {outcome:?}");
+        }
     }
 }

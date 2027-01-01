@@ -85,8 +85,9 @@ pub fn route_violation(text: &str, v: &Violations) -> ViolationRoute {
 }
 
 /// Add 1 to the counter of the side that a refused publish belongs to, and return that side. A subject that
-/// starts with the subject prefix of `lane` and a dot is the publish side. All other texts, with or without a subject, are the KV
-/// side: a KV refusal must never delete an event, so an unknown text goes to the side that deletes nothing.
+/// starts with the subject prefix of `lane` and a dot is the publish side. All other texts, with or without a
+/// subject, are the KV side: a KV refusal must never delete an event, so an unknown text goes to the side that
+/// deletes nothing.
 pub fn route_lane_violation(lane: &Lane, text: &str, v: &Violations) -> ViolationRoute {
     let route = match violation_subject(text) {
         Some(subject) if subject.strip_prefix(lane.subject_prefix).is_some_and(|rest| rest.starts_with('.')) => ViolationRoute::Publish,

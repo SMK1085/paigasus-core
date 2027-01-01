@@ -19,8 +19,6 @@ use super::redis_conn::DECISION_LOG_BREAKER_ROLE;
 /// The names and the modes of one lane.
 #[derive(Debug)]
 pub struct Lane {
-    /// The name of the log in a sentence, for example `the decision log`.
-    pub log_name: &'static str,
     /// The word in front of `-log`, `stream` and `subject` in the log lines, for example `decision`.
     pub adjective: &'static str,
     /// The settings block, for example `decision_log`. Errors and log fields name it.
@@ -100,7 +98,6 @@ pub struct LaneNats<'a> {
 
 /// The lane of the tool decisions (SMA-755).
 pub static DECISIONS: Lane = Lane {
-    log_name: "the decision log",
     adjective: "decision",
     setting: "decision_log",
     breaker_role: DECISION_LOG_BREAKER_ROLE,
@@ -143,7 +140,6 @@ mod tests {
     use tokio::sync::watch;
 
     static TEST_LANE: Lane = Lane {
-        log_name: "the test log",
         adjective: "test",
         setting: "test.lane_log",
         breaker_role: "test_lane_log",
