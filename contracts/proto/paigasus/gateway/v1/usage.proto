@@ -165,7 +165,11 @@ message UsageLosses {
 }
 
 message GetUsageReportRequest {
-  string scope_prn = 1; // an organization, a team or a project
+  // An organization, a team or a project. For a team or a project, the caller needs ReadUsage on
+  // the node and also the right to read that node in IAM. So the usage of a removed team or project
+  // is readable only through its organization, with a filter. The other requests of this service
+  // have the same rule.
+  string scope_prn = 1;
   google.protobuf.Timestamp since = 2; // inclusive
   google.protobuf.Timestamp until = 3; // exclusive, at most 366 days after since
   // Applied on top of the view of the caller. It never makes the result larger. See UsageFilter.

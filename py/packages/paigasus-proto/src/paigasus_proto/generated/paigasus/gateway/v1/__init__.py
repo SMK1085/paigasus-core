@@ -1022,7 +1022,10 @@ default_message_pool.register_message(
 class GetUsageReportRequest(betterproto2.Message):
     scope_prn: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
     """
-    an organization, a team or a project
+    An organization, a team or a project. For a team or a project, the caller needs ReadUsage on
+    the node and also the right to read that node in IAM. So the usage of a removed team or project
+    is readable only through its organization, with a filter. The other requests of this service
+    have the same rule.
     """
 
     since: "datetime.datetime | None" = betterproto2.field(

@@ -287,7 +287,10 @@ export const UsageLossesSchema: GenMessage<UsageLosses> = /*@__PURE__*/
  */
 export type GetUsageReportRequest = Message<"paigasus.gateway.v1.GetUsageReportRequest"> & {
   /**
-   * an organization, a team or a project
+   * An organization, a team or a project. For a team or a project, the caller needs ReadUsage on
+   * the node and also the right to read that node in IAM. So the usage of a removed team or project
+   * is readable only through its organization, with a filter. The other requests of this service
+   * have the same rule.
    *
    * @generated from field: string scope_prn = 1;
    */
