@@ -198,6 +198,7 @@ shared (`Arc`), so the second queue costs little memory.
 | store | present | absent | The three pages |
 | store and organization exports on | present | present | The three pages and the export settings |
 | store configured, database down | present | as configured | The pages show the section error. The menu stays |
+| store configured, no `grpc_addr` | absent | as configured | No menu entries. |
 
 The capability follows the configuration, not the health of the database. Otherwise the menu would
 change at each short outage.
@@ -640,7 +641,9 @@ result smaller. A filter with another principal gives an empty result. `GetUsage
 - An allowed read writes no audit row. IAM can write a denied row for step 2, as it does for each
   `mayI` question of the console today.
 
-**Listener.** `grpc_addr` in the gateway configuration, needed when usage is on. TLS is the listener
+**Listener.** `grpc_addr` in the gateway configuration. When usage is on and it is not set, the gateway
+starts with a warning, writes the records, serves no reads and does not advertise `gateway.usage`
+(owner decision 2026-12-31). TLS is the listener
 that IAM and the agent host use (`paigasus-tls`, feature `listener`, ADR-0033). The console gets
 `PAIGASUS_GATEWAY_GRPC_URL` and `PAIGASUS_GATEWAY_GRPC_CA_PATH`, both optional. The CA file replaces
 the default roots, as the IAM one does. When the URL is not set, the pages are not available.
@@ -648,7 +651,7 @@ the default roots, as the IAM one does. When the URL is not set, the pages are n
 ### 8. Configuration
 
 ```toml
-grpc_addr = "0.0.0.0:8089"      # needed with usage
+grpc_addr = "0.0.0.0:8089"      # optional. Without it: records, but no reads and no pages
 
 [usage]
 enabled = false                 # default
