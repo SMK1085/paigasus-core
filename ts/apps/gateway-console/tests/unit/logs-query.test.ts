@@ -54,9 +54,12 @@ describe('parseLogsQuery', () => {
     }
   });
 
-  it.each([[{ result: 'failed' }], [{ noprice: 'yes' }], [{ estimated: '0' }], [{ request: 'abc' }], [{ result: ['refused', 'succeeded'] }]])('refuses a value that is not in the list: %o', (query) => {
-    expect(parseLogsQuery(query, NOW)).toMatchObject({ ok: false, message: 'A value of the filter is not valid. Select a value from the list.' });
-  });
+  it.each([[{ result: 'failed' }], [{ noprice: 'yes' }], [{ estimated: '0' }], [{ request: 'abc' }], [{ result: ['refused', 'succeeded'] }]])(
+    'refuses a value that is not in the list: %o',
+    (query) => {
+      expect(parseLogsQuery(query, NOW)).toMatchObject({ ok: false, message: 'A value of the filter is not valid. Select a value from the list.' });
+    },
+  );
 
   it('keeps the message of the usage filter, also with a bad page value', () => {
     expect(parseLogsQuery({ range: 'custom', pageToken: 'a b' }, NOW)).toMatchObject({ ok: false, message: 'Enter a start date and an end date.' });

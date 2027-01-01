@@ -12,4 +12,16 @@ export const LOGS_COPY = {
   newest: 'Newest',
   older: 'Older',
   judge: 'Tool policy judge',
+  errorTitle: 'Logs are not available',
+  tableLabel: 'Requests',
+  pagerLabel: 'Pages of requests',
+} as const;
+
+/** The texts of the results, also for the list of the filter bar. */
+export const RESULT_TEXT = {
+  succeeded: 'Succeeded',
+  'upstream-error': 'Upstream error',
+  'gateway-error': 'Gateway error',
+  cancelled: 'Cancelled',
+  refused: 'Refused',
 } as const;

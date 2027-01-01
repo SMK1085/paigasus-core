@@ -14,7 +14,7 @@ import { GATEWAY_BASE_PATH } from './base-path';
 
 export { GATEWAY_BASE_PATH };
 
-// The capability of the usage pages. lib/usage.ts imports lib/console.ts, so this module does not
+// The capability of the usage pages and of the logs page. lib/usage.ts imports lib/console.ts, so this module does not
 // import lib/usage.ts and has the name here.
 const USAGE_CAPABILITY: CapabilityKey = 'gateway.usage';
 
@@ -43,7 +43,13 @@ export function buildNavEntries(input: { readonly iam: ServiceState; readonly ga
     organization('Models', '/models', navStateOf(iam, MODELS_CAPABILITY)),
     organization('API keys', '/keys', navStateOf(iam)),
     // No gRPC address: no entry at all (SMA-1149).
-    ...(usageConfigured ? [organization('Usage', '/usage', navStateOf(gateway, USAGE_CAPABILITY)), organization('Spend', '/spend', navStateOf(gateway, USAGE_CAPABILITY))] : []),
+    ...(usageConfigured
+      ? [
+          organization('Usage', '/usage', navStateOf(gateway, USAGE_CAPABILITY)),
+          organization('Spend', '/spend', navStateOf(gateway, USAGE_CAPABILITY)),
+          organization('Logs', '/logs', navStateOf(gateway, USAGE_CAPABILITY)),
+        ]
+      : []),
     organization('Playground', '/playground', navStateOf(gateway)),
     organization('Decision trace', '/decision-trace', navStateOf(gateway)),
   ];

@@ -4,7 +4,7 @@
 // request, so a row does not depend on the date of the run.
 import { Code } from '@connectrpc/connect';
 import { usageError, type FakeUsageHandlers } from '@paigasus/console-core/testing';
-import { UsageCalls, UsageDimension, UsageVisibility } from '@paigasus/sdk/usage/types';
+import { CostStatus, UsageCalls, UsageDimension, UsageKind, UsageOutcome, UsageSource, UsageVisibility } from '@paigasus/sdk/usage/types';
 import { ORG_PRN, SEEDED_KEY_ID, SEEDED_KEY_PREFIX, SEEDED_SA_NAME } from './world';
 
 export type UsageWorldOptions = {
@@ -25,6 +25,29 @@ const PRICED = { ...TOKENS, requests: 12n, costUsd: '3.00', pricedRequests: 12n 
 const NOT_PRICED = { requests: 42n, succeeded: 42n, noPriceRequests: 42n };
 /** The system calls have no price. */
 const SYSTEM = { ...TOKENS, requests: 12n, noPriceRequests: 12n };
+
+/** The single requests of the Logs page (SMA-1162). Each fourth one is refused. */
+const RECORD_COUNT = 120;
+
+function records(until: bigint, outcome: UsageOutcome) {
+  return Array.from({ length: RECORD_COUNT }, (_, index) => ({
+    id: `0190a1e6-0000-7000-8000-${String(index).padStart(12, '0')}`,
+    // One minute between two records, and each one inside the range of the request.
+    occurredAt: { seconds: until - 60n * BigInt(index + 1), nanos: 0 },
+    kind: UsageKind.MODEL,
+    modelName: `e2e-model-${String(index).padStart(3, '0')}`,
+    principalName: SEEDED_SA_NAME,
+    apiKeyId: SEEDED_KEY_ID,
+    keyPrefix: SEEDED_KEY_PREFIX,
+    outcome: index % 4 === 3 ? UsageOutcome.REFUSED : UsageOutcome.SUCCEEDED,
+    usageSource: UsageSource.REPORTED,
+    inputTokens: 100n,
+    outputTokens: 20n,
+    costStatus: CostStatus.PRICED,
+    costUsd: '0.25',
+    durationMs: 850n,
+  })).filter((record) => outcome === UsageOutcome.UNSPECIFIED || record.outcome === outcome);
+}
 
 export function usageHandlers(options: UsageWorldOptions = {}): FakeUsageHandlers {
   const check = (scopePrn: string): void => {
@@ -57,6 +80,17 @@ export function usageHandlers(options: UsageWorldOptions = {}): FakeUsageHandler
                 ]
               : [{ id: SEEDED_KEY_ID, name: SEEDED_SA_NAME, keyPrefix: SEEDED_KEY_PREFIX, totals }],
         })),
+      };
+    },
+    listUsageRecords: (request) => {
+      check(request.scopePrn);
+      const all = records(request.until?.seconds ?? 0n, request.outcome);
+      const from = Number(request.pageToken === '' ? '0' : request.pageToken);
+      const end = from + request.pageSize;
+      return {
+        visibility: options.own === true ? UsageVisibility.OWN : UsageVisibility.SCOPE,
+        records: all.slice(from, end),
+        nextPageToken: end < all.length ? String(end) : '',
       };
     },
     listUsageFacets: (request) => {
