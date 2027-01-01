@@ -47,6 +47,22 @@ describe('LogsTable', () => {
     await expectNoAxeViolations();
   });
 
+  it('keeps each header and cell on one line', () => {
+    render(<LogsTable rows={[ROW]} pager={null} own={false} />);
+    const row = screen.getByTestId('log-row');
+    for (const cell of [...screen.getAllByRole('columnheader'), ...row.querySelectorAll('th, td')]) expect(cell.className).toContain('whitespace-nowrap');
+  });
+
+  it('cuts a long name of a model, a caller and a project, with the whole name in a title', () => {
+    const model = 'a-very-long-model-name/'.repeat(5);
+    render(<LogsTable rows={[{ ...ROW, model, caller: { name: 'a-caller-name@example.test', keyPrefix: 'pgs_1a2b' }, place: 'A very long project name' }]} pager={null} own={false} />);
+    for (const name of [model, 'a-caller-name@example.test', 'A very long project name']) {
+      const element = within(screen.getByTestId('log-row')).getByText(name);
+      expect(element.getAttribute('title')).toBe(name);
+      expect(element.className).toContain('truncate');
+    }
+  });
+
   it('has no column Caller in the own view', () => {
     render(<LogsTable rows={[{ ...ROW, caller: null }]} pager={null} own />);
     expect(headers()).toEqual(['Time', 'Result', 'Model', 'Project', 'Input tokens', 'Output tokens', 'Cost', 'Duration']);
