@@ -16,7 +16,7 @@
 import { randomUUID } from 'node:crypto';
 import type { MessageInitShape } from '@bufbuild/protobuf';
 import { Code } from '@connectrpc/connect';
-import { AgentEntryPath, AgentReachability, type ExternalAgentSchema, ExternalAgentProtocol } from '@paigasus/proto/agents';
+import { AgentCredentialResult, AgentEntryPath, AgentReachability, type ExternalAgentSchema, ExternalAgentProtocol } from '@paigasus/proto/agents';
 import { agentsError, type FakeAgentsHandlers } from './fake-agents';
 
 const RESERVED_LABELS: readonly string[] = ['mcp', 'inbox-run', 'approvals'];
@@ -34,6 +34,45 @@ const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 type Timestamp = { readonly seconds: bigint; readonly nanos: number };
 type ExternalAgentInit = MessageInitShape<typeof ExternalAgentSchema>;
 
+/** What the gateway observed: the result of the last probe, and the result of the last call. */
+type Probe = {
+  readonly reachability: AgentReachability;
+  readonly reachabilityReason: string;
+  readonly lastCheckTime?: Timestamp;
+  readonly lastSuccessTime?: Timestamp;
+};
+type Credential = {
+  readonly credentialResult: AgentCredentialResult;
+  readonly credentialCheckTime?: Timestamp;
+};
+type Observation = Probe & Credential;
+
+// The first values (SMA-1047 spec 5.5). A reset goes back to them.
+const NO_PROBE: Probe = { reachability: AgentReachability.NOT_CHECKED, reachabilityReason: '' };
+const NO_CREDENTIAL: Credential = { credentialResult: AgentCredentialResult.NOT_KNOWN };
+
+const withNoProbe = ({ credentialResult, credentialCheckTime }: Observation): Observation => ({ ...NO_PROBE, credentialResult, ...(credentialCheckTime === undefined ? {} : { credentialCheckTime }) });
+const withNoCredential = ({ reachability, reachabilityReason, lastCheckTime, lastSuccessTime }: Observation): Observation => ({
+  ...NO_CREDENTIAL,
+  reachability,
+  reachabilityReason,
+  ...(lastCheckTime === undefined ? {} : { lastCheckTime }),
+  ...(lastSuccessTime === undefined ? {} : { lastSuccessTime }),
+});
+
+const seconds = (value: bigint): Timestamp => ({ seconds: value, nanos: 0 });
+
+function seededObservation(seed: FakeExternalAgentSeed): Observation {
+  return {
+    reachability: seed.reachability ?? AgentReachability.NOT_CHECKED,
+    reachabilityReason: seed.reachabilityReason ?? '',
+    ...(seed.lastCheckTime === undefined ? {} : { lastCheckTime: seconds(seed.lastCheckTime) }),
+    ...(seed.lastSuccessTime === undefined ? {} : { lastSuccessTime: seconds(seed.lastSuccessTime) }),
+    credentialResult: seed.credentialResult ?? AgentCredentialResult.NOT_KNOWN,
+    ...(seed.credentialCheckTime === undefined ? {} : { credentialCheckTime: seconds(seed.credentialCheckTime) }),
+  };
+}
+
 type Stored = {
   readonly id: string;
   readonly label: string;
@@ -43,7 +82,7 @@ type Stored = {
   entryPaths: AgentEntryPath[];
   allowSystemMessages: boolean;
   healthPath: string;
-  reachability: AgentReachability;
+  observation: Observation;
   credentialSet: boolean;
   version: bigint;
   routeGeneration: bigint;
@@ -64,6 +103,16 @@ export type FakeExternalAgentSeed = {
   readonly healthPath?: string;
   /** The result of the last probe. The default is "not checked". */
   readonly reachability?: AgentReachability;
+  /** The reason code of the last probe. The default is an empty text. */
+  readonly reachabilityReason?: string;
+  /** The time of the last probe, in seconds. Absent: no check. */
+  readonly lastCheckTime?: bigint;
+  /** The time of the last probe that reached the agent, in seconds. */
+  readonly lastSuccessTime?: bigint;
+  /** What the agent said about the credential at the last call. The default is "not known". */
+  readonly credentialResult?: AgentCredentialResult;
+  /** The time of that call, in seconds. */
+  readonly credentialCheckTime?: bigint;
   readonly archived?: boolean;
   /** A credential is stored. The default is false. */
   readonly credentialSet?: boolean;
@@ -160,7 +209,7 @@ export function createFakeExternalAgents(options: FakeExternalAgentsOptions): Fa
     entryPaths: [...(seed.entryPaths ?? [AgentEntryPath.INTERACTIVE])],
     allowSystemMessages: seed.allowSystemMessages ?? false,
     healthPath: seed.healthPath ?? '',
-    reachability: seed.reachability ?? AgentReachability.NOT_CHECKED,
+    observation: seededObservation(seed),
     // An archive removes the credential.
     credentialSet: seed.archived !== true && (seed.credentialSet ?? false),
     version: seed.version ?? 1n,
@@ -189,7 +238,7 @@ export function createFakeExternalAgents(options: FakeExternalAgentsOptions): Fa
     createTime: agent.createTime,
     updateTime: agent.updateTime,
     ...(agent.archiveTime === undefined ? {} : { archiveTime: agent.archiveTime }),
-    observation: { reachability: agent.reachability, reachabilityReason: '' },
+    observation: agent.observation,
   });
   const find = (agentPrn: string): Stored => {
     const agent = stored.find((candidate) => prnOf(candidate.id) === agentPrn);
@@ -226,7 +275,9 @@ export function createFakeExternalAgents(options: FakeExternalAgentsOptions): Fa
     // One step for the whole write, also when a route field and the credential change.
     if (credential !== undefined || changed.some(([name]) => name !== 'description' && name !== 'healthPath')) agent.routeGeneration += 1n;
     // A new URL or a new health path is a new place, so the old probe says nothing about it.
-    if (changed.some(([name]) => name === 'url' || name === 'healthPath')) agent.reachability = AgentReachability.NOT_CHECKED;
+    if (changed.some(([name]) => name === 'url' || name === 'healthPath')) agent.observation = withNoProbe(agent.observation);
+    // The last call says nothing about a new URL, a new credential or a removed credential.
+    if (credential !== undefined || changed.some(([name]) => name === 'url')) agent.observation = withNoCredential(agent.observation);
     agent.updateTime = now();
   };
 
@@ -256,7 +307,7 @@ export function createFakeExternalAgents(options: FakeExternalAgentsOptions): Fa
         ...fields,
         enabled: req.enabled ?? true,
         allowSystemMessages: req.allowSystemMessages,
-        reachability: AgentReachability.NOT_CHECKED,
+        observation: { ...NO_PROBE, ...NO_CREDENTIAL },
         credentialSet: req.credential !== undefined,
         version: 1n,
         routeGeneration: 1n,
