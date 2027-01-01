@@ -72,7 +72,14 @@ Thumbs.db
 # stays deliberately committable.
 .claude/*
 !.claude/settings.json
-.entire/
+# Entire: the shared files are committed, per its "Entire-Generated Files" docs page. The
+# rest (`settings.local.json`, `logs/`, `tmp/`, `metadata/`, `worktrees/`) is machine-local.
+# `.entire/*` rather than `.entire/` for the same reason as `.claude/*` above. An allowlist,
+# so a new local file Entire adds later stays out of this public repository by default.
+.entire/*
+!.entire/agent-guide.md
+!.entire/settings.json
+!.entire/.gitignore
 
 # SMA-500: chisel package manifests are CI artifacts, not tracked files.
 chisel-manifest-*.txt
