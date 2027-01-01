@@ -154,6 +154,7 @@ fn app(base_url: &str, scope: &str, model_routes: Option<Arc<ModelRouteCache>>) 
         capabilities: Capabilities {
             chat_stream: true,
             decision_trace_export: false,
+            usage: false,
         },
         limits: None,
         dpop_enabled: false,

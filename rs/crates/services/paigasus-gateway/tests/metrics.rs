@@ -162,6 +162,7 @@ fn unused_state() -> AppState {
         capabilities: Capabilities {
             chat_stream: true,
             decision_trace_export: false,
+            usage: false,
         },
         limits: None,
         dpop_enabled: false,
@@ -241,6 +242,7 @@ async fn successful_proxied_request_records_iam_and_upstream_metrics() {
         capabilities: Capabilities {
             chat_stream: true,
             decision_trace_export: false,
+            usage: false,
         },
         limits: None,
         dpop_enabled: false,
@@ -359,6 +361,7 @@ async fn an_oidc_request_records_a_denied_key_leg_and_an_ok_token_leg() {
         capabilities: Capabilities {
             chat_stream: true,
             decision_trace_export: false,
+            usage: false,
         },
         limits: None,
         dpop_enabled: false,
@@ -434,6 +437,7 @@ async fn the_upstream_counter_carries_the_endpoint() {
         capabilities: Capabilities {
             chat_stream: true,
             decision_trace_export: false,
+            usage: false,
         },
         limits: None,
         dpop_enabled: false,

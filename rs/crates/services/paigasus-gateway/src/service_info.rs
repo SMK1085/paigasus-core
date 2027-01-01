@@ -22,6 +22,9 @@ pub struct Capabilities {
     pub chat_stream: bool,
     /// `decision_log.export` present -> `gateway.decision.trace`.
     pub decision_trace_export: bool,
+    /// SMA-1158: usage on and `grpc_addr` set -> `gateway.usage`. It does not follow the health of
+    /// the database: the pages then show an error, and the menu stays.
+    pub usage: bool,
 }
 
 impl Capabilities {
@@ -30,6 +33,7 @@ impl Capabilities {
         Capabilities {
             chat_stream: cfg.stream_enabled,
             decision_trace_export: cfg.decision_log.export.is_some(),
+            usage: cfg.usage.enabled && cfg.grpc_addr.is_some(),
         }
     }
 
@@ -41,6 +45,9 @@ impl Capabilities {
         }
         if self.decision_trace_export {
             out.push(Capability::GatewayDecisionTrace);
+        }
+        if self.usage {
+            out.push(Capability::GatewayUsage);
         }
         // SMA-995: the gateway's private key is a required setting, so the test of a stored
         // vendor key is always there.
@@ -64,7 +71,8 @@ mod tests {
         assert_eq!(
             Capabilities {
                 chat_stream: true,
-                decision_trace_export: false
+                decision_trace_export: false,
+                usage: false,
             }
             .enabled(),
             vec![Capability::GatewayChatStream, Capability::GatewayCredentialTest]
@@ -78,7 +86,8 @@ mod tests {
         assert_eq!(
             Capabilities {
                 chat_stream: false,
-                decision_trace_export: false
+                decision_trace_export: false,
+                usage: false,
             }
             .enabled(),
             vec![Capability::GatewayCredentialTest]
@@ -86,6 +95,7 @@ mod tests {
         let info = Capabilities {
             chat_stream: false,
             decision_trace_export: false,
+            usage: false,
         }
         .descriptor();
         assert_eq!(info.capabilities, ["gateway.credential.test"]);
@@ -97,6 +107,7 @@ mod tests {
         let info = Capabilities {
             chat_stream: true,
             decision_trace_export: false,
+            usage: false,
         }
         .descriptor();
         // `env!` expanded HERE, not read back from the module's `VERSION` const — see the
@@ -118,6 +129,7 @@ mod tests {
         for key in &(Capabilities {
             chat_stream: true,
             decision_trace_export: false,
+            usage: false,
         })
         .descriptor()
         .capabilities
@@ -138,6 +150,8 @@ mod tests {
         fn cfg(stream_enabled: bool) -> GatewayConfig {
             GatewayConfig {
                 http_addr: "127.0.0.1:0".parse().expect("valid addr"),
+                grpc_addr: None,
+                grpc_tls: None,
                 connect_timeout_secs: 10,
                 first_byte_timeout_secs: 30,
                 stream_idle_timeout_secs: 300,
@@ -189,16 +203,46 @@ mod tests {
         assert!(Capabilities::from_config(&with_export).decision_trace_export, "a table sets the flag");
     }
 
+    /// SMA-1158: usage on, and a listener that serves the reads.
+    #[test]
+    fn usage_is_advertised_only_with_a_listener() {
+        let iam = "[iam]\ngrpc_addr = \"http://127.0.0.1:1\"\nservice_credential_file = \"f\"\ntls = { mode = \"loopback_insecure\" }";
+        let toml = |usage: &str, top: &str| format!("{top}\n[upstream.openai]\nbase_url = \"https://api.openai.com\"\n{iam}\n{usage}");
+        let on = "[usage]\nenabled = true\n[usage.store]\nkind = \"postgres\"\ndatabase_url = \"postgres://u:p@127.0.0.1/usage\"\n";
+        let address = "grpc_addr = \"127.0.0.1:8089\"";
+        for (usage, top, advertised) in [(on, address, true), (on, "", false), ("", address, false), ("", "", false)] {
+            let cfg: GatewayConfig = figment::Figment::from(figment::providers::Serialized::defaults(serde_json::json!({
+                "http_addr": "127.0.0.1:0",
+                "connect_timeout_secs": 10,
+                "first_byte_timeout_secs": 30,
+                "stream_idle_timeout_secs": 300,
+                "max_request_bytes": 1024,
+                "max_response_bytes": 1024,
+                "log_level": "info",
+                "stream_enabled": true,
+                "metrics": { "enabled": false, "addr": null },
+            })))
+            .merge(<figment::providers::Toml as figment::providers::Format>::string(&toml(usage, top)))
+            .extract()
+            .expect("a config");
+            let capabilities = Capabilities::from_config(&cfg);
+            assert_eq!(capabilities.usage, advertised, "{usage} {top}");
+            assert_eq!(capabilities.enabled().contains(&Capability::GatewayUsage), advertised);
+        }
+    }
+
     #[test]
     fn the_export_flag_advertises_gateway_decision_trace() {
         let caps = Capabilities {
             chat_stream: false,
             decision_trace_export: true,
+            usage: false,
         };
         assert_eq!(caps.enabled(), vec![Capability::GatewayDecisionTrace, Capability::GatewayCredentialTest]);
         let both = Capabilities {
             chat_stream: true,
             decision_trace_export: true,
+            usage: false,
         };
         assert_eq!(both.enabled(), vec![Capability::GatewayChatStream, Capability::GatewayDecisionTrace, Capability::GatewayCredentialTest]);
     }

@@ -405,6 +405,7 @@ async fn harness(opts: Opts, script: impl Fn(&McpRecorded) -> Reply + Send + Syn
         capabilities: Capabilities {
             chat_stream: true,
             decision_trace_export: false,
+            usage: false,
         },
         limits: None,
         dpop_enabled: false,

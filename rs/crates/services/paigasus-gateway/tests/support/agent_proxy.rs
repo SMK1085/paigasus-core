@@ -404,6 +404,7 @@ impl TestGateway {
             capabilities: Capabilities {
                 chat_stream: true,
                 decision_trace_export: false,
+                usage: false,
             },
             limits: setup.limits,
             dpop_enabled: setup.dpop,

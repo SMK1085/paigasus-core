@@ -188,6 +188,7 @@ impl World {
             capabilities: Capabilities {
                 chat_stream: true,
                 decision_trace_export: false,
+                usage: false,
             },
             limits: self.limits,
             dpop_enabled: false,

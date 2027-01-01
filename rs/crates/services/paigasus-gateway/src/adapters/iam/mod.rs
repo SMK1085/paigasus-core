@@ -5,4 +5,4 @@
 
 pub mod client;
 
-pub use client::{AgentAuthz, CallerCredential, DpopContext, Iam, IamClient, IamError, IamHealth};
+pub use client::{AgentAuthz, CallerCredential, DpopContext, Iam, IamClient, IamError, IamHealth, NodeKind, StoredNode, TenancyNodes};

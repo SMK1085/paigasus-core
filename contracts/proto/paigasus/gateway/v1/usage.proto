@@ -98,6 +98,11 @@ enum UsageBreakdownOrder {
 // gateway always adds the principal of the caller. Then a principal_prn of another principal gives an
 // empty result, and it is not an error. An api_key_id gives an empty result too, because a call of
 // an API key is not an own call.
+// A model_name is an exact match of the name. The empty string means "no filter" here too, so this
+// field cannot select the calls that found no route. A report counts only routed calls and judge
+// calls with the name, because the hourly sums hold no name of a call with no route. A record list
+// matches the name of each record, so it can hold more calls. When no call of a report has the name
+// and a call with no route has it, the report can answer usage-request-invalid.
 message UsageFilter {
   UsageCalls calls = 1;
   string team_id = 2;
@@ -149,7 +154,10 @@ message UsageBreakdown {
 }
 
 message UsageLosses {
-  // At team and project scope: false for a team or a project that has no stored name.
+  // True when records of the organization are lost in the range. A lost record has no team and no
+  // project. So at team and project scope it also means the organization. There it is false when
+  // the gateway has no proof that the team or the project is in the organization: IAM confirms it
+  // for the caller, or a stored usage row has both ids.
   bool some_missing = 1;
   // Absent in the OWN view, because the number counts the calls of all people. Absent also at team and
   // project scope, because a lost record has no team and no project.
@@ -157,7 +165,11 @@ message UsageLosses {
 }
 
 message GetUsageReportRequest {
-  string scope_prn = 1; // an organization, a team or a project
+  // An organization, a team or a project. For a team or a project, the caller needs ReadUsage on
+  // the node and also the right to read that node in IAM. So the usage of a removed team or project
+  // is readable only through its organization, with a filter. The other requests of this service
+  // have the same rule.
+  string scope_prn = 1;
   google.protobuf.Timestamp since = 2; // inclusive
   google.protobuf.Timestamp until = 3; // exclusive, at most 366 days after since
   // Applied on top of the view of the caller. It never makes the result larger. See UsageFilter.

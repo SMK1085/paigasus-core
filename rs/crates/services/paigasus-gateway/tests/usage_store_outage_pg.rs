@@ -47,6 +47,7 @@ fn app(base_url: &str, usage: Option<Arc<UsageCapture>>) -> Router {
         capabilities: Capabilities {
             chat_stream: true,
             decision_trace_export: false,
+            usage: false,
         },
         limits: None,
         dpop_enabled: false,

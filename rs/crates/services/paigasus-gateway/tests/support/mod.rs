@@ -25,6 +25,7 @@ pub mod tcp_gate;
 pub mod usage;
 pub mod usage_pg;
 pub mod usage_seed;
+pub mod usage_service;
 pub mod usage_world;
 pub mod webhook_mock;
 

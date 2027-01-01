@@ -23,6 +23,11 @@ export const file_paigasus_gateway_v1_usage: GenFile = /*@__PURE__*/
  * gateway always adds the principal of the caller. Then a principal_prn of another principal gives an
  * empty result, and it is not an error. An api_key_id gives an empty result too, because a call of
  * an API key is not an own call.
+ * A model_name is an exact match of the name. The empty string means "no filter" here too, so this
+ * field cannot select the calls that found no route. A report counts only routed calls and judge
+ * calls with the name, because the hourly sums hold no name of a call with no route. A record list
+ * matches the name of each record, so it can hold more calls. When no call of a report has the name
+ * and a call with no route has it, the report can answer usage-request-invalid.
  *
  * @generated from message paigasus.gateway.v1.UsageFilter
  */
@@ -252,7 +257,10 @@ export const UsageBreakdownSchema: GenMessage<UsageBreakdown> = /*@__PURE__*/
  */
 export type UsageLosses = Message<"paigasus.gateway.v1.UsageLosses"> & {
   /**
-   * At team and project scope: false for a team or a project that has no stored name.
+   * True when records of the organization are lost in the range. A lost record has no team and no
+   * project. So at team and project scope it also means the organization. There it is false when
+   * the gateway has no proof that the team or the project is in the organization: IAM confirms it
+   * for the caller, or a stored usage row has both ids.
    *
    * @generated from field: bool some_missing = 1;
    */
@@ -279,7 +287,10 @@ export const UsageLossesSchema: GenMessage<UsageLosses> = /*@__PURE__*/
  */
 export type GetUsageReportRequest = Message<"paigasus.gateway.v1.GetUsageReportRequest"> & {
   /**
-   * an organization, a team or a project
+   * An organization, a team or a project. For a team or a project, the caller needs ReadUsage on
+   * the node and also the right to read that node in IAM. So the usage of a removed team or project
+   * is readable only through its organization, with a filter. The other requests of this service
+   * have the same rule.
    *
    * @generated from field: string scope_prn = 1;
    */

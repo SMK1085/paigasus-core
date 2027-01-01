@@ -11,6 +11,13 @@
 # http_addr = "0.0.0.0:8088"          # axum HTTP (chat + health) — default shown
 # log_level = "info"                  # RUST_LOG-style filter — default shown
 
+# --- SMA-1158: the usage reads (gRPC UsageService) ---
+# The listener serves the Usage and Spend pages of the gateway console. It opens only with
+# [usage] enabled = true. With usage on and no grpc_addr, the gateway writes the usage records,
+# serves no reads and does not advertise gateway.usage. The port carries access tokens: set
+# [grpc_tls], or put a TLS proxy in front of it. Permit only the gateway console to reach it.
+# grpc_addr = "0.0.0.0:8089"          # env GATEWAY_GRPC_ADDR; no default
+
 # --- Egress timeouts/limits (D6) ---
 
 # connect_timeout_secs     = 10       # TCP+TLS connect to the OpenAI upstream — default shown
@@ -27,6 +34,11 @@
 # `stream: true` is rejected with 400 and `param: "stream"`, and the gateway.chat.stream
 # capability is not advertised. Non-streaming completions are unaffected.
 # stream_enabled = true
+
+# TLS on grpc_addr (TLS 1.3 only). Absent: plain text. The gateway reads the files again every 60 s.
+# [grpc_tls]
+# cert_path = "/etc/paigasus/gateway-grpc-tls/tls.crt"   # env GATEWAY_GRPC_TLS__CERT_PATH; absolute
+# key_path  = "/etc/paigasus/gateway-grpc-tls/tls.key"   # env GATEWAY_GRPC_TLS__KEY_PATH; absolute
 
 # --- IAM gRPC client (G4 dials this for auth/introspection) ---
 

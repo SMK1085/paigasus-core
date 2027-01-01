@@ -14,6 +14,7 @@ use crate::domain::decision_log::OsEntropy;
 use crate::domain::limits::{Clock, LimitDecision, LimitPolicy, LimitStore, LimitStoreError, LimitTicket, PeriodKey};
 use crate::domain::usage::{TokenCounts, UsageKind, UsageOutcome, UsageRecord, UsageSink, UsageSource};
 use crate::domain::usage_cost::CostStatus;
+use crate::domain::usage_read::{UsageScope, UsageView};
 use crate::domain::{CallerContext, Credential};
 
 pub(crate) const ORG_A: Uuid = Uuid::from_u128(0x0190a100_0000_7000_8000_0000000000a1);
@@ -198,4 +199,15 @@ pub(crate) fn caller(scope: &str) -> CallerContext {
         credential: Credential::ApiKey { key_id: "key-1".to_owned() },
         labels: Default::default(),
     }
+}
+
+/// A view for the tests of the adapters, with no question to IAM. This file is in the test build
+/// only, and `tests/usage_view_single_site.rs` checks that.
+pub(crate) fn usage_view(scope: UsageScope) -> UsageView {
+    UsageView::after_verified_read_usage(scope)
+}
+
+/// As [`usage_view`], for the own view.
+pub(crate) fn own_usage_view(org: Uuid, principal_prn: &str) -> UsageView {
+    UsageView::after_read_own_usage(org, principal_prn.to_owned())
 }

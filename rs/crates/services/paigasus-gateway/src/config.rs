@@ -6,6 +6,7 @@ use figment::providers::{Env, Format, Serialized, Toml};
 use figment::{Figment, error::Error as FigmentError};
 use paigasus_gateway_core::{OnUnavailable, TenantMode};
 use paigasus_kernel::detect::Severity;
+use paigasus_tls::listener::GrpcTlsConfig;
 use sea_orm::sqlx::postgres::{PgConnectOptions, PgSslMode};
 use secrecy::{ExposeSecret, SecretString};
 use serde::{Deserialize, Serialize};
@@ -28,11 +29,18 @@ use crate::domain::parse_org_uuid;
 
 /// M0 walking-skeleton config (see the module doc): one HTTP port, an IAM gRPC client
 /// endpoint (G4 dials it), and the single OpenAI upstream (G6 calls out to it). A database only
-/// with `[usage]` (SMA-1148), no gRPC server of its own — mirrors `paigasus-iam::config::IamConfig`'s figment pattern
-/// but is deliberately much smaller. Does NOT derive `PartialEq`: most sub-configs do not.
+/// with `[usage]` (SMA-1148). A gRPC server only with `[usage]` and `grpc_addr` (SMA-1158). It mirrors the figment
+/// pattern of `paigasus-iam::config::IamConfig`, but is deliberately much smaller. Does NOT derive `PartialEq`: most sub-configs do not.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct GatewayConfig {
     pub http_addr: SocketAddr,
+    /// SMA-1158: the gRPC listener of `UsageService`. `None` (the default): the gateway writes the
+    /// usage records and does not serve them. `GATEWAY_GRPC_ADDR`.
+    #[serde(default, deserialize_with = "grpc_addr")]
+    pub grpc_addr: Option<SocketAddr>,
+    /// SMA-1158: TLS on `grpc_addr`. `None` (the default): plain text.
+    #[serde(default, deserialize_with = "grpc_tls")]
+    pub grpc_tls: Option<GrpcTlsConfig>,
     pub connect_timeout_secs: u64,
     pub first_byte_timeout_secs: u64,
     pub stream_idle_timeout_secs: u64,
@@ -187,6 +195,17 @@ where
     T: Deserialize<'de>,
 {
     T::deserialize(deserializer).map_err(|_| serde::de::Error::custom(message))
+}
+
+/// SMA-1158: the error of serde for a wrong address can hold the value, and an operator can set a
+/// secret at a wrong key. So the error is a fixed text.
+fn grpc_addr<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<SocketAddr>, D::Error> {
+    fixed(d, "grpc_addr must be an IP address and a port, for example 0.0.0.0:8089")
+}
+
+/// SMA-1158: as [`grpc_addr`], for the table `[grpc_tls]`.
+fn grpc_tls<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<GrpcTlsConfig>, D::Error> {
+    optional_table_only(d).map_err(|_| serde::de::Error::custom("grpc_tls must be a table with the texts cert_path and key_path, and with no other key"))
 }
 
 fn usage_enabled<'de, D: serde::Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
@@ -1292,6 +1311,7 @@ impl GatewayConfig {
         {
             return Err("metrics.addr must use a different port than http_addr".to_string());
         }
+        let grpc_warnings = self.validate_grpc_listener()?;
 
         if let Some(limits) = &self.limits {
             limits.validate()?;
@@ -1335,7 +1355,7 @@ impl GatewayConfig {
             }
         }
         validate_private_targets(&self.models.private_target, "models.private_target")?;
-        let mut warnings = Vec::new();
+        let mut warnings = grpc_warnings;
         if let Some(nats) = &self.iam_events.nats {
             if self.tool_policy.nats.is_some() {
                 return Err("[iam_events.nats] and [tool_policy.nats] are both set: remove the deprecated [tool_policy.nats] table".to_string());
@@ -1354,6 +1374,51 @@ impl GatewayConfig {
             None => {}
         }
         Ok(warnings)
+    }
+
+    /// SMA-1158: the checks of `grpc_addr` and `[grpc_tls]`. `Ok` holds the warnings. No text holds
+    /// a configuration value.
+    fn validate_grpc_listener(&self) -> Result<Vec<String>, String> {
+        let Some(addr) = self.grpc_addr else {
+            if self.grpc_tls.is_some() {
+                return Err("[grpc_tls] needs grpc_addr".to_string());
+            }
+            // Owner decision 2026-12-31: a gateway that already writes usage must start after an upgrade.
+            return Ok(if self.usage.enabled {
+                vec![
+                    "usage is on, but grpc_addr is not set: the gateway writes usage records and serves no usage reads, \
+                     and the console shows no usage pages"
+                        .to_string(),
+                ]
+            } else {
+                Vec::new()
+            });
+        };
+        // A same-PORT check, as for `metrics.addr`. The port 0 asks the system for a free port.
+        let taken = |other: SocketAddr| addr.port() != 0 && addr.port() == other.port();
+        if taken(self.http_addr) {
+            return Err("grpc_addr must use a different port than http_addr".to_string());
+        }
+        if self.metrics.addr.is_some_and(taken) {
+            return Err("grpc_addr must use a different port than metrics.addr".to_string());
+        }
+        if let Some(tls) = &self.grpc_tls {
+            for (key, path) in [("cert_path", &tls.cert_path), ("key_path", &tls.key_path)] {
+                // Never print the value: an operator can put the key itself here.
+                if !path.is_absolute() {
+                    return Err(format!("grpc_tls.{key} must be an absolute path"));
+                }
+            }
+        }
+        if !self.usage.enabled {
+            return Ok(vec!["grpc_addr is set, but usage is off: the gateway does not open the port".to_string()]);
+        }
+        if self.grpc_tls.is_none() && !addr.ip().is_loopback() {
+            return Ok(vec![
+                "grpc_addr is not a loopback address and [grpc_tls] is not set: the port carries access tokens in plain text".to_string(),
+            ]);
+        }
+        Ok(Vec::new())
     }
 
     /// SMA-986: the IAM events subscription. `[iam_events.nats]`, else the deprecated `[tool_policy.nats]`.
@@ -3237,6 +3302,174 @@ mod tests {
         assert!(is_loopback_host("http://[::1]:9090"));
         // A bare host with no scheme and no port still classifies correctly.
         assert!(is_loopback_host("127.0.0.1"));
+    }
+
+    // --- SMA-1158: `grpc_addr` and `[grpc_tls]` --------------------------------------------------
+
+    /// The warnings or the refusal of [`valid_toml`] with `top` before its tables (a top-level key
+    /// must come first) and `tables` after them.
+    fn grpc_boot(top: &str, tables: &str) -> Result<Vec<String>, String> {
+        tp_load(&format!("{top}\n{}\n{tables}", valid_toml()))?.validate()
+    }
+
+    const USAGE_ON: &str = "[usage]\nenabled = true\n[usage.store]\nkind = \"postgres\"\ndatabase_url = \"postgres://u:p@127.0.0.1/usage\"\n";
+    const NO_ADDRESS: &str = "usage is on, but grpc_addr is not set: the gateway writes usage records and serves no usage reads, and the console shows no usage pages";
+    const NO_USAGE: &str = "grpc_addr is set, but usage is off: the gateway does not open the port";
+    const PLAIN_TEXT: &str = "grpc_addr is not a loopback address and [grpc_tls] is not set: the port carries access tokens in plain text";
+    const TLS: &str = "[grpc_tls]\ncert_path = \"/tls.crt\"\nkey_path = \"/tls.key\"\n";
+
+    fn grpc_warnings(warnings: &[String]) -> Vec<&str> {
+        warnings.iter().map(String::as_str).filter(|w| w.contains("grpc_addr")).collect()
+    }
+
+    #[test]
+    fn the_grpc_listener_has_no_default() {
+        let cfg = tp_load(valid_toml()).expect("loads");
+        assert!(cfg.grpc_addr.is_none() && cfg.grpc_tls.is_none());
+        assert!(grpc_warnings(&cfg.validate().unwrap()).is_empty());
+    }
+
+    #[test]
+    fn usage_without_a_grpc_address_is_a_warning() {
+        assert_eq!(grpc_warnings(&grpc_boot("", USAGE_ON).expect("the gateway starts")), [NO_ADDRESS]);
+    }
+
+    #[test]
+    fn a_grpc_address_with_usage_off_is_a_warning() {
+        assert_eq!(grpc_warnings(&grpc_boot("grpc_addr = \"0.0.0.0:8089\"", "").expect("boots")), [NO_USAGE]);
+    }
+
+    #[test]
+    fn plain_text_off_loopback_is_a_warning() {
+        for (addr, tls, warns) in [
+            ("0.0.0.0:8089", "", true),
+            ("10.0.0.7:8089", "", true),
+            ("127.0.0.1:8089", "", false),
+            ("[::1]:8089", "", false),
+            ("0.0.0.0:8089", TLS, false),
+        ] {
+            let warnings = grpc_boot(&format!("grpc_addr = \"{addr}\""), &format!("{USAGE_ON}{tls}")).expect(addr);
+            assert_eq!(grpc_warnings(&warnings), if warns { vec![PLAIN_TEXT] } else { Vec::new() }, "{addr}");
+        }
+    }
+
+    #[test]
+    fn grpc_tls_needs_a_grpc_address() {
+        for tables in [TLS.to_owned(), format!("{USAGE_ON}{TLS}")] {
+            assert_eq!(grpc_boot("", &tables).unwrap_err(), "[grpc_tls] needs grpc_addr");
+        }
+    }
+
+    #[test]
+    fn the_grpc_port_is_not_another_port_of_the_gateway() {
+        for (top, tables, want) in [
+            ("grpc_addr = \"0.0.0.0:8088\"", "", Some("grpc_addr must use a different port than http_addr")),
+            (
+                "grpc_addr = \"127.0.0.1:9464\"",
+                "[metrics]\naddr = \"0.0.0.0:9464\"\n",
+                Some("grpc_addr must use a different port than metrics.addr"),
+            ),
+            ("http_addr = \"127.0.0.1:0\"\ngrpc_addr = \"127.0.0.1:0\"", "", None),
+        ] {
+            let got = grpc_boot(top, tables);
+            match want {
+                Some(want) => assert_eq!(got.unwrap_err(), want),
+                None => assert!(got.is_ok(), "{top}: {got:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn a_grpc_tls_path_must_be_absolute() {
+        for (cert, key, bad) in [("tls.crt", "/tls.key", "cert_path"), ("", "/tls.key", "cert_path"), ("/tls.crt", "tls.key", "key_path")] {
+            let tables = format!("[grpc_tls]\ncert_path = \"{cert}\"\nkey_path = \"{key}\"\n");
+            let err = grpc_boot("grpc_addr = \"127.0.0.1:8089\"", &tables).unwrap_err();
+            assert_eq!(err, format!("grpc_tls.{bad} must be an absolute path"));
+        }
+    }
+
+    #[test]
+    fn the_environment_sets_the_grpc_listener() {
+        figment::Jail::expect_with(|jail| {
+            jail.create_file("gateway.toml", valid_toml())?;
+            jail.set_env("GATEWAY_GRPC_ADDR", "127.0.0.1:8089");
+            jail.set_env("GATEWAY_GRPC_TLS__CERT_PATH", "/etc/paigasus/gateway-grpc-tls/tls.crt");
+            jail.set_env("GATEWAY_GRPC_TLS__KEY_PATH", "/etc/paigasus/gateway-grpc-tls/tls.key");
+            let cfg: GatewayConfig = GatewayConfig::figment().extract()?;
+            assert_eq!(cfg.grpc_addr, Some("127.0.0.1:8089".parse().unwrap()));
+            let tls = cfg.grpc_tls.expect("a table");
+            assert_eq!(tls.cert_path, std::path::Path::new("/etc/paigasus/gateway-grpc-tls/tls.crt"));
+            assert_eq!(tls.key_path, std::path::Path::new("/etc/paigasus/gateway-grpc-tls/tls.key"));
+            Ok(())
+        });
+    }
+
+    /// SMA-1158: a wrong value at a key of the listener is an operator mistake, and the value can be a
+    /// secret (the database URL, a key in PEM form). No load error, boot error, warning or log holds it.
+    #[test]
+    fn no_value_of_a_grpc_key_is_in_a_boot_text() {
+        let url = format!("postgres://usage:{CANARY}@{CANARY_HOST}/usage");
+        let (logs, _capture) = paigasus_logging::test_support::capture_logs();
+        let env: [(&str, &str); 11] = [
+            ("GATEWAY_GRPC_ADDR", &url),
+            ("GATEWAY_GRPC_ADDR", "73313370000"),
+            ("GATEWAY_GRPC_TLS", &url),
+            ("GATEWAY_GRPC_TLS", "73313370000"),
+            ("GATEWAY_GRPC_TLS__CERT_PATH", &url),
+            ("GATEWAY_GRPC_TLS__KEY_PATH", &url),
+            ("GATEWAY_GRPC_TLS__CERT_PATH", "73313370000"),
+            ("GATEWAY_GRPC_TLS__KEY_PATH", "73313370000"),
+            ("GATEWAY_GRPC_TLS__CERT_PATH", "[\"S3cretCanary\"]"),
+            ("GATEWAY_GRPC_TLS__UNKNOWN", &url),
+            ("GATEWAY_GRPC_TLS", "{cert_path=\"S3cretCanary\"}"),
+        ];
+        let toml = [
+            format!("grpc_addr = \"{url}\""),
+            "grpc_addr = 73313370000".to_owned(),
+            format!("grpc_addr = [\"{url}\"]"),
+            format!("grpc_tls = \"{url}\""),
+            "grpc_tls = 73313370000".to_owned(),
+            format!("[grpc_tls]\ncert_path = \"{url}\"\nkey_path = \"{url}\""),
+            format!("[grpc_tls]\ncert_path = [\"{url}\"]\nkey_path = 73313370000"),
+            format!("[grpc_tls]\ncert_path = \"/a\"\nkey_path = \"/b\"\nother = \"{url}\""),
+        ];
+        let cases = env
+            .iter()
+            .map(|(name, value)| (String::new(), Some((*name, (*value).to_owned()))))
+            .chain(toml.iter().map(|t| (t.clone(), None)));
+        let mut refused = 0;
+        for (text, env) in cases {
+            figment::Jail::expect_with(|jail| {
+                let file = if text.starts_with('[') {
+                    format!("{}\n{text}", valid_toml())
+                } else {
+                    format!("{text}\n{}", valid_toml())
+                };
+                jail.create_file("gateway.toml", &file)?;
+                if let Some((name, value)) = &env {
+                    jail.set_env(name, value);
+                }
+                let outcome = match GatewayConfig::load() {
+                    Ok(cfg) => match cfg.validate() {
+                        Ok(warnings) => warnings.join("\n"),
+                        Err(err) => {
+                            refused += 1;
+                            err
+                        }
+                    },
+                    Err(err) => {
+                        refused += 1;
+                        format!("{err} {err:?}")
+                    }
+                };
+                for canary in ["S3cretCanary", CANARY_HOST, "73313370000"] {
+                    assert!(!outcome.contains(canary), "{text} {env:?}: {outcome}");
+                }
+                Ok(())
+            });
+        }
+        assert_eq!(refused, 19, "each case is a fault");
+        assert!(!logs.text().contains("S3cretCanary") && !logs.text().contains(CANARY_HOST), "{}", logs.text());
     }
 
     #[test]
@@ -6038,6 +6271,18 @@ mod tests {
         assert_eq!(cfg.mcp.extra_ca_bundle_path.as_deref(), Some("/etc/paigasus/mcp-ca.pem"));
         assert_eq!(cfg.mcp.private_target.len(), 1);
         assert_eq!(cfg.mcp.private_target[0].cidrs.len(), 2);
+    }
+
+    #[test]
+    fn the_example_grpc_listener_parses_and_validates() {
+        let example = include_str!("../gateway.toml.example");
+        let line = example.lines().find(|l| l.starts_with("# grpc_addr = \"0.0.0.0")).expect("the example holds grpc_addr");
+        let start = 1 + example.find("\n# [grpc_tls]\n").expect("the example holds the grpc_tls block");
+        let block: Vec<&str> = example[start..].lines().take_while(|l| l.starts_with('#')).map(|l| l.trim_start_matches("# ")).collect();
+        let cfg = tp_load(&format!("{}\n{}\n{}\n", line.trim_start_matches("# "), valid_toml(), block.join("\n"))).expect("the uncommented lines parse");
+        assert!(cfg.validate().is_ok(), "{:?}", cfg.validate());
+        assert_eq!(cfg.grpc_addr.map(|a| a.port()), Some(8089));
+        assert!(cfg.grpc_tls.is_some());
     }
 
     #[test]

@@ -278,6 +278,7 @@ fn build(
         capabilities: Capabilities {
             chat_stream,
             decision_trace_export: false,
+            usage: false,
         },
         limits,
         dpop_enabled: false,

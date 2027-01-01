@@ -210,6 +210,7 @@ async fn start_gateway(server_url: &str, catalog: &[&str]) -> u16 {
         capabilities: Capabilities {
             chat_stream: true,
             decision_trace_export: false,
+            usage: false,
         },
         limits: None,
         dpop_enabled: false,

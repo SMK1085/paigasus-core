@@ -86,6 +86,7 @@ fn app_full(
         capabilities: Capabilities {
             chat_stream: true,
             decision_trace_export: false,
+            usage: false,
         },
         limits,
         dpop_enabled: false,
