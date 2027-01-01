@@ -14,8 +14,9 @@
 //! no credential of its own for this read, and it must not get one.
 //!
 //! IAM writes an audit record for each question that it denies. So for a person and an organization
-//! the gateway does not ask `ReadUsage` first. It reads the role grants that IAM gave with the
-//! authentication. With no administrator role there, it asks `ReadOwnUsage` first.
+//! the gateway does not ask `ReadUsage` first for a member. It reads the role grants that IAM gave
+//! with the authentication. When each one is of a built-in role with no `ReadUsage`, it asks
+//! `ReadOwnUsage` first.
 
 use paigasus_proto::paigasus::iam::v1::RoleGrantRef;
 
@@ -29,8 +30,8 @@ use crate::domain::{KeyScope, key_scope_of};
 const NODE_NOT_GIVEN: &str = "IAM allows ReadUsage, but does not give the team or the project to this caller";
 
 /// Ask IAM what `caller` can see of `scope`. The scope of an API key comes first, with no call.
-/// A person with no administrator role for an organization scope gets the question `ReadOwnUsage`,
-/// and `ReadUsage` only after a deny. Each other caller gets the question `ReadUsage`, then the node
+/// For an organization scope, a person whose role grants all give no `ReadUsage` gets the question
+/// `ReadOwnUsage`, and `ReadUsage` only after a deny. Each other caller gets the question `ReadUsage`, then the node
 /// read of a team or a project, and a person with an organization scope then `ReadOwnUsage` after a
 /// deny.
 ///
@@ -55,10 +56,10 @@ pub async fn authorize_usage_read(iam: &dyn Iam, nodes: &dyn TenancyNodes, calle
     }
     // Only a person and an organization have a second, smaller view.
     let has_own_view = caller.key_scope.is_none() && matches!(scope, UsageScope::Organization { .. });
-    if has_own_view && !may_hold_read_usage(&caller.role_grants, &prn) {
+    if has_own_view && only_member_roles(&caller.role_grants) {
         return match ask(iam, caller, "ReadOwnUsage", &prn).await {
             Ok(()) => Ok(own_view(caller, scope)),
-            // A custom policy can give `ReadUsage` with no role, so IAM still decides.
+            // A policy can give `ReadUsage` with no role, so IAM still decides.
             Err(GatewayError::AuthzDenied) => {
                 ask(iam, caller, "ReadUsage", &prn).await?;
                 proven_view(nodes, caller, scope, &prn).await
@@ -85,13 +86,33 @@ fn own_view(caller: &UsageCaller, scope: UsageScope) -> UsageView {
     UsageView::after_read_own_usage(scope.org(), caller.principal_prn.clone())
 }
 
-/// Whether a role of the caller can give `ReadUsage` on the organization: `platform_admin`, or
-/// `org_admin` at this organization. These are the system roles of IAM with this right (SMA-1121).
-/// The answer only chooses the first question. It never gives a right.
-fn may_hold_read_usage(grants: &[RoleGrantRef], organization_prn: &str) -> bool {
-    grants
-        .iter()
-        .any(|grant| grant.role_key == "platform_admin" || (grant.role_key == "org_admin" && grant.scope_prn == organization_prn))
+/// The built-in roles of IAM whose action list has no `ReadUsage`, so they give it at no scope.
+/// A test compares this list with the role catalogue of IAM.
+const ROLES_WITH_NO_READ_USAGE: &[&str] = &[
+    "org_member",
+    "team_member",
+    "project_member",
+    "gateway_user",
+    "tool_policy_reader",
+    "agent_event_writer",
+    "agent_admin",
+    "agent_host",
+    "mcp_user",
+    "model_credential_resealer",
+    "external_agent_registrar",
+    "agent_gateway",
+    "agent_user",
+    "agent_credential_resealer",
+];
+
+/// Whether the caller has role grants, and each one is of a role in [`ROLES_WITH_NO_READ_USAGE`].
+/// An administrator role at any scope, a role that the gateway does not know and an empty list give
+/// `false`. The answer only chooses the first question. It never gives a right.
+///
+/// It cannot see a policy that gives `ReadUsage` with no role grant. Such a caller gets the own
+/// view when all their roles are in the list (runbook "Read usage").
+fn only_member_roles(grants: &[RoleGrantRef]) -> bool {
+    !grants.is_empty() && grants.iter().all(|grant| ROLES_WITH_NO_READ_USAGE.contains(&grant.role_key.as_str()))
 }
 
 /// The view of the whole scope, after `ReadUsage`. An organization PRN has no slot to forge. A
@@ -393,13 +414,14 @@ mod tests {
     /// IAM writes an audit record for each deny. A page load of a member must cause none.
     #[tokio::test]
     async fn a_member_gets_the_own_view_and_iam_denies_no_question() {
-        let other_org = org_scope(ORG_B).prn();
         for grants in [
-            vec![],
             vec![(org_scope(ORG_A).prn(), "org_member")],
-            // No right at the organization comes from these roles.
-            vec![(team_scope(ORG_A).prn(), "team_admin"), (project_scope(ORG_A).prn(), "project_admin")],
-            vec![(other_org, "org_admin")],
+            vec![
+                (org_scope(ORG_A).prn(), "org_member"),
+                (team_scope(ORG_A).prn(), "team_member"),
+                (project_scope(ORG_A).prn(), "project_member"),
+            ],
+            vec![(org_scope(ORG_A).prn(), "org_member"), (org_scope(ORG_A).prn(), "gateway_user"), (org_scope(ORG_B).prn(), "org_member")],
         ] {
             let iam = FakeIam { grants, ..FakeIam::default() }.allow("ReadOwnUsage", org_scope(ORG_A));
             let view = view_of(&iam, org_scope(ORG_A)).await.unwrap();
@@ -407,6 +429,67 @@ mod tests {
             assert_eq!(iam.calls()[2..], [format!("ReadOwnUsage {}", org_scope(ORG_A).prn())]);
             assert!(iam.denied().is_empty(), "{:?}", iam.denied());
         }
+    }
+
+    /// Grants that the gateway cannot read as "never `ReadUsage`". Each one is a member too.
+    fn other_grants() -> Vec<(&'static str, Vec<(String, &'static str)>)> {
+        let root = "prn:pgs:iam:::root/00000000-0000-0000-0000-000000000000".to_owned();
+        let member = (org_scope(ORG_A).prn(), "org_member");
+        vec![
+            ("no grant", vec![]),
+            ("a role that the gateway does not know", vec![member.clone(), (org_scope(ORG_A).prn(), "usage_viewer")]),
+            ("org_admin at Root", vec![member.clone(), (root.clone(), "org_admin")]),
+            ("platform_admin", vec![member.clone(), (root, "platform_admin")]),
+            ("org_admin of another organization", vec![member.clone(), (org_scope(ORG_B).prn(), "org_admin")]),
+            ("team_admin", vec![member.clone(), (team_scope(ORG_A).prn(), "team_admin")]),
+            ("project_admin", vec![member, (project_scope(ORG_A).prn(), "project_admin")]),
+        ]
+    }
+
+    /// A person with `ReadUsage` and `ReadOwnUsage` must get the organization view, by whatever
+    /// grant IAM gives the right.
+    #[tokio::test]
+    async fn each_other_caller_is_asked_read_usage_first_and_gets_the_organization_view() {
+        for (name, grants) in other_grants() {
+            let iam = FakeIam { grants, ..FakeIam::default() }.allow("ReadOwnUsage", org_scope(ORG_A)).allow("ReadUsage", org_scope(ORG_A));
+            assert_eq!(view_of(&iam, org_scope(ORG_A)).await.unwrap().visibility(), Visibility::Scope, "{name}");
+            assert_eq!(iam.calls()[2..], [format!("ReadUsage {}", org_scope(ORG_A).prn())], "{name}");
+            assert!(iam.denied().is_empty(), "{name}");
+        }
+    }
+
+    /// The price of the rule: such a caller with no `ReadUsage` makes one denial record.
+    #[tokio::test]
+    async fn such_a_caller_with_no_read_usage_makes_one_denial_record() {
+        for (name, grants) in other_grants() {
+            let iam = FakeIam { grants, ..FakeIam::default() }.allow("ReadOwnUsage", org_scope(ORG_A));
+            assert_eq!(view_of(&iam, org_scope(ORG_A)).await.unwrap().visibility(), Visibility::Own, "{name}");
+            assert_eq!(iam.denied(), [format!("ReadUsage {}", org_scope(ORG_A).prn())], "{name}");
+        }
+    }
+
+    /// The list of the gateway against the role catalogue of IAM.
+    #[test]
+    fn the_roles_with_no_read_usage_match_the_catalogue_of_iam() {
+        use paigasus_iam_core::authz::roles::starter_policies;
+        // A template with no `action in [..]` list gives each action.
+        let (without, with): (Vec<_>, Vec<_>) = starter_policies()
+            .into_iter()
+            .filter(|policy| policy.source.contains("?principal"))
+            .partition(|policy| policy.source.contains("action in [") && !policy.source.contains(r#"Action::"ReadUsage""#));
+        let keys = |policies: Vec<paigasus_iam_core::PolicyDocument>| {
+            let mut keys: Vec<String> = policies.into_iter().map(|policy| policy.policy_id).collect();
+            keys.sort();
+            keys
+        };
+        assert_eq!(
+            keys(with),
+            ["org_admin", "platform_admin", "project_admin", "team_admin"],
+            "a role gives `ReadUsage`: do not add it to the list"
+        );
+        let mut listed = ROLES_WITH_NO_READ_USAGE.to_vec();
+        listed.sort_unstable();
+        assert_eq!(keys(without), listed);
     }
 
     #[tokio::test]
@@ -433,8 +516,8 @@ mod tests {
 
     /// A custom policy can give `ReadUsage` with no role. A caller with no own view still gets it.
     #[tokio::test]
-    async fn read_usage_of_a_caller_with_no_role_and_no_own_view_is_still_asked() {
-        let iam = FakeIam::default().allow("ReadUsage", org_scope(ORG_A));
+    async fn read_usage_of_a_caller_with_no_own_view_is_still_asked() {
+        let iam = FakeIam::default().grant("gateway_user", org_scope(ORG_A).prn()).allow("ReadUsage", org_scope(ORG_A));
         assert_eq!(view_of(&iam, org_scope(ORG_A)).await.unwrap().visibility(), Visibility::Scope);
         assert_eq!(iam.calls()[2..], [format!("ReadOwnUsage {}", org_scope(ORG_A).prn()), format!("ReadUsage {}", org_scope(ORG_A).prn())]);
     }
@@ -500,7 +583,9 @@ mod tests {
 
     #[tokio::test]
     async fn an_iam_fault_at_read_own_usage_is_not_a_deny() {
-        let iam = FakeIam::default().fault("ReadOwnUsage", org_scope(ORG_A), Code::Unavailable);
+        let iam = FakeIam::default()
+            .grant("org_member", org_scope(ORG_A).prn())
+            .fault("ReadOwnUsage", org_scope(ORG_A), Code::Unavailable);
         assert_eq!(view_of(&iam, org_scope(ORG_A)).await.unwrap_err(), GatewayError::IamUnavailable);
     }
 

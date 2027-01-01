@@ -117,14 +117,12 @@ pub async fn fake_iam() -> FakeModelIam {
             MEMBER => member_principal(),
             _ => return Err(UNAUTHENTICATED),
         };
-        let role_grants = if principal_prn == admin_principal() {
-            vec![iam_pb::RoleGrantRef {
-                scope_prn: org_prn(ORG),
-                role_key: "org_admin".to_owned(),
-            }]
-        } else {
-            Vec::new()
-        };
+        // IAM gives each member the role grant that their rights come from.
+        let role_key = if principal_prn == admin_principal() { "org_admin" } else { "org_member" };
+        let role_grants = vec![iam_pb::RoleGrantRef {
+            scope_prn: org_prn(ORG),
+            role_key: role_key.to_owned(),
+        }];
         Ok(iam_pb::IntrospectResponse {
             principal_prn,
             status: "active".to_owned(),
