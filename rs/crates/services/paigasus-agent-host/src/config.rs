@@ -10,6 +10,7 @@ use figment::providers::{Env, Format, Serialized, Toml};
 use figment::{Figment, error::Error as FigmentError};
 use ipnet::IpNet;
 use paigasus_agent_host_core::claim::ClaimConfig;
+use paigasus_agent_host_core::external_agent::ProbeTiming;
 use paigasus_agent_host_core::memory::MemoryCaps;
 use paigasus_agent_host_core::mid_run::MidRunPolicy;
 use paigasus_agent_host_core::retry::RetryPolicy;
@@ -193,6 +194,22 @@ pub struct ExternalAgentsConfig {
     /// each seal, so a missing file does not stop the start. With no setting, the host refuses each
     /// write of a credential.
     pub recipient_public_key_file: Option<PathBuf>,
+    /// The time from a claim of a health probe to the next due time, before the jitter (SMA-1047).
+    /// Range 10 to 3600.
+    pub health_period_secs: u64,
+    /// The length of a claim of a health probe. Range 10 to 3600.
+    pub claim_secs: u64,
+}
+
+impl ExternalAgentsConfig {
+    /// The times of the health probe.
+    #[must_use]
+    pub fn probe_timing(&self) -> ProbeTiming {
+        ProbeTiming {
+            period: Duration::from_secs(self.health_period_secs),
+            claim: Duration::from_secs(self.claim_secs),
+        }
+    }
 }
 
 impl Default for ExternalAgentsConfig {
@@ -200,6 +217,8 @@ impl Default for ExternalAgentsConfig {
         Self {
             max_per_org: 50,
             recipient_public_key_file: None,
+            health_period_secs: 60,
+            claim_secs: 60,
         }
     }
 }
@@ -2026,6 +2045,8 @@ impl Config {
             ("retry.max_delay_secs", retry.max_delay_secs, 1, 86_400),
             ("inbox_sampler.interval_secs", self.inbox_sampler.interval_secs, 1, 60),
             ("inbox_sampler.timeout_secs", self.inbox_sampler.timeout_secs, 1, 60),
+            ("external_agents.health_period_secs", self.external_agents.health_period_secs, 10, 3600),
+            ("external_agents.claim_secs", self.external_agents.claim_secs, 10, 3600),
         ] {
             if !(min..=max).contains(&value) {
                 return Err(ConfigError::ValueOutOfRange { key, value, min, max });
@@ -2982,6 +3003,30 @@ mod tests {
                 err: |v| ConfigError::ExternalAgentsLimitOutOfRange(u32::try_from(v).unwrap()),
             },
             RangeRow {
+                key: "external_agents.health_period_secs",
+                set: |c, v| c.external_agents.health_period_secs = v,
+                min: 10,
+                max: 3600,
+                err: |v| ConfigError::ValueOutOfRange {
+                    key: "external_agents.health_period_secs",
+                    value: v,
+                    min: 10,
+                    max: 3600,
+                },
+            },
+            RangeRow {
+                key: "external_agents.claim_secs",
+                set: |c, v| c.external_agents.claim_secs = v,
+                min: 10,
+                max: 3600,
+                err: |v| ConfigError::ValueOutOfRange {
+                    key: "external_agents.claim_secs",
+                    value: v,
+                    min: 10,
+                    max: 3600,
+                },
+            },
+            RangeRow {
                 key: "iam.call_timeout_ms",
                 set: |c, v| c.iam = Some(IamClientConfig { call_timeout_ms: v, ..loopback_iam() }),
                 min: 100,
@@ -3935,6 +3980,26 @@ mod tests {
             assert_eq!(cfg.validate(), Ok(()));
             jail.set_env("AGENT_HOST_EXTERNAL_AGENTS__RECIPIENT_PUBLIC_KEY_FILE", "/etc/paigasus/public-key");
             assert_eq!(with_url().external_agents.recipient_public_key_file, Some(PathBuf::from("/etc/paigasus/public-key")));
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn the_probe_times_of_the_external_agents() {
+        figment::Jail::expect_with(|jail| {
+            jail.set_env("AGENT_HOST_DATABASE_URL", "postgres://u:p@localhost/db");
+            let defaults = ProbeTiming {
+                period: Duration::from_secs(60),
+                claim: Duration::from_secs(60),
+            };
+            assert_eq!(with_url().external_agents.probe_timing(), defaults);
+            jail.set_env("AGENT_HOST_EXTERNAL_AGENTS__HEALTH_PERIOD_SECS", "30");
+            jail.set_env("AGENT_HOST_EXTERNAL_AGENTS__CLAIM_SECS", "20");
+            let set = ProbeTiming {
+                period: Duration::from_secs(30),
+                claim: Duration::from_secs(20),
+            };
+            assert_eq!(with_url().external_agents.probe_timing(), set);
             Ok(())
         });
     }

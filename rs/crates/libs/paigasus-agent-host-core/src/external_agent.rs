@@ -4,6 +4,8 @@
 //! platform, and the gateway calls it at its URL. The port is
 //! [`ExternalAgentRegistry`](crate::ports::ExternalAgentRegistry).
 
+use std::time::Duration;
+
 use jiff::Timestamp;
 use uuid::Uuid;
 
@@ -261,6 +263,15 @@ impl CredentialResult {
     pub fn parse(raw: &str) -> Option<Self> {
         [Self::NotKnown, Self::Accepted, Self::Refused].into_iter().find(|r| r.as_str() == raw)
     }
+}
+
+/// The times of a probe kind. The config permits only 10 s and more. A test can use each value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProbeTiming {
+    /// The time from a claim to the next due time, before the jitter.
+    pub period: Duration,
+    /// The length of a claim.
+    pub claim: Duration,
 }
 
 /// What the gateway observed. No admin writes it.
