@@ -14,6 +14,18 @@
 
 **Short paths:** `GW/` is `rs/crates/services/paigasus-gateway/src/`. `GWT/` is `rs/crates/services/paigasus-gateway/tests/`. `CORE/` is `rs/crates/libs/paigasus-gateway-core/src/`. `GC/` is `ts/apps/gateway-console/`. `CC/` is `ts/packages/paigasus-console-core/`.
 
+## Owner decisions (2027-01-02)
+
+These decisions are binding.
+
+- A failed judge call has no failure code in its record. The error code column stays empty, because
+  the design permits only error registry codes there. The result field says that the call failed.
+  The judge metric keeps the reason.
+- Judge records have no limit of their own. There is no switch, and they have the same retention as
+  user records. The runbook gives the growth formula. It says that the accepted store size did not
+  count judge records, and that the judge is off until an organization turns it on.
+- A judge call has no price. A member does not see system calls.
+
 ## Global Constraints
 
 Copied from the design and from the owner decisions:
