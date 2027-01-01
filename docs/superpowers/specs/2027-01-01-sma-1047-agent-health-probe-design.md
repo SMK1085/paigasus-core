@@ -447,7 +447,8 @@ entries, or 1 s after the first entry that waits. So a batch of probes costs a s
 The report calls run one after the other, because the agent host applies the entries in their order.
 An entry that arrives during a slow call also waits for that call, at most
 `agents.host.call_timeout_ms` (3 s by default). So a result is at most 1 s + 3 s old when it goes out
-(owner decision, 2027-01-01).
+(owner decision, 2027-01-01). This holds while the report task is not behind: more than 100 entries that wait
+need more than one call.
 
 - A probe waits for a place in the channel. A call never waits: when the channel is full, the report
   of a call is dropped and a metric counts it.

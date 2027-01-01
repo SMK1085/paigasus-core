@@ -104,8 +104,9 @@ no call to that service.
 - "Last check" is the time of the last probe of the gateway. It shows a dash before the first probe. The agent page
   also shows the cause, the last success and the credential result. A new credential, or a removal, sets the
   credential result back to "Not known".
-- An old status stays. When no gateway probes the agent, the status does not change, so read it with the time of
-  the last check.
+- An old probe result stays. When no gateway probes the agent, the probe result and "Last check" do not change,
+  so read the status with the time of the last check. A call can still change the credential result, and with
+  it the status, also when the probe is off.
 - An active hosted agent and an active external agent cannot have the same name. The case counts between the
   two kinds. It does not count between two external agents.
 - When a change fails because the page is old, the page refreshes as soon as the user closes the dialog. The same

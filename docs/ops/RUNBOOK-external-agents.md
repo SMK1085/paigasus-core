@@ -257,7 +257,9 @@ and the stored status of the agent does not change.
 
 With the default values, a status changes at most 90 s after the agent changed: at most 66 s until the agent
 host gives the agent again, 15 s until the next claim, 5 s for the probe, and 1 s plus 3 s until the report
-arrives. This is true while the replicas have free places.
+arrives. This is true while the replicas have free places and the report task is not behind. The report
+calls run one after the other, with at most 100 entries each. When many results and call reports wait, or a
+report call is slow, a result waits for each call before its own, so the time is longer.
 
 **An old status stays.** When no gateway probes, or a report fails, the console shows the last status. It has no
 state for an old result. Read the time of the last check.
