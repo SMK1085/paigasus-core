@@ -22,18 +22,21 @@ use paigasus_gateway::adapters::http::interception::ToolInterception;
 use paigasus_gateway::adapters::http::{AppState, ChatCompletionRequest, ResponsesSettings, router};
 use paigasus_gateway::adapters::policy_source::file::FilePolicySource;
 use paigasus_gateway::application::limits::Limits;
+use paigasus_gateway::application::request_meter::UsageCapture;
 use paigasus_gateway::application::tool_history::ToolHistory;
 use paigasus_gateway::application::tool_policy::{CacheSettings, CedarDecider, Lookup, PolicyCache, RequestToolPolicy};
 use paigasus_gateway::config::ToolPolicySettings;
 use paigasus_gateway::domain::decision_log::OsEntropy;
 use paigasus_gateway::domain::tool_history::{CallEvent, EventKind, EventVerdict, Histories, ReserveRequest, Scope, SessionStore, SettleItem, SettleRequest};
 use paigasus_gateway::domain::tool_policy::{PolicySource, PolicyText, SourceError, TenantPolicies};
+use paigasus_gateway::domain::usage::UsageKind;
 use paigasus_gateway::service_info::Capabilities;
 use paigasus_gateway_core::{AllowAll, Limits as CoreLimits, OnUnavailable, TenantMode, ToolCallDecider};
 use paigasus_observability::names;
 use serde_json::{Value, json};
 use support::MockOpenAi;
 use support::limits::*;
+use support::usage::{MemorySink, capture};
 use tempfile::TempDir;
 use tower::ServiceExt;
 use uuid::Uuid;
@@ -195,6 +198,11 @@ fn cedar() -> Option<Arc<ToolInterception>> {
 
 /// A router with every option this file needs, for a caller with `scope`.
 fn app_for(scope: &str, base_url: &str, limits: Option<Arc<Limits>>, ti: Option<Arc<ToolInterception>>, tp: Option<Arc<RequestToolPolicy>>) -> Router {
+    app_for_usage(scope, base_url, limits, ti, tp, None)
+}
+
+/// [`app_for`] with the usage capture of the gateway.
+fn app_for_usage(scope: &str, base_url: &str, limits: Option<Arc<Limits>>, ti: Option<Arc<ToolInterception>>, tp: Option<Arc<RequestToolPolicy>>, usage: Option<Arc<UsageCapture>>) -> Router {
     router(AppState {
         decision_trace: None,
         agent_export: None,
@@ -223,7 +231,7 @@ fn app_for(scope: &str, base_url: &str, limits: Option<Arc<Limits>>, ti: Option<
             max_held_bytes: 32 * MIB,
         })),
         messages: None,
-        usage: None,
+        usage,
     })
 }
 
@@ -3026,10 +3034,15 @@ mod detectors {
             /// The gateway as `main` builds it, with the judge key in the env map and one recorder
             /// over a capture log.
             fn boot(&self, dir: &TempDir) -> Stack {
+                self.boot_with_usage(dir, None)
+            }
+
+            /// [`Jc::boot`] with the usage capture of the judge.
+            fn boot_with_usage(&self, dir: &TempDir, usage: Option<Arc<UsageCapture>>) -> Stack {
                 let cfg = self.config(dir);
                 let log = Arc::new(CaptureLog::default());
                 let env = HashMap::from([("JUDGE_API_KEY".to_owned(), KEY.to_owned())]);
-                let rt = runtime::build_tool_policy_with_env(&cfg, recorder_over(&log), None, &env).expect("builds");
+                let rt = runtime::build_tool_policy_with_usage(&cfg, recorder_over(&log), None, &env, usage).expect("builds");
                 Stack {
                     ti: runtime::tool_interception(&cfg, &rt),
                     tp: rt.policy.map(|(_, tp)| tp),
@@ -3410,6 +3423,50 @@ mod detectors {
             assert_eq!(after.get(&judge_series(names::GATEWAY_TOOL_POLICY_JUDGE_TOKENS_TOTAL, "billing", "tenant")), Some(&1000), "{after:?}");
             assert_eq!(after.get(&judge_series(names::GATEWAY_TOOL_POLICY_JUDGE_TOKENS_TOTAL, "billing", "operator")), Some(&1000), "{after:?}");
             assert_eq!(after.get(&judge_series(names::GATEWAY_TOKENS_CHARGED_TOTAL, "source", "judge")), Some(&1000), "{after:?}");
+        }
+
+        // --- usage records (SMA-1173) ----------------------------------------------------------------
+
+        /// A chat request whose answer calls `fetch` gives two records: the model call, and the
+        /// judge call with the model call as its parent. The charges are the same with usage off.
+        #[tokio::test]
+        async fn a_judged_call_has_a_record_under_its_model_call() {
+            for ep in [Ep::ChatJson, Ep::ChatSse] {
+                let mut charges = Vec::new();
+                for usage_on in [false, true] {
+                    let judge = JudgeMock::spawn(|_, _| JudgeReply::verdict(false, "", 1000));
+                    let dir = policy_dir(SHIPPED_FLOOR, &tenant());
+                    let sink = Arc::new(MemorySink::default());
+                    let usage = usage_on.then(|| capture(&sink));
+                    let s = Jc::new(&judge).with_extra("billing = \"tenant\"").boot_with_usage(&dir, usage.clone());
+                    let store = RecordingStore::new();
+                    let lim = limits(rules(None, None, Some(1_000_000_000)), Arc::clone(&store) as Arc<dyn LimitStore>);
+                    let upstream = ep.mock(&[("fetch", "{}")]).await;
+                    let app = app_for_usage(ORG_A_PRN, &upstream.base_url, Some(lim), s.ti.clone(), s.tp.clone(), usage);
+                    let sent = send_to(&app, ep.path(), &ep.tools_body(&["fetch"])).await;
+                    assert_eq!(sent.status, StatusCode::OK, "{}", sent.text());
+                    assert_eq!(judge.requests().len(), 1, "the judge was asked");
+                    let records = sink.records();
+                    let mut got = store.charges();
+                    got.sort_unstable();
+                    charges.push(got);
+                    if !usage_on {
+                        assert!(records.is_empty());
+                        continue;
+                    }
+                    assert_eq!(records.len(), 2, "{records:?}");
+                    let of = |kind: UsageKind| records.iter().find(|r| r.kind == kind).expect("one of each kind");
+                    let (model, judged) = (of(UsageKind::Model), of(UsageKind::Judge));
+                    assert_eq!(judged.parent_id, Some(model.id));
+                    assert!(model.request_id.is_some(), "the request has an id");
+                    assert_eq!(
+                        (judged.org_id, judged.team_id, judged.project_id, judged.api_key_id, judged.request_id, judged.correlation_id),
+                        (model.org_id, model.team_id, model.project_id, model.api_key_id, model.request_id, model.correlation_id)
+                    );
+                    assert_eq!((judged.principal_prn.as_deref(), judged.model_name.as_str(), judged.cost_usd), (None, "mock-judge", None));
+                }
+                assert_eq!(charges[0], charges[1], "usage changes no charge");
+            }
         }
 
         // --- streams ---------------------------------------------------------------------------------

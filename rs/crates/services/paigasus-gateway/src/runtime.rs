@@ -762,6 +762,22 @@ pub fn build_tool_policy(config: &GatewayConfig, recorder: Arc<DecisionRecorder>
 /// As [`build_tool_policy`], and a webhook secret or CA bundle that is not usable. The error names
 /// the provider, never a secret value or a URL path.
 pub fn build_tool_policy_with_env(config: &GatewayConfig, recorder: Arc<DecisionRecorder>, history: Option<Arc<ToolHistory>>, env: &dyn EnvReader) -> anyhow::Result<ToolPolicyRuntime> {
+    build_tool_policy_with_usage(config, recorder, history, env, None)
+}
+
+/// [`build_tool_policy_with_env`] with the usage capture: each request to the judge model then
+/// gives one usage record (SMA-1173). `None`: usage is off, and the judge writes no record.
+///
+/// # Errors
+///
+/// As [`build_tool_policy_with_env`].
+pub fn build_tool_policy_with_usage(
+    config: &GatewayConfig,
+    recorder: Arc<DecisionRecorder>,
+    history: Option<Arc<ToolHistory>>,
+    env: &dyn EnvReader,
+    usage: Option<Arc<UsageCapture>>,
+) -> anyhow::Result<ToolPolicyRuntime> {
     if !config.tool_policy.enabled {
         if history.is_some() {
             tracing::info!("[tool_history] is set, but the tool policy is off: the history is not used");
@@ -827,7 +843,7 @@ pub fn build_tool_policy_with_env(config: &GatewayConfig, recorder: Arc<Decision
     } else {
         (BTreeMap::new(), None)
     };
-    let detectors = build_detectors(config, secrets, judge_key)?;
+    let detectors = build_detectors(config, secrets, judge_key, usage)?;
     // D18, ruling C11: with the detectors on, every judge series that can move is primed. With no
     // judge, only `not_configured` can move (an IAM opt-in, PD11).
     if detectors.is_some() {
@@ -898,7 +914,12 @@ pub fn history_digester(config: Option<&ToolHistoryConfig>) -> anyhow::Result<Ar
 /// A provider with no secret in `secrets`, or a CA bundle or client that does not build. The error
 /// names the provider. A judge table with no `judge_key`, or a judge key or CA bundle that is not
 /// usable: the error names `tool_policy.detectors.judge`, never the key or the path (A4).
-fn build_detectors(config: &GatewayConfig, mut secrets: BTreeMap<String, ProviderSecrets>, judge_key: Option<SecretString>) -> anyhow::Result<Option<Arc<DetectorPipeline>>> {
+fn build_detectors(
+    config: &GatewayConfig,
+    mut secrets: BTreeMap<String, ProviderSecrets>,
+    judge_key: Option<SecretString>,
+    usage: Option<Arc<UsageCapture>>,
+) -> anyhow::Result<Option<Arc<DetectorPipeline>>> {
     let settings = config.tool_policy.detector_settings(config.default_detector_scan_bytes());
     if !settings.enabled {
         tracing::info!("tool-policy detectors are off: findings come only from the kernel");
@@ -925,7 +946,7 @@ fn build_detectors(config: &GatewayConfig, mut secrets: BTreeMap<String, Provide
     let judge = match &config.tool_policy.detectors.judge {
         Some(cfg) => {
             let key = judge_key.ok_or_else(|| anyhow::anyhow!("tool_policy.detectors.judge.api_key_env: no key was loaded"))?;
-            Some(build_judge(cfg, key, clock)?)
+            Some(build_judge(cfg, key, clock, usage)?)
         }
         None => None,
     };
@@ -940,7 +961,7 @@ fn build_detectors(config: &GatewayConfig, mut secrets: BTreeMap<String, Provide
 /// The judge stage of `[tool_policy.detectors.judge]` (SMA-857): the adapter, the verdict cache,
 /// the detector, its own budget (D6) and its selection (D4). The boot line names the model id and
 /// the host only (A4).
-fn build_judge(cfg: &JudgeConfig, key: SecretString, clock: Arc<dyn Clock>) -> anyhow::Result<JudgeStage> {
+fn build_judge(cfg: &JudgeConfig, key: SecretString, clock: Arc<dyn Clock>, usage: Option<Arc<UsageCapture>>) -> anyhow::Result<JudgeStage> {
     let model = OpenAiJudge::from_config(cfg, key).map_err(judge_build_error)?;
     let cache = JudgeCache::new(cfg.cache_entries, Duration::from_secs(cfg.cache_ttl_secs), clock);
     let detector = JudgeDetector::new(
@@ -951,7 +972,8 @@ fn build_judge(cfg: &JudgeConfig, key: SecretString, clock: Arc<dyn Clock>) -> a
         cfg.max_concurrency,
         cfg.max_output_tokens,
         cfg.max_argument_bytes,
-    );
+    )
+    .with_usage(usage);
     let url = cfg.parsed_url();
     tracing::info!(
         model = cfg.model.as_str(),

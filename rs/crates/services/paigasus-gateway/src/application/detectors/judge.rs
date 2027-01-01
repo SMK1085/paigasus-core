@@ -22,13 +22,15 @@ use paigasus_observability::names;
 use tokio::time::Instant;
 
 use super::judge_cache::{CachedVerdict, JudgeCache};
+use super::judge_usage::JudgeDraft;
 use super::{count_judge_call, count_judge_tokens};
 use crate::adapters::judge::prompt::{SYSTEM_PROMPT, user_message};
 use crate::application::charge_guard::ChargeSource;
+use crate::application::request_meter::UsageCapture;
 use crate::application::warn_limit::WarnLimiter;
 use crate::config::JudgeBilling;
 use crate::domain::detectors::{DetectBatch, Detector, DetectorError, Subject};
-use crate::domain::judge::{DETECTOR_JUDGE, JUDGE_BLOCK, JudgeError, JudgeFailure, JudgeFinding, JudgeInput, JudgeModel, PROMPT_VERSION, SendMark, TokenUsage};
+use crate::domain::judge::{DETECTOR_JUDGE, JUDGE_BLOCK, JudgeFailure, JudgeFinding, JudgeInput, JudgeModel, PROMPT_VERSION, SendMark, TokenUsage};
 use crate::domain::limits::MAX_TOKENS_PER_CHARGE;
 
 /// One warn per failure member in this window, per process (D7).
@@ -47,12 +49,18 @@ pub fn failure_finding(severity: Severity, failure: JudgeFailure) -> Finding {
     Finding::new(DETECTOR_JUDGE, DETECTOR_ERROR, severity, failure.as_str())
 }
 
-/// The token estimate of a call with no usage in the answer (D10): the prompt bytes / 4 plus
+/// The estimate of the prompt tokens of a call: the prompt bytes / 4.
+#[must_use]
+pub(crate) fn estimate_prompt_tokens(input: &JudgeInput) -> u64 {
+    let bytes = SYSTEM_PROMPT.len() + user_message(input).len();
+    u64::try_from(bytes / 4).unwrap_or(u64::MAX)
+}
+
+/// The token estimate of a call with no usage in the answer (D10): the prompt estimate plus
 /// `max_output_tokens`.
 #[must_use]
 pub fn estimate_tokens(input: &JudgeInput, max_output_tokens: u32) -> u64 {
-    let bytes = SYSTEM_PROMPT.len() + user_message(input).len();
-    u64::try_from(bytes / 4).unwrap_or(u64::MAX).saturating_add(u64::from(max_output_tokens))
+    estimate_prompt_tokens(input).saturating_add(u64::from(max_output_tokens))
 }
 
 /// The judge detector.
@@ -66,6 +74,8 @@ pub struct JudgeDetector {
     max_argument_bytes: usize,
     kinds: BTreeSet<String>,
     warn: WarnLimiter<&'static str>,
+    /// `None`: usage is off, and the judge writes no record.
+    usage: Option<Arc<UsageCapture>>,
 }
 
 impl JudgeDetector {
@@ -83,7 +93,15 @@ impl JudgeDetector {
             max_argument_bytes,
             kinds: BTreeSet::from([JUDGE_BLOCK.to_owned()]),
             warn: WarnLimiter::new(WARN_WINDOW),
+            usage: None,
         }
+    }
+
+    /// The usage capture: each request that leaves gives one record (SMA-1173). `None`: no record.
+    #[must_use]
+    pub fn with_usage(mut self, capture: Option<Arc<UsageCapture>>) -> Self {
+        self.usage = capture;
+        self
     }
 
     /// The findings of one subject and its outcome. A subject that is not a call has no outcome.
@@ -135,10 +153,25 @@ impl JudgeDetector {
             let outcome = if hit.block { "cache_block" } else { "cache_allow" };
             return (verdict_finding(&hit).into_iter().collect(), Some(outcome));
         }
-        // One mark for one call. The usage record of the judge will read it.
-        let sent = SendMark::default();
+        // The draft of the record comes before the future of the call. So a dropped call drops the
+        // future first, and the draft then makes the record (SMA-1173).
+        let mut draft = match (&self.usage, &batch.attribution) {
+            (Some(capture), Some(call)) => Some(JudgeDraft::start(
+                capture,
+                call,
+                self.model.model_id(),
+                estimate_prompt_tokens(&input),
+                u64::from(self.max_output_tokens),
+            )),
+            _ => None,
+        };
+        // One mark for one call.
+        let sent = draft.as_ref().map_or_else(SendMark::default, |d| d.mark().clone());
         match self.model.judge(&input, batch.deadline, &sent).await {
             Ok(v) => {
+                if let Some(draft) = draft.as_mut() {
+                    draft.verdict(v.usage);
+                }
                 self.bill(batch, &input, v.usage);
                 let cached = CachedVerdict {
                     block: v.block,
@@ -151,8 +184,13 @@ impl JudgeDetector {
                 let outcome = if v.block { "block" } else { "allow" };
                 (verdict_finding(&cached).into_iter().collect(), Some(outcome))
             }
-            // What the failed call used is not charged (SMA-1171).
-            Err(JudgeError { failure, .. }) => self.fail(batch, failure),
+            // What the failed call used is in its record, and is not charged (SMA-1171).
+            Err(error) => {
+                if let Some(draft) = draft.as_mut() {
+                    draft.failed(&error);
+                }
+                self.fail(batch, error.failure)
+            }
         }
     }
 
@@ -242,7 +280,7 @@ mod tests {
     use super::*;
     use crate::application::tool_policy::testing::{FakeModel, ProbeCharger};
     use crate::domain::detectors::Caller;
-    use crate::domain::judge::{Category, JudgeUsed, Verdict};
+    use crate::domain::judge::{Category, JudgeError, JudgeUsed, Verdict};
     use crate::domain::limits::SystemClock;
 
     const ORG: Uuid = Uuid::from_u128(0x0190a100_0000_7000_8000_0000000000a1);
