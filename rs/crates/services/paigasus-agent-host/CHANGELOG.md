@@ -8,6 +8,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 A maintainer writes this file by hand. release-plz does not process this crate, because its Cargo
 manifest sets `publish = false`.
 
+## [0.13.0] - 2027-01-01
+
+Part 1 of the health probe of the external agents (SMA-1047). **No gateway calls the new RPCs yet**, so the status of each
+external agent stays "not checked".
+
+### Added
+
+- The gRPC calls `ClaimAgentProbes` and `ReportAgentObservations` (SMA-1047, #846). A gateway gets the due agents with the
+  first one and reports the results with the second one. Each call needs the action `ReportAgentObservations` at Root, which
+  the role `agent_gateway` holds.
+- The settings `external_agents.health_period_secs` and `external_agents.claim_secs`, each with the default 60.
+- The metrics `agent_host_agent_observation_reports_total` and `agent_host_agent_probe_lag_seconds`.
+
+### Changed
+
+- A change of the URL or of the health path of an external agent clears the result of its last health probe. An archive
+  stops its probes.
+
+### Upgrade notes
+
+- **Migration `m0018_add_agent_probe_work`** adds five columns and one index to `agent_observation`. Version 0.12.0 does
+  not start after it.
+- The egress-proxy sidecar of this version waits for m0018. Update the agent host first.
+- For a rollback, stop the host and the sidecar, and run the SQL block of m0018 in the README. It deletes the credential
+  results and the probe schedule. It deletes no value of an admin.
+- Before a rollback, also remove the two new settings when you set them. Version 0.12.0 refuses them.
+
 ## [0.12.0] - 2026-12-31
 
 Before this version, deploy IAM 0.14.0 or later. It knows the action `ResealAgentCredentials`. With an older IAM, only

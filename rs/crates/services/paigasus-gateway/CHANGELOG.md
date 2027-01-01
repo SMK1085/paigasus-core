@@ -8,6 +8,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 A maintainer writes this file by hand. release-plz does not process this crate, because its Cargo
 manifest sets `publish = false` (SMA-658, spec § 3.1).
 
+## [0.16.0] - 2027-01-01
+
+### Added
+
+- One audit record for each request on `POST /agents/{label}/ag-ui`, also for a refused request (SMA-1044, #848). The
+  record holds no message text, tool argument, state, credential or agent URL. By default the gateway writes it as the log
+  line `agent call record`.
+- The block `[agents.call_log]`, **off by default**. With it, the gateway sends the records through Redis to the
+  JetStream stream `GATEWAY_AGENT_CALLS` in place of the log line. An operator makes the stream and the NATS user. See
+  `docs/ops/RUNBOOK-external-agents.md`, section 8.
+- Metrics `gateway_agent_call_log_*` and four alert rules for the record path.
+
+### Upgrade notes
+
+- No setting must change, and there is no migration.
+- **With `[agents]` on, each request on the agent route now writes the log line `agent call record`, also each request over
+  the rate limit.** The line holds text that the caller selects: the client run id and an unknown label. There is no limit
+  on these lines.
+- A call continues when the gateway cannot write its record. A gateway stop loses the records of the calls that are
+  still open.
+- This version does not do the health probes of the external agents. The agent host 0.13.0 has the calls for them.
+- Before a rollback to 0.15.0, remove `[agents.call_log]` and each variable `GATEWAY_AGENTS__CALL_LOG__*`. Version 0.15.0
+  refuses the block.
+
 ## [0.15.0] - 2027-01-01
 
 ### Added
