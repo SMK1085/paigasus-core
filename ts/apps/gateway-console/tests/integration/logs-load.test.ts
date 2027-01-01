@@ -92,6 +92,7 @@ describe('loadLogs', () => {
     ['no price', { noprice: '1' }, { onlyNoPrice: true }],
     ['estimated', { estimated: '1' }, { onlyEstimated: true }],
     ['request id', { request: REQUEST }, { requestId: REQUEST }],
+    ['request id, typed in upper case with a space', { request: `${REQUEST.toUpperCase()} ` }, { requestId: REQUEST }],
     ['page', { pageToken: 'tok_1' }, { pageToken: 'tok_1' }],
   ])('sends the %s filter', async (_name, raw, request) => {
     await loadLogs(deps(), ORG, raw);

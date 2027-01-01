@@ -39,8 +39,43 @@ describe('parseLogsQuery', () => {
     expect(second.query.pageToken).toBe('tok');
   });
 
-  it.each([['abc'], ['-1'], ['1.5'], [String(Date.parse('2026-12-31T00:00:01Z') / 1000)], [String(Date.parse('2027-01-02T00:00:00Z') / 1000)]])('refuses the anchor %s as a bad page link', (at) => {
+  it.each([['abc'], ['-1'], ['1.5'], [String(Date.parse('2026-12-31T00:00:01Z') / 1000)], [String(Date.parse('2027-01-03T00:00:00Z') / 1000)]])('refuses the anchor %s as a bad page link', (at) => {
     expect(parseLogsQuery({ at }, NOW)).toMatchObject({ ok: false, message: 'This page link is not valid any more.' });
+  });
+
+  // A second replica can have a clock that is a little behind the replica that made the link.
+  it.each([
+    ['the 24 hours preset', { range: '24h' }, '2026-12-31T10:00:00.100Z', '2026-12-31T09:59:59.900Z'],
+    ['a day preset', {}, '2027-01-01T00:00:00.100Z', '2026-12-31T23:59:59.900Z'],
+  ])('reads an older link of a replica that is one bucket ahead: %s', (_name, from, made, read) => {
+    const first = ok(parseLogsQuery(from, new Date(made)));
+    const second = ok(parseLogsQuery(raw(olderHref(PATH, first.query, first.range, 'tok')), new Date(read)));
+    expect([second.range.since, second.range.until]).toEqual([first.range.since, first.range.until]);
+  });
+
+  it.each([
+    ['the 24 hours preset', { range: '24h' }, '2026-12-31T12:00:00Z', '2026-12-31T13:00:00Z'],
+    ['a day preset', {}, '2027-01-02T00:00:00Z', '2027-01-03T00:00:00Z'],
+  ])('accepts an anchor at most one bucket after the current end: %s', (_name, from, last, tooLate) => {
+    expect(parseLogsQuery({ ...from, at: String(Date.parse(last) / 1000) }, NOW)).toMatchObject({ ok: true });
+    expect(parseLogsQuery({ ...from, at: String(Date.parse(tooLate) / 1000) }, NOW)).toMatchObject({ ok: false, message: 'This page link is not valid any more.' });
+  });
+
+  it('trims a request ID, and accepts upper case', () => {
+    const { query } = ok(parseLogsQuery({ request: `  ${REQUEST.toUpperCase()} ` }, NOW));
+    expect(query.filter.request).toBe(REQUEST.toUpperCase());
+  });
+
+  it('reads a request ID of spaces only as no request ID', () => {
+    expect(ok(parseLogsQuery({ request: '   ' }, NOW)).query.filter.request).toBeNull();
+  });
+
+  it('names the request ID that is not valid, and keeps the typed text', () => {
+    expect(parseLogsQuery({ request: ' abc ' }, NOW)).toMatchObject({
+      ok: false,
+      message: 'Enter a request ID in the form 00000000-0000-0000-0000-000000000000.',
+      query: { filter: { request: 'abc' } },
+    });
   });
 
   it('does not read the anchor of a custom range', () => {
@@ -54,12 +89,9 @@ describe('parseLogsQuery', () => {
     }
   });
 
-  it.each([[{ result: 'failed' }], [{ noprice: 'yes' }], [{ estimated: '0' }], [{ request: 'abc' }], [{ result: ['refused', 'succeeded'] }]])(
-    'refuses a value that is not in the list: %o',
-    (query) => {
-      expect(parseLogsQuery(query, NOW)).toMatchObject({ ok: false, message: 'A value of the filter is not valid. Select a value from the list.' });
-    },
-  );
+  it.each([[{ result: 'failed' }], [{ noprice: 'yes' }], [{ estimated: '0' }], [{ result: ['refused', 'succeeded'] }]])('refuses a value that is not in the list: %o', (query) => {
+    expect(parseLogsQuery(query, NOW)).toMatchObject({ ok: false, message: 'A value of the filter is not valid. Select a value from the list.' });
+  });
 
   it('keeps the message of the usage filter, also with a bad page value', () => {
     expect(parseLogsQuery({ range: 'custom', pageToken: 'a b' }, NOW)).toMatchObject({ ok: false, message: 'Enter a start date and an end date.' });

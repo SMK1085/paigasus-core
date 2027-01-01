@@ -19,17 +19,29 @@ export type ParsedLogsQuery = { readonly ok: true; readonly query: LogsQuery; re
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const PAGE_TOKEN = /^[A-Za-z0-9_-]{1,256}$/;
 const SECONDS = /^\d{1,11}$/;
+const BUCKET_MS = { hour: 3_600_000, day: 86_400_000 } as const;
+/** A UUID is 36 characters. The field shows a refused text no longer than this. */
+const MAX_REQUEST = 64;
+
+/** Whether the request ID filter accepts `text`. Upper case is accepted. */
+export function isRequestId(text: string): boolean {
+  return UUID.test(text);
+}
 
 const RESULTS: readonly ResultChoice[] = ['succeeded', 'upstream-error', 'gateway-error', 'cancelled', 'refused'];
 const isResult = (value: string): value is ResultChoice => (RESULTS as readonly string[]).includes(value);
 
-/** The range that ends at `at`, or null. `latest` is the end of the same preset now. */
+/**
+ * The range that ends at `at`, or null. `latest` is the end of the same preset now. `at` can be one
+ * bucket after `latest`: another replica, whose clock is a little ahead, can make the link just after
+ * an hour or a day starts. A clock difference is much shorter than a bucket. A later `at` is refused.
+ */
 function anchored(raw: RawQuery, at: string, latest: Date, options: { readonly node?: boolean }): UsageRange | null {
   if (!SECONDS.test(at)) return null;
   const end = Number(at) * 1000;
   // One millisecond before the end is in the last bucket of the range, so the preset ends at `at`.
   const then = parseUsageQuery(raw, new Date(end - 1), options);
-  return then.ok && then.range.until.getTime() === end && end <= latest.getTime() ? then.range : null;
+  return then.ok && then.range.until.getTime() === end && end <= latest.getTime() + BUCKET_MS[then.range.bucket] ? then.range : null;
 }
 
 /** `node: true` for the page of a team or a project: `team` and `project` are not read. */
@@ -55,7 +67,11 @@ export function parseLogsQuery(raw: RawQuery, now: Date, options: { readonly nod
   const flag = (name: string): boolean => value(name, (found) => found === '1') !== null;
 
   const result = value('result', isResult) as ResultChoice | null;
-  const filter: LogsFilter = { result, noPrice: flag('noprice'), estimated: flag('estimated'), request: value('request', (found) => UUID.test(found)) };
+  // A pasted ID can have spaces around it. A text that is not an ID stays in the query, so the field
+  // can show it. Such a query is refused, so no call gets it.
+  const typed = text('request').trim();
+  const badRequest = typed !== '' && !isRequestId(typed);
+  const filter: LogsFilter = { result, noPrice: flag('noprice'), estimated: flag('estimated'), request: typed === '' ? null : typed.slice(0, MAX_REQUEST) };
 
   const token = text('pageToken');
   const pageToken = PAGE_TOKEN.test(token) ? token : null;
@@ -73,6 +89,7 @@ export function parseLogsQuery(raw: RawQuery, now: Date, options: { readonly nod
 
   const query: LogsQuery = { usage: parsed.query, filter, at, pageToken };
   if (!parsed.ok) return { ok: false, query, message: parsed.message };
+  if (badRequest) return { ok: false, query, message: LOGS_COPY.requestId };
   if (refused) return { ok: false, query, message: VALUE_MESSAGE };
   if (badPage || range === null) return { ok: false, query, message: LOGS_COPY.badPage };
   return { ok: true, query, range };

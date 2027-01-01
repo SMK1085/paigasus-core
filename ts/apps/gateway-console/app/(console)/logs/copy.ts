@@ -9,6 +9,7 @@ export const LOGS_COPY = {
   systemNotIncluded: 'System calls are not included.',
   retention: 'The gateway keeps single requests for a limited time. Older ones can be missing here.',
   badPage: 'This page link is not valid any more.',
+  requestId: 'Enter a request ID in the form 00000000-0000-0000-0000-000000000000.',
   newest: 'Newest',
   older: 'Older',
   judge: 'Tool policy judge',

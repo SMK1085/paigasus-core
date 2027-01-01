@@ -10,8 +10,8 @@
 
 import type { ReactElement } from 'react';
 import { Button, Field, Input } from '@paigasus/ui';
-import { RESULT_TEXT } from '../logs/copy';
-import type { LogsFilter } from '../logs/query';
+import { LOGS_COPY, RESULT_TEXT } from '../logs/copy';
+import { isRequestId, type LogsFilter } from '../logs/query';
 import { USAGE_COPY } from './copy';
 import { isDateMessage, isDateText, type UsageQuery } from './query';
 import type { FacetsView, FacetView } from './load';
@@ -93,6 +93,8 @@ function Check({ name, label, checked }: { readonly name: string; readonly label
 }
 
 function RecordFilters({ logs }: { readonly logs: LogsFilter }): ReactElement {
+  // From the value, so the field is marked also when the message of another field comes first.
+  const requestError = logs.request === null || isRequestId(logs.request) ? null : LOGS_COPY.requestId;
   return (
     <>
       <Field label="Result" htmlFor="usage-result">
@@ -105,7 +107,7 @@ function RecordFilters({ logs }: { readonly logs: LogsFilter }): ReactElement {
           ))}
         </select>
       </Field>
-      <Field label="Request ID" htmlFor="usage-request">
+      <Field label="Request ID" htmlFor="usage-request" {...(requestError === null ? {} : { error: requestError })}>
         <Input name="request" type="text" defaultValue={logs.request ?? ''} className="w-80 max-w-full" />
       </Field>
       <Check name="noprice" label="No price" checked={logs.noPrice} />
@@ -156,7 +158,7 @@ export function FilterBar({ path, query, facets, own, unknown, node, message, lo
           {USAGE_COPY.listsFailed}
         </p>
       ) : null}
-      {message === null || dateMessage !== null ? null : (
+      {message === null || dateMessage !== null || message === LOGS_COPY.requestId ? null : (
         <p role="alert" className="text-destructive w-full text-sm">
           {message}
         </p>

@@ -187,6 +187,26 @@ describe('LogsPage', () => {
     expect(html).not.toContain('<table');
   });
 
+  it('marks a request ID that is not valid, keeps the typed text, and asks for no record', async () => {
+    const message = 'Enter a request ID in the form 00000000-0000-0000-0000-000000000000.';
+    const html = render(await page({ request: ' not-an-id ' }));
+    const input = /<input[^>]*name="request"[^>]*>/.exec(html)?.[0] ?? '';
+    expect(input).toContain('value="not-an-id"');
+    expect(input).toContain('aria-invalid="true"');
+    const describedBy = /aria-describedby="([^"]*)"/.exec(input)?.[1] ?? '';
+    expect(describedBy).not.toBe('');
+    expect(new RegExp(`id="${describedBy}"[^>]*>${message}<`).test(html)).toBe(true);
+    expect(html.split(message)).toHaveLength(2);
+    expect(html).not.toContain('Select a value from the list.');
+    expect(usage.calls.map((call) => call.method)).toEqual(['ListUsageFacets']);
+  });
+
+  it('marks the request ID also when another field has its message first', async () => {
+    const html = render(await page({ range: 'custom', request: 'abc' }));
+    expect(html).toContain('Enter a start date and an end date.');
+    expect(html).toContain('Enter a request ID in the form');
+  });
+
   it('says for an old range that older requests can be missing', async () => {
     const line = 'The gateway keeps single requests for a limited time. Older ones can be missing here.';
     expect(render(await page({ range: '90d' }))).toContain(line);

@@ -82,7 +82,7 @@ export async function loadLogs(deps: LogsLoadDeps, page: UsageScope, raw: RawQue
           outcome: filter.result === null ? UsageOutcome.UNSPECIFIED : OUTCOMES[filter.result],
           onlyNoPrice: filter.noPrice,
           onlyEstimated: filter.estimated,
-          requestId: filter.request ?? '',
+          requestId: filter.request?.toLowerCase() ?? '',
           pageSize: PAGE_SIZE,
           pageToken: query.pageToken ?? '',
         },
