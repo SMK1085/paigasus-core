@@ -37,6 +37,8 @@ const SCOPES: IamResult<MyScopes> = {
     ],
     hiddenCount: 2,
     grantsListed: true,
+    grantsComplete: true,
+    grants: [],
   },
 };
 
@@ -49,6 +51,8 @@ const SCOPES_WITH_DENIED: IamResult<MyScopes> = {
     ],
     hiddenCount: 0,
     grantsListed: true,
+    grantsComplete: true,
+    grants: [],
   },
 };
 
@@ -94,7 +98,7 @@ describe('Your projects', () => {
   });
 
   it('says so when there is no team or project scope, and when the scopes could not be loaded', () => {
-    expect(render({ ok: true, value: { entries: [], hiddenCount: 0, grantsListed: true } })).toContain('No team or project scopes');
+    expect(render({ ok: true, value: { entries: [], hiddenCount: 0, grantsListed: true, grantsComplete: true, grants: [] } })).toContain('No team or project scopes');
     const error = { presentation: 'degraded' } as PaigasusError;
     expect(render({ ok: false, error })).toContain('Your teams and projects could not be loaded.');
   });
@@ -102,7 +106,7 @@ describe('Your projects', () => {
   it('puts the empty state one level below the card title', () => {
     mount(
       <ZoneProvider zone="gateway" zones={{ gateway: '/gateway' }}>
-        <YourProjects scopes={{ ok: true, value: { entries: [], hiddenCount: 0, grantsListed: true } }} />
+        <YourProjects scopes={{ ok: true, value: { entries: [], hiddenCount: 0, grantsListed: true, grantsComplete: true, grants: [] } }} />
       </ZoneProvider>,
     );
     expect(screen.getByRole('heading', { level: 3, name: 'No team or project scopes' })).toBeDefined();

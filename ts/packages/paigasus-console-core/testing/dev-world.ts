@@ -256,7 +256,11 @@ export function devWorld(): FakeIamHandlers {
     if (invite === undefined) throw denial({ code: Code.NotFound, reason: 'invitation-invalid' });
     return invite;
   };
-  const grants: DevGrant[] = [{ id: '0190a1d4-0000-7000-8000-00000000d103', principalPrn: PRINCIPAL_PRN, roleKey: 'project_viewer', scopePrn: PROJECT_PRN }];
+  const grants: DevGrant[] = [
+    { id: '0190a1d4-0000-7000-8000-00000000d103', principalPrn: PRINCIPAL_PRN, roleKey: 'project_viewer', scopePrn: PROJECT_PRN },
+    // SMA-1159. The tab "Usage" of a team and of a project needs an administrator grant.
+    { id: '0190a1d4-0000-7000-8000-00000000d104', principalPrn: PRINCIPAL_PRN, roleKey: 'org_admin', scopePrn: ORG_PRN },
+  ];
 
   function takeDeadLetter(id: string): DeadLetterFixture {
     const entry = deadLetters.get(id);

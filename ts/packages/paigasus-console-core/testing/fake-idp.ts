@@ -16,6 +16,8 @@ import type { AddressInfo } from 'node:net';
 import { exportJWK, generateKeyPair, SignJWT } from 'jose';
 import type { TlsMaterial } from './tls';
 
+export type FakeUser = { readonly subject: string; readonly email: string };
+
 export type FakeIdp = {
   readonly issuer: string;
   readonly clientId: string;
@@ -30,6 +32,10 @@ export type FakeIdp = {
   readonly idTokens: string[];
   /** The `id_token_hint` of every /logout request, in order: `null` when a request had none (SMA-681). */
   readonly endSessionHints: (string | null)[];
+  /** The person of each later authorization_code login. Default: the `subject` of the start. */
+  setUser(user: FakeUser): void;
+  /** A signed access token for `user`. It needs `accessTokenAudience`. */
+  accessTokenFor(user: FakeUser): Promise<string>;
   close(): Promise<void>;
 };
 
@@ -37,7 +43,7 @@ const CLIENT_ID = 'iam-console-e2e';
 const CLIENT_SECRET = 'iam-console-e2e-secret';
 const KID = 'fake-idp-key';
 
-type PendingCode = { redirectUri: string; codeChallenge: string; nonce: string | null };
+type PendingCode = { redirectUri: string; codeChallenge: string; nonce: string | null; user: FakeUser };
 
 function readBody(req: IncomingMessage): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -67,8 +73,13 @@ function clientAuthenticated(req: IncomingMessage, form: URLSearchParams): boole
   return form.get('client_id') === CLIENT_ID && form.get('client_secret') === CLIENT_SECRET;
 }
 
-export async function startFakeIdp(opts: { cert: TlsMaterial; subject?: string; port?: number }): Promise<FakeIdp> {
-  const subject = opts.subject ?? 'fake-user-1';
+/**
+ * With `accessTokenAudience`, each access token is a signed JWT for that audience (`typ` at+jwt), so
+ * a real IAM can verify it. Without it, an access token is an opaque string.
+ */
+export async function startFakeIdp(opts: { cert: TlsMaterial; subject?: string; port?: number; accessTokenAudience?: string }): Promise<FakeIdp> {
+  let current: FakeUser = { subject: opts.subject ?? 'fake-user-1', email: 'ada@example.test' };
+  const refreshUsers = new Map<string, FakeUser>();
   const keys = await generateKeyPair('RS256', { extractable: true });
   const publicJwk = { ...(await exportJWK(keys.publicKey)), kid: KID, use: 'sig', alg: 'RS256' };
 
@@ -81,19 +92,34 @@ export async function startFakeIdp(opts: { cert: TlsMaterial; subject?: string; 
   const endSessionHints: (string | null)[] = [];
   let issuer = '';
 
-  const mint = (): { accessToken: string; refreshToken: string } => {
-    const pair = { accessToken: `fake-at-${randomBytes(16).toString('hex')}`, refreshToken: `fake-rt-${randomBytes(16).toString('hex')}` };
+  const accessTokenFor = async (user: FakeUser): Promise<string> => {
+    if (opts.accessTokenAudience === undefined) throw new Error('fake-idp: accessTokenFor needs accessTokenAudience');
+    return new SignJWT({ email: user.email, email_verified: true })
+      .setProtectedHeader({ alg: 'RS256', kid: KID, typ: 'at+jwt' })
+      .setIssuer(issuer)
+      .setAudience(opts.accessTokenAudience)
+      .setSubject(user.subject)
+      .setJti(randomUUID())
+      .setIssuedAt()
+      .setExpirationTime('1h')
+      .sign(keys.privateKey);
+  };
+
+  const mint = async (user: FakeUser): Promise<{ accessToken: string; refreshToken: string }> => {
+    const accessToken = opts.accessTokenAudience === undefined ? `fake-at-${randomBytes(16).toString('hex')}` : await accessTokenFor(user);
+    const pair = { accessToken, refreshToken: `fake-rt-${randomBytes(16).toString('hex')}` };
     refreshTokens.add(pair.refreshToken);
+    refreshUsers.set(pair.refreshToken, user);
     issued.push(pair);
     return pair;
   };
 
-  const idToken = (nonce: string | null): Promise<string> => {
-    const jwt = new SignJWT({ email: 'ada@example.test', name: 'Ada Lovelace', ...(nonce === null ? {} : { nonce }) })
+  const idToken = (nonce: string | null, user: FakeUser): Promise<string> => {
+    const jwt = new SignJWT({ email: user.email, name: 'Ada Lovelace', ...(nonce === null ? {} : { nonce }) })
       .setProtectedHeader({ alg: 'RS256', kid: KID })
       .setIssuer(issuer)
       .setAudience(CLIENT_ID)
-      .setSubject(subject)
+      .setSubject(user.subject)
       .setIssuedAt()
       .setExpirationTime('10m');
     return jwt.sign(keys.privateKey);
@@ -125,8 +151,8 @@ export async function startFakeIdp(opts: { cert: TlsMaterial; subject?: string; 
         json(res, 400, { error: 'invalid_grant', error_description: 'PKCE verification failed' });
         return;
       }
-      const pair = mint();
-      const issuedIdToken = await idToken(pending.nonce);
+      const pair = await mint(pending.user);
+      const issuedIdToken = await idToken(pending.nonce, pending.user);
       idTokens.push(issuedIdToken);
       json(res, 200, { access_token: pair.accessToken, refresh_token: pair.refreshToken, id_token: issuedIdToken, token_type: 'Bearer', expires_in: 3600 });
       return;
@@ -138,7 +164,7 @@ export async function startFakeIdp(opts: { cert: TlsMaterial; subject?: string; 
         return;
       }
       refreshTokens.delete(presented); // rotation, as most providers do
-      const pair = mint();
+      const pair = await mint(refreshUsers.get(presented) ?? current);
       // No id_token on refresh: openid-client then has nothing to cross-check against the first one.
       json(res, 200, { access_token: pair.accessToken, refresh_token: pair.refreshToken, token_type: 'Bearer', expires_in: 3600 });
       return;
@@ -179,7 +205,7 @@ export async function startFakeIdp(opts: { cert: TlsMaterial; subject?: string; 
       }
       authorizeRedirectUris.push(redirectUri);
       const code = randomUUID();
-      codes.set(code, { redirectUri, codeChallenge: challenge, nonce: url.searchParams.get('nonce') });
+      codes.set(code, { redirectUri, codeChallenge: challenge, nonce: url.searchParams.get('nonce'), user: current });
       const back = new URL(redirectUri);
       back.searchParams.set('code', code);
       back.searchParams.set('state', state);
@@ -249,6 +275,10 @@ export async function startFakeIdp(opts: { cert: TlsMaterial; subject?: string; 
     issued,
     idTokens,
     endSessionHints,
+    setUser: (user) => {
+      current = user;
+    },
+    accessTokenFor,
     close: () =>
       new Promise<void>((resolve, reject) => {
         server.closeAllConnections();

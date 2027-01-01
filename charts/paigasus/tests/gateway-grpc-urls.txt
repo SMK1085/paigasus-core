@@ -1,0 +1,52 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# The values of zones.gateway.backend.grpcUrl (SMA-1159), one set for two readers:
+#   charts/paigasus/tests/refusals.sh                        the chart rule (_gateway-grpc.tpl)
+#   ts/apps/gateway-console/tests/unit/gateway-grpc-url.test.ts  the rule of the console (lib/config.ts)
+# Columns, with one TAB between them: chart (ok | refuse), console (ok | refuse), value.
+# "ok" for the chart and "refuse" for the console is NOT permitted: the chart would then render a
+# value that makes each page of the gateway console answer 500. Do not use a comma, a brace or a
+# backslash in a value: `helm --set-string` reads them as syntax.
+ok	ok	http://gw
+ok	ok	https://gw.example.test
+ok	ok	https://gw.example.test:8089
+ok	ok	http://paigasus-gateway.paigasus.svc.cluster.local:8089
+ok	ok	https://gw.example.test.:8089
+ok	ok	http://10.0.0.7:8089
+ok	ok	http://a_b:1
+ok	ok	https://gw:65535
+ok	ok	https://gw:08089
+ok	ok	https://[::1]:8089
+ok	ok	https://[fd00:1:2::7]
+ok	ok	https://[1:2:3:4:5:6:7:8]:1
+ok	ok	http://9gw:8089
+ok	ok	http://xn--exmple-cua:8089
+refuse	refuse	https://host:port
+refuse	refuse	https://gw:99999
+refuse	refuse	https://gw:65536
+refuse	refuse	https://:8089
+refuse	refuse	https://
+refuse	refuse	gw.example.test:8089
+refuse	refuse	https://gw.example.test :8089
+refuse	ok	https://gw.example.test:8089 
+refuse	refuse	http://foo.09
+refuse	refuse	http://1.2.3.256
+refuse	refuse	http://1.2.3.4.5
+refuse	refuse	http://[:::]
+refuse	refuse	http://[1:2:3]
+refuse	refuse	http://[1::2::3]
+refuse	refuse	http://[1:2:3:4:5:6:7:8:9]
+refuse	refuse	http://[::1
+refuse	refuse	http://a%zz
+refuse	refuse	http://a<b
+refuse	refuse	ftp://gw.example.test
+refuse	refuse	https://user@gw.example.test:8089
+refuse	refuse	https://gw.example.test:8089?x=1
+refuse	ok	https://gw:0
+refuse	ok	https://gw:
+refuse	ok	https://gw.example.test:8089/usage
+refuse	ok	https://gw.example.test:8089/
+refuse	ok	http://999
+refuse	ok	http://a..b
+refuse	ok	HTTPS://gw.example.test:8089
+refuse	ok	http://exämple.test

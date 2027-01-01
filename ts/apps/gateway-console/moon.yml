@@ -298,6 +298,8 @@ tasks:
       # an edge it happens to share.
       - 'contracts:generate'
     inputs:
+      # SMA-1159. tests/unit/gateway-grpc-url.test.ts reads this list, which the chart test reads too.
+      - '/charts/paigasus/tests/gateway-grpc-urls.txt'
       - '@group(sources)'
       - 'app/**/*'
       # The composition root and the zone proxy, for the same reason as in `build`.
@@ -375,7 +377,8 @@ tasks:
 
   test-e2e:
     # The e2e tier (spec § 9.4): Playwright against the standalone server.js behind a TLS
-    # terminator, with an in-process fake IAM, fake IdP and fake gateway. No Docker. `script` (not
+    # terminator, with an in-process fake IAM, fake IdP and fake gateway. The
+    # `two-zone` and `usage-gateway` projects start containers, so the task needs Docker. `script` (not
     # `command`): Moon's `command` refuses shell syntax. `set -euo pipefail` because Moon does not
     # enable errexit for `script:` blocks. The server's lifecycle belongs to
     # tests/e2e/support/harness.ts; a shell `&` here left an orphan server in the SMA-510 spike.
@@ -399,6 +402,9 @@ tasks:
       # test by this uncached task. This edge SCHEDULES the build; the gateway inputs below are what
       # SELECT this task (only `inputs` confer affectedness on Moon 2.5.3).
       - 'paigasus-gateway-rs:e2e-bin'
+      # SMA-1159. The `usage-gateway` project runs the REAL IAM binary too. The same rule applies:
+      # this edge SCHEDULES the build, and the IAM inputs below SELECT this task.
+      - 'paigasus-iam-rs:e2e-bin'
     # A NEW task name, so it inherits NOTHING: every input is listed. THIS app has no
     # tests/fixtures of its own, so a RELATIVE `!tests/fixtures/...` negation — the form
     # iam-console's own copy of this task carries — would match nothing here and none is written.
@@ -502,6 +508,14 @@ tasks:
       - '/rs/crates/libs/paigasus-service-info/Cargo.toml'
       - '/rs/crates/libs/paigasus-tls/src/**/*'
       - '/rs/crates/libs/paigasus-tls/Cargo.toml'
+      # SMA-1159. The `usage-gateway` project runs the real IAM binary, so an IAM edit must select
+      # this task. The other crates that IAM links are in the gateway lines above, except
+      # paigasus-egress-core. As above, this is a copy by hand of the IAM crate's
+      # `fileGroups.upstreams`, and no gate keeps the two equal.
+      - '/rs/crates/services/paigasus-iam/src/**/*'
+      - '/rs/crates/services/paigasus-iam/Cargo.toml'
+      - '/rs/crates/libs/paigasus-egress-core/src/**/*'
+      - '/rs/crates/libs/paigasus-egress-core/Cargo.toml'
       # SMA-512 PR 4. The two-zone tier runs the iam-console standalone server, so an iam-console
       # change can break it. This edge comes from `inputs` and NOT from `deps`: task inputs are the
       # only thing that confers affectedness in Moon 2.5.3, and the affected-graph harness queries

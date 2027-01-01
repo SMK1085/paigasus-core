@@ -20,6 +20,10 @@ export type GatewaySecrets = {
   readonly serviceCredentialFile: string;
   /** The public key of the gateway key: the fake IAM seals the vendor key to it. */
   readonly publicKey: Buffer;
+  /** The same key as a file, for a real IAM (`model_credentials.recipient_public_key_file`). */
+  readonly publicKeyFile: string;
+  /** Replaces the credential with the API key that a real IAM issued (SMA-1159). */
+  setServiceCredential(token: string): void;
   remove(): void;
 };
 
@@ -31,5 +35,14 @@ export function writeGatewaySecrets(): GatewaySecrets {
   const serviceCredentialFile = path.join(dir, 'iam-service-credential');
   writeFileSync(modelKeyFile, privateKey, { mode: 0o600 });
   writeFileSync(serviceCredentialFile, GATEWAY_SERVICE_CREDENTIAL, { mode: 0o600 });
-  return { modelKeyFile, serviceCredentialFile, publicKey, remove: () => rmSync(dir, { recursive: true, force: true }) };
+  const publicKeyFile = path.join(dir, 'model-key-1.pub');
+  writeFileSync(publicKeyFile, publicKey, { mode: 0o600 });
+  return {
+    modelKeyFile,
+    serviceCredentialFile,
+    publicKey,
+    publicKeyFile,
+    setServiceCredential: (token) => writeFileSync(serviceCredentialFile, token, { mode: 0o600 }),
+    remove: () => rmSync(dir, { recursive: true, force: true }),
+  };
 }

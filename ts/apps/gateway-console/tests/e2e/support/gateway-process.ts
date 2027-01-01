@@ -34,6 +34,8 @@ export async function startGateway(opts: {
   /** SMA-986: the gateway's model key file and its IAM service credential file (gateway-secrets.ts). */
   readonly modelKeyFile: string;
   readonly serviceCredentialFile: string;
+  /** More GATEWAY_* variables, for example the usage store (SMA-1159). */
+  readonly env?: Readonly<Record<string, string>>;
 }): Promise<GatewayProcess> {
   assertDefaultCargoTargetDir();
   if (!existsSync(GATEWAY_BIN)) throw new Error(`${GATEWAY_BIN} does not exist. Run \`moon run paigasus-gateway-rs:e2e-bin\` (gateway-console-ts:test-e2e depends on it).`);
@@ -64,6 +66,7 @@ export async function startGateway(opts: {
         GATEWAY_UPSTREAM__OPENAI__BASE_URL: opts.openAiUrl,
         GATEWAY_METRICS__ENABLED: 'false',
         GATEWAY_STREAM_ENABLED: 'true',
+        ...opts.env,
       }) as unknown as NodeJS.ProcessEnv,
     });
     // A spawn failure (ENOENT, EACCES, ...) emits 'error' asynchronously, after the existsSync

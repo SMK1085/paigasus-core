@@ -8,6 +8,7 @@ import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
 import { ConsolePage } from '@paigasus/app-shell';
 import { isUuid, organizationPrn } from '@paigasus/console-core';
+import { UsageBreakdownOrder } from '@paigasus/sdk/usage/types';
 import { PageHeader } from '@paigasus/ui';
 import { PageError } from '../../../../_components/page-error';
 import { currentSession, discovery, iamClients } from '../../../../../lib/console';
@@ -36,7 +37,7 @@ export default async function OrganizationSpendPage({ params, searchParams }: Pr
 
   const state = usageState(await discovery().getServiceState('gateway', session.accessToken));
   const [client, options, raw] = await Promise.all([state === 'absent' ? null : usageClient(), usageCallOptions(), searchParams]);
-  let load = await loadUsage({ state, client, options, now: new Date() }, { kind: 'organization', orgId: head.orgId }, raw, { principals: true });
+  let load = await loadUsage({ state, client, options, now: new Date() }, { kind: 'organization', orgId: head.orgId }, raw, { principals: true, order: UsageBreakdownOrder.COST });
   if (load.kind === 'page-error') return <PageError error={load.error} />;
   if (load.kind === 'ok' && load.report.visibility === 'scope' && load.report.breakdowns.principal !== undefined) {
     const principal = await namePrincipals(clients.users, organizationPrn(head.orgId), load.report.breakdowns.principal);

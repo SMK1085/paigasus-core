@@ -22,6 +22,8 @@
 // SMA-1149 adds R47-R49: the Usage page (usage.spec.ts).
 // SMA-1150 adds R50-R52: the Spend page and the Usage tab (usage.spec.ts).
 // SMA-1155 adds R53 (ask for usage in the model form, playground-models.spec.ts, playground).
+// SMA-1159 adds R54-R60: the usage pages with the real gateway and the real IAM
+// (usage-gateway.spec.ts, usage-gateway).
 import { readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -83,6 +85,13 @@ const ROWS = [
   'R51',
   'R52',
   'R53',
+  'R54',
+  'R55',
+  'R56',
+  'R57',
+  'R58',
+  'R59',
+  'R60',
 ];
 
 describe('the e2e tier covers every row this zone ships', () => {

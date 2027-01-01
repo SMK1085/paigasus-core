@@ -163,6 +163,9 @@ in EVERY console. The TypeScript already rejects it; the chart should never rend
 {{- include "paigasus.validateIamBackend" . -}}
 {{- include "paigasus.validateHttpRoute" . -}}
 {{- include "paigasus.validateAgentHost" . -}}
+{{- if has "gateway" $enabled -}}
+{{- include "paigasus.validateGatewayGrpc" . -}}
+{{- end -}}
 {{- end -}}
 
 {{- define "paigasus.zoneMapJson" -}}
