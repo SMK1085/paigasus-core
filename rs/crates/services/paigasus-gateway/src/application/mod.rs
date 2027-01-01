@@ -7,6 +7,7 @@
 pub mod agent_call;
 pub mod agent_credential;
 pub mod agent_decision_export;
+pub mod agent_probe;
 pub mod agent_reports;
 pub mod agent_routes;
 pub mod agent_run;

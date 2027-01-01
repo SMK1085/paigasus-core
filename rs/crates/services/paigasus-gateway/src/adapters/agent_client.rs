@@ -18,6 +18,7 @@ use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
+use async_trait::async_trait;
 use bytes::Bytes;
 use futures::stream::BoxStream;
 use futures::{StreamExt, TryStreamExt};
@@ -32,7 +33,7 @@ use crate::adapters::upstream::{ExtraCaError, build_extra_ca_client};
 use crate::application::agent_credential::AgentBearer;
 use crate::config::AgentsConfig;
 use crate::domain::agent_call::CallReason;
-use crate::domain::agent_probe::{ProbeFailure, ProbeResult};
+use crate::domain::agent_probe::{AgentProber, ProbeFailure, ProbeResult, ProbeWork};
 
 /// The config key of the CA bundle, for the error text of a failed build.
 const CA_KEY: &str = "agents.extra_ca_bundle_path";
@@ -241,6 +242,23 @@ impl AgentClients {
             return Err(AgentCallError::NotSse);
         }
         Ok(answer.bytes_stream().map_err(|_| StreamBroken).boxed())
+    }
+}
+
+/// The probe of the worker: the clients of the calls, with the time limit of a probe.
+pub struct GuardedProber {
+    pub clients: Arc<AgentClients>,
+    pub limit: Duration,
+}
+
+#[async_trait]
+impl AgentProber for GuardedProber {
+    fn ready(&self) -> bool {
+        self.clients.ready()
+    }
+
+    async fn probe(&self, work: &ProbeWork) -> ProbeResult {
+        self.clients.probe(work.org, &work.url, work.health_path.as_deref(), self.limit).await
     }
 }
 

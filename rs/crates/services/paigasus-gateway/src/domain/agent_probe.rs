@@ -105,6 +105,14 @@ pub struct ObservationReport {
     pub observation: Observation,
 }
 
+/// The health probe of one agent.
+#[async_trait]
+pub trait AgentProber: Send + Sync {
+    /// The gateway can probe. While it is `false`, the worker makes no claim.
+    fn ready(&self) -> bool;
+    async fn probe(&self, work: &ProbeWork) -> ProbeResult;
+}
+
 /// The probe work and the reports of the agent host.
 #[async_trait]
 pub trait AgentObservations: Send + Sync {
