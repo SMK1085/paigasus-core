@@ -78,6 +78,33 @@ groups:
         for: 0m
         labels: { severity: warning }
         annotations: { summary: "A gateway decision-log task panicked and restarted", description: "A decision-log writer or relay task caught a panic in the last 15m. This is a defect. See RUNBOOK-observability.md, section \"Gateway decision log\"." }
+      - alert: GatewayAgentCallLogDrops
+        # SMA-1044 § 10. `shutdown` is left out, as for the decision log. The series are primed at 0. With the lane off
+        # the series do not exist, so no alert of the call lane fires.
+        expr: sum(increase(gateway_agent_call_log_dropped_total{reason!="shutdown"}[15m])) > 0
+        for: 0m
+        labels: { severity: warning }
+        annotations: { summary: "Gateway agent call log is dropping records", description: "The gateway dropped records of agent calls in the last 15m for a reason other than shutdown. The audit trail has gaps. With reason publish_rejected, check the publish grant of the NATS user: without it, the relay deletes each record. See RUNBOOK-observability.md, section \"GatewayAgentCallLogDrops\".", runbook_url: "docs/ops/RUNBOOK-observability.md#gatewayagentcalllogdrops-warning" }
+      - alert: GatewayAgentCallLogRelayStalled
+        # SMA-1044 § 10. The form and the limits of GatewayDecisionLogRelayStalled. 50000 is 50 percent of the default
+        # `agents.call_log.stream_max_len`. Change it with that setting. This is the only alert that finds an absent
+        # stream or an absent stream info grant early.
+        # The expression groups by `job`: the relay of one deployment that publishes does not hide the stalled relay
+        # of a different deployment. The replicas of one job sample the same Redis stream, thus max and not sum.
+        expr: (max by (job) (gateway_agent_call_log_backlog) > 0 and on (job) sum by (job) (increase(gateway_agent_call_log_published_total[5m])) == 0) or max by (job) (gateway_agent_call_log_backlog) > 50000
+        for: 5m
+        labels: { severity: warning }
+        annotations: { summary: "Gateway agent call relay is not publishing to NATS", description: "The gateway holds records of agent calls in the Redis backlog and the relay published none to JetStream for about 10m, or the backlog is above 50000 (50 percent of the default stream_max_len). Causes: the stream GATEWAY_AGENT_CALLS is absent, the NATS user has no grant for the stream info, or NATS is not available. See RUNBOOK-observability.md, section \"GatewayAgentCallLogRelayStalled\".", runbook_url: "docs/ops/RUNBOOK-observability.md#gatewayagentcalllogrelaystalled-warning" }
+      - alert: GatewayAgentCallLogRedisBreakerOpen
+        expr: max by (job, role) (gateway_redis_breaker_state{role="agent_call_log"}) != 0
+        for: 2m
+        labels: { severity: warning }
+        annotations: { summary: "Gateway agent-call-log Redis circuit breaker is not closed", description: "The agent-call-log Redis circuit breaker has been open or half-open for 2m. The gateway drops records of agent calls. The calls are not affected. See RUNBOOK-observability.md, section \"GatewayAgentCallLogRedisBreakerOpen\".", runbook_url: "docs/ops/RUNBOOK-observability.md#gatewayagentcalllogredisbreakeropen-warning" }
+      - alert: GatewayAgentCallLogTaskRestarts
+        expr: sum(increase(gateway_agent_call_log_task_restarts_total[15m])) > 0
+        for: 0m
+        labels: { severity: warning }
+        annotations: { summary: "A gateway agent-call-log task panicked and restarted", description: "An agent-call-log writer or relay task caught a panic in the last 15m. This is a defect. See RUNBOOK-observability.md, section \"GatewayAgentCallLogTaskRestarts\".", runbook_url: "docs/ops/RUNBOOK-observability.md#gatewayagentcalllogtaskrestarts-warning" }
       - alert: GatewayToolInterceptionMalformedRecords
         # SMA-750 § 3. The metric has no endpoint label, so this alert covers every route that uses tool interception.
         expr: sum(increase(gateway_tool_interception_records_dropped_total{reason="malformed"}[15m])) > 0

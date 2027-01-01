@@ -21,7 +21,7 @@ pub const DROPPED_FIELDS_HEADER: &str = "paigasus-agent-dropped-fields";
 const PROTOCOL_VERSION: &str = "1.0";
 
 /// The most bytes of `threadId` and of `runId`.
-const MAX_ID_BYTES: usize = 256;
+pub const MAX_ID_BYTES: usize = 256;
 /// The most bytes of the names in [`DroppedFields`], with their separators.
 const MAX_DROPPED_BYTES: usize = 1024;
 /// The most bytes that the copies of `subagentRunId` add to a body.

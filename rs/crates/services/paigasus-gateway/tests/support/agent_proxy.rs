@@ -8,7 +8,9 @@
 #![allow(dead_code)]
 
 use std::collections::HashMap;
+use std::convert::Infallible;
 use std::net::{IpAddr, SocketAddr};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -17,24 +19,31 @@ use axum::body::Body;
 use axum::extract::Request;
 use axum::http::HeaderMap;
 use axum::response::Response;
+use bytes::Bytes;
+use futures::StreamExt;
 use futures::future::BoxFuture;
 use paigasus_gateway::adapters::http::{AppState, router};
 use paigasus_gateway::adapters::iam::{AgentAuthz, CallerCredential, DpopContext, Iam, IamError, IamHealth};
 use paigasus_gateway::application::agent_credential::SealedAgentOpener;
 use paigasus_gateway::application::limits::Limits;
 use paigasus_gateway::config::GatewayConfig;
+use paigasus_gateway::domain::agent_call::CallReason;
 use paigasus_gateway::runtime::{AgentRuntime, build_agents};
 use paigasus_gateway::service_info::Capabilities;
 use paigasus_model_seal::{AgentCredentialAad, RecipientPublicKey, seal_agent_credential};
 use paigasus_net_guard::Lookup;
 use paigasus_proto::paigasus::agents::v1 as pb;
 use paigasus_proto::paigasus::iam::v1::{IntrospectApiKeyResponse, IntrospectResponse, RoleGrantRef};
+use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::sync::watch;
 use tonic::Status;
+use tower::ServiceExt;
 use uuid::Uuid;
 
+use super::agent_calls::{Calls, MemoryAgentCallLog};
 use super::agent_host::FakeAgentHost;
+use super::limits::Sent;
 use super::model_iam::{TEST_PRIVATE_KEY, TEST_PUBLIC_KEY, org_prn, test_key_ring};
 
 pub const ORG: Uuid = Uuid::from_u128(0x0190a100_0000_7000_8000_0000000000a1);
@@ -82,6 +91,8 @@ impl Lookup for Names {
 pub enum Who {
     /// A service account with the id, the id of the key, and the scope.
     Key(u128, &'static str, String),
+    /// A service account of [`ORG`] whose principal is this text.
+    Principal(&'static str),
     /// A user with the id and the scopes of the grants. The role is `platform_admin` at Root and
     /// `agent_user` at each other scope.
     User(u128, Vec<String>),
@@ -110,6 +121,10 @@ pub struct TestIam {
     pub grants: Mutex<Vec<(String, String)>>,
     pub asked: Mutex<Vec<Asked>>,
     pub fail: Mutex<Option<Status>>,
+    /// Answer the first questions, and then give this error.
+    pub fail_after: Mutex<Option<(usize, Status)>>,
+    /// Give no answer to a question.
+    pub hang: AtomicBool,
     /// The proof of the last introspection. As the real IAM, it is good for one question.
     proof: Mutex<Option<String>>,
 }
@@ -141,6 +156,13 @@ impl Iam for TestIam {
                 status: "active".to_owned(),
                 key_id: (*key).to_owned(),
                 scope_prn: scope.clone(),
+                ..Default::default()
+            }),
+            Some(Who::Principal(text)) => Ok(IntrospectApiKeyResponse {
+                principal_prn: (*text).to_owned(),
+                status: "active".to_owned(),
+                key_id: "key-id".to_owned(),
+                scope_prn: org_prn(ORG),
                 ..Default::default()
             }),
             _ => Err(IamError::Rpc(Status::unauthenticated("not a key"))),
@@ -191,7 +213,16 @@ impl AgentAuthz for TestIam {
             resource: agent_prn.to_owned(),
             entry_path: entry_path.to_owned(),
         });
+        if self.hang.load(Ordering::SeqCst) {
+            std::future::pending::<()>().await;
+        }
         if let Some(status) = self.fail.lock().unwrap().clone() {
+            return Err(IamError::Rpc(status));
+        }
+        let late = self.fail_after.lock().unwrap().clone();
+        if let Some((answered, status)) = late
+            && self.asked.lock().unwrap().len() > answered
+        {
             return Err(IamError::Rpc(status));
         }
         if let CallerCredential::Dpop { proof, .. } = caller
@@ -305,6 +336,8 @@ pub struct Setup {
     pub ready: bool,
     /// The address of the agent host, when it is not the fake.
     pub host: Option<String>,
+    /// Where the call records go.
+    pub calls: Calls,
 }
 
 impl Default for Setup {
@@ -316,6 +349,7 @@ impl Default for Setup {
             dpop: false,
             ready: true,
             host: None,
+            calls: Calls::default(),
         }
     }
 }
@@ -327,8 +361,21 @@ pub struct TestGateway {
     pub host: FakeAgentHost,
     pub runtime: Arc<AgentRuntime>,
     pub config: GatewayConfig,
+    /// The records of [`Calls::Memory`].
+    pub calls: Arc<MemoryAgentCallLog>,
     _dir: TempDir,
     _shutdown: watch::Sender<()>,
+}
+
+/// Each route test checks that no error answer has no reason.
+impl Drop for TestGateway {
+    fn drop(&mut self) {
+        if !std::thread::panicking() {
+            let records = self.calls.records();
+            let bad: Vec<_> = records.iter().filter(|r| r.reason == Some(CallReason::Unclassified)).collect();
+            assert!(bad.is_empty(), "a call with no reason: {bad:?}");
+        }
+    }
 }
 
 pub fn agents_config(dir: &TempDir, host: &str, agents: &str, private: &[&str]) -> GatewayConfig {
@@ -384,7 +431,9 @@ impl TestGateway {
         let lookup: Arc<dyn Lookup> = names.clone();
         let runtime = Arc::new(build_agents(&config, Arc::clone(&lookup)).await.unwrap().expect("the agents are on"));
         let iam = Arc::new(TestIam::default());
-        let proxy = runtime.proxy(&config, lookup, iam.clone(), Arc::new(SealedAgentOpener::new(test_key_ring()))).unwrap();
+        let calls = Arc::new(MemoryAgentCallLog::default());
+        let credentials = Arc::new(SealedAgentOpener::new(test_key_ring()));
+        let proxy = runtime.proxy(&config, lookup, iam.clone(), credentials, setup.calls.recorder(&calls)).unwrap();
         let (shutdown, rx) = watch::channel(());
         let task = Arc::clone(&runtime);
         tokio::spawn(async move { task.run(rx).await });
@@ -421,6 +470,7 @@ impl TestGateway {
             host,
             runtime,
             config,
+            calls,
             _dir: dir,
             _shutdown: shutdown,
         };
@@ -450,4 +500,91 @@ impl TestGateway {
         gateway.iam.grant(10, &agent_prn(ORG, 1));
         gateway
     }
+}
+
+// ---- Helpers of the route tests ------------------------------------------------------------------
+
+pub fn input(thread: &str) -> Value {
+    json!({"threadId": thread, "runId": "client-run", "messages": [{"id": "m1", "role": "user", "content": "canary-content-77"}], "tools": [], "context": [], "state": {}})
+}
+
+pub fn request(method: &str, path: &str, token: &str, headers: &[(&str, &str)], body: impl Into<Body>) -> Request<Body> {
+    let mut builder = Request::builder().method(method).uri(path);
+    if !token.is_empty() {
+        builder = builder.header("authorization", if token.contains(' ') { token.to_owned() } else { format!("Bearer {token}") });
+    }
+    for (name, value) in headers {
+        builder = builder.header(*name, *value);
+    }
+    builder.body(body.into()).unwrap()
+}
+
+pub async fn send(gateway: &TestGateway, request: Request<Body>) -> Sent {
+    let answer = gateway.app.clone().oneshot(request).await.unwrap();
+    let (status, headers) = (answer.status(), answer.headers().clone());
+    let body = axum::body::to_bytes(answer.into_body(), usize::MAX).await.unwrap();
+    Sent { status, headers, body }
+}
+
+/// An agent that starts and finishes a run with the ids of its input.
+pub fn echo(seen: &Seen) -> Response {
+    let body = seen.json();
+    let event = |kind: &str| format!("data: {}\n\n", json!({"type": kind, "threadId": body["threadId"], "runId": body["runId"]}));
+    sse(event("RUN_STARTED") + &event("RUN_FINISHED"))
+}
+
+/// Tells when the answer body of the agent is dropped.
+pub struct OnDrop(pub Arc<AtomicBool>);
+
+impl Drop for OnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+}
+
+/// An agent that sends `first` and then nothing, and the flag of its end.
+pub async fn holding(first: Bytes) -> (TestAgent, Arc<AtomicBool>) {
+    let dropped = Arc::new(AtomicBool::new(false));
+    let flag = Arc::clone(&dropped);
+    let agent = TestAgent::start(move |_| {
+        let (guard, first) = (OnDrop(Arc::clone(&flag)), first.clone());
+        let body = futures::stream::once(async move { Ok::<_, Infallible>(first) }).chain(futures::stream::once(async move {
+            let _guard = guard;
+            std::future::pending::<Result<Bytes, Infallible>>().await
+        }));
+        sse(Body::from_stream(body))
+    })
+    .await;
+    (agent, dropped)
+}
+
+/// The router on a real port.
+pub async fn serve(gateway: &TestGateway) -> std::net::SocketAddr {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let app = gateway.app.clone();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    addr
+}
+
+/// The credential of an agent in the registry.
+pub const AGENT_SECRET: &str = "canary-agent-credential";
+pub const AGENT_HEADER: &str = "Bearer canary-agent-credential";
+
+/// The route of the agent `id` with its sealed credential. The generation of the credential differs from the
+/// generation of the route.
+pub fn sealed_route(label: &str, id: u128, url: &str) -> pb::AgentRoute {
+    pb::AgentRoute {
+        sealed_credential: Some(sealed_for(ORG, id, url, 7, AGENT_SECRET)),
+        ..route_to(ORG, label, id, url)
+    }
+}
+
+/// The gateway with `routes`, and the key `key-a` with a right on each agent of [`ORG`].
+pub async fn gateway_with(setup: Setup, routes: Vec<pb::AgentRoute>) -> TestGateway {
+    let gateway = TestGateway::start(setup).await;
+    gateway.host.serve(routes);
+    gateway.iam.caller("key-a", Who::Key(10, "key-id-a", org_prn(ORG)));
+    gateway.iam.grant(10, &org_prn(ORG));
+    gateway
 }

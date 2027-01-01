@@ -291,9 +291,10 @@ lists (nothing in CI can reach a running broker to inspect a live stream's confi
 
 The gateway tool decision log has its own account, `PAIGASUS_GATEWAY`. A full `GATEWAY_DECISIONS`
 stream can then not use the disk of `IAM_EVENTS` (anti-goal A6). The account has its own
-JetStream limits: no memory storage, a disk limit, 2 streams and 32 consumers. The lists of the
-five identities are in `subjects.env` (`GW_DEC_*` for four of them, `AGENT_HOST_DEC_PUBLISHER_*` for
-`agent-host-decision-publisher`). This table renders that file; if they differ, `subjects.env` is correct.
+JetStream limits: no memory storage, a disk limit, 3 streams and 32 consumers. The lists of the
+six identities are in `subjects.env` (`GW_DEC_*` for four of them, `AGENT_HOST_DEC_PUBLISHER_*` for
+`agent-host-decision-publisher`, `GW_CALL_PUBLISHER_*` for `gateway-agent-call-publisher`). This table
+renders that file; if they differ, `subjects.env` is correct.
 
 | identity | deployed as | publish (allow) | subscribe (allow) |
 |---|---|---|---|
@@ -302,6 +303,7 @@ five identities are in `subjects.env` (`GW_DEC_*` for four of them, `AGENT_HOST_
 | `gateway-decision-exporter` | the gateway export route (SMA-802) | `$JS.API.CONSUMER.CREATE.GATEWAY_DECISIONS`, `…CREATE.GATEWAY_DECISIONS.>`, `$JS.API.CONSUMER.DELETE.GATEWAY_DECISIONS.*`, `$JS.API.CONSUMER.MSG.NEXT.GATEWAY_DECISIONS.*`, `$JS.API.CONSUMER.INFO.GATEWAY_DECISIONS.*` | `_INBOX_GW_EXP.>` |
 | `gateway-decision-provisioner` | nobody; operator tooling only | `$JS.API.INFO`, `$JS.API.STREAM.>` | `_INBOX_GW_PROV.>` |
 | `agent-host-decision-publisher` | the agent host decision recorder (SMA-793) | `gateway.decision.*.agent` | `_INBOX_AGH_DEC.>` |
+| `gateway-agent-call-publisher` | the gateway relay of the agent call records (SMA-1044) | `gateway.agent_call.>`, `$JS.API.STREAM.INFO.GATEWAY_AGENT_CALLS` | `_INBOX_GW_CALL.>` |
 
 - The publisher subscribes only to its inbox, for the PubAck. It cannot read, delete or purge the
   stream. A relay that reads its own stream would give a leak of the decisions a second path.
@@ -370,18 +372,19 @@ five identities are in `subjects.env` (`GW_DEC_*` for four of them, `AGENT_HOST_
   only generation records, and the publisher has no read grant on `GATEWAY_DECISIONS`. So this stays a known
   limit. `provision-decisions.sh` refuses an existing `GATEWAY_DECISIONS` that has a mirror or sources
   config, or subjects that are not exactly `gateway.decision.>`. It also refuses an existing bucket stream
-  with a mirror or sources config. Once both streams exist, the account cap of 2 streams refuses any further
-  create.
+  with a mirror or sources config. The account cap is 3 streams (SMA-1044). So the account does not refuse a
+  further create until the three streams exist. Before that, this publisher can still make
+  `GATEWAY_DECISIONS`, as above.
 - The publisher has no right on `GATEWAY_DECISIONS` itself: no read, delete or purge. The direct get is
   limited to the bucket (`$JS.API.DIRECT.GET.KV_GATEWAY_DECISIONS_GEN.>`), and it is the only read path.
   `the_decision_publisher_cannot_reach_beyond_the_generation_bucket` proves the refusals.
-- The account allows 2 streams. `GATEWAY_DECISIONS` and `KV_GATEWAY_DECISIONS_GEN` use both. A third stream
-  needs a higher `--js-streams` in `provision-decisions.sh`.
+- The account allows 3 streams. `GATEWAY_DECISIONS`, `KV_GATEWAY_DECISIONS_GEN` and `GATEWAY_AGENT_CALLS` use
+  all of them. A fourth stream needs a higher `--js-streams` in `provision-decisions.sh`.
 - `provision-decisions.sh` makes the bucket with `nats kv add --history 1 --storage file --replicas 1
   --max-bucket-size <DECISIONS_GEN_MAX_BYTES>`. It also fails when the 10 % of the account disk that the
-  stream leaves free cannot hold the bucket. The smallest disk is then about 10 MiB.
+  stream leaves free cannot hold the bucket and the call stream (11.2). The smallest disk is then 20 MiB.
 - `nsc add user` fails for a user that exists, so an existing `gateway-decision-publisher` would keep its old
-  grants. The script runs `nsc edit user` for this user only. `nsc edit user` only adds grants. The grant
+  grants. The script runs `nsc edit user` for this user and for `gateway-agent-call-publisher` only. `nsc edit user` only adds grants. The grant
   `$JS.API.STREAM.CREATE.KV_GATEWAY_DECISIONS_GEN` never shipped in a merged build, so no deployed publisher
   has it. The new creds file holds the new grants.
 - Upgrade order: first the new grants, the new creds and the bucket (run `provision-decisions.sh` with
@@ -390,3 +393,29 @@ five identities are in `subjects.env` (`GW_DEC_*` for four of them, `AGENT_HOST_
 - Deployment rule: two gateway deployments with their own Redis, or with another Redis DB index, must not
   share one NATS account AND one Redis prefix. The default prefix `paigasus:gateway` collides. Give each
   deployment its own NATS account or its own Redis prefix.
+
+### 11.2 The agent call records (SMA-1044)
+
+- `gateway-agent-call-publisher` writes one record for each call to an external agent, on
+  `gateway.agent_call.<org>`, and on `gateway.agent_call._none` for a record with no confirmed org. It has two
+  publish grants: the subjects `gateway.agent_call.>` and `$JS.API.STREAM.INFO.GATEWAY_AGENT_CALLS`. Its
+  subscribe grant is its own inbox `_INBOX_GW_CALL.>`, for the PubAck.
+- It has no create grant (D20). The stream `GATEWAY_AGENT_CALLS` is absent in each deployment that exists. A
+  publisher with a create grant on an absent stream can make it as a mirror of `GATEWAY_DECISIONS`, and a
+  grant is hard to remove later. Thus only an operator tool makes the stream: `provision-decisions.sh`, or
+  the stream tool of a deployment. While the stream does not exist, the relay waits.
+- It has no `$JS.API.INFO` grant, no right on `GATEWAY_DECISIONS` or on the generation bucket, and no read
+  grant on the call stream.
+- `gateway-decision-publisher` and `agent-host-decision-publisher` have no grant on `gateway.agent_call.>`.
+  No identity has a consumer grant on the new stream.
+- The stream: file storage, limits retention, 1 replica, discard old, 30 days, 5 % of the account disk down to
+  a full MiB (1 GiB with the default disk), 500000 messages for each subject, a duplicate window of 120 s and
+  a maximum message size of 16 KiB. The limit for each subject decreases the harm that one org can do to the
+  others. It is not an isolation.
+- `provision-decisions.sh` does not change an existing `GATEWAY_AGENT_CALLS`. It refuses a stream that is a
+  mirror or has sources, and a stream whose subjects, `max_bytes` or limit for each subject differ from
+  `subjects.env`. So a change of `DECISIONS_ACCOUNT_DISK_BYTES` needs an edit of the stream by the operator.
+
+Tests in `tests/nats_permissions.rs`: `the_call_publisher_publishes_with_an_ack`,
+`the_call_publisher_has_no_other_right`, `no_other_publisher_writes_a_call_record`,
+`the_decision_readers_cannot_read_the_call_records` and `the_account_holds_the_three_streams`.

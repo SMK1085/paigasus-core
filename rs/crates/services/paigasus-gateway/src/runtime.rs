@@ -16,18 +16,21 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Context;
+use bytes::Bytes;
 use metrics::counter;
 use paigasus_gateway_core::{AllowAll, ToolCallDecider};
 use paigasus_kernel::tool_policy::history::HistoryDigester;
 use paigasus_observability::names;
 use secrecy::SecretString;
-use tokio::sync::watch;
+use tokio::sync::{mpsc, watch};
 use tokio::task::{JoinHandle, JoinSet};
 use tokio_util::task::TaskTracker;
 
+use crate::adapters::agent_call_log::{AGENT_CALLS, RedisAgentCallLog, TracingAgentCallLog, prime_agent_call_log_metrics};
 use crate::adapters::agent_client::AgentClients;
 use crate::adapters::agent_host::{AgentHostAddress, GrpcAgentRouteSource, LinkCredential, LookupRules, ThreadKey};
 use crate::adapters::decision_log::jetstream;
+use crate::adapters::decision_log::lane::{DECISIONS, Lane};
 use crate::adapters::decision_log::{RedisDecisionLog, RedisSlot, RelaySettings, WriterSettings, connect_loop, prime_decision_log_metrics, run_relay, run_writer};
 use crate::adapters::deny_list::{DenyList, DenyName, DenyRules};
 use crate::adapters::detectors::{BuiltInDetector, NonceSource, OsNonce, WebhookDetector, prime_webhook_failure_metrics};
@@ -43,6 +46,7 @@ use crate::adapters::policy_source::file::FilePolicySource;
 use crate::adapters::policy_source::iam::IamPolicySource;
 use crate::adapters::upstream::{ExtraCaError, build_extra_ca_client};
 use crate::adapters::usage_store::{PgUsageReader, PgUsageWriter, StoreHealth, StoreTaskTimes, UsageRetention, UsageStoreTask};
+use crate::application::agent_call::AgentCallRecorder;
 use crate::application::agent_credential::{AgentCredentialOpener, prime_agent_credential_metrics};
 use crate::application::agent_routes::{AgentRouteCache, AgentRouteSettings};
 use crate::application::agent_run::{AgentProxy, AgentRunSettings, prime_agent_run_metrics};
@@ -208,6 +212,7 @@ impl AgentRuntime {
         lookup: Arc<dyn paigasus_net_guard::Lookup>,
         authz: Arc<dyn AgentAuthz>,
         credentials: Arc<dyn AgentCredentialOpener>,
+        calls: Arc<AgentCallRecorder>,
     ) -> anyhow::Result<Arc<AgentProxy>> {
         let agents = &config.agents;
         let clients = AgentClients::build(agents, Arc::clone(&self.denied), lookup)?;
@@ -224,7 +229,7 @@ impl AgentRuntime {
         prime_agent_run_metrics();
         prime_agent_credential_metrics();
         let (routes, denied) = (Arc::clone(&self.routes), Arc::clone(&self.denied));
-        Ok(Arc::new(AgentProxy::new(routes, clients, denied, authz, credentials, thread_key, settings)))
+        Ok(Arc::new(AgentProxy::new(routes, clients, denied, authz, credentials, thread_key, settings, calls)))
     }
 }
 
@@ -300,7 +305,8 @@ pub fn build_usage_deny_list(config: &GatewayConfig, lookup: Arc<dyn paigasus_ne
 /// The refused addresses of the agent client, and those that the MCP and model clients add (spec section 8.6).
 /// Both lists hold the usage store (SMA-1148). The agent client does not wait for the store name: the store is
 /// optional, so its name must not stop agent calls. Until it resolved, [`DenyList::holds_back`] refuses a target
-/// on the store port or with the store host name.
+/// on the store port or with the store host name. The Redis and the NATS of the agent call records (SMA-1044)
+/// follow the same rule.
 fn agent_deny_lists(config: &GatewayConfig, lookup: &Arc<dyn paigasus_net_guard::Lookup>) -> anyhow::Result<(Arc<DenyList>, Arc<DenyList>)> {
     let name = |d: DependencyHost| DenyName {
         host: d.host,
@@ -308,9 +314,14 @@ fn agent_deny_lists(config: &GatewayConfig, lookup: &Arc<dyn paigasus_net_guard:
         origin: d.origin,
         wait: true,
     };
-    let store = || config.usage.store_dependency().map(|d| DenyName { wait: false, ..name(d) });
+    let call_log = config.agents.call_log.dependencies().map_err(anyhow::Error::msg)?;
+    // The dependencies that stop no start and no agent call.
+    let optional = || {
+        let hosts = config.usage.store_dependency().into_iter().chain(call_log.iter().cloned());
+        hosts.map(|d| DenyName { wait: false, ..name(d) })
+    };
     let mut names: Vec<DenyName> = config.agent_dependency_hosts().map_err(anyhow::Error::msg)?.into_iter().map(name).collect();
-    names.extend(store());
+    names.extend(optional());
     let mut nets = Vec::new();
     for (i, entry) in config.agents.denied_targets.iter().enumerate() {
         if entry.contains('/') {
@@ -324,7 +335,7 @@ fn agent_deny_lists(config: &GatewayConfig, lookup: &Arc<dyn paigasus_net_guard:
             });
         }
     }
-    let host: Vec<DenyName> = config.agents.host_dependency().map(name).into_iter().chain(store()).collect();
+    let host: Vec<DenyName> = config.agents.host_dependency().map(name).into_iter().chain(optional()).collect();
     Ok((Arc::new(DenyList::new(names, nets, Arc::clone(lookup))), Arc::new(DenyList::new(host, Vec::new(), Arc::clone(lookup)))))
 }
 
@@ -358,8 +369,9 @@ pub fn log_filter(log_level: &str) -> String {
 /// D16: how long shutdown waits for in-flight limit charges.
 pub const CHARGE_DRAIN_BUDGET: Duration = Duration::from_secs(5);
 
-/// SMA-755 § 5.6, P-18: how long shutdown waits for the writer and the relay of the decision log.
-pub const DECISION_LOG_DRAIN_BUDGET: Duration = Duration::from_secs(2);
+/// SMA-755 § 5.6, P-18: how long shutdown waits for the writer and the relay of a log lane. The decision log and
+/// the call records (SMA-1044) drain at the same time.
+pub const LANE_DRAIN_BUDGET: Duration = Duration::from_secs(2);
 
 /// SMA-1122: how long shutdown waits for the usage records that are still in the queue.
 pub const USAGE_DRAIN_BUDGET: Duration = Duration::from_secs(5);
@@ -382,9 +394,10 @@ pub const USAGE_DRAIN_BUDGET: Duration = Duration::from_secs(5);
 ///   charges, for at most [`CHARGE_DRAIN_BUDGET`] in all. A settle that still runs is lost and logged. It leaves its
 ///   events `pending`, and `pending` events still count. An observe task can wait for a settle, so one slow MCP call
 ///   can count as two lost tasks. A lost observe task loses the observed result event.
-/// - `decision_log`: the writer and the relay run outside `servers`, on a shutdown watch of their own (P-18).
-///   They drain last, after the servers and after the charges, because a server that stops can still
-///   record a decision. They get at most [`DECISION_LOG_DRAIN_BUDGET`]. They never end the gateway.
+/// - `lanes`: the tasks of the decision log and of the call records (SMA-1044). They run outside `servers`, and each
+///   lane has a shutdown watch of its own (P-18). They drain last, after the servers and after the charges, because a
+///   server that stops can still record a decision or a call. All lanes drain at the same time, for at most
+///   [`LANE_DRAIN_BUDGET`]. They never end the gateway.
 /// - `usage`: the worker of the usage queue (SMA-1122). It drains after the servers, together with the
 ///   charges, for at most [`USAGE_DRAIN_BUDGET`], because a stream that ends records its usage then.
 /// - Callers must pass either a non-empty `servers` or a `shutdown` that resolves; an
@@ -396,7 +409,7 @@ pub async fn supervise(
     tx: watch::Sender<()>,
     charges: Option<TaskTracker>,
     history: Option<TaskTracker>,
-    decision_log: Option<DecisionLogTasks>,
+    lanes: Vec<LaneTasks>,
     usage: Option<UsageTasks>,
 ) -> anyhow::Result<()> {
     // Stop on the first of: shutdown signal, or a server task ending.
@@ -455,51 +468,86 @@ pub async fn supervise(
             }
         }
     );
-    if let Some(tasks) = decision_log {
-        tasks.drain(DECISION_LOG_DRAIN_BUDGET).await;
-    }
+    futures::future::join_all(lanes.into_iter().map(|lane| lane.drain(LANE_DRAIN_BUDGET))).await;
     result
 }
 
-/// The three tasks of the Redis decision log. They run outside the server `JoinSet` (P-18): a failure of
+/// The three tasks of one log lane. They run outside the server `JoinSet` (P-18): a failure of
 /// one of them never stops the gateway (spec § 5.6).
-pub struct DecisionLogTasks {
+pub struct LaneTasks {
+    lane: &'static Lane,
     shutdown: watch::Sender<()>,
     writer: JoinHandle<()>,
     relay: JoinHandle<()>,
     connector: JoinHandle<()>,
 }
 
-/// The time that [`DecisionLogTasks::drain`] adds to the budget before it aborts a task.
-pub const DECISION_LOG_DRAIN_GRACE: Duration = Duration::from_millis(500);
+/// The time that [`LaneTasks::drain`] adds to the budget before it aborts a task.
+pub const LANE_DRAIN_GRACE: Duration = Duration::from_millis(500);
 
-impl DecisionLogTasks {
+impl LaneTasks {
     /// The tasks and the sender of their shutdown watch. Each task must hold a receiver of `shutdown`.
     #[must_use]
-    pub fn new(shutdown: watch::Sender<()>, writer: JoinHandle<()>, relay: JoinHandle<()>, connector: JoinHandle<()>) -> Self {
-        Self { shutdown, writer, relay, connector }
+    pub fn new(lane: &'static Lane, shutdown: watch::Sender<()>, writer: JoinHandle<()>, relay: JoinHandle<()>, connector: JoinHandle<()>) -> Self {
+        Self {
+            lane,
+            shutdown,
+            writer,
+            relay,
+            connector,
+        }
     }
 
     /// Send the shutdown signal, then wait for the three tasks. The writer and the relay drain for at most
-    /// `budget` themselves. A task that is still running `budget` plus [`DECISION_LOG_DRAIN_GRACE`] after the
+    /// `budget` themselves. A task that is still running `budget` plus [`LANE_DRAIN_GRACE`] after the
     /// signal is aborted.
     pub async fn drain(self, budget: Duration) {
-        let Self { shutdown, writer, relay, connector } = self;
+        let Self {
+            lane,
+            shutdown,
+            writer,
+            relay,
+            connector,
+        } = self;
         let _ = shutdown.send(());
-        let grace = budget + DECISION_LOG_DRAIN_GRACE;
-        tokio::join!(wait_task("writer", writer, grace), wait_task("relay", relay, grace), wait_task("connector", connector, grace));
+        let grace = budget + LANE_DRAIN_GRACE;
+        tokio::join!(
+            wait_task(lane, "writer", writer, grace),
+            wait_task(lane, "relay", relay, grace),
+            wait_task(lane, "connector", connector, grace)
+        );
     }
 }
 
-async fn wait_task(name: &'static str, mut handle: JoinHandle<()>, grace: Duration) {
+async fn wait_task(lane: &Lane, name: &'static str, mut handle: JoinHandle<()>, grace: Duration) {
     match tokio::time::timeout(grace, &mut handle).await {
         Ok(Ok(())) => {}
-        Ok(Err(e)) => tracing::error!(task = name, error = %e, "a decision-log task ended with a panic"),
+        Ok(Err(e)) => tracing::error!(task = name, error = %e, "{}-log task ended with a panic", lane.with_article),
         Err(_) => {
-            tracing::warn!(task = name, "a decision-log task did not stop in time and was aborted");
+            tracing::warn!(task = name, "{}-log task did not stop in time and was aborted", lane.with_article);
             handle.abort();
         }
     }
+}
+
+/// Spawn the connect loop, the writer and the relay of `lane`, with a Redis slot and a shutdown watch of their own.
+/// `consumer` is the consumer name of the relay: the instance id of the recorder.
+fn spawn_lane(
+    lane: &'static Lane,
+    redis_url: SecretString,
+    js: async_nats::jetstream::Context,
+    violations: jetstream::Violations,
+    queue: mpsc::Receiver<Bytes>,
+    settings: WriterSettings,
+    consumer: String,
+) -> LaneTasks {
+    let relay_settings = RelaySettings::new(settings.key.clone(), consumer);
+    let slot = RedisSlot::new();
+    let (shutdown, rx) = watch::channel(());
+    let connector = tokio::spawn(connect_loop(lane, redis_url, slot.clone(), rx.clone()));
+    let writer = tokio::spawn(run_writer(lane, queue, slot.clone(), settings, rx.clone(), LANE_DRAIN_BUDGET));
+    let relay = tokio::spawn(run_relay(lane, slot, js, relay_settings, violations, rx, LANE_DRAIN_BUDGET));
+    LaneTasks::new(lane, shutdown, writer, relay, connector)
 }
 
 /// What the composition root wires for the decision log.
@@ -507,7 +555,7 @@ pub struct DecisionLogRuntime {
     /// The one recorder (P-8). The same `Arc` goes to the decider, the request side and the report site.
     pub recorder: Arc<DecisionRecorder>,
     /// The writer, the relay and the connect loop. `None` with `[decision_log] enabled = false`.
-    pub tasks: Option<DecisionLogTasks>,
+    pub tasks: Option<LaneTasks>,
 }
 
 /// Build the decision log from a config that passed [`GatewayConfig::validate`]. With the log off, the
@@ -530,38 +578,66 @@ pub async fn build_decision_log(config: &GatewayConfig, clock: Arc<dyn Clock>, e
     let redis_url = dl.redis_url.clone().ok_or_else(|| anyhow::anyhow!("decision_log.enabled = true requires decision_log.redis_url"))?;
     let nats = dl.nats.as_ref().ok_or_else(|| anyhow::anyhow!("decision_log.enabled = true requires [decision_log.nats]"))?;
     let violations = jetstream::Violations::default();
-    let js = jetstream::connect(nats, violations.clone()).await?;
+    let js = jetstream::connect(&DECISIONS, nats, violations.clone()).await?;
     let (log, queue) = RedisDecisionLog::new(dl.queue_capacity);
     let recorder = Arc::new(DecisionRecorder::new(Arc::new(log), clock, entropy, dl.digest_key()));
     prime_decision_log_metrics();
 
-    let key = format!("{}:decisions", dl.key_prefix);
-    let slot = RedisSlot::new();
-    let (shutdown, rx) = watch::channel(());
-    let connector = tokio::spawn(connect_loop(redis_url, slot.clone(), rx.clone()));
-    let writer = tokio::spawn(run_writer(
-        queue,
-        slot.clone(),
-        WriterSettings {
-            key: key.clone(),
-            max_len: dl.stream_max_len,
-        },
-        rx.clone(),
-        DECISION_LOG_DRAIN_BUDGET,
-    ));
-    let relay = tokio::spawn(run_relay(
-        slot,
-        js,
-        RelaySettings::new(key, recorder.instance_id().to_string()),
-        violations,
-        rx,
-        DECISION_LOG_DRAIN_BUDGET,
-    ));
+    let settings = WriterSettings {
+        key: format!("{}:decisions", dl.key_prefix),
+        max_len: dl.stream_max_len,
+    };
+    let tasks = spawn_lane(&DECISIONS, redis_url, js, violations, queue, settings, recorder.instance_id().to_string());
     tracing::info!("the decision log is on (SMA-755): tool decisions go to a Redis stream and from there to JetStream");
-    Ok(DecisionLogRuntime {
-        recorder,
-        tasks: Some(DecisionLogTasks::new(shutdown, writer, relay, connector)),
-    })
+    Ok(DecisionLogRuntime { recorder, tasks: Some(tasks) })
+}
+
+/// What the composition root wires for the call records (SMA-1044).
+pub struct AgentCallRuntime {
+    /// The one recorder of the process.
+    pub recorder: Arc<AgentCallRecorder>,
+    /// The writer, the relay and the connect loop. `None` with `[agents.call_log] enabled = false`.
+    pub tasks: Option<LaneTasks>,
+}
+
+/// Build the call records from a config that passed [`GatewayConfig::validate`]. With the log off, each record
+/// is one log line, and there is no connection and no task. With the log on, the lane has its own queue, tasks,
+/// Redis handle and NATS connection, and it shares none of them with the decision log. It never waits for Redis
+/// or NATS, as [`build_decision_log`].
+///
+/// # Errors
+///
+/// An `[agents.call_log]` config that skipped `validate` (no Redis URL or no `[agents.call_log.nats]`), or a NATS
+/// creds file that cannot be read or parsed.
+pub async fn build_agent_calls(config: &GatewayConfig, clock: Arc<dyn Clock>, entropy: Arc<dyn Entropy>) -> anyhow::Result<AgentCallRuntime> {
+    let log_config = &config.agents.call_log;
+    if !log_config.enabled {
+        return Ok(AgentCallRuntime {
+            recorder: Arc::new(AgentCallRecorder::new(Arc::new(TracingAgentCallLog), clock, entropy)),
+            tasks: None,
+        });
+    }
+    let redis_url = log_config
+        .redis_url
+        .clone()
+        .ok_or_else(|| anyhow::anyhow!("agents.call_log.enabled = true requires agents.call_log.redis_url"))?;
+    let nats = log_config
+        .nats
+        .as_ref()
+        .ok_or_else(|| anyhow::anyhow!("agents.call_log.enabled = true requires [agents.call_log.nats]"))?;
+    let violations = jetstream::Violations::default();
+    let js = jetstream::connect(&AGENT_CALLS, nats, violations.clone()).await?;
+    let (log, queue) = RedisAgentCallLog::new(log_config.queue_capacity);
+    let recorder = Arc::new(AgentCallRecorder::new(Arc::new(log), clock, entropy));
+    prime_agent_call_log_metrics();
+
+    let settings = WriterSettings {
+        key: format!("{}:agent_calls", log_config.key_prefix),
+        max_len: log_config.stream_max_len,
+    };
+    let tasks = spawn_lane(&AGENT_CALLS, redis_url, js, violations, queue, settings, recorder.instance_id().to_string());
+    tracing::info!("the agent call log is on (SMA-1044): call records go to a Redis stream and from there to JetStream");
+    Ok(AgentCallRuntime { recorder, tasks: Some(tasks) })
 }
 
 /// D16: close the tracker and wait at most `budget`. Returns the number of charges still running
@@ -1224,6 +1300,108 @@ mod mcp_tests {
         let resolve = async { tokio::join!(agents.denied.run(DenyRules::default()), agents.check_loopback()) };
         let _ = tokio::time::timeout(Duration::from_secs(2), resolve).await;
         assert!(logs.text().contains("an agent URL can reach the real address"), "{}", logs.text());
+    }
+
+    /// Answers `10.0.0.1` for each name. The two names of the call log answer only while `calls` is true.
+    #[derive(Default)]
+    struct CallLogNames {
+        calls: std::sync::atomic::AtomicBool,
+    }
+
+    const CALL_REDIS: &str = "calls-redis.example.invalid";
+    const CALL_NATS: &str = "calls-nats.example.invalid";
+
+    impl paigasus_net_guard::Lookup for CallLogNames {
+        fn lookup(&self, host: &str, port: u16) -> futures::future::BoxFuture<'static, std::io::Result<Vec<SocketAddr>>> {
+            let on = self.calls.load(std::sync::atomic::Ordering::SeqCst);
+            let ip = match host {
+                CALL_REDIS => on.then(|| IpAddr::from([10, 9, 9, 7])),
+                CALL_NATS => on.then(|| IpAddr::from([10, 9, 9, 8])),
+                _ => Some(IpAddr::from([10, 0, 0, 1])),
+            };
+            Box::pin(async move { ip.map(|ip| vec![SocketAddr::new(ip, port)]).ok_or_else(|| std::io::Error::other("no such name")) })
+        }
+    }
+
+    /// Agents on, usage off, and the call log with no port in its URLs.
+    fn call_log_config(enabled: bool) -> GatewayConfig {
+        load(&format!(
+            "[agents]\nenabled = true\n[agents.host]\ngrpc_addr = \"https://agent-host.example.test:9096\"\n\
+             service_credential_file = \"/k\"\n[agents.host.tls]\nmode = \"tls\"\n\
+             [agents.call_log]\nenabled = {enabled}\nredis_url = \"redis://{CALL_REDIS}\"\n\
+             [agents.call_log.nats]\nurl = \"tls://{CALL_NATS}\"\n"
+        ))
+    }
+
+    fn lists(config: &GatewayConfig, lookup: &Arc<CallLogNames>) -> (Arc<DenyList>, Arc<DenyList>) {
+        let dyn_lookup: Arc<dyn paigasus_net_guard::Lookup> = lookup.clone();
+        let (denied, host_denied) = agent_deny_lists(config, &dyn_lookup).expect("lists");
+        for list in [&denied, &host_denied] {
+            let list = Arc::clone(list);
+            tokio::spawn(async move { list.run(DenyRules::default()).await });
+        }
+        (denied, host_denied)
+    }
+
+    #[tokio::test]
+    async fn a_call_log_name_that_does_not_resolve_does_not_stop_the_start() {
+        let dir = tempfile::TempDir::new().expect("dir");
+        let (key, credential) = (dir.path().join("key"), dir.path().join("credential"));
+        std::fs::write(&key, [7_u8; 32]).expect("key");
+        std::fs::write(&credential, "pg_credential").expect("credential");
+        let mut cfg = call_log_config(true);
+        cfg.agents.thread_key_file = Some(key);
+        cfg.agents.host.as_mut().expect("a host").service_credential_file = credential.display().to_string();
+        let lookup = Arc::new(CallLogNames::default());
+        build_agents(&cfg, lookup.clone()).await.expect("builds").expect("agents");
+        // The model clients use the system lookup. The `.invalid` names never resolve there.
+        build_model_clients(&cfg, None).await.expect("the model clients");
+        // The names that the MCP clients resolve at the start.
+        dependency_addresses(&cfg, lookup.as_ref(), fast()).await.expect("the MCP clients");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_deny_lists_are_ready_while_a_call_log_name_does_not_resolve() {
+        let (denied, host_denied) = lists(&call_log_config(true), &Arc::new(CallLogNames::default()));
+        tokio::time::sleep(Duration::from_secs(40)).await;
+        for list in [&denied, &host_denied] {
+            assert!(list.ready());
+            for (host, port) in [("elsewhere.example.test", 6379), ("elsewhere.example.test", 4222), (CALL_REDIS, 1), (CALL_NATS, 1)] {
+                assert!(list.holds_back(host, port), "{host}:{port}");
+            }
+            assert!(!list.holds_back("elsewhere.example.test", 443));
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_resolved_call_log_address_is_refused() {
+        let lookup = Arc::new(CallLogNames::default());
+        lookup.calls.store(true, std::sync::atomic::Ordering::SeqCst);
+        let (denied, host_denied) = lists(&call_log_config(true), &lookup);
+        tokio::time::timeout(Duration::from_secs(60), async { tokio::join!(denied.wait_all(), host_denied.wait_all()) })
+            .await
+            .expect("resolved");
+        for list in [&denied, &host_denied] {
+            assert!(list.denies(IpAddr::from([10, 9, 9, 7])) && list.denies(IpAddr::from([10, 9, 9, 8])));
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_call_log_that_is_off_adds_no_refused_address() {
+        let (denied, host_denied) = lists(&call_log_config(false), &Arc::new(CallLogNames::default()));
+        tokio::time::sleep(Duration::from_secs(40)).await;
+        for list in [&denied, &host_denied] {
+            assert!(!list.holds_back(CALL_REDIS, 6379) && !list.holds_back(CALL_NATS, 4222));
+        }
+    }
+
+    #[test]
+    fn the_call_log_is_not_in_the_list_that_stops_the_start() {
+        let cfg = call_log_config(true);
+        for hosts in [cfg.dependency_hosts(), cfg.model_dependency_hosts(), cfg.agent_dependency_hosts()] {
+            let hosts = hosts.expect("hosts");
+            assert!(hosts.iter().all(|h| !h.origin.starts_with("agents.call_log")), "{hosts:?}");
+        }
     }
 
     fn build(config: &GatewayConfig) -> Option<UsageRuntime> {
@@ -1916,6 +2094,85 @@ mod tool_policy_tests {
         assert!(!text.contains("hunter2"), "{text}");
     }
 
+    /// A valid config with `[agents.call_log]`. `nats` is more lines of the `[agents.call_log.nats]` block.
+    fn call_log_config(enabled: bool, redis_port: u16, nats_port: u16, nats: &str) -> GatewayConfig {
+        config(
+            &format!(
+                "{BASE}[agents]\nenabled = true\nthread_key_file = \"/run/secrets/thread-key\"\n\
+                 [agents.host]\ngrpc_addr = \"https://agent-host.example.test:9096\"\nservice_credential_file = \"/run/secrets/agent-key\"\n\
+                 [agents.call_log]\nenabled = {enabled}\nredis_url = \"redis://127.0.0.1:{redis_port}\"\n\
+                 [agents.call_log.nats]\nurl = \"nats://user:hunter2@127.0.0.1:{nats_port}\"\n{nats}"
+            ),
+            true,
+        )
+    }
+
+    /// Make one record, and return the number of lines `agent call record` that it gives.
+    fn call_record_lines(recorder: &Arc<AgentCallRecorder>) -> usize {
+        use crate::application::agent_call::{AgentCallDraft, CallFacts};
+        let (logs, _guard) = paigasus_logging::test_support::capture_json("info", None);
+        drop(AgentCallDraft::start(
+            recorder,
+            CallFacts {
+                org: None,
+                org_confirmed: false,
+                principal_prn: PRINCIPAL.to_owned(),
+                scope_prn: ORG_A_PRN.to_owned(),
+                credential: crate::domain::agent_call::CredentialType::ApiKey,
+                api_key_id: None,
+            },
+        ));
+        logs.text().lines().filter(|line| line.contains("\"agent call record\"")).count()
+    }
+
+    #[tokio::test]
+    async fn the_call_log_off_makes_no_task() {
+        let (clock, entropy) = clock_and_entropy();
+        let rt = build_agent_calls(&config(BASE, true), clock, entropy).await.expect("builds");
+        assert!(rt.tasks.is_none());
+        assert_eq!(call_record_lines(&rt.recorder), 1);
+    }
+
+    /// The two cases use the same addresses, so the case `true` proves that the case `false` can fail.
+    #[tokio::test]
+    async fn the_call_log_connects_only_when_it_is_on() {
+        for enabled in [true, false] {
+            let redis = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+            let nats = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+            let port = |l: &tokio::net::TcpListener| l.local_addr().expect("addr").port();
+            let (clock, entropy) = clock_and_entropy();
+            let rt = build_agent_calls(&call_log_config(enabled, port(&redis), port(&nats), ""), clock, entropy).await.expect("builds");
+            let wait = if enabled { Duration::from_secs(5) } else { Duration::from_millis(300) };
+            let (r, n) = tokio::join!(tokio::time::timeout(wait, redis.accept()), tokio::time::timeout(wait, nats.accept()));
+            assert_eq!((r.is_ok(), n.is_ok(), rt.tasks.is_some()), (enabled, enabled, enabled));
+            if let Some(tasks) = rt.tasks {
+                tasks.drain(Duration::from_millis(100)).await;
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_broker_that_is_down_does_not_stop_the_start_of_the_call_log() {
+        let (clock, entropy) = clock_and_entropy();
+        let cfg = call_log_config(true, closed_port(), closed_port(), "");
+        let rt = tokio::time::timeout(Duration::from_secs(5), build_agent_calls(&cfg, clock, entropy))
+            .await
+            .expect("neither Redis nor NATS is waited for")
+            .expect("builds");
+        assert_eq!(call_record_lines(&rt.recorder), 0, "the record goes to the lane, not to the log");
+        rt.tasks.expect("the three tasks").drain(Duration::from_millis(100)).await;
+    }
+
+    #[tokio::test]
+    async fn a_missing_creds_file_of_the_call_log_is_a_start_error() {
+        let (clock, entropy) = clock_and_entropy();
+        let cfg = call_log_config(true, closed_port(), closed_port(), "creds_file = \"/nonexistent/calls.creds\"\n");
+        let err = build_agent_calls(&cfg, clock, entropy).await.err().expect("an error");
+        let text = format!("{err:#} {err:?}");
+        assert!(text.contains("agents.call_log.nats.creds_file /nonexistent/calls.creds"), "{text}");
+        assert!(!text.contains("hunter2") && !text.contains("127.0.0.1"), "{text}");
+    }
+
     /// SMA-753: one `ToolHistory` reaches the request side, the decider and the report site.
     #[tokio::test]
     async fn the_history_reaches_the_request_side_the_decider_and_the_report_site() {
@@ -2030,18 +2287,18 @@ mod tests {
     }
 
     /// I1 (SMA-821): with the production values, the relay's wait for an in-flight KV step after the shutdown
-    /// signal fits inside the time that `DecisionLogTasks::drain` gives the relay task. A wait of `kv_timeout`
+    /// signal fits inside the time that `LaneTasks::drain` gives the relay task. A wait of `kv_timeout`
     /// (5 s) would not fit, and drain would abort the relay while the step runs on.
     #[test]
     fn the_relay_step_wait_fits_inside_the_drain_time() {
         let s = RelaySettings::new("k".to_owned(), "c".to_owned());
-        let wait = crate::adapters::decision_log::relay::step_shutdown_wait(&s, DECISION_LOG_DRAIN_BUDGET);
+        let wait = crate::adapters::decision_log::relay::step_shutdown_wait(&s, LANE_DRAIN_BUDGET);
         assert!(
-            wait < DECISION_LOG_DRAIN_BUDGET + DECISION_LOG_DRAIN_GRACE,
+            wait < LANE_DRAIN_BUDGET + LANE_DRAIN_GRACE,
             "the relay waits {wait:?} for a KV step, and drain aborts it after {:?}",
-            DECISION_LOG_DRAIN_BUDGET + DECISION_LOG_DRAIN_GRACE
+            LANE_DRAIN_BUDGET + LANE_DRAIN_GRACE
         );
-        assert!(wait <= DECISION_LOG_DRAIN_BUDGET, "the step wait is above the relay's own budget");
+        assert!(wait <= LANE_DRAIN_BUDGET, "the step wait is above the relay's own budget");
     }
 
     /// Spawn a task that returns `Ok(())` only once the shutdown broadcast fires.
@@ -2062,7 +2319,7 @@ mod tests {
         servers.spawn(async { Err(anyhow::anyhow!("boom")) });
 
         // `shutdown` never fires; the only way out is the failing task.
-        let result = supervise(servers, pending(), tx, None, None, None, None).await;
+        let result = supervise(servers, pending(), tx, None, None, Vec::new(), None).await;
 
         let err = result.expect_err("a failing task must surface as Err");
         assert_eq!(err.to_string(), "boom");
@@ -2076,7 +2333,7 @@ mod tests {
         spawn_until_shutdown(&mut servers, rx.clone());
 
         // `shutdown` is ready immediately → supervise broadcasts, both tasks drain Ok.
-        let result = supervise(servers, ready(()), tx, None, None, None, None).await;
+        let result = supervise(servers, ready(()), tx, None, None, Vec::new(), None).await;
 
         assert!(result.is_ok(), "clean shutdown must drain all tasks to Ok, got {result:?}");
     }
@@ -2089,7 +2346,7 @@ mod tests {
         // A task that returns Ok before any shutdown — the warn branch, not an error.
         servers.spawn(async { Ok(()) });
 
-        let result = supervise(servers, pending(), tx, None, None, None, None).await;
+        let result = supervise(servers, pending(), tx, None, None, Vec::new(), None).await;
 
         assert!(result.is_ok(), "a clean early return is not an error, got {result:?}");
     }
@@ -2103,7 +2360,7 @@ mod tests {
         servers.spawn(async { Err(anyhow::anyhow!("late boom")) });
 
         // Whichever `select!` arm wins, the drain must still surface the error.
-        let result = supervise(servers, ready(()), tx, None, None, None, None).await;
+        let result = supervise(servers, ready(()), tx, None, None, Vec::new(), None).await;
 
         let err = result.expect_err("the error must survive even when shutdown wins the select");
         assert_eq!(err.to_string(), "late boom");
@@ -2157,12 +2414,7 @@ mod tests {
         });
         let idle = tokio::spawn(std::future::pending::<()>());
         let relay = tokio::spawn(async {});
-        let tasks = DecisionLogTasks {
-            shutdown: dl_tx,
-            writer,
-            relay,
-            connector: idle,
-        };
+        let tasks = LaneTasks::new(&DECISIONS, dl_tx, writer, relay, idle);
 
         let (tx, mut rx) = watch::channel(());
         let mut servers = JoinSet::new();
@@ -2186,9 +2438,30 @@ mod tests {
             server_log.record(build_response(header, &ctx, &ReportedCall::new(entry, None, None)));
             Ok(())
         });
-        let result = supervise(servers, ready(()), tx, None, None, Some(tasks), None).await;
+        let result = supervise(servers, ready(()), tx, None, None, vec![tasks], None).await;
         assert!(result.is_ok());
         assert_eq!(seen.load(Ordering::SeqCst), 1, "the writer saw the decision that a server recorded while it stopped");
+    }
+
+    /// A lane with one task that ends only at the abort.
+    fn stuck_lane(lane: &'static Lane) -> LaneTasks {
+        let (shutdown, _) = watch::channel(());
+        LaneTasks::new(lane, shutdown, tokio::spawn(pending()), tokio::spawn(async {}), tokio::spawn(async {}))
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_two_lanes_drain_at_the_same_time() {
+        let (logs, _guard) = paigasus_logging::test_support::capture_logs_at(tracing::Level::WARN);
+        let (tx, _rx) = watch::channel(());
+        let started = tokio::time::Instant::now();
+        let result = supervise(JoinSet::new(), ready(()), tx, None, None, vec![stuck_lane(&DECISIONS), stuck_lane(&AGENT_CALLS)], None).await;
+        assert!(result.is_ok());
+        let (took, one) = (started.elapsed(), LANE_DRAIN_BUDGET + LANE_DRAIN_GRACE);
+        assert!(took >= one && took < one + Duration::from_millis(100), "{took:?}");
+        let text = logs.text();
+        for name in ["a decision-log task did not stop", "an agent-call-log task did not stop"] {
+            assert_eq!(text.matches(name).count(), 1, "{name}: {text}");
+        }
     }
 
     #[tokio::test]
@@ -2203,7 +2476,7 @@ mod tests {
             tokio::task::yield_now().await;
             flag.store(true, Ordering::SeqCst);
         });
-        let result = supervise(servers, ready(()), tx, Some(charges), None, None, None).await;
+        let result = supervise(servers, ready(()), tx, Some(charges), None, Vec::new(), None).await;
         assert!(result.is_ok());
         assert!(landed.load(Ordering::SeqCst), "supervise waits for an in-flight charge");
     }
@@ -2238,7 +2511,7 @@ mod tests {
             fanout.record(crate::test_support::usage_record(uuid::Uuid::from_u128(1)));
             Ok(())
         });
-        let result = supervise(servers, ready(()), tx, None, None, None, Some(tasks)).await;
+        let result = supervise(servers, ready(()), tx, None, None, Vec::new(), Some(tasks)).await;
         assert!(result.is_ok());
         assert_eq!(backend.0.load(Ordering::SeqCst), 1);
     }
@@ -2255,7 +2528,7 @@ mod tests {
             tokio::task::yield_now().await;
             flag.store(true, Ordering::SeqCst);
         });
-        let result = supervise(servers, ready(()), tx, None, Some(history), None, None).await;
+        let result = supervise(servers, ready(()), tx, None, Some(history), Vec::new(), None).await;
         assert!(result.is_ok());
         assert!(landed.load(Ordering::SeqCst), "supervise waits for an in-flight history task");
     }

@@ -11,11 +11,13 @@
 // dead-code lint rather than sprinkle `#[allow]` on each item.
 #![allow(dead_code)]
 
+pub mod agent_calls;
 pub mod agent_host;
 pub mod agent_proxy;
 pub mod gateway_process;
 pub mod history_contract;
 pub mod judge_mock;
+pub mod lane;
 pub mod limits;
 pub mod limits_contract;
 pub mod mcp_mock;

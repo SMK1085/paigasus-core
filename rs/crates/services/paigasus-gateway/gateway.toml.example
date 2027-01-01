@@ -390,6 +390,8 @@
 # Records each tool-policy decision in a Redis stream, and a relay publishes it to NATS.
 # enabled = true needs [tool_policy] enabled = true, redis_url, digest_key, digest_key_id and [decision_log.nats].
 # A Redis outage or a NATS outage at boot does not stop the gateway.
+# For [decision_log.nats], only creds_file gives credentials: a user:password part of url is not used
+# for the sign-in.
 #
 # [decision_log]
 # enabled        = false                         # env GATEWAY_DECISION_LOG__ENABLED
@@ -485,6 +487,26 @@
 # [agents.host.tls]
 # mode         = "tls"
 # ca_cert_path = "/path/to/ca.pem"   # unset = system trust store only
+
+# SMA-1044: the record of each agent call. Off by default. With it off, the gateway writes each record as
+# one log line "agent call record". That line holds the client runId and a label that the caller selects.
+# enabled = true needs [agents] enabled = true, redis_url and [agents.call_log.nats]. The block reads no
+# value of [decision_log]. A Redis outage or a NATS outage does not stop the gateway. A creds_file that
+# does not exist stops the start. Before a rollback to an older gateway, remove the block.
+# For [agents.call_log.nats], only creds_file gives credentials: a user:password part of url is not used
+# for the sign-in.
+#
+# [agents.call_log]
+# enabled        = false                         # env GATEWAY_AGENTS__CALL_LOG__ENABLED
+# redis_url      = "redis://redis:6379"          # required when enabled; never written to logs or dumps; env GATEWAY_AGENTS__CALL_LOG__REDIS_URL
+# key_prefix     = "paigasus:gateway"            # default shown; must not be empty or padded; env GATEWAY_AGENTS__CALL_LOG__KEY_PREFIX
+# stream_max_len = 100000                        # default shown; at least 1; env GATEWAY_AGENTS__CALL_LOG__STREAM_MAX_LEN
+# queue_capacity = 4096                          # default shown; at least 1; env GATEWAY_AGENTS__CALL_LOG__QUEUE_CAPACITY
+#
+# [agents.call_log.nats]                         # required when enabled
+# url        = "tls://nats.example.test:4222"    # never written to logs or dumps; env GATEWAY_AGENTS__CALL_LOG__NATS__URL
+# creds_file = "/etc/paigasus/nats/gateway-agent-call-publisher.creds"   # env GATEWAY_AGENTS__CALL_LOG__NATS__CREDS_FILE
+# ca_file    = "/etc/paigasus/nats/ca.pem"       # optional; REPLACES the system trust store (absent: system roots); env GATEWAY_AGENTS__CALL_LOG__NATS__CA_FILE
 
 # Private address ranges for the agents of one org (TOML only), as [[mcp.private_target]]. Give an org the
 # smallest range, and never the pod range or the Service range of the cluster.

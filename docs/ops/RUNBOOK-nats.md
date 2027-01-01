@@ -302,6 +302,7 @@ stop `IAM_EVENTS`. The reasons for each grant are in
 | `gateway-decision-exporter` | the gateway export route | **yes**, with the gateway, as `[decision_log.export] creds_file` |
 | `gateway-decision-provisioner` | makes the stream | **never**; an operator artifact |
 | `agent-host-decision-publisher` | the agent host decision recorder (SMA-793) | **yes**, with the agent host only; it writes `gateway.decision.<org>.agent` and nothing else. It cannot create the `GATEWAY_DECISIONS` stream: the gateway relay or an operator must create it first, or the agent host boot probe fails |
+| `gateway-agent-call-publisher` | the gateway relay of the agent call records (SMA-1044, §11) | yes, with the gateway (`[agents.call_log.nats] creds_file`). It publishes `gateway.agent_call.>` and `$JS.API.STREAM.INFO.GATEWAY_AGENT_CALLS`, and it subscribes `_INBOX_GW_CALL.>`. It cannot make or read a stream |
 
 **Stream.** Name `GATEWAY_DECISIONS`, subjects `gateway.decision.>`, file storage, retention
 limits, `max-age` 30 days, `max-bytes` 90 % of the account disk, `discard old`, duplicate window
@@ -315,13 +316,36 @@ second, sustained, for 30 days. At 13 decisions per second, `discard old` remove
 For more traffic, set `DECISIONS_ACCOUNT_DISK_BYTES` before you run `provision-decisions.sh`, or
 accept that `discard old` keeps fewer days.
 
-**Existing deployment.** A larger `DECISIONS_ACCOUNT_DISK_BYTES` and a re-run with `PUSH=1` change only the
-account limit. The script does not change a stream that exists, so `max-bytes` stays at the old value.
-After the re-run, edit the stream with the provisioner identity:
-`nats --server "$NATS_URL" --creds "$OUT_DIR/gateway-decision-provisioner.creds" --inbox-prefix _INBOX_GW_PROV
-stream edit GATEWAY_DECISIONS --max-bytes <DECISIONS_MAX_BYTES>`. If the new value is above the default
-(19 327 352 832 bytes), the relay logs a `max_bytes` drift warning, because its value never goes above the
-default. This warning is expected.
+**Existing deployment: change `DECISIONS_ACCOUNT_DISK_BYTES`.** The script changes only the account limit.
+It does not change a stream that exists. It also compares the size of `GATEWAY_AGENT_CALLS` (5 % of the
+disk, §11) with the live stream. If they differ, the script exits 1 and changes no stream. Under
+`provision.sh`, the parent script stops too. So edit the two streams yourself.
+
+The `nats` CLI refuses a number with no unit. Write each value in MiB with the unit `MB`, rounded down:
+
+- `GATEWAY_DECISIONS`: 90 % of the new disk.
+- `GATEWAY_AGENT_CALLS`: 5 % of the new disk. This value must be exact, or the script refuses the stream.
+
+The two edit commands use the provisioner identity:
+
+```bash
+nats --server "$NATS_URL" --creds "$OUT_DIR/gateway-decision-provisioner.creds" --inbox-prefix _INBOX_GW_PROV \
+  stream edit GATEWAY_DECISIONS --max-bytes <90 % of the disk in MiB>MB
+nats --server "$NATS_URL" --creds "$OUT_DIR/gateway-decision-provisioner.creds" --inbox-prefix _INBOX_GW_PROV \
+  stream edit GATEWAY_AGENT_CALLS --max-bytes <5 % of the disk, full MiB>MB
+```
+
+- **A larger disk.** 1. Run `PUSH=1 provision-decisions.sh` with the new value. It raises the account limit and
+  then refuses the call stream (exit 1). 2. Edit the two streams. 3. Run the script again with the same value.
+  It must exit 0.
+- **A smaller disk.** 1. Edit the two streams first. A smaller limit removes the oldest records. 2. Run
+  `PUSH=1 provision-decisions.sh` with the new value. If you lower the account limit first, the broker refuses
+  each edit with `insufficient storage resources available`. Then run the script with the old value, and start
+  again.
+
+If the new `max-bytes` of `GATEWAY_DECISIONS` differs from the value of the relay, the relay logs a `max_bytes`
+drift warning. The value of the relay is 90 % of the account disk and never above 19 327 352 832 bytes. With a
+larger disk, this warning is expected.
 
 **The relay and the account limit.** Before the relay makes or checks `GATEWAY_DECISIONS`, it reads the account
 storage limit with `$JS.API.INFO`. It sets `max-bytes` to 90 % of that limit, the rule of `subjects.env`, when
@@ -373,3 +397,59 @@ in Redis until the relay can publish.
 - The gateway hosts need NTP. A clock skew of a few seconds can put two calls in the wrong order.
 - Keep an old `digest_key` for 30 days after a rotation, the same as the stream retention. Without it,
   you cannot check an old event.
+
+---
+
+## 11. The gateway agent call records: account, stream and identity (SMA-1044)
+
+The gateway keeps one record for each call to an external agent in the stream `GATEWAY_AGENT_CALLS` in the
+account `PAIGASUS_GATEWAY`. The record, the settings, the rollout and the rollback are in
+[`RUNBOOK-external-agents.md`, section 8](RUNBOOK-external-agents.md#8-the-call-record). The grants are in
+[`ops/nats/permissions.md`](../../ops/nats/permissions.md) §11.2.
+
+**The account.** It permits 3 streams: `GATEWAY_DECISIONS`, the stream of the generation bucket and
+`GATEWAY_AGENT_CALLS`.
+
+**The user.** `gateway-agent-call-publisher` (§10). Its creds file is `gateway-agent-call-publisher.creds`.
+Only a creds file gives credentials: the gateway does not use a `user:password` part of
+`agents.call_log.nats.url` for the sign-in.
+
+**The stream.** Only an operator tool makes it: `ops/nats/provision-decisions.sh`, or the stream tool of a
+deployment. The gateway has no create grant and never makes it.
+
+| Value | `GATEWAY_AGENT_CALLS` |
+|---|---|
+| Subjects | `gateway.agent_call.>` (`gateway.agent_call.<org>` and `gateway.agent_call._none`) |
+| Retention, storage | limits, file, 1 replica, discard old |
+| Maximum age | 30 days |
+| Maximum bytes | 5 % of the account disk, down to a full MiB (1 GiB with the default disk of 20 GiB) |
+| Maximum messages for each subject | 500000 |
+| Duplicate window | 120 s |
+| Maximum message size | 16 KiB |
+
+**What the script does with an existing call stream.** It changes nothing. It refuses (exit 1) a stream that
+is a mirror or has sources, and a stream with other subjects, another `max_bytes` or another limit for each
+subject. The message names the edit command. The relay only warns about a difference, and it does not compare
+`max_bytes` or the number of replicas.
+
+**Size.** A typical record is about 0.8 KiB (785 bytes). A record at the field limits is about 3.5 KiB (3623
+bytes). The 1 GiB stream holds about 1.4 million typical records. The limit of 500000 messages for each subject
+decreases the harm that one org can do to the others. It does not isolate the orgs. Three full subjects are
+larger than the stream, and one org with records at the limits can fill it. `_none` is one subject, and each
+signed-in person can write to it. At a size limit, the stream removes the oldest records of all orgs. 1 GiB
+holds 30 days only below about 0.5 calls for each second, for all orgs together, refused calls included.
+The drop alert and the stalled-relay alert do not show this case.
+
+**Grant changes.** A creds file holds the grants of its user. After `nsc edit user` or a new run of the script,
+deploy the new `gateway-agent-call-publisher.creds` with the gateway, and then restart the gateway.
+
+**Redis.** The records wait in the Redis stream `<key_prefix>:agent_calls` until the relay publishes them. These
+rules apply also to a Redis that only this lane uses:
+
+- Use Redis 7.0 or later with `maxmemory-policy noeviction` and `appendonly yes`.
+- Use a Redis instance apart from the limits store.
+- Write access to this Redis equals write access to the records. Protect it as you protect the records.
+- The script that makes the consumer group also writes the key `<key_prefix>:agent_calls:gen`. The lane does not
+  use its value.
+- Plan memory for a full backlog of `stream_max_len` records (100000 by default): about 80 MB of typical
+  records, and about 360 MB of records at the field limits. Redis needs more for its own structures.

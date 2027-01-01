@@ -101,6 +101,7 @@ struct Fixture {
     gw_exporter: Identity,
     gw_provisioner: Identity,
     agent_dec_publisher: Identity,
+    gw_call_publisher: Identity,
 }
 
 /// Renders `accounts.conf.tmpl` with freshly minted identities and boots the broker with the
@@ -121,6 +122,7 @@ async fn start_fixture(server_conf: &str, extra_files: Vec<(String, Vec<u8>)>) -
     let gw_exporter = mint(dir.path(), "gateway-decision-exporter");
     let gw_provisioner = mint(dir.path(), "gateway-decision-provisioner");
     let agent_dec_publisher = mint(dir.path(), "agent-host-decision-publisher");
+    let gw_call_publisher = mint(dir.path(), "gateway-agent-call-publisher");
     let sys = mint(dir.path(), "sys");
 
     // The permission lists are read from the COMMITTED template verbatim; only the identities are
@@ -138,7 +140,8 @@ async fn start_fixture(server_conf: &str, extra_files: Vec<(String, Vec<u8>)>) -
         .replace("{{GW_DEC_READER_NKEY}}", &gw_reader.public_key)
         .replace("{{GW_DEC_EXPORTER_NKEY}}", &gw_exporter.public_key)
         .replace("{{GW_DEC_PROVISIONER_NKEY}}", &gw_provisioner.public_key)
-        .replace("{{AGENT_HOST_DEC_PUBLISHER_NKEY}}", &agent_dec_publisher.public_key);
+        .replace("{{AGENT_HOST_DEC_PUBLISHER_NKEY}}", &agent_dec_publisher.public_key)
+        .replace("{{GW_CALL_PUBLISHER_NKEY}}", &gw_call_publisher.public_key);
 
     // Named, not inlined: `server_conf` varies per caller (the TLS fixture picks a different file),
     // so a typo must panic with the path it looked for rather than a bare "os error 2".
@@ -170,6 +173,7 @@ async fn start_fixture(server_conf: &str, extra_files: Vec<(String, Vec<u8>)>) -
         gw_exporter,
         gw_provisioner,
         agent_dec_publisher,
+        gw_call_publisher,
     })
 }
 
@@ -1435,4 +1439,129 @@ async fn the_agent_host_consumer_still_cannot_read_iam_policy_events() {
     let _sub = client.subscribe("iam.policy.>").await.expect("accepted locally, refused by the server");
     client.flush().await.expect("flush");
     expect_permissions_violation(&mut events, "iam.policy.>").await;
+}
+
+// ---------------------------------------------------------------------------------------------
+// SMA-1044: the stream of the agent call records and its publisher.
+// ---------------------------------------------------------------------------------------------
+
+const CALL_STREAM: &str = "GATEWAY_AGENT_CALLS";
+/// The inbox prefix of `gateway-agent-call-publisher` (`GW_CALL_PUBLISHER_INBOX_PREFIX`).
+const CALL_PUBLISHER_INBOX: &str = "_INBOX_GW_CALL";
+
+/// The stream config of `ops/nats/subjects.env`, except `max_bytes`: 5 % of the 256 MiB of the fixture account,
+/// rounded down to a full MiB.
+fn call_stream_config() -> jetstream::stream::Config {
+    jetstream::stream::Config {
+        name: CALL_STREAM.to_string(),
+        subjects: vec!["gateway.agent_call.>".to_string()],
+        retention: jetstream::stream::RetentionPolicy::Limits,
+        storage: jetstream::stream::StorageType::File,
+        max_age: Duration::from_secs(2_592_000),
+        max_bytes: 12_582_912,
+        max_messages_per_subject: 500_000,
+        discard: jetstream::stream::DiscardPolicy::Old,
+        duplicate_window: Duration::from_secs(120),
+        max_message_size: 16_384,
+        num_replicas: 1,
+        ..Default::default()
+    }
+}
+
+/// The provisioner makes the stream, as `provision-decisions.sh` does: the publisher has no create right.
+async fn make_call_stream(fixture: &Fixture) {
+    let (client, _events) = client_for(fixture, &fixture.gw_provisioner, GW_PROVISIONER_INBOX).await;
+    jetstream::new(client).create_stream(call_stream_config()).await.expect("the provisioner makes the call stream");
+}
+
+#[tokio::test]
+async fn the_call_publisher_publishes_with_an_ack() {
+    let Some(fixture) = start_fixture("nats-server.conf", Vec::new()).await else { return };
+    make_call_stream(&fixture).await;
+    let (client, _events) = client_for(&fixture, &fixture.gw_call_publisher, CALL_PUBLISHER_INBOX).await;
+    let js = jetstream::new(client);
+    // The relay reads the stream info before it publishes.
+    let stream = js.get_stream(CALL_STREAM).await.expect("the publisher grant must cover STREAM.INFO");
+    assert_eq!(stream.cached_info().config.subjects, ["gateway.agent_call.>"]);
+    let org = format!("gateway.agent_call.{}", Uuid::from_u128(7));
+    for (sequence, subject) in [(1, org), (2, "gateway.agent_call._none".to_string())] {
+        let publish = jetstream::message::PublishMessage::build()
+            .message_id(format!("call-{sequence}"))
+            .expected_stream(CALL_STREAM)
+            .payload("{}".into());
+        let ack = js
+            .send_publish(subject, publish)
+            .await
+            .expect("the publish is accepted locally")
+            .await
+            .expect("the publisher grant must deliver a PubAck");
+        assert_eq!((ack.stream.as_str(), ack.sequence), (CALL_STREAM, sequence));
+    }
+}
+
+/// D20: no create grant, also while the stream does not exist.
+#[tokio::test]
+async fn the_call_publisher_has_no_other_right() {
+    let Some(fixture) = start_fixture("nats-server.conf", Vec::new()).await else { return };
+    let (client, mut events) = client_for(&fixture, &fixture.gw_call_publisher, CALL_PUBLISHER_INBOX).await;
+    for subject in [
+        "$JS.API.STREAM.CREATE.GATEWAY_AGENT_CALLS",
+        "$JS.API.STREAM.UPDATE.GATEWAY_AGENT_CALLS",
+        "$JS.API.STREAM.DELETE.GATEWAY_AGENT_CALLS",
+        "$JS.API.STREAM.PURGE.GATEWAY_AGENT_CALLS",
+        "$JS.API.STREAM.MSG.GET.GATEWAY_AGENT_CALLS",
+        "$JS.API.CONSUMER.CREATE.GATEWAY_AGENT_CALLS",
+        "$JS.API.CONSUMER.CREATE.GATEWAY_AGENT_CALLS.x",
+        "$JS.API.INFO",
+        "gateway.decision.00000000-0000-0000-0000-000000000007",
+        "$KV.GATEWAY_DECISIONS_GEN.x",
+        "$JS.API.DIRECT.GET.KV_GATEWAY_DECISIONS_GEN.x",
+        "$JS.API.DIRECT.GET.GATEWAY_AGENT_CALLS",
+        "$JS.API.CONSUMER.CREATE.GATEWAY_DECISIONS",
+        "$JS.API.CONSUMER.CREATE.GATEWAY_DECISIONS.x",
+        "$JS.API.STREAM.MSG.GET.GATEWAY_DECISIONS",
+        "$JS.API.DIRECT.GET.GATEWAY_DECISIONS",
+        "$JS.API.STREAM.CREATE.GATEWAY_DECISIONS",
+    ] {
+        expect_publish_denied(&client, &mut events, subject).await;
+    }
+    for subject in ["gateway.agent_call.>", "gateway.decision.>"] {
+        let _sub = client.subscribe(subject).await.expect("accepted locally, then refused");
+        client.flush().await.expect("flush");
+        expect_permissions_violation(&mut events, subject).await;
+    }
+}
+
+#[tokio::test]
+async fn no_other_publisher_writes_a_call_record() {
+    let Some(fixture) = start_fixture("nats-server.conf", Vec::new()).await else { return };
+    for (identity, inbox) in [(&fixture.gw_publisher, GW_PUBLISHER_INBOX), (&fixture.agent_dec_publisher, AGENT_DEC_PUBLISHER_INBOX)] {
+        let (client, mut events) = client_for(&fixture, identity, inbox).await;
+        expect_publish_denied(&client, &mut events, "gateway.agent_call.00000000-0000-0000-0000-000000000007").await;
+    }
+}
+
+#[tokio::test]
+async fn the_decision_readers_cannot_read_the_call_records() {
+    let Some(fixture) = start_fixture("nats-server.conf", Vec::new()).await else { return };
+    make_call_stream(&fixture).await;
+    for (identity, inbox) in [(&fixture.gw_reader, GW_READER_INBOX), (&fixture.gw_exporter, GW_EXPORTER_INBOX)] {
+        let (client, mut events) = client_for(&fixture, identity, inbox).await;
+        expect_publish_denied(&client, &mut events, "$JS.API.CONSUMER.CREATE.GATEWAY_AGENT_CALLS").await;
+        expect_publish_denied(&client, &mut events, "$JS.API.CONSUMER.CREATE.GATEWAY_AGENT_CALLS.x").await;
+    }
+}
+
+/// The account limit is 3 streams: the decision stream, the generation bucket and the call stream.
+#[tokio::test]
+async fn the_account_holds_the_three_streams() {
+    let Some(fixture) = start_fixture("nats-server.conf", Vec::new()).await else { return };
+    let (client, _events) = client_for(&fixture, &fixture.gw_provisioner, GW_PROVISIONER_INBOX).await;
+    let js = jetstream::new(client);
+    js.create_stream(gw_stream_config()).await.expect("the decision stream");
+    js.create_key_value(gw_gen_config()).await.expect("the generation bucket");
+    make_call_stream(&fixture).await;
+    for name in [GW_STREAM, "KV_GATEWAY_DECISIONS_GEN", CALL_STREAM] {
+        js.get_stream(name).await.unwrap_or_else(|e| panic!("{name}: {e}"));
+    }
 }

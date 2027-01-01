@@ -2,6 +2,8 @@
 
 //! Unit-test helpers shared by `application` and `adapters::limits` (cfg(test) only).
 
+mod memory_agent_call_log;
+
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
@@ -10,12 +12,15 @@ use metrics_util::debugging::{DebugValue, Snapshotter};
 use uuid::Uuid;
 
 use crate::application::request_meter::{RequestMeter, UsageCapture};
+use crate::domain::agent_call::{AgentCallLog, AgentCallRecord};
 use crate::domain::decision_log::OsEntropy;
 use crate::domain::limits::{Clock, LimitDecision, LimitPolicy, LimitStore, LimitStoreError, LimitTicket, PeriodKey};
 use crate::domain::usage::{TokenCounts, UsageKind, UsageOutcome, UsageRecord, UsageSink, UsageSource};
 use crate::domain::usage_cost::CostStatus;
 use crate::domain::usage_read::{UsageScope, UsageView};
 use crate::domain::{CallerContext, Credential};
+
+pub(crate) use memory_agent_call_log::MemoryAgentCallLog;
 
 pub(crate) const ORG_A: Uuid = Uuid::from_u128(0x0190a100_0000_7000_8000_0000000000a1);
 pub(crate) const ORG_A_PRN: &str = "prn:pgs:iam:::organization/0190a100-0000-7000-8000-0000000000a1";

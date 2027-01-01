@@ -5,18 +5,18 @@
 //! Rust Redis client. A test that needs only a dead or silent Redis uses the `paigasus-redis` test support
 //! and needs no container.
 
-use std::cell::RefCell;
-use std::collections::HashMap;
-use std::future::Future;
+mod support;
+
 use std::time::{Duration, SystemTime};
 
 use async_nats::jetstream;
 use bytes::Bytes;
-use metrics_util::debugging::{DebugValue, DebuggingRecorder, Snapshotter};
+use metrics_util::debugging::DebuggingRecorder;
 use paigasus_gateway::adapters::decision_log::gen_kv::NatsGenKv;
 use paigasus_gateway::adapters::decision_log::gen_redis::{GroupOutcome, Sample, detect, ensure_group, epoch_key, gen_key, sample};
 use paigasus_gateway::adapters::decision_log::generation::{GenKv, GenRecord, KvError, RedisView, entry_key, new_id};
 use paigasus_gateway::adapters::decision_log::jetstream as dl_js;
+use paigasus_gateway::adapters::decision_log::lane::DECISIONS;
 use paigasus_gateway::adapters::decision_log::redis_conn::breaker_metrics;
 use paigasus_gateway::adapters::decision_log::relay::delete_consumer_if_empty;
 use paigasus_gateway::adapters::decision_log::{CHECK_ERROR_KINDS, RedisDecisionLog, RedisSlot, RelaySettings, WriterSettings, connect_loop, proto, run_relay, run_writer};
@@ -27,9 +27,10 @@ use paigasus_gateway_core::decision_log::{DecisionRecord, RecordHeader, Reported
 use paigasus_gateway_core::{Basis, BlockCode, DecisionContext, ReportDecision, ReportEntry};
 use prost::Message;
 use secrecy::SecretString;
+use support::lane::{Published, Tally, messages, own_network, redis_cli};
 use testcontainers_modules::nats::Nats;
 use testcontainers_modules::redis::Redis;
-use testcontainers_modules::testcontainers::core::{ExecCommand, IntoContainerPort};
+use testcontainers_modules::testcontainers::core::IntoContainerPort;
 use testcontainers_modules::testcontainers::{ContainerAsync, ImageExt};
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
@@ -68,56 +69,7 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-type SeriesKey = (String, Vec<(String, String)>);
-
-/// A running total of the counters and the histogram counts, and the last value of each gauge.
-/// `Snapshotter::snapshot` resets each counter it reads, so a poll must add each snapshot to a total.
-struct Tally {
-    snapshotter: Snapshotter,
-    totals: RefCell<HashMap<SeriesKey, u64>>,
-    gauges: RefCell<HashMap<SeriesKey, f64>>,
-}
-
 impl Tally {
-    fn new(snapshotter: Snapshotter) -> Self {
-        Tally {
-            snapshotter,
-            totals: RefCell::new(HashMap::new()),
-            gauges: RefCell::new(HashMap::new()),
-        }
-    }
-
-    fn poll(&self) {
-        let mut totals = self.totals.borrow_mut();
-        let mut gauges = self.gauges.borrow_mut();
-        for (key, _, _, value) in self.snapshotter.snapshot().into_vec() {
-            let key = key.key();
-            let mut have: Vec<(String, String)> = key.labels().map(|l| (l.key().to_owned(), l.value().to_owned())).collect();
-            have.sort();
-            let id = (key.name().to_owned(), have);
-            match value {
-                DebugValue::Counter(n) => *totals.entry(id).or_insert(0) += n,
-                DebugValue::Histogram(samples) => *totals.entry(id).or_insert(0) += samples.len() as u64,
-                DebugValue::Gauge(v) => {
-                    gauges.insert(id, v.into_inner());
-                }
-            }
-        }
-    }
-
-    fn get(&self, name: &str, labels: &[(&str, &str)]) -> u64 {
-        self.poll();
-        let mut want: Vec<(String, String)> = labels.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect();
-        want.sort();
-        self.totals.borrow().get(&(name.to_owned(), want)).copied().unwrap_or(0)
-    }
-
-    /// The last value of the gauge `name`, or `None` before its first set.
-    fn gauge(&self, name: &str) -> Option<f64> {
-        self.poll();
-        self.gauges.borrow().get(&(name.to_owned(), Vec::new())).copied()
-    }
-
     fn dropped(&self, reason: &str) -> u64 {
         self.get("gateway_decision_log_dropped_total", &[("reason", reason)])
     }
@@ -131,16 +83,6 @@ impl Tally {
     }
 }
 
-async fn redis_cli(node: &ContainerAsync<Redis>, args: &[&str]) -> String {
-    let mut argv = vec!["redis-cli"];
-    argv.extend_from_slice(args);
-    let mut result = node.exec(ExecCommand::new(argv)).await.expect("exec redis-cli in the test container");
-    let out = result.stdout_to_vec().await.expect("redis-cli stdout");
-    let code = result.exit_code().await.expect("redis-cli exit status");
-    assert_eq!(code, Some(0), "redis-cli {args:?} failed (exit {code:?})");
-    String::from_utf8(out).expect("redis-cli output is utf-8").trim().to_string()
-}
-
 /// Make the consumer group. `redis-cli` exits 0 on a command error, so check that Redis answered `OK`.
 async fn make_group(node: &ContainerAsync<Redis>) {
     let reply = redis_cli(node, &["XGROUP", "CREATE", KEY, "relay", "0", "MKSTREAM"]).await;
@@ -148,20 +90,12 @@ async fn make_group(node: &ContainerAsync<Redis>) {
 }
 
 async fn xlen(node: &ContainerAsync<Redis>) -> u64 {
-    redis_cli(node, &["XLEN", KEY]).await.parse().expect("an integer XLEN")
+    support::lane::xlen(node, KEY).await
 }
 
 /// Poll `check` until it holds, or fail after 30 s.
-async fn wait_for<F, Fut>(what: &str, mut check: F)
-where
-    F: FnMut() -> Fut,
-    Fut: Future<Output = bool>,
-{
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
-    while !check().await {
-        assert!(tokio::time::Instant::now() < deadline, "timed out waiting for: {what}");
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+async fn wait_for(what: &str, check: impl AsyncFnMut() -> bool) {
+    support::lane::wait_for(Duration::from_secs(30), what, check).await;
 }
 
 fn settings(max_len: u64) -> WriterSettings {
@@ -174,7 +108,7 @@ async fn redis_7_4(what: &str) -> Option<(ContainerAsync<Redis>, String)> {
 
 async fn connected_slot(url: &str) -> RedisSlot {
     let slot = RedisSlot::new();
-    slot.set(paigasus_redis::connect(url, breaker_metrics()).await.expect("connect to the test Redis"));
+    slot.set(paigasus_redis::connect(url, breaker_metrics(&DECISIONS)).await.expect("connect to the test Redis"));
     slot
 }
 
@@ -186,7 +120,7 @@ struct Writer {
 impl Writer {
     fn start(rx: tokio::sync::mpsc::Receiver<Bytes>, slot: RedisSlot, max_len: u64, budget: Duration) -> Writer {
         let (stop, shutdown) = watch::channel(());
-        let task = tokio::spawn(run_writer(rx, slot, settings(max_len), shutdown, budget));
+        let task = tokio::spawn(run_writer(&DECISIONS, rx, slot, settings(max_len), shutdown, budget));
         Writer { stop, task }
     }
 
@@ -234,7 +168,7 @@ async fn redis_down_at_boot_counts_redis_unavailable_then_writes() {
     let _local = metrics::set_default_local_recorder(&recorder);
     let slot = RedisSlot::new();
     let (stop, shutdown) = watch::channel(());
-    let connect = tokio::spawn(connect_loop(SecretString::from(format!("redis://127.0.0.1:{port}")), slot.clone(), shutdown.clone()));
+    let connect = tokio::spawn(connect_loop(&DECISIONS, SecretString::from(format!("redis://127.0.0.1:{port}")), slot.clone(), shutdown.clone()));
     let (log, rx) = RedisDecisionLog::new(64);
     let writer = Writer::start(rx, slot.clone(), 1000, Duration::from_secs(2));
     for seq in 1..=3 {
@@ -267,7 +201,7 @@ async fn an_open_breaker_counts_breaker_open() {
     let recorder = DebuggingRecorder::new();
     let snap = Tally::new(recorder.snapshotter());
     let _local = metrics::set_default_local_recorder(&recorder);
-    let handle = paigasus_redis::with_open_breaker_for_tests("redis://127.0.0.1:1", breaker_metrics()).expect("a lazy handle");
+    let handle = paigasus_redis::with_open_breaker_for_tests("redis://127.0.0.1:1", breaker_metrics(&DECISIONS)).expect("a lazy handle");
     let slot = RedisSlot::new();
     slot.set(handle);
     let (log, rx) = RedisDecisionLog::new(64);
@@ -288,7 +222,7 @@ async fn a_silent_redis_counts_write_error() {
     let _local = metrics::set_default_local_recorder(&recorder);
     let blackhole = paigasus_redis::test_support::start().await;
     let slot = RedisSlot::new();
-    slot.set(paigasus_redis::new_lazy_for_tests(&blackhole.url, breaker_metrics()).expect("a lazy handle"));
+    slot.set(paigasus_redis::new_lazy_for_tests(&blackhole.url, breaker_metrics(&DECISIONS)).expect("a lazy handle"));
     let (log, rx) = RedisDecisionLog::new(64);
     for seq in 1..=3 {
         log.record(record(seq));
@@ -329,7 +263,7 @@ async fn shutdown_drains_then_counts_the_rest_as_shutdown() {
     let _local = metrics::set_default_local_recorder(&recorder);
     let blackhole = paigasus_redis::test_support::start().await;
     let slot = RedisSlot::new();
-    slot.set(paigasus_redis::new_lazy_for_tests(&blackhole.url, breaker_metrics()).expect("a lazy handle"));
+    slot.set(paigasus_redis::new_lazy_for_tests(&blackhole.url, breaker_metrics(&DECISIONS)).expect("a lazy handle"));
     let (log, rx) = RedisDecisionLog::new(64);
     for seq in 1..=4 {
         log.record(record(seq));
@@ -337,7 +271,7 @@ async fn shutdown_drains_then_counts_the_rest_as_shutdown() {
     // The signal comes before the writer starts and the budget is 0: every queued event is a shutdown drop.
     let (stop, shutdown) = watch::channel(());
     stop.send(()).expect("a receiver is alive");
-    run_writer(rx, slot, settings(1000), shutdown, Duration::ZERO).await;
+    run_writer(&DECISIONS, rx, slot, settings(1000), shutdown, Duration::ZERO).await;
     assert_eq!(snap.dropped("shutdown"), 4);
     assert_eq!(snap.written(), 0);
     log.record(record(5));
@@ -358,7 +292,7 @@ async fn shutdown_with_a_budget_writes_what_is_queued() {
     }
     let (stop, shutdown) = watch::channel(());
     stop.send(()).expect("a receiver is alive");
-    run_writer(rx, connected_slot(&url).await, settings(1000), shutdown, Duration::from_secs(5)).await;
+    run_writer(&DECISIONS, rx, connected_slot(&url).await, settings(1000), shutdown, Duration::from_secs(5)).await;
     assert_eq!(xlen(&node).await, 3);
     assert_eq!(snap.written(), 3);
     assert_eq!(snap.dropped("shutdown"), 0);
@@ -372,14 +306,14 @@ async fn shutdown_covers_the_in_flight_write_and_counts_it_with_the_queue() {
     // A Redis that accepts and never answers: the first write stays in flight.
     let blackhole = paigasus_redis::test_support::start().await;
     let slot = RedisSlot::new();
-    slot.set(paigasus_redis::new_lazy_for_tests(&blackhole.url, breaker_metrics()).expect("a lazy handle"));
+    slot.set(paigasus_redis::new_lazy_for_tests(&blackhole.url, breaker_metrics(&DECISIONS)).expect("a lazy handle"));
     let (log, rx) = RedisDecisionLog::new(64);
     for seq in 1..=2 {
         log.record(record(seq));
     }
     let budget = Duration::from_millis(300);
     let (stop, shutdown) = watch::channel(());
-    let task = tokio::spawn(run_writer(rx, slot, settings(1000), shutdown, budget));
+    let task = tokio::spawn(run_writer(&DECISIONS, rx, slot, settings(1000), shutdown, budget));
     wait_for("the writer dials Redis", || async { blackhole.accepted() >= 1 }).await;
     // Three more events wait in the queue behind the write in flight.
     for seq in 3..=5 {
@@ -492,20 +426,11 @@ async fn start_nats(port: Option<u16>, what: &str) -> Option<(ContainerAsync<Nat
         .with_cmd(["-c", "/etc/nats-test.conf"])
         .with_copy_to("/etc/nats-test.conf", RELAY_ACCOUNT_CONF.as_bytes().to_vec());
     let node = match port {
-        Some(p) => paigasus_test_docker::start_or_skip(image.with_mapped_port(p, 4222.tcp()).with_network(own_network()), what).await?,
+        Some(p) => paigasus_test_docker::start_or_skip(image.with_mapped_port(p, 4222.tcp()).with_network(own_network("dl")), what).await?,
         None => paigasus_test_docker::start_or_skip(image, what).await?,
     };
     let port = paigasus_test_docker::mapped_port(&node, 4222, what).await;
     Some((node, format!("nats://127.0.0.1:{port}")))
-}
-
-/// A Docker network for one container that a test stops. Docker gives a freed bridge address to
-/// the next container at once, and the host port of a stopped container can still forward for a
-/// short time. On the default bridge, a reconnect after `stop()` can then reach the NATS of
-/// another test and publish there.
-fn own_network() -> String {
-    let nanos = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).expect("the clock is after 1970").as_nanos();
-    format!("paigasus-dl-{}-{nanos}", std::process::id())
 }
 
 fn free_port() -> u16 {
@@ -519,7 +444,7 @@ async fn relay_js(url: &str, violations: dl_js::Violations) -> jetstream::Contex
         creds_file: None,
         ca_file: None,
     };
-    dl_js::connect(&cfg, violations).await.expect("the relay NATS client is made")
+    dl_js::connect(&DECISIONS, &cfg, violations).await.expect("the relay NATS client is made")
 }
 
 fn fast(consumer: &str) -> RelaySettings {
@@ -542,7 +467,7 @@ struct Relay {
 impl Relay {
     fn start(slot: RedisSlot, js: jetstream::Context, s: RelaySettings, violations: dl_js::Violations) -> Relay {
         let (stop, shutdown) = watch::channel(());
-        let task = tokio::spawn(run_relay(slot, js, s, violations, shutdown, Duration::from_secs(2)));
+        let task = tokio::spawn(run_relay(&DECISIONS, slot, js, s, violations, shutdown, Duration::from_secs(2)));
         Relay { stop, task }
     }
 
@@ -552,27 +477,8 @@ impl Relay {
     }
 }
 
-/// One message of the stream.
-struct Published {
-    subject: String,
-    msg_id: String,
-    payload: Vec<u8>,
-}
-
 async fn stream_messages(js: &jetstream::Context) -> Vec<Published> {
-    let mut stream = js.get_stream(dl_js::STREAM).await.expect("the stream exists");
-    let last = stream.info().await.expect("stream info").state.last_sequence;
-    let mut out = Vec::new();
-    for seq in 1..=last {
-        if let Ok(m) = stream.get_raw_message(seq).await {
-            out.push(Published {
-                subject: m.subject.to_string(),
-                msg_id: m.headers.get("Nats-Msg-Id").map(|v| v.as_str().to_owned()).unwrap_or_default(),
-                payload: m.payload.to_vec(),
-            });
-        }
-    }
-    out
+    messages(js.get_stream(dl_js::STREAM).await.expect("the stream exists")).await
 }
 
 /// A client of its own for the assertions.
@@ -1035,7 +941,7 @@ async fn a_shutdown_during_a_hung_kv_step_ends_in_time() {
 }
 
 /// I1 (final review): the same hung KV step, with the PRODUCTION values: `kv_timeout` 5 s from
-/// `RelaySettings::new`, and the gateway's own `DecisionLogTasks::drain` with `DECISION_LOG_DRAIN_BUDGET`. The
+/// `RelaySettings::new`, and the gateway's own `LaneTasks::drain` with `LANE_DRAIN_BUDGET`. The
 /// relay must end inside the drain budget, so drain logs no "aborted" warning, and no KV step outlives it.
 #[tokio::test]
 async fn a_production_drain_during_a_hung_kv_step_aborts_nothing_and_leaves_no_step() {
@@ -1057,18 +963,19 @@ async fn a_production_drain_during_a_hung_kv_step_aborts_nothing_and_leaves_no_s
     assert_eq!(s.kv_timeout, Duration::from_secs(5), "the production KV timeout");
     let (stop, shutdown) = watch::channel(());
     let relay = tokio::spawn(run_relay(
+        &DECISIONS,
         connected_slot(&redis_url).await,
         relay_js(&nats_url, v.clone()).await,
         s,
         v,
         shutdown,
-        runtime::DECISION_LOG_DRAIN_BUDGET,
+        runtime::LANE_DRAIN_BUDGET,
     ));
-    let tasks = runtime::DecisionLogTasks::new(stop, tokio::spawn(async {}), relay, tokio::spawn(async {}));
+    let tasks = runtime::LaneTasks::new(&DECISIONS, stop, tokio::spawn(async {}), relay, tokio::spawn(async {}));
     wait_for("the first KV record", || async { kv_record(&admin).await.is_some() }).await;
     nats.pause().await.expect("pause NATS");
     wait_for_a_hung_kv_step(&snap).await;
-    tasks.drain(runtime::DECISION_LOG_DRAIN_BUDGET).await;
+    tasks.drain(runtime::LANE_DRAIN_BUDGET).await;
     assert!(!logs.text().contains("did not stop in time and was aborted"), "the relay outlived the drain budget: {}", logs.text());
     // `drain` logs a task panic and returns normally, so a relay that panicked after its KV cleanup would pass the
     // line above. Check for the panic diagnostic too.
@@ -1285,7 +1192,7 @@ async fn a_real_permission_refusal_is_rejected_and_a_later_outage_is_not() {
         .with_cmd(["-c", "/etc/nats-test.conf"])
         .with_copy_to("/etc/nats-test.conf", NO_PUBLISH_CONF.as_bytes().to_vec())
         .with_mapped_port(port, 4222.tcp())
-        .with_network(own_network());
+        .with_network(own_network("dl"));
     let Some(nats) = paigasus_test_docker::start_or_skip(image, "decision_log_redis relay permission").await else {
         return;
     };
@@ -1431,7 +1338,7 @@ async fn a_consumer_with_a_new_pending_entry_is_not_deleted() {
     let Some((node, redis_url)) = redis_7_4("decision_log_redis relay prune race").await else {
         return;
     };
-    let mut conn = paigasus_redis::connect(&redis_url, breaker_metrics()).await.expect("connect to the test Redis");
+    let mut conn = paigasus_redis::connect(&redis_url, breaker_metrics(&DECISIONS)).await.expect("connect to the test Redis");
     make_group(&node).await;
     redis_cli(&node, &["XADD", KEY, "*", "e", "x"]).await;
     // The relay read XINFO while "c1" had no pending entry. Now another relay claims an entry into "c1".
@@ -1753,7 +1660,7 @@ async fn the_kv_adapter_makes_the_handle_again_after_a_cancelled_call() {
 // ---- The generation record Redis scripts (SMA-821 Task 7) ----
 
 async fn script_conn(url: &str) -> paigasus_redis::RedisHandle {
-    paigasus_redis::connect(url, breaker_metrics()).await.expect("connect to the test Redis")
+    paigasus_redis::connect(url, breaker_metrics(&DECISIONS)).await.expect("connect to the test Redis")
 }
 
 async fn gen_value(node: &ContainerAsync<Redis>) -> String {

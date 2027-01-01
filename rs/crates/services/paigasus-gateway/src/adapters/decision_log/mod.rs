@@ -10,6 +10,7 @@ pub mod gen_redis;
 pub mod generation;
 pub(crate) mod guarded_write;
 pub mod jetstream;
+pub mod lane;
 pub mod proto;
 pub mod reader;
 pub mod redis_conn;
@@ -26,6 +27,8 @@ use prost::Message;
 use tokio::sync::mpsc;
 
 use crate::domain::decision_log::DecisionLog;
+
+use lane::{DECISIONS, Lane};
 
 pub use redis_conn::{DECISION_LOG_BREAKER_ROLE, RedisSlot, connect_loop};
 pub use relay::{RelaySettings, run_relay};
@@ -75,13 +78,6 @@ impl DropReason {
     }
 }
 
-/// Count `n` dropped events for `reason`.
-pub fn count_dropped(reason: DropReason, n: u64) {
-    if n > 0 {
-        counter!(names::GATEWAY_DECISION_LOG_DROPPED_TOTAL, "reason" => reason.as_label()).increment(n);
-    }
-}
-
 /// The `kind` label values of the generation check error counter. `CheckErrorKind::as_label` returns these strings.
 pub const CHECK_ERROR_KINDS: [&str; 6] = ["timeout", "permission", "no_bucket", "redis", "foreign_writer", "other"];
 
@@ -103,18 +99,44 @@ pub fn prime_decision_log_metrics() {
     }
 }
 
+/// The bounded queue of a lane. It never blocks: an event that does not fit is counted and dropped.
+#[derive(Debug, Clone)]
+pub struct LaneQueue {
+    lane: &'static Lane,
+    tx: mpsc::Sender<Bytes>,
+}
+
+impl LaneQueue {
+    /// Make the queue and its receiver. The receiver goes to `run_writer`.
+    #[must_use]
+    pub fn new(lane: &'static Lane, capacity: usize) -> (Self, mpsc::Receiver<Bytes>) {
+        let (tx, rx) = mpsc::channel(capacity.max(1));
+        (Self { lane, tx }, rx)
+    }
+
+    /// Count the event as recorded, and put it into the queue.
+    pub fn push(&self, event: Bytes) {
+        counter!(self.lane.metrics.recorded).increment(1);
+        match self.tx.try_send(event) {
+            Ok(()) => {}
+            Err(mpsc::error::TrySendError::Full(_)) => self.lane.count_dropped(DropReason::QueueFull, 1),
+            Err(mpsc::error::TrySendError::Closed(_)) => self.lane.count_dropped(DropReason::Closed, 1),
+        }
+    }
+}
+
 /// The log of `[decision_log] enabled = true`: the tracing line, and an encoded event in a bounded queue.
 #[derive(Debug, Clone)]
 pub struct RedisDecisionLog {
-    tx: mpsc::Sender<Bytes>,
+    queue: LaneQueue,
 }
 
 impl RedisDecisionLog {
     /// Make the log and the receiver of its queue. The receiver goes to `run_writer`.
     #[must_use]
     pub fn new(queue_capacity: usize) -> (Self, mpsc::Receiver<Bytes>) {
-        let (tx, rx) = mpsc::channel(queue_capacity.max(1));
-        (Self { tx }, rx)
+        let (queue, rx) = LaneQueue::new(&DECISIONS, queue_capacity);
+        (Self { queue }, rx)
     }
 }
 
@@ -124,13 +146,7 @@ impl DecisionLog for RedisDecisionLog {
     }
 
     fn record(&self, record: DecisionRecord) {
-        let bytes = Bytes::from(proto::to_event(&record).encode_to_vec());
-        counter!(names::GATEWAY_DECISION_LOG_RECORDED_TOTAL).increment(1);
-        match self.tx.try_send(bytes) {
-            Ok(()) => {}
-            Err(mpsc::error::TrySendError::Full(_)) => count_dropped(DropReason::QueueFull, 1),
-            Err(mpsc::error::TrySendError::Closed(_)) => count_dropped(DropReason::Closed, 1),
-        }
+        self.queue.push(Bytes::from(proto::to_event(&record).encode_to_vec()));
     }
 }
 

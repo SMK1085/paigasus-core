@@ -21,10 +21,16 @@ use futures::StreamExt;
 use metrics_util::debugging::{DebugValue, DebuggingRecorder, Snapshotter};
 use paigasus_gateway::adapters::iam::CallerCredential;
 use paigasus_gateway::adapters::limits::MemoryLimitStore;
+use paigasus_gateway::domain::agent_call::{AgentCallRecord, CallProtocol, CallReason, CredentialType, StreamEnd};
+use paigasus_gateway::domain::agent_routes::EntryPath;
 use paigasus_observability::names;
 use paigasus_proto::paigasus::agents::v1 as pb;
 use serde_json::{Value, json};
-use support::agent_proxy::{AGENT_NAME, Names, ORG, OTHER_ORG, PLATFORM, ROOT, Seen, Setup, TestAgent, TestGateway, Who, agent_prn, principal, route_to, sealed_for, sealed_to, sse};
+use support::agent_calls::Calls;
+use support::agent_proxy::{
+    AGENT_HEADER, AGENT_NAME, AGENT_SECRET, Names, ORG, OTHER_ORG, OnDrop, PLATFORM, ROOT, Seen, Setup, TestAgent, TestGateway, Who, agent_prn, echo, gateway_with, holding, input, principal, request,
+    route_to, sealed_for, sealed_route, sealed_to, send, serve, sse,
+};
 use support::limits::{Sent, limits, rules};
 use support::model_iam::{OTHER_PUBLIC_KEY, org_prn};
 use tower::ServiceExt;
@@ -33,35 +39,19 @@ use uuid::Uuid;
 const RUN: &str = "/agents/bot/ag-ui";
 const SECRET: &str = "canary-agent-secret-9e1f";
 
-fn input(thread: &str) -> Value {
-    json!({"threadId": thread, "runId": "client-run", "messages": [{"id": "m1", "role": "user", "content": "canary-content-77"}], "tools": [], "context": [], "state": {}})
-}
-
-fn request(method: &str, path: &str, token: &str, headers: &[(&str, &str)], body: impl Into<Body>) -> Request<Body> {
-    let mut builder = Request::builder().method(method).uri(path);
-    if !token.is_empty() {
-        builder = builder.header("authorization", if token.contains(' ') { token.to_owned() } else { format!("Bearer {token}") });
-    }
-    for (name, value) in headers {
-        builder = builder.header(*name, *value);
-    }
-    builder.body(body.into()).unwrap()
-}
-
-async fn send(gateway: &TestGateway, request: Request<Body>) -> Sent {
-    let answer = gateway.app.clone().oneshot(request).await.unwrap();
-    let (status, headers) = (answer.status(), answer.headers().clone());
-    let body = axum::body::to_bytes(answer.into_body(), usize::MAX).await.unwrap();
-    Sent { status, headers, body }
-}
-
 async fn run(gateway: &TestGateway, token: &str, body: &Value) -> Sent {
     send(gateway, request("POST", RUN, token, &[("content-type", "application/json")], body.to_string())).await
 }
 
 #[track_caller]
 fn refused(sent: &Sent, status: u16, code: &str) {
-    assert_eq!((sent.status.as_u16(), sent.json()["error"]["code"].as_str()), (status, Some(code)), "{}", sent.text());
+    refused_with_log(sent, status, code, "");
+}
+
+/// [`refused`], with the captured log in the message of a failure.
+#[track_caller]
+fn refused_with_log(sent: &Sent, status: u16, code: &str, log: &str) {
+    assert_eq!((sent.status.as_u16(), sent.json()["error"]["code"].as_str()), (status, Some(code)), "{}\n{log}", sent.text());
 }
 
 /// The events of a stream. A client does not read an event with no blank line after it.
@@ -72,13 +62,6 @@ fn events(text: &str) -> Vec<Value> {
         .filter_map(|e| e.strip_prefix("data: "))
         .map(|e| serde_json::from_str(&e.replace("\ndata: ", "\n")).unwrap())
         .collect()
-}
-
-/// An agent that starts and finishes a run with the ids of its input.
-fn echo(seen: &Seen) -> Response {
-    let body = seen.json();
-    let event = |kind: &str| format!("data: {}\n\n", json!({"type": kind, "threadId": body["threadId"], "runId": body["runId"]}));
-    sse(event("RUN_STARTED") + &event("RUN_FINISHED"))
 }
 
 /// The line of the log for each ended run.
@@ -475,12 +458,19 @@ async fn the_thread_of_the_agent_depends_on_the_principal_and_not_on_the_key() {
 async fn each_run_has_its_own_id_in_the_log_and_the_log_has_no_content() {
     let (logs, _guard) = paigasus_logging::test_support::capture_logs();
     let agent = TestAgent::start(echo).await;
-    let gateway = TestGateway::with_agent(Setup::default(), &agent).await;
+    let setup = Setup {
+        calls: Calls::Tracing,
+        ..Setup::default()
+    };
+    let gateway = TestGateway::with_agent(setup, &agent).await;
     let mut body = input("canary-thread-41");
     body["canaryKey"] = json!("canary-value");
+    body["state"] = json!({"canaryState": "canary-state-19"});
     for _ in 0..2 {
         assert_eq!(run(&gateway, "key-a", &body).await.status, StatusCode::OK);
     }
+    // The state goes to the agent, so its absence in the log says something.
+    assert_eq!(agent.seen()[0].json()["state"]["canaryState"], "canary-state-19");
     let text = logs.text();
     let lines = run_lines(&text);
     assert_eq!(lines.len(), 2, "{text}");
@@ -492,12 +482,217 @@ async fn each_run_has_its_own_id_in_the_log_and_the_log_has_no_content() {
             assert!(line.contains(want), "{want}: {line}");
         }
     }
+    // The record line holds the run id of the client (SMA-1044, decision O7). No other line holds it.
+    let is_record = |line: &str| line.contains("agent call record");
+    let records: Vec<&str> = text.lines().filter(|l| is_record(l)).collect();
+    assert_eq!(records.len(), 2, "{text}");
+    assert!(records.iter().all(|l| l.contains("client-run")), "{records:?}");
+    // The check of the content below reads the lines of this crate only. The record lines must be in them.
+    assert!(records.iter().all(|l| l.contains("paigasus_gateway")), "{records:?}");
     // The lines of this crate only: at TRACE, the HTTP crates and the fakes log their own data.
     for line in text.lines().filter(|l| l.contains("paigasus_gateway")) {
-        for bad in ["canary-content-77", "canary-value", "canary-thread-41", "client-run", AGENT_NAME, "Bearer key-a", "127.0.0.1"] {
+        for bad in ["canary-state-19", "canary-content-77", "canary-value", "canary-thread-41", AGENT_NAME, "Bearer key-a", "127.0.0.1"] {
             assert!(!line.contains(bad), "{bad}: {line}");
         }
+        assert!(is_record(line) || !line.contains("client-run"), "{line}");
     }
+}
+
+// ---- The record of a call (SMA-1044) ----------------------------------------------------------------
+
+/// The one record of the gateway.
+#[track_caller]
+fn one_record(gateway: &TestGateway) -> AgentCallRecord {
+    let mut records = gateway.calls.records();
+    assert_eq!(records.len(), 1, "{records:?}");
+    records.remove(0)
+}
+
+/// The `fields` of each JSON line with the text `message`.
+fn json_fields(text: &str, message: &str) -> Vec<Value> {
+    text.lines()
+        .map(|line| serde_json::from_str::<Value>(line).expect("a JSON line")["fields"].take())
+        .filter(|fields| fields["message"] == message)
+        .collect()
+}
+
+#[tokio::test]
+async fn a_completed_run_gives_one_record_with_each_field() {
+    let agent = TestAgent::start(|seen| {
+        let raw = format!("data: {}\n\n", json!({"type": "RAW", "event": 1}));
+        let run = ["RUN_STARTED", "RUN_FINISHED"].map(|kind| format!("data: {}\n\n", json!({"type": kind, "runId": seen.json()["runId"]})));
+        sse(raw + &run.concat())
+    })
+    .await;
+    let gateway = TestGateway::with_agent(Setup::default(), &agent).await;
+    let route = pb::AgentRoute {
+        route_generation: 42,
+        ..route_to(ORG, "Bot", 1, &agent.url())
+    };
+    gateway.host.serve(vec![route]);
+    let mut body = input("client-thread");
+    body["forwardedProps"] = json!({"x": 1});
+    let body = body.to_string();
+    let sent = send(&gateway, request("POST", RUN, "key-a", &[("content-type", "application/json")], body.clone())).await;
+    assert_eq!(sent.status, StatusCode::OK, "{}", sent.text());
+
+    let r = one_record(&gateway);
+    assert_eq!(r.call_id.get_version_num(), 7);
+    assert!(r.started_at <= r.ended_at);
+    assert_eq!((r.org_id, r.claimed_org_id), (Some(ORG), None));
+    assert_eq!((r.principal_prn.as_str(), r.scope_prn.as_str()), (principal(10).as_str(), org_prn(ORG).as_str()));
+    assert_eq!((r.credential_type, r.api_key_id.as_deref()), (CredentialType::ApiKey, Some("key-id-a")));
+    assert_eq!((r.agent_id, r.label.as_str(), r.route_generation), (Some(Uuid::from_u128(1)), "Bot", Some(42)));
+    assert_eq!((r.protocol, r.entry_path, r.operation), (CallProtocol::AgUi, EntryPath::Interactive, "run"));
+    assert!(r.agent_run_id.is_some());
+    assert_eq!((r.resume, r.approval_id), (false, None));
+    assert_eq!((r.dropped_fields, r.dropped_fields_omitted), (vec!["forwardedProps".to_owned()], 0));
+    assert_eq!((r.status, r.reason, r.stream, r.stream_end), (200, None, true, Some(StreamEnd::Completed)));
+    assert!(r.first_byte_ms.is_some_and(|ms| ms <= r.duration_ms), "{:?} {}", r.first_byte_ms, r.duration_ms);
+    assert_eq!((r.request_bytes, r.response_bytes), (Some(body.len() as u64), sent.body.len() as u64));
+    assert_eq!((r.events, r.dropped_events), (2, 1));
+    assert_eq!(r.client_run_id, "client-run");
+    assert_eq!(json!(r.bound_thread_id), agent.seen()[0].json()["threadId"]);
+    assert_eq!(r.request_id.map(|id| id.to_string()).as_deref(), Some(sent.header("paigasus-request-id")));
+    assert_eq!(r.correlation_id.map(|id| id.to_string()).as_deref(), Some(sent.header("paigasus-correlation-id")));
+    assert_eq!((r.instance_id.get_version_num(), r.sequence), (7, 1));
+}
+
+#[tokio::test]
+async fn the_line_agent_call_started_has_exactly_these_fields() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let (logs, _guard) = paigasus_logging::test_support::capture_json("info", None);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{AGENT_NAME}:{}/run", listener.local_addr().unwrap().port());
+    let gateway = gateway_with(Setup::default(), vec![route_to(ORG, "bot", 1, &url)]).await;
+    let answer = tokio::spawn(gateway.app.clone().oneshot(call("bot", &input("t"))));
+    let (mut agent, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept()).await.expect("a call").unwrap();
+    assert!(agent.read(&mut [0; 1024]).await.unwrap() > 0);
+
+    // The agent has the request and gave no answer.
+    let lines = json_fields(&logs.text(), "agent call started");
+    assert!(!answer.is_finished() && gateway.calls.records().is_empty());
+    agent.write_all(b"HTTP/1.1 500 Error\r\ncontent-length: 0\r\n\r\n").await.unwrap();
+    assert_eq!(answer.await.unwrap().unwrap().status(), StatusCode::BAD_GATEWAY);
+    let r = one_record(&gateway);
+    let want = json!({
+        "message": "agent call started",
+        "agent_run_id": r.agent_run_id,
+        "call_id": r.call_id,
+        "request_id": r.request_id,
+        "correlation_id": r.correlation_id,
+        "org": ORG,
+        "principal": principal(10),
+        "agent": "bot",
+        "agent_id": Uuid::from_u128(1),
+    });
+    assert_eq!(lines, [want]);
+    assert!(r.request_id.is_some() && r.correlation_id.is_some() && r.agent_run_id.is_some());
+}
+
+/// The line of a run that ended, and the three places of the line of a refusal. The descriptor route gives no
+/// record, so its line has no `call_id`.
+#[tokio::test]
+async fn the_refusal_line_and_the_end_line_have_the_call_id() {
+    let (logs, _guard) = paigasus_logging::test_support::capture_json("info", None);
+    let (agent, _dropped) = holding(text_event("first")).await;
+    let setup = Setup {
+        agents: "max_streams_per_principal = 1".to_owned(),
+        ..Setup::default()
+    };
+    let gateway = gateway_with(setup, vec![route_to(ORG, "bot", 1, &agent.url())]).await;
+    gateway.iam.caller("stranger", Who::User(40, Vec::new()));
+    let named = ("paigasus-org", ORG.to_string());
+    for path in ["/agents/bot", "/agents/bot/ag-ui"] {
+        let method = if path.ends_with("ag-ui") { "POST" } else { "GET" };
+        refused(&send(&gateway, request(method, path, "stranger", &[(named.0, &named.1)], "")).await, 404, "agent-not-found");
+    }
+    refused(&send(&gateway, call("unknown", &input("t"))).await, 404, "agent-not-found");
+    let open = gateway.app.clone().oneshot(call("bot", &input("t"))).await.unwrap();
+    assert_eq!(open.status(), StatusCode::OK);
+    refused(&send(&gateway, call("bot", &input("t"))).await, 429, "rate-limited");
+    drop(open);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while gateway.calls.records().len() < 4 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the record of the open stream");
+
+    let records = gateway.calls.records();
+    let reasons: Vec<_> = records.iter().map(|r| r.reason).collect();
+    assert_eq!(reasons, [Some(CallReason::OrgRefused), Some(CallReason::NoRoute), Some(CallReason::StreamCap), None]);
+    let text = logs.text();
+    let refusals: Vec<Value> = json_fields(&text, "agent call refused").iter().map(|f| json!([f["reason"], f["call_id"]])).collect();
+    let want = [
+        json!(["org", null]),
+        json!(["org", records[0].call_id]),
+        json!(["no_route", records[1].call_id]),
+        json!(["stream_cap", records[2].call_id]),
+    ];
+    assert_eq!(refusals, want);
+    let ended = json_fields(&text, "agent run ended");
+    assert_eq!(ended.len(), 1, "{text}");
+    assert_eq!((&ended[0]["call_id"], &ended[0]["agent_run_id"]), (&json!(records[3].call_id), &json!(records[3].agent_run_id)));
+}
+
+/// A failure of the run step with no reason would say that the client closed. The refusal of the stream cap is in
+/// `each_refusal_gives_one_record_with_its_reason` (`agent_call_record.rs`).
+#[tokio::test]
+async fn each_failure_of_the_run_step_has_its_reason() {
+    let status = |status: u16| move |_: &Seen| Response::builder().status(status).body(Body::empty()).unwrap();
+    let (denies, fails, moves) = (TestAgent::start(status(401)).await, TestAgent::start(status(500)).await, TestAgent::start(status(302)).await);
+    let (json, good) = (TestAgent::start(|_| Response::new(Body::from("{}"))).await, TestAgent::start(echo).await);
+    let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let at = |port: u16| format!("http://{AGENT_NAME}:{port}/run");
+    let mut sealed = sealed_route("sealed", 1, &good.url());
+    sealed.sealed_credential.as_mut().unwrap().generation += 1;
+    let routes = vec![
+        sealed,
+        route_to(ORG, "address", 2, "http://localhost:9/run"),
+        route_to(ORG, "connect", 3, &at(1)),
+        route_to(ORG, "timeout", 4, &at(silent.local_addr().unwrap().port())),
+        route_to(ORG, "redirect", 5, &moves.url()),
+        route_to(ORG, "status", 6, &fails.url()),
+        route_to(ORG, "denied", 7, &denies.url()),
+        route_to(ORG, "json", 8, &json.url()),
+        route_to(ORG, "good", 9, &good.url()),
+    ];
+    let setup = Setup {
+        agents: "first_byte_timeout_ms = 300".to_owned(),
+        ..Setup::default()
+    };
+    let gateway = gateway_with(setup, routes).await;
+    for (n, (label, want)) in (1_u64..).zip([
+        ("sealed", CallReason::CredentialUnavailable),
+        ("address", CallReason::AddressRefused),
+        ("connect", CallReason::Connect),
+        ("timeout", CallReason::Timeout),
+        ("redirect", CallReason::Redirect),
+        ("status", CallReason::UpstreamStatus),
+        ("denied", CallReason::CredentialRefused),
+        ("json", CallReason::NotSse),
+    ]) {
+        let sent = send(&gateway, call(label, &input("t"))).await;
+        let r = gateway.calls.records().pop().expect("a record");
+        assert_eq!((r.label.as_str(), r.reason, r.status, sent.status.as_u16()), (label, Some(want), 502, 502));
+        assert_eq!((r.stream, r.stream_end, r.org_id, r.claimed_org_id), (false, None, Some(ORG), None), "{label}");
+        assert_eq!((r.agent_id, r.principal_prn), (Some(Uuid::from_u128(n.into())), principal(10)), "{label}");
+        assert_eq!((r.first_byte_ms, r.response_bytes, r.events, r.sequence), (None, 0, 0, n), "{label}");
+        assert!(r.agent_run_id.is_some(), "{label}");
+        // The credential opens before the gateway binds the thread.
+        assert_eq!(r.bound_thread_id.is_empty(), label == "sealed", "{label}");
+    }
+    // IAM gives a principal that is no PRN.
+    gateway.iam.caller("odd", Who::Principal("not-a-prn"));
+    gateway.iam.grants.lock().unwrap().push(("not-a-prn".to_owned(), org_prn(ORG)));
+    let sent = send(&gateway, request("POST", "/agents/good/ag-ui", "odd", &[], input("t").to_string())).await;
+    assert_eq!(sent.status, StatusCode::INTERNAL_SERVER_ERROR, "{}", sent.text());
+    let records = gateway.calls.records();
+    let last = records.last().expect("a record");
+    assert_eq!((last.reason, last.status, last.agent_run_id), (Some(CallReason::Internal), 500, None));
+    assert_eq!(records.len(), 9);
 }
 
 // ---- The input ------------------------------------------------------------------------------------
@@ -747,7 +942,7 @@ async fn an_answer_that_is_no_event_stream_gives_a_fixed_error() {
         let agent = TestAgent::start(move |_| answer(status, kind)).await;
         let gateway = TestGateway::with_agent(Setup::default(), &agent).await;
         let sent = run(&gateway, "key-a", &input("t")).await;
-        refused(&sent, 502, code);
+        refused_with_log(&sent, 502, code, &logs.text());
         if code == "agent-credential-refused" {
             assert_eq!(sent.json()["error"]["message"], "The agent refused the authentication of the gateway.", "{status}");
         }
@@ -781,15 +976,6 @@ fn text_event(text: &str) -> Bytes {
     Bytes::from(format!("data: {}\n\n", json!({"type": "TEXT_MESSAGE_CONTENT", "messageId": "m", "delta": text})))
 }
 
-/// Tells when the answer body of the agent is dropped.
-struct OnDrop(Arc<AtomicBool>);
-
-impl Drop for OnDrop {
-    fn drop(&mut self) {
-        self.0.store(true, Ordering::SeqCst);
-    }
-}
-
 async fn wait_for(flag: &AtomicBool) {
     tokio::time::timeout(Duration::from_secs(5), async {
         while !flag.load(Ordering::SeqCst) {
@@ -798,22 +984,6 @@ async fn wait_for(flag: &AtomicBool) {
     })
     .await
     .expect("the request to the agent ends");
-}
-
-/// An agent that sends `first` and then nothing, and the flag of its end.
-async fn holding(first: Bytes) -> (TestAgent, Arc<AtomicBool>) {
-    let dropped = Arc::new(AtomicBool::new(false));
-    let flag = Arc::clone(&dropped);
-    let agent = TestAgent::start(move |_| {
-        let (guard, first) = (OnDrop(Arc::clone(&flag)), first.clone());
-        let body = futures::stream::once(async move { Ok::<_, Infallible>(first) }).chain(futures::stream::once(async move {
-            let _guard = guard;
-            std::future::pending::<Result<Bytes, Infallible>>().await
-        }));
-        sse(Body::from_stream(body))
-    })
-    .await;
-    (agent, dropped)
 }
 
 #[tokio::test]
@@ -960,15 +1130,6 @@ async fn a_finished_run_frees_its_slot_when_the_agent_holds_the_connection() {
         assert_eq!(sent.text(), "data: {\"type\":\"RUN_FINISHED\",\"runId\":\"r\"}\n\n");
     }
     wait_for(&dropped).await;
-}
-
-/// The router on a real port.
-async fn serve(gateway: &TestGateway) -> std::net::SocketAddr {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let app = gateway.app.clone();
-    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    addr
 }
 
 /// Acceptance criterion 4: a closed client connection closes the connection to the agent in less than 1 s.
@@ -1275,28 +1436,6 @@ async fn raw_events_and_the_error_text_of_the_agent_do_not_reach_the_client() {
 }
 
 // ---- The credential of the agent (SMA-1045) -----------------------------------------------------------
-
-/// The credential of an agent in the registry.
-const AGENT_SECRET: &str = "canary-agent-credential";
-const AGENT_HEADER: &str = "Bearer canary-agent-credential";
-
-/// The route of the agent `id` with its sealed credential. The generation of the credential differs from the
-/// generation of the route.
-fn sealed_route(label: &str, id: u128, url: &str) -> pb::AgentRoute {
-    pb::AgentRoute {
-        sealed_credential: Some(sealed_for(ORG, id, url, 7, AGENT_SECRET)),
-        ..route_to(ORG, label, id, url)
-    }
-}
-
-/// The gateway with `routes`, and the key `key-a` with a right on each agent of [`ORG`].
-async fn gateway_with(setup: Setup, routes: Vec<pb::AgentRoute>) -> TestGateway {
-    let gateway = TestGateway::start(setup).await;
-    gateway.host.serve(routes);
-    gateway.iam.caller("key-a", Who::Key(10, "key-id-a", org_prn(ORG)));
-    gateway.iam.grant(10, &org_prn(ORG));
-    gateway
-}
 
 fn call(label: &str, body: &Value) -> Request<Body> {
     request("POST", &format!("/agents/{label}/ag-ui"), "key-a", &[("content-type", "application/json")], body.to_string())

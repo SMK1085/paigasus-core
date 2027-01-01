@@ -31,6 +31,7 @@ use crate::adapters::egress_guard::{EgressGuard, GuardedClients, refused_by_reso
 use crate::adapters::upstream::{ExtraCaError, build_extra_ca_client};
 use crate::application::agent_credential::AgentBearer;
 use crate::config::AgentsConfig;
+use crate::domain::agent_call::CallReason;
 
 /// The config key of the CA bundle, for the error text of a failed build.
 const CA_KEY: &str = "agents.extra_ca_bundle_path";
@@ -69,6 +70,20 @@ impl AgentCallError {
             Self::Credential => "credential",
             Self::Status => "status",
             Self::NotSse => "not_sse",
+        }
+    }
+
+    /// The reason in the record of the call.
+    #[must_use]
+    pub fn reason(self) -> CallReason {
+        match self {
+            Self::Address => CallReason::AddressRefused,
+            Self::Connect => CallReason::Connect,
+            Self::Timeout => CallReason::Timeout,
+            Self::Redirect => CallReason::Redirect,
+            Self::Credential => CallReason::CredentialRefused,
+            Self::Status => CallReason::UpstreamStatus,
+            Self::NotSse => CallReason::NotSse,
         }
     }
 }

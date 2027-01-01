@@ -10,9 +10,11 @@
 //! keys and the credentials of the external agents to a new gateway key (SMA-994, SMA-1045).
 //! `agent_host` reads the routes of the external agents (SMA-1063).
 //! `grpc` is the inbound `UsageService` (SMA-1158).
+//! `agent_call_log` writes the record of each call to an external agent (SMA-1044).
 //! `agent_client` calls an external agent, and `deny_list` holds the addresses that no agent URL can
 //! use (SMA-1040).
 
+pub mod agent_call_log;
 pub mod agent_client;
 pub mod agent_host;
 pub mod anthropic;

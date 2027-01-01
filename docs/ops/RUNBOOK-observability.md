@@ -150,7 +150,7 @@ own bounded `route` template) so scrape/health traffic doesn't dominate the RED 
 | `gateway_limit_unscoped_requests_total` | counter | — | Chat requests whose scope PRN names no organization. Expected 0; non-zero is a scope parse mismatch or an IAM defect. With an org rate or a budget configured, these requests get `500 internal`. The `warn` line `chat request scope names no organization` is rate-limited to one per endpoint per 10 s per replica and carries a `suppressed` count (which can include an earlier incident). It shows the principal and scope of the first request in each window only; use this counter, not the log, for the rate (SMA-729). Alert: `GatewayLimitUnscopedRequests`. |
 | `gateway_limit_store_unavailable_total` | counter | `op`, `kind` | Limit-store calls that failed or met an open breaker. `op` ∈ `check` (the request was admitted with NO limit) / `charge` (the tokens were NOT counted). `kind` ∈ `io` (Redis down or unreachable) / `server` (Redis answered with an error: OOM under `noeviction`, `READONLY`, a script error) / `decode` (a reply of the wrong shape). |
 | `gateway_limit_charges_dropped_total` | counter | `reason` | Charges that were not sent. `reason` ∈ `no_runtime` (a guard dropped outside the async runtime) / `shutdown` (still running after the 5 s shutdown drain) / `period_expired` (more than one day after its budget period ended). |
-| `gateway_redis_breaker_state` | gauge | `role` | The limits Redis circuit breaker (`role="limits"`): 0 closed, 1 half-open, 2 open. Only with `backend = "redis"`. Per replica: aggregate `max by (job, role)`, never `sum`. |
+| `gateway_redis_breaker_state` | gauge | `role` | A Redis circuit breaker: 0 closed, 1 half-open, 2 open. `role` ∈ `limits` (only with `backend = "redis"`) / `decision_log` (the decision log is on) / `agent_call_log` (the call log is on, SMA-1044) / `tool_history` (the tool history uses Redis, SMA-753). Per replica: aggregate `max by (job, role)`, never `sum`. |
 | `gateway_redis_breaker_transitions_total` | counter | `role`, `to` | One per transition of that breaker; `to` ∈ `closed` / `half_open` / `open`. Catches a flapping breaker that the gauge misses between scrapes. |
 | `gateway_tool_interception_records_dropped_total` | counter | `reason` | Upstream SSE records the tool-call interceptor did not forward; `reason` ∈ `malformed` / `oversized` / `after_done` / `late_fragment`. A conforming upstream keeps this at 0. |
 | `gateway_tool_interception_decisions_total` | counter | `decision`, `basis` | One per decided tool call; `decision` ∈ `allow` / `block`, `basis` ∈ `decider` / `on_failure`. |
@@ -177,6 +177,14 @@ own bounded `route` template) so scrape/health traffic doesn't dominate the RED 
 | `gateway_decision_log_lost_estimate_total` | counter | — | SMA-755, SMA-821. An estimate of the events in those losses. It is the last stored sample. For a reset it is the newer of the KV sample and the sample of the relay. It is not a bound: it can be too low or too high. Use `sum()` over the instances. Primed at 0. |
 | `gateway_decision_log_publish_seconds` | histogram | — | SMA-755. Seconds from the publish of one event to its JetStream PubAck. |
 | `gateway_decision_log_backlog` | gauge | — | SMA-755. `XLEN` of the Redis decision stream, sampled every 15 s by each relay. It is not set until the first sample. |
+| `gateway_agent_call_log_recorded_total` | counter | — | SMA-1044. Agent call records that the call log accepted from the recorder. It counts before the queue. The eight `gateway_agent_call_log_*` families exist only with `[agents.call_log] enabled = true`. The counters are primed at 0. |
+| `gateway_agent_call_log_written_total` | counter | — | SMA-1044. Records that the writer put into the Redis stream (`<key_prefix>:agent_calls`). |
+| `gateway_agent_call_log_dropped_total` | counter | `reason` | SMA-1044. Records that the gateway dropped. `reason` has the nine values of `gateway_decision_log_dropped_total`. Primed at 0 for all nine. See `GatewayAgentCallLogDrops`. |
+| `gateway_agent_call_log_task_restarts_total` | counter | `task` | SMA-1044. Panics that a task of the call log caught before it went on. `task` ∈ `writer` / `relay`. A value above 0 is a defect. |
+| `gateway_agent_call_log_published_total` | counter | — | SMA-1044. Records that the relay published to the JetStream stream `GATEWAY_AGENT_CALLS` and that got a PubAck. |
+| `gateway_agent_call_log_redis_resets_total` | counter | — | SMA-1044. Full losses of the Redis data of the call log that a relay detected (the consumer group was gone). It does not count the lost records. A return of Redis to an older state is not counted. No alert reads it. |
+| `gateway_agent_call_log_publish_seconds` | histogram | — | SMA-1044. Seconds from the publish of one record to its JetStream PubAck. |
+| `gateway_agent_call_log_backlog` | gauge | — | SMA-1044. `XLEN` of the Redis stream of the records, sampled every 15 s by each relay. It is not set until the first sample. |
 | `gateway_mcp_messages_total` | counter | `era`, `direction`, `class`, `outcome` | SMA-756, SMA-934. MCP messages that the gateway classified. `era` ∈ `legacy` / `modern`. `direction` ∈ `to_server` / `to_client`. `class` is a row of the spec table 5.4.2 (`initialize`, `initialize_result`, `initialized`, `ping`, `cancelled`, `progress`, `tools_list`, `tools_call`, `tools_list_changed`, `client_refused`, `server_request_refused`, `other_notification`, `response`), a modern class (`discover`, `modern_refused`, `server_request_on_modern_stream`) or `malformed`. `outcome` ∈ `forwarded` / `dropped` / `answered` / `refused` / `rewritten` / `accepted` / `upstream_unavailable` / `legacy_upstream`. `legacy_upstream` counts the legacy answer to a modern request. It is not `upstream_unavailable`, so the alert does not count it. `upstream_unavailable` (with `to_client` and `tools_call`) counts a `tools/call` that the gateway answered with `mcp-upstream-unavailable`, as an HTTP 502 or as a JSON-RPC error. No label holds a server label, a tool, an org or a principal. Primed at 0 for every combination with `[mcp] enabled = true`. `GatewayMcpUpstreamUnavailableHigh` reads it. |
 | `gateway_mcp_upstream_duration_seconds` | histogram | `outcome` | SMA-756. Seconds from the start of one MCP upstream request to its response headers, or to its failure. The body read is not in it. `outcome` ∈ `ok` (the server answered a status that the gateway handles, 404 and 429 included) / `address` / `redirect` / `status` (401, 403, 5xx and other statuses that map to an error) / `connect` / `timeout`. A cap applies only to the body read, which is after the sample, so no sample has a `cap` outcome. A request that the gateway cancels before the response headers (the client went away) records no sample. Not primed: a histogram has no zero sample. |
 | `gateway_mcp_upstream_refusals_total` | counter | `reason` | SMA-756. MCP upstream requests that the gateway refused or did not forward. `reason` ∈ `address` / `redirect` / `cap` / `status`. A connect failure and a time limit count only in the duration histogram. Primed at 0 for all four values. `GatewayMcpAddressRefusals` reads `address`. |
@@ -351,6 +359,10 @@ below are **starting points** — tune `for:` durations and numeric thresholds p
 | `GatewayDecisionLogGenerationCheckFailing` | `sum(increase(gateway_decision_log_generation_check_errors_total[15m])) > 0` for 15m | warning |
 | `GatewayDecisionLogRelayStalled` | `(max(gateway_decision_log_backlog) > 0 and sum(increase(gateway_decision_log_published_total[5m])) == 0) or max(gateway_decision_log_backlog) > 50000` for 5m | warning |
 | `GatewayDecisionLogRedisBreakerOpen` | `max by (job, role) (gateway_redis_breaker_state{role="decision_log"}) != 0` for 2m | warning |
+| `GatewayAgentCallLogDrops` | `sum(increase(gateway_agent_call_log_dropped_total{reason!="shutdown"}[15m])) > 0` | warning |
+| `GatewayAgentCallLogRelayStalled` | `(max by (job) (gateway_agent_call_log_backlog) > 0 and on (job) sum by (job) (increase(gateway_agent_call_log_published_total[5m])) == 0) or max by (job) (gateway_agent_call_log_backlog) > 50000` for 5m | warning |
+| `GatewayAgentCallLogRedisBreakerOpen` | `max by (job, role) (gateway_redis_breaker_state{role="agent_call_log"}) != 0` for 2m | warning |
+| `GatewayAgentCallLogTaskRestarts` | `sum(increase(gateway_agent_call_log_task_restarts_total[15m])) > 0` | warning |
 | `GatewayToolInterceptionMalformedRecords` | `sum(increase(gateway_tool_interception_records_dropped_total{reason="malformed"}[15m])) > 0` | warning |
 | `GatewayDecisionLogTaskRestarts` | `sum(increase(gateway_decision_log_task_restarts_total[15m])) > 0` | warning |
 | `GatewayJudgeFailing` | `sum(rate(gateway_tool_policy_judge_calls_total{outcome=~"timeout\|deadline\|transport\|overloaded\|status\|shape\|refused\|no_text\|not_configured\|too_large\|panicked"}[5m])) / sum(rate(gateway_tool_policy_judge_calls_total[5m])) > 0.2` for 10m | warning |
@@ -2426,8 +2438,8 @@ minutes after the checks pass again. Read `gateway_decision_log_generation_check
   again and deploy the new creds to the gateway. Without `PUSH=1` the script does not push the account.
 - `no_bucket`: the bucket does not exist. The relay never makes it. Either nobody provisioned the bucket, or
   somebody deleted it. Make it with `PUSH=1 ops/nats/provision-decisions.sh`. The relay finds the bucket at
-  its next KV step. Publishes work while the bucket is missing, but reset detection is stopped. Check the limit of 2 streams for the account: the stream
-  `GATEWAY_DECISIONS` and the stream `KV_GATEWAY_DECISIONS_GEN` use both.
+  its next KV step. Publishes work while the bucket is missing, but reset detection is stopped. Check the limit of 3 streams for the account: the streams
+  `GATEWAY_DECISIONS`, `KV_GATEWAY_DECISIONS_GEN` and `GATEWAY_AGENT_CALLS` use all of them.
 - `timeout`: a NATS call did not answer in time. Check the NATS health.
 - `redis`: the Redis call of the check failed. Check the Redis memory and the Redis ACL.
 - `foreign_writer`: another deployment writes the same KV entry. The deployment rule is broken: two
@@ -2580,6 +2592,102 @@ that uses the original value of `context.input` can then evaluate differently on
 give an evaluation error, and Cedar skips that policy. Other reads give a different result with no
 error. For a string input, `context.input == "blocked"` is `false` on `{}`. So a `forbid` policy can
 fail to block a call, and no diagnostic shows it.
+
+### Gateway agent call log
+
+The agent call log (SMA-1044) records one record for each call of an external agent. With
+`[agents.call_log] enabled = true`, the gateway writes the record to the Redis stream
+`<key_prefix>:agent_calls`. The relay publishes it to the JetStream stream `GATEWAY_AGENT_CALLS`. A
+failure of the call log never stops or changes a call. The cost is a gap in the audit trail. With the
+call log off (the default), these metrics do not exist, and the four alerts below do not fire.
+
+The record is not a guarantee. An absent record does not prove that no call occurred.
+
+**What no alert shows: records that `discard old` removed.** The stream removes its oldest records when
+it is at a size limit. No metric counts them, and the drop alert and the stall alert do not fire. The
+limit for each subject decreases the harm to other orgs, but it does not isolate them. The sizes are in
+[`RUNBOOK-nats.md`, section 11](RUNBOOK-nats.md#11-the-gateway-agent-call-records-account-stream-and-identity-sma-1044).
+To check, compare the time of the first message in `nats stream info GATEWAY_AGENT_CALLS` with the maximum
+age of 30 days.
+
+#### `GatewayAgentCallLogDrops` (warning)
+
+**Meaning.** The gateway dropped call records in the last 15m. The alert does not count
+`reason="shutdown"`, because each deploy can drop the records that are still in the queue.
+
+**Confirm:** read `gateway_agent_call_log_dropped_total` by `reason`. `queue_full`: the writer is slower
+than the calls. `closed`: a record came after the queue closed at a shutdown. `redis_unavailable`,
+`write_error` and `breaker_open`: Redis is down or slow.
+`backlog_full`: the Redis stream holds `agents.call_log.stream_max_len` entries, because the relay does
+not publish. `publish_rejected` and `redis_deleted`: see the relay logs.
+
+**An absent publish grant deletes the records.** If the NATS user `gateway-agent-call-publisher` has no
+publish grant for `gateway.agent_call.>`, the broker refuses each publish. The relay then deletes each
+record from Redis and counts `publish_rejected`. This alert fires, and the stall alert does not. The
+deleted records are lost. The log line is `the agent-call-log NATS publisher has no permission to publish`.
+Until the grant is repaired, the relay deletes each record.
+
+**Repair a grant.** Run `PUSH=1 ops/nats/provision-decisions.sh` again, deploy the new
+`gateway-agent-call-publisher.creds` to the gateway, and then restart the gateway. The script writes the file
+to `$OUT_DIR` and does not deliver it. The grants are in the file, and a live connection keeps the old grants
+until it connects again. Without `PUSH=1` the script does not push the account.
+
+**Remediation:** make Redis healthy, or repair the relay (see `GatewayAgentCallLogRelayStalled`). Most
+dropped records are lost. The line `agent call started` in the gateway log is a second trace of a call.
+Some drops are uncertain write outcomes, not confirmed losses: after a `write_error` or a `shutdown`,
+Redis can have stored the record.
+
+#### `GatewayAgentCallLogRelayStalled` (warning)
+
+**Meaning.** The Redis stream holds a backlog (`gateway_agent_call_log_backlog` above 0) and the relay
+published none in a 5m window, and this lasts 5m. The second branch fires when the backlog is above
+50000, which is 50 percent of the default `stream_max_len`. If you change `stream_max_len`, change the
+threshold in `ops/observability/prometheus/rules/gateway.rules.yml` too.
+
+**Confirm:** check these causes.
+
+- The stream `GATEWAY_AGENT_CALLS` is absent. The gateway never makes it. Make it with
+  `PUSH=1 ops/nats/provision-decisions.sh`, or with the stream tool of the deployment.
+- The NATS user has no grant for `$JS.API.STREAM.INFO.GATEWAY_AGENT_CALLS`. The relay then waits,
+  although a publish can work.
+- The NATS user has no subscribe grant for `_INBOX_GW_CALL.>`, or the grant names another inbox prefix. No
+  answer of the broker arrives. The gateway writes no log line that names this grant.
+- Another JetStream stream holds `gateway.agent_call.>` (for example after a drift of `GATEWAY_AGENT_CALLS`).
+  The broker refuses each publish with code 10060 and stores nothing. The relay logs `another JetStream stream
+  holds the agent-call subject; the relay keeps the event in Redis`. Repair the subjects of the streams.
+- NATS is not available, or the credentials of the lane are wrong.
+
+When the relay cannot get the stream, it logs `the relay cannot get the agent-call stream; it waits for the
+stream`.
+
+The decision log uses its own lane and goes on in each of these cases. With low traffic, this alert is
+the only early signal: the drop alert fires only when the Redis backlog is full.
+
+**Remediation:** repair the cause. The relay then publishes the backlog. The records wait in Redis while
+the backlog is below `stream_max_len`.
+
+For a missing grant (stream info or inbox), do the steps of "Repair a grant" in
+[`GatewayAgentCallLogDrops`](#gatewayagentcalllogdrops-warning).
+
+#### `GatewayAgentCallLogRedisBreakerOpen` (warning)
+
+**Meaning.** The Redis circuit breaker of the call log
+(`gateway_redis_breaker_state{role="agent_call_log"}`) has been open or half-open for 2m. The gateway
+drops call records (`reason="breaker_open"`). The calls are not affected.
+
+**Confirm:** is the Redis of `agents.call_log.redis_url` up and reachable?
+
+**Remediation:** make Redis healthy. The breaker closes by itself.
+
+#### `GatewayAgentCallLogTaskRestarts` (warning)
+
+**Meaning.** A task of the call log (`task="writer"` or `task="relay"`) caught a panic in the last 15m
+and went on. This is a defect. Records can be lost.
+
+**Confirm:** find the panic in the gateway logs for the `task` label.
+
+**Remediation:** report the defect with the log lines. Do not restart the gateway as a fix. The task
+already restarted by itself.
 
 ### `GatewayMcpAddressRefusals` — the address check refuses MCP upstream requests (warning)
 

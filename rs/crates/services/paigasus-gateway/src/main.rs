@@ -204,6 +204,8 @@ async fn serve() -> anyhow::Result<()> {
     // SMA-755: one recorder for the decider, the request side and the report site (P-8). The decision log
     // never waits for Redis or NATS, so a broker that is down does not block the boot (spec § 5.6).
     let decision_log = runtime::build_decision_log(&config, Arc::new(SystemClock), Arc::new(OsEntropy)).await?;
+    // SMA-1044: the call records of the external agents. The lane never waits for its Redis or its NATS.
+    let agent_calls = runtime::build_agent_calls(&config, Arc::new(SystemClock), Arc::new(OsEntropy)).await?;
     let tool_policy_runtime = runtime::build_tool_policy(&config, decision_log.recorder, history.history)?;
     let tool_interception = runtime::tool_interception(&config, &tool_policy_runtime);
     // SMA-793: the screen route of the agent host, over the same pipeline, cache and limits.
@@ -232,7 +234,13 @@ async fn serve() -> anyhow::Result<()> {
     let agent_proxy = match &agents {
         Some(agents) => {
             let credentials = Arc::new(SealedAgentOpener::new(model_keys));
-            Some(agents.proxy(&config, Arc::new(paigasus_net_guard::SystemLookup), Arc::new(iam.clone()), credentials)?)
+            Some(agents.proxy(
+                &config,
+                Arc::new(paigasus_net_guard::SystemLookup),
+                Arc::new(iam.clone()),
+                credentials,
+                Arc::clone(&agent_calls.recorder),
+            )?)
         }
         None => None,
     };
@@ -465,10 +473,11 @@ async fn serve() -> anyhow::Result<()> {
 
     // Supervise: stop on the first of a shutdown signal or any task ending, broadcast graceful
     // shutdown to the rest, and surface the first error (SMA-463).
-    runtime::supervise(servers, shutdown_signal(), tx, limits.charge_tasks, history.tasks, decision_log.tasks, usage_tasks).await
+    let lanes = decision_log.tasks.into_iter().chain(agent_calls.tasks).collect();
+    runtime::supervise(servers, shutdown_signal(), tx, limits.charge_tasks, history.tasks, lanes, usage_tasks).await
 }
 
-/// Registers `# HELP`/`# TYPE` exposition text for the 69 metric families listed below (SMA-755 counted
+/// Registers `# HELP`/`# TYPE` exposition text for the 78 metric families listed below (SMA-755 counted
 /// them; the number is a plain count, not a gate). `paigasus-gateway` emits them (spec §4.1 and later), via the `names::` consts so this can't drift from `names::ALL`. Mirrors
 /// the meanings documented in `docs/ops/RUNBOOK-observability.md` §2.3.
 fn describe_gateway_metrics() {
@@ -538,11 +547,11 @@ fn describe_gateway_metrics() {
     );
     describe_gauge!(
         names::GATEWAY_REDIS_BREAKER_STATE,
-        "The limits Redis circuit breaker: 0 closed, 1 half-open, 2 open. Aggregate max by (job, role), never sum."
+        "A Redis circuit breaker, labeled by role (limits, decision_log, agent_call_log, tool_history): 0 closed, 1 half-open, 2 open. Aggregate max by (job, role), never sum."
     );
     describe_counter!(
         names::GATEWAY_REDIS_BREAKER_TRANSITIONS_TOTAL,
-        "Transitions of the limits Redis circuit breaker, labeled by role and to."
+        "Transitions of a Redis circuit breaker, labeled by role (limits, decision_log, agent_call_log, tool_history) and to."
     );
     describe_counter!(
         names::GATEWAY_TOOL_POLICY_CACHE_LOADS_TOTAL,
@@ -684,6 +693,32 @@ fn describe_gateway_metrics() {
     );
     describe_histogram!(names::GATEWAY_DECISION_LOG_PUBLISH_SECONDS, "Seconds from the publish of a decision event to its JetStream PubAck.");
     describe_gauge!(names::GATEWAY_DECISION_LOG_BACKLOG, "Entries in the decision stream in Redis (XLEN), sampled every 15 s by the relay.");
+    describe_counter!(names::GATEWAY_AGENT_CALL_LOG_RECORDED_TOTAL, "Agent call records that the call record log accepted.");
+    describe_counter!(names::GATEWAY_AGENT_CALL_LOG_WRITTEN_TOTAL, "Agent call events that the writer put into the Redis stream.");
+    describe_counter!(
+        names::GATEWAY_AGENT_CALL_LOG_DROPPED_TOTAL,
+        "Agent call events that the gateway dropped, labeled by reason (queue_full, closed, redis_unavailable, write_error, breaker_open, backlog_full, publish_rejected, redis_deleted, shutdown)."
+    );
+    describe_counter!(
+        names::GATEWAY_AGENT_CALL_LOG_TASK_RESTARTS_TOTAL,
+        "Panics that a task of the agent call lane caught and survived, labeled by task (writer, relay)."
+    );
+    describe_counter!(
+        names::GATEWAY_AGENT_CALL_LOG_PUBLISHED_TOTAL,
+        "Agent call events that the relay published to JetStream and that got a PubAck."
+    );
+    describe_counter!(
+        names::GATEWAY_AGENT_CALL_LOG_REDIS_RESETS_TOTAL,
+        "Redis losses of the agent call stream that the relay detected (the consumer group was gone)."
+    );
+    describe_histogram!(
+        names::GATEWAY_AGENT_CALL_LOG_PUBLISH_SECONDS,
+        "Seconds from the publish of an agent call event to its JetStream PubAck."
+    );
+    describe_gauge!(
+        names::GATEWAY_AGENT_CALL_LOG_BACKLOG,
+        "Entries in the agent call stream in Redis (XLEN), sampled every 15 s by the relay."
+    );
     describe_counter!(names::GATEWAY_USAGE_RECORDS_TOTAL, "Usage records that the capture made, labeled by kind (model, judge) (SMA-1122).");
     describe_counter!(names::GATEWAY_USAGE_WRITTEN_TOTAL, "Usage records that a backend accepted, labeled by sink (store).");
     describe_counter!(

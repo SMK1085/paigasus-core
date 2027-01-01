@@ -57,7 +57,7 @@ accounts {
   # IAM_EVENTS. max_mem 0: the stream is file-backed. The reader's ordered consumer asks for memory
   # storage of its state (async-nats 0.53 sets memory_storage), and the broker accepts it under max_mem 0.
   PAIGASUS_GATEWAY: {
-    jetstream: { max_mem: 0, max_file: 268435456, max_streams: 2, max_consumers: 32 }
+    jetstream: { max_mem: 0, max_file: 268435456, max_streams: 3, max_consumers: 32 }
 
     users: [
       {
@@ -93,6 +93,13 @@ accounts {
         permissions: {
           publish:   { allow: [ "gateway.decision.*.agent" ] }
           subscribe: { allow: [ "_INBOX_AGH_DEC.>" ] }
+        }
+      },
+      {
+        nkey: "{{GW_CALL_PUBLISHER_NKEY}}"
+        permissions: {
+          publish:   { allow: [ "gateway.agent_call.>", "$JS.API.STREAM.INFO.GATEWAY_AGENT_CALLS" ] }
+          subscribe: { allow: [ "_INBOX_GW_CALL.>" ] }
         }
       }
     ]

@@ -3,7 +3,8 @@
 This runbook is for the platform operator. It explains the group `[agents]` of the gateway and the routes
 `GET /agents/{label}` and `POST /agents/{label}/ag-ui`. The design is
 `docs/superpowers/specs/2026-12-28-sma-1038-external-agents-design.md`. The permissions are in
-`RUNBOOK-agent-permissions.md`. Each setting is in `gateway.toml.example`.
+`RUNBOOK-agent-permissions.md`. Each setting is in `gateway.toml.example`. The record of each call is in
+[section 8](#8-the-call-record) (SMA-1044).
 
 The two routes, and the limits of section 5, are in images later than gateway 0.11.0. Gateway 0.11.0 reads the
 registry only, and it has no route to call an agent.
@@ -248,6 +249,9 @@ run. This time is fixed.
 - When the address of a platform service changes, the old address stays refused for 600 s. The new address is
   refused after the next lookup, 30 s at most.
 
+- The gateway makes one record for each call. With `[agents]` on, an update writes new log lines with the
+  default setting. See [section 8](#8-the-call-record).
+
 ## 7. The credential of an agent
 
 An external agent can have one bearer credential (SMA-1045). The agent host seals it to the public key of the
@@ -417,3 +421,267 @@ An archive of the agent also removes the credential. A disabled agent keeps it.
   to an address in `[[agents.private_target]]`. Use `https` when you can.
 - The gateway key also protects these credentials. Before you change it or remove an old key, read
   [section 5 of `RUNBOOK-model-credentials.md`](RUNBOOK-model-credentials.md#5-rotate-the-gateway-key).
+
+## 8. The call record
+
+The gateway makes one record for each request to `POST /agents/{label}/ag-ui` that passed the authentication
+(SMA-1044). A refused request also gives a record. `GET /agents/{label}` gives no record, and a request that
+the authentication refuses gives no record. The design is
+`docs/superpowers/specs/2027-01-01-sma-1044-agent-call-record-design.md`.
+
+The record holds no message text, tool argument, state or credential. It holds no URL or address of the agent,
+no error text of the agent and no `threadId` of the client.
+
+### What an update changes with the default setting
+
+**An update of a gateway with `[agents] enabled = true` writes two new log lines.** The record path
+(`[agents.call_log]`) is off by default.
+
+| Line | When | Content |
+|---|---|---|
+| `agent call started` | Immediately before the gateway calls the agent. | `agent_run_id`, `call_id`, `request_id`, `correlation_id`, `org`, `principal`, `agent` (the label of the registry), `agent_id`. It has no text of the caller. |
+| `agent call record` | When a call ends, **only with the record path off**. | Each field of the record. |
+
+- The gateway writes one line `agent call record` for each request on the agent route that passed the
+  authentication. It does this also for a refused request and for a request over the request rate.
+- **The line holds text that the caller selects:** `client_run_id` (the `runId` of the client) and a `label`
+  that the registry did not confirm. Each reader of the log can see this text.
+- **Nothing limits the volume of these lines.** One caller over the request rate can write as many lines as it
+  sends requests.
+- With the record path on, the gateway does not write the line `agent call record`.
+- The lines `agent run ended` and `agent call refused` keep their names. They have the new field `call_id`.
+
+### The schema
+
+The message is `paigasus.gateway.v1.AgentCallEvent`
+(`contracts/proto/paigasus/gateway/v1/agent_call.proto`). In the log line, the fields have the same names, with
+these differences:
+
+- `principal_prn` is `principal` in the line.
+- `audit.created_at` is `created_at` in the line.
+- The line has no `audit.creator`. Its `prn` is the same value as `principal`.
+
+An enum is its short lower-case name (`no_right`). `dropped_fields` is one text that holds a JSON array.
+
+An absent optional field is not in the line. An empty text is `""`, and an empty list is `"[]"`. The optional
+fields of the line are `org_id`, `claimed_org_id`, `api_key_id`, `agent_id`, `route_generation`,
+`agent_run_id`, `approval_id`, `reason`, `stream_end`, `first_byte_ms`, `request_bytes`, `request_id` and
+`correlation_id`.
+
+| Fields | Content |
+|---|---|
+| `call_id` | A UUIDv7 of the gateway. It is the identity of the record and the `Nats-Msg-Id`. |
+| `audit.created_at`, `started_at` | The end of the call, and the start of the handler (after the authentication). |
+| `org_id`, `claimed_org_id` | `org_id` only when the org is confirmed. If not, `claimed_org_id` holds the org that the caller named. Never both. |
+| `principal_prn`, `credential_type`, `api_key_id`, `scope_prn` | The caller. `api_key_id` is empty for an OIDC caller. |
+| `agent_id`, `label`, `protocol`, `route_generation`, `entry_path` | The agent. Without a route, `label` is the text of the caller only if it matches `[A-Za-z0-9_-]{1,64}`. Else it is empty. |
+| `agent_run_id`, `operation`, `bound_thread_id` | The run. `operation` is `run`. `bound_thread_id` is the thread id that the agent sees. |
+| `resume`, `approval_id` | `resume` is true when the parser refused the body for its `resume` key. `approval_id` is always empty until SMA-1083. |
+| `dropped_fields`, `dropped_fields_omitted` | The names of the dropped top-level keys (at most 16 names of 64 bytes), and the number of the other names. |
+| `status`, `reason`, `stream`, `stream_end` | The answer. See the tables below. `status` is 0 when no answer was sent. |
+| `first_byte_ms`, `duration_ms` | `first_byte_ms` is the time to the answer headers of the agent, only for a stream. The authentication time is not in `duration_ms`. |
+| `request_bytes`, `response_bytes`, `events`, `dropped_events` | The sizes and the event counts. |
+| `client_run_id` | The `runId` of the client with no control character. Empty when the body did not pass the input rules. |
+| `request_id`, `correlation_id`, `instance_id`, `sequence` | `sequence` counts from 1 for each `instance_id` and each confirmed org. Records with no confirmed org share one counter. |
+
+A record with a confirmed org goes to the subject `gateway.agent_call.<org>`. Each other record goes to
+`gateway.agent_call._none`. A person with no relation to an org can thus not write into the subject of that
+org.
+
+### `reason`: the call got no stream
+
+| Value | Case | HTTP |
+|---|---|---|
+| `no_org` | The scope names no org. | 404 |
+| `rate_limit` | The request rate of `[limits]`. | 429 |
+| `stream_cap` | Too many open runs of the org or of the principal. | 429 |
+| `registry_unavailable` | The routes cannot load, or the address list is not ready. | 503 |
+| `iam_unavailable` | IAM is not available for the question. | 503 |
+| `iam_rate_limit` | IAM refuses the question for its rate. | 429 |
+| `caller_refused` | IAM refuses the credential of the caller. | 401 |
+| `org_refused` | The caller has no known relation to the org. | 404 |
+| `no_route` | The label is unknown, disabled or archived. The record cannot show which. | 404 |
+| `protocol` | The agent does not use AG-UI. | 404 |
+| `entry_path` | The agent has no path `interactive`. | 404 |
+| `no_right` | The caller has no `InvokeAgent` on the agent. | 404 |
+| `body_too_large` | The body is too large. | 400 |
+| `input_refused` | The body cannot be read, or it breaks an input rule. A `resume` key is one case. | 400 |
+| `credential_unavailable` | The stored credential of the agent does not open. | 502 |
+| `address_refused` | The address of the agent is not permitted. | 502 |
+| `connect`, `timeout`, `redirect`, `upstream_status`, `not_sse` | The agent failed before the stream. | 502 |
+| `credential_refused` | The agent answered 401 or 403. | 502 |
+| `client_closed` | The client closed the connection before an answer. | 0 |
+| `internal` | Each other 500, and a panic of the handler. | 500, or 0 for a panic |
+| `unclassified` | An error answer with no reason. This is a defect of the gateway. It writes an error log line. | The status of the answer |
+
+### `stream_end`: how a started stream ended
+
+`completed`, `agent_error`, `stream_limit`, `idle_limit`, `event_refused`, `broken`, `route_changed`,
+`registry_unavailable`, `client_closed`. Section 4 gives the cause of each value.
+
+- `completed` includes a run that ends with an interrupt. The record does not show the interrupt.
+- **A panic of the relay task gives `stream_end = broken` in the record.** The log line `agent run ended` and
+  the metric `gateway_agent_runs_total` have `client_closed` for this case. The error frame that the gateway
+  sends then is not in `response_bytes`.
+
+### Limits of the record
+
+1. **The record is not a guarantee.** The cases below lose records. An absent record does not prove that no
+   call occurred.
+2. **A loss of Redis data is counted only in part.** A full loss adds 1 to
+   `gateway_agent_call_log_redis_resets_total`. A value of 0 does not prove that nothing is lost. The number of
+   lost records is not known, and a return of Redis to an older state is not found. No part of this repository
+   looks for holes in `sequence`.
+3. `response_bytes` counts the bytes that the gateway gave to the answer stream. It does not prove that the
+   client got them. `duration_ms` can include 5 s of wait for the agent after its final event.
+4. `approval_id` is empty until SMA-1083. Until then, `resume` is true only on a refused call. A body with a
+   `resume` key and a second fault (bad JSON, or a key two times) can give `resume = false`.
+5. A tool of an agent can run to its end after the record says `client_closed`.
+6. `GET /agents/{label}` leaves no record.
+7. The stream has no reader in the product. A tenant cannot read its records.
+8. **The stream can hold a record two times.** JetStream removes a duplicate only in its window of 120 s.
+   Remove duplicates by `call_id`.
+9. **Each deploy with open streams loses their records.** The same is true for each other end of the process.
+   No metric counts them. The line `agent call started` stays in the log.
+10. **A caller can push out old records.** Each refused request gives a record. The limit for each subject
+    decreases the harm to other orgs, but it does not isolate them, and the drop alert and the stalled-relay alert
+    do not show this case. The sizes are in
+    [`RUNBOOK-nats.md`, section 11](RUNBOOK-nats.md#11-the-gateway-agent-call-records-account-stream-and-identity-sma-1044).
+11. A tenant does not see a record on `_none`.
+12. With the record path off, the log grows with each request, and it holds text that a caller selects.
+13. A client that closes the connection during the body read gives a record with `input_refused` and status 400,
+    although no client got that answer. This is measured on macOS and on Linux. See the test
+    `a_closed_client_gives_exactly_one_record`.
+
+The stream keeps a record for 30 days at most, and for a shorter time when it is at a size limit.
+
+### Failures
+
+| Case | What the gateway does | What happens to calls |
+|---|---|---|
+| The record path is off | No Redis and no NATS for the records. The log lines. | Nothing |
+| Redis is not available | Drop: `redis_unavailable`, `write_error` or `breaker_open`. | Nothing |
+| The queue in the process is full | Drop: `queue_full`. | Nothing |
+| The Redis backlog is at `stream_max_len` | Drop: `backlog_full`. | Nothing |
+| NATS is not available | The records wait in Redis, to the backlog limit. | Nothing |
+| The stream is absent | The relay waits and tries again. The records wait in Redis. The decision log goes on. `GatewayAgentCallLogRelayStalled` fires. | Nothing |
+| The stream info grant is absent at a start of the relay | The same. | Nothing |
+| The publish grant is absent | The broker refuses each publish. **The relay deletes each record** and counts `publish_rejected`. The drop alert fires. | Nothing |
+| The inbox grant is absent or wrong | The relay gets no answer. The records wait in Redis. A connection that loses the grant after the relay found the stream can write a record two times. | Nothing |
+| The credential file of the records is absent or bad | **The gateway does not start.** | No call |
+| JetStream refuses a record for good | Drop: `publish_rejected`. | Nothing |
+| The gateway gets the stop signal | The writer and the relay drain for 2 s. The records in the queue that are left count as `shutdown`. The records in Redis wait for the next start. | Open streams end as before |
+| The process ends with open calls | The record of each open call is lost. No count. | |
+| Redis loses all its data | The records in Redis are lost. `redis_resets_total` counts the event, not the records. | Nothing |
+| Redis returns to an older state | Not found. | Nothing |
+
+The metrics are in `RUNBOOK-observability.md`, section 2.3. The four alerts are in
+[its section "Gateway agent call log"](RUNBOOK-observability.md#gateway-agent-call-log).
+
+### The settings
+
+The block `[agents.call_log]` has its own connection values. It reads no value of `[decision_log]`. It does
+not need `[tool_policy]`.
+
+| Setting | Default | Environment variable | Note |
+|---|---|---|---|
+| `enabled` | `false` | `GATEWAY_AGENTS__CALL_LOG__ENABLED` | Needs `[agents] enabled = true`. |
+| `redis_url` | none | `GATEWAY_AGENTS__CALL_LOG__REDIS_URL` | Necessary when `enabled` is true. A secret value. |
+| `key_prefix` | `paigasus:gateway` | `GATEWAY_AGENTS__CALL_LOG__KEY_PREFIX` | The Redis key is `<key_prefix>:agent_calls`. Not empty, and no space at the start or the end. |
+| `stream_max_len` | `100000` | `GATEWAY_AGENTS__CALL_LOG__STREAM_MAX_LEN` | The backlog limit in Redis. At least 1. |
+| `queue_capacity` | `4096` | `GATEWAY_AGENTS__CALL_LOG__QUEUE_CAPACITY` | The queue in the process. At least 1. |
+| `nats.url` | none | `GATEWAY_AGENTS__CALL_LOG__NATS__URL` | The block `[agents.call_log.nats]` is necessary when `enabled` is true. A secret value. |
+| `nats.creds_file` | none | `GATEWAY_AGENTS__CALL_LOG__NATS__CREDS_FILE` | Optional. Not empty. |
+| `nats.ca_file` | none | `GATEWAY_AGENTS__CALL_LOG__NATS__CA_FILE` | Optional. It **replaces** the system roots. It needs a `tls://` URL. |
+
+- **Only `creds_file` gives credentials to NATS.** The gateway does not use a `user:password` part of
+  `nats.url` for the sign-in.
+- An unknown key in the block is an error. The value checks apply also with `enabled = false`.
+- The gateway refuses each model, MCP and agent address that is the address of the Redis or the NATS of the
+  records. A name of the two that does not resolve does not stop the start. Until it resolves, the gateway
+  refuses a target with the same port or the same host name.
+- One Redis for the decision log and for the records is permitted. The keys differ. Two deployments must not
+  use the same `key_prefix` on one Redis.
+- The rules for the Redis and the NATS objects are in
+  [`RUNBOOK-nats.md`, section 11](RUNBOOK-nats.md#11-the-gateway-agent-call-records-account-stream-and-identity-sma-1044).
+
+### Turn the record path on
+
+Do the steps in this order.
+
+1. Permit 3 streams in the NATS account of the gateway.
+2. Make the user `gateway-agent-call-publisher` with its two publish grants and its inbox grant. Give its new
+   credential file to the gateway. The credential file of the decision log does not change.
+3. Make the stream `GATEWAY_AGENT_CALLS` with the values of `ops/nats/subjects.env`. The gateway cannot make
+   it.
+4. Set `[agents.call_log]`: `enabled = true`, `redis_url`, and `[agents.call_log.nats]` with `url` and the new
+   `creds_file`. Then restart the gateway.
+
+One run of `PUSH=1 ops/nats/provision-decisions.sh` does steps 1 to 3. You then deploy the new credential
+file.
+
+- **The new credential file must exist before the switch goes on.** With a `creds_file` that does not exist,
+  the gateway does not start, and no route works.
+- If the stream is absent, the calls go on and the records wait in Redis. The stalled-relay alert fires.
+- A deployment that makes its streams from files needs the same four steps in its own tools. This repository
+  cannot make that change.
+
+### Rollback
+
+**Before you roll back to an older gateway, remove the block `[agents.call_log]`.** Also remove each
+environment variable that starts with `GATEWAY_AGENTS__CALL_LOG__`. An older gateway refuses an unknown key in
+`[agents]`. It does not start, and then no route works.
+
+The records that are still in the Redis key `<key_prefix>:agent_calls` stay there. The older gateway does not
+read that key. The gateway sends them after the next update, if Redis still has them.
+
+### Find a lost record
+
+The line `agent call started` is a second trace of a call. A call that the gateway refused before the call to
+the agent has no such line.
+
+1. Take `call_id`, `org` and the time from the line `agent call started`.
+2. Exclude an open call. A run can be open for `sse_max_stream_secs` (3600 s by default). If the line
+   `agent run ended` with this `call_id` is absent and the time is not over, wait.
+3. Exclude a record that waits in Redis. Read `gateway_agent_call_log_backlog`. The relay samples this gauge
+   each 15 s, thus one value of 0 can be old. Wait until the gauge is 0 for two sample intervals (30 s).
+4. Read the records of the org from the stream (the query below). Look for `callId` with this value.
+5. If it is absent, the record is lost or the stream removed it. The stream removes a record after 30 days,
+   or before that at a size limit.
+
+### Read the records of one org
+
+Use the identity of the operator tool (`gateway-decision-provisioner.creds`). No other identity can read this
+stream. That identity has no consumer grant, so the query reads one message for each request. Install `jq`
+first. Set `NATS_URL` and `OUT_DIR` (the directory of the creds files). Set `RECORDS` to the absolute path of
+an empty directory that only you can read.
+
+```bash
+RECORDS=/absolute/path/of/the/private/directory
+ORG=0190a100-0000-7000-8000-0000000000a1   # your org UUID, or _none
+seq=1
+while :; do
+  answer=$(nats --server "$NATS_URL" --creds "$OUT_DIR/gateway-decision-provisioner.creds" \
+    --inbox-prefix _INBOX_GW_PROV req --raw '$JS.API.STREAM.MSG.GET.GATEWAY_AGENT_CALLS' \
+    "{\"seq\":$seq,\"next_by_subj\":\"gateway.agent_call.$ORG\"}")
+  [ "$(printf '%s' "$answer" | jq -r 'has("message")')" = true ] || break
+  seq=$(printf '%s' "$answer" | jq -r '.message.seq')
+  printf '%s' "$answer" | jq -r '.message.data' | base64 -d > "$RECORDS/record-$seq.binpb"
+  seq=$((seq + 1))
+done
+printf '%s\n' "$answer"
+```
+
+The last line shows why the loop stopped. At the end of the records it is the error `no message found` (404).
+Another error, for example a permission error, means that the read is not complete.
+
+Decode one record. Run `buf` at the root of this repository, in the same shell. `<seq>` is a number from the
+loop. Do not copy the records into the repository.
+
+```bash
+buf convert contracts --type paigasus.gateway.v1.AgentCallEvent \
+  --from "$RECORDS/record-<seq>.binpb#format=binpb" --to -#format=json
+```
+
+The query and the command ran with nats-server 2.10.14, the `nats` CLI 0.5.1 of the image
+`natsio/nats-box:0.20.2` and `buf` 1.75.0, on a stream that `provision-decisions.sh` made.
