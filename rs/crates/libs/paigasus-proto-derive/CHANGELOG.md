@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.14.0](https://github.com/SMK1085/paigasus-core/compare/paigasus-proto-derive-v0.13.0...paigasus-proto-derive-v0.14.0) - 2027-01-01
+
+### Added
+
+- *(contracts)* breakdown order and error reasons for the usage read API (SMA-1157) ([#837](https://github.com/SMK1085/paigasus-core/pull/837))
+- *(rs)* sort and filter for the IAM list RPCs (SMA-1134) ([#836](https://github.com/SMK1085/paigasus-core/pull/836))
+
 ## [0.13.0](https://github.com/SMK1085/paigasus-core/compare/paigasus-proto-derive-v0.12.0...paigasus-proto-derive-v0.13.0) - 2026-12-31
 
 ### Added
