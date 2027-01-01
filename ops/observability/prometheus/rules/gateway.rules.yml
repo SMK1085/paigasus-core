@@ -155,7 +155,7 @@ groups:
         expr: sum by (job, instance) (increase(gateway_grpc_tls_reload_failures_total[3m])) > 0
         for: 15m
         labels: { severity: warning }
-        annotations: { summary: "Gateway cannot reload the certificate of the usage listener", description: "For 15m each read of the [grpc_tls] files failed. The gateway still serves the old certificate. See RUNBOOK-observability.md, section \"GatewayGrpcCertificateReloadFailing\".", runbook_url: "docs/ops/RUNBOOK-observability.md#gatewaygrpccertificatereloadfailing--the-grpc-certificate-cannot-be-reloaded-warning" }
+        annotations: { summary: "Gateway cannot reload the certificate of the usage listener", description: "For 15m, reads of the [grpc_tls] files failed again and again. The gateway still serves the old certificate. See RUNBOOK-observability.md, section \"GatewayGrpcCertificateReloadFailing\".", runbook_url: "docs/ops/RUNBOOK-observability.md#gatewaygrpccertificatereloadfailing--the-grpc-certificate-cannot-be-reloaded-warning" }
       - alert: GatewayGrpcCertificateExpiringSoon
         expr: min by (job, instance) (gateway_grpc_tls_certificate_expiry_timestamp_seconds) - time() < 86400
         for: 5m

@@ -1166,7 +1166,7 @@ tests:
           - exp_labels: { severity: warning, job: paigasus-gateway, instance: a }
             exp_annotations:
               summary: "Gateway cannot reload the certificate of the usage listener"
-              description: 'For 15m each read of the [grpc_tls] files failed. The gateway still serves the old certificate. See RUNBOOK-observability.md, section "GatewayGrpcCertificateReloadFailing".'
+              description: 'For 15m, reads of the [grpc_tls] files failed again and again. The gateway still serves the old certificate. See RUNBOOK-observability.md, section "GatewayGrpcCertificateReloadFailing".'
               runbook_url: "docs/ops/RUNBOOK-observability.md#gatewaygrpccertificatereloadfailing--the-grpc-certificate-cannot-be-reloaded-warning"
       - eval_time: 21m
         alertname: GatewayGrpcCertificateReloadFailing
@@ -1174,7 +1174,7 @@ tests:
           - exp_labels: { severity: warning, job: paigasus-gateway, instance: a }
             exp_annotations:
               summary: "Gateway cannot reload the certificate of the usage listener"
-              description: 'For 15m each read of the [grpc_tls] files failed. The gateway still serves the old certificate. See RUNBOOK-observability.md, section "GatewayGrpcCertificateReloadFailing".'
+              description: 'For 15m, reads of the [grpc_tls] files failed again and again. The gateway still serves the old certificate. See RUNBOOK-observability.md, section "GatewayGrpcCertificateReloadFailing".'
               runbook_url: "docs/ops/RUNBOOK-observability.md#gatewaygrpccertificatereloadfailing--the-grpc-certificate-cannot-be-reloaded-warning"
       - eval_time: 24m
         alertname: GatewayGrpcCertificateReloadFailing
@@ -1182,7 +1182,7 @@ tests:
           - exp_labels: { severity: warning, job: paigasus-gateway, instance: a }
             exp_annotations:
               summary: "Gateway cannot reload the certificate of the usage listener"
-              description: 'For 15m each read of the [grpc_tls] files failed. The gateway still serves the old certificate. See RUNBOOK-observability.md, section "GatewayGrpcCertificateReloadFailing".'
+              description: 'For 15m, reads of the [grpc_tls] files failed again and again. The gateway still serves the old certificate. See RUNBOOK-observability.md, section "GatewayGrpcCertificateReloadFailing".'
               runbook_url: "docs/ops/RUNBOOK-observability.md#gatewaygrpccertificatereloadfailing--the-grpc-certificate-cannot-be-reloaded-warning"
       - eval_time: 30m
         alertname: GatewayGrpcCertificateReloadFailing
@@ -1190,7 +1190,7 @@ tests:
           - exp_labels: { severity: warning, job: paigasus-gateway, instance: a }
             exp_annotations:
               summary: "Gateway cannot reload the certificate of the usage listener"
-              description: 'For 15m each read of the [grpc_tls] files failed. The gateway still serves the old certificate. See RUNBOOK-observability.md, section "GatewayGrpcCertificateReloadFailing".'
+              description: 'For 15m, reads of the [grpc_tls] files failed again and again. The gateway still serves the old certificate. See RUNBOOK-observability.md, section "GatewayGrpcCertificateReloadFailing".'
               runbook_url: "docs/ops/RUNBOOK-observability.md#gatewaygrpccertificatereloadfailing--the-grpc-certificate-cannot-be-reloaded-warning"
 
   # GatewayGrpcCertificateReloadFailing: the window. A failure on each second attempt fires. A failure on each
@@ -1208,7 +1208,7 @@ tests:
           - exp_labels: { severity: warning, job: paigasus-gateway, instance: second }
             exp_annotations:
               summary: "Gateway cannot reload the certificate of the usage listener"
-              description: 'For 15m each read of the [grpc_tls] files failed. The gateway still serves the old certificate. See RUNBOOK-observability.md, section "GatewayGrpcCertificateReloadFailing".'
+              description: 'For 15m, reads of the [grpc_tls] files failed again and again. The gateway still serves the old certificate. See RUNBOOK-observability.md, section "GatewayGrpcCertificateReloadFailing".'
               runbook_url: "docs/ops/RUNBOOK-observability.md#gatewaygrpccertificatereloadfailing--the-grpc-certificate-cannot-be-reloaded-warning"
 
   # GatewayGrpcCertificateReloadFailing: any increase counts, and the series of one replica add up.
@@ -1225,7 +1225,7 @@ tests:
           - exp_labels: { severity: warning, job: paigasus-gateway, instance: small }
             exp_annotations:
               summary: "Gateway cannot reload the certificate of the usage listener"
-              description: 'For 15m each read of the [grpc_tls] files failed. The gateway still serves the old certificate. See RUNBOOK-observability.md, section "GatewayGrpcCertificateReloadFailing".'
+              description: 'For 15m, reads of the [grpc_tls] files failed again and again. The gateway still serves the old certificate. See RUNBOOK-observability.md, section "GatewayGrpcCertificateReloadFailing".'
               runbook_url: "docs/ops/RUNBOOK-observability.md#gatewaygrpccertificatereloadfailing--the-grpc-certificate-cannot-be-reloaded-warning"
 
   # GatewayGrpcCertificateExpiringSoon: `time()` is the eval time from 0, so the gauge value is the Unix time

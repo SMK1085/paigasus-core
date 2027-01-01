@@ -208,8 +208,9 @@ A read keeps its place at the database until it ends, also when its caller went 
 32 KiB is refused.
 
 **Connections.** The gateway closes a connection that sends no call for 10 s, or that has no call for
-5 minutes. At 10 minutes it asks the client to close the connection, and it closes it 20 s later.
-The console opens a new connection. This is usual traffic.
+5 minutes. At 10 minutes it asks the client to close the connection. The calls in flight then get
+15.5 s more, and after that the gateway closes the connection. The console opens a new connection.
+This is usual traffic.
 
 **Accept errors.** An error such as "no free file descriptor" pauses the accept for 100 ms. With no
 TLS, the log has the warning `cannot accept a usage connection`, at most one each 60 s. Look at the
@@ -261,7 +262,7 @@ the gateway), `PAIGASUS_GATEWAY_GRPC_URL` is not set, or the console did not rea
 again.
 
 **A person sees only their own calls.** They have no `ReadUsage` on that scope. The roles
-`org_admin`, `team_admin` and `project_admin` have it.
+`platform_admin`, `org_admin`, `team_admin` and `project_admin` have it.
 
 A month that the retention removed shows zero, and not an error.
 
