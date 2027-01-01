@@ -81,7 +81,7 @@ There is no retry in the adapter. So one verdict causes at most one request. A f
 | token numbers | See A3 | the adapter |
 | `cost_usd`, prices | null | `cost_of` with `Prices::default()` |
 | `cost_status` | `no_price` or `no_tokens` | the same call; no new code |
-| `duration_ms` | From the send to the end | the send mark |
+| `duration_ms` | From the send to the end. The connect time is not in it | the send mark |
 | `first_byte_ms`, `credential_generation` | null | not measured |
 | `usage_asked` | false | the judge request has no stream |
 | `http_status` | null | The column means "the status that the client got". No client got this answer |
@@ -101,11 +101,11 @@ There is no retry in the adapter. So one verdict causes at most one request. A f
 | `shape` or `refused`, with usage | yes | `gateway_error` | reported |
 | `shape` or `refused`, no usage | yes | `gateway_error` | estimated: prompt and `max_output_tokens` |
 | Status is not 200 | yes | `upstream_error` | none |
-| Connect failure | yes | `upstream_error` | none |
+| Connect failure, or a time-out or a drop before the request left | none | | |
 | Time-out or transport failure after the send | yes | `upstream_error` | estimated: prompt, output 0 |
-| Dropped at the cut, or the client left | yes | `cancelled` | estimated: prompt, output 0 |
+| Dropped at the cut, or the client left, after the send | yes | `cancelled` | estimated: prompt, output 0 |
 
-The last three rows use the rule of a model call (`GW/adapters/http/pipeline.rs`, the `Err(err)` arm). The design does not give these token values, so ruling J4 sets them.
+The last two rows use the rule of a model call (`GW/adapters/http/pipeline.rs`, the `Err(err)` arm). The design does not give these token values, so ruling J4 sets them.
 
 The prompt estimate is the first half of `estimate_tokens` (`GW/application/detectors/judge.rs:53`): prompt bytes / 4.
 
@@ -211,9 +211,9 @@ Each line says: the ruling, why, and the cost to change it.
 | # | Ruling |
 |---|---|
 | J1 | The attribution is plain data, `CallAttribution`, in `DecisionContext` and `DetectBatch`. The detector holds the capture. — The design leaves this to the builder. A recorder port in the core library would need the usage types there. — One struct to replace. |
-| J2 | The adapter marks the send in a `SendMark` that the draft owns. — Only the adapter knows whether a request left. — One argument. |
+| J2 | The adapter marks the send in a `SendMark` that the draft owns. The mark is set when the connection asks for the request body. The adapter closes it when the call ends or is dropped. — Only the adapter knows whether a request left. A connect time limit cannot be proved correct, because the time limit of a call changes for each call. — One type. |
 | J3 | `id` and `occurred_at` are taken just before the adapter call, and `duration_ms` from the mark. — Between both is only the build of the body. — None. |
-| J4 | A time-out, a transport failure and a dropped call get the prompt estimate. — A model call has the same rule, and the vendor can bill the prompt. — One match arm. |
+| J4 | A time-out, a transport failure and a dropped call after the send get the prompt estimate. — A model call has the same rule, and the vendor can bill the prompt. — One match arm. |
 | J5 | The judge and the chat endpoint share the reader of the **cached** tokens only. — The chat reader needs `total_tokens`. The judge reader needs prompt and completion. One full reader would change a charge. — None. |
 | J6 | `judge.model` does not go through `clean_model_name`. Control characters are removed, and the name is cut at 256 characters. — The registry rule would change a valid judge name that starts with `@` to "(invalid name)". — One line. |
 | J7 | `GatewayUsageStoreDrops` also fires for `system_shed`. — It means that the store is slow. `refusal_shed` fires it too. — One label matcher. |
@@ -259,7 +259,8 @@ pub struct TokenUsage { pub prompt: u64, pub completion: u64, pub total: u64, pu
 /// What a failed call used at the vendor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum JudgeUsed {
-    Nothing,               // not sent, connect failure, or a status that is not 200
+    Nothing,               // no byte of the request body left: the same cases that have no mark
+    Unbilled,              // sent, and a status that is not 200
     Prompt,                // sent, and no complete answer
     Answer,                // a 200 answer with no usage numbers
     Reported(TokenUsage),
@@ -278,12 +279,12 @@ pub(crate) fn cached_prompt_tokens(usage: &Value) -> Option<u64>;  // prompt_tok
   - `an_answer_that_is_no_verdict_keeps_its_usage`: content `"x"` with usage gives failure `Shape` and `Reported(..)`.
   - `a_refusal_keeps_its_usage`: failure `Refused` and `Reported(..)`.
   - `a_bad_answer_without_usage_says_answer`: failure `Shape` and `Answer`. Also for a body that is not JSON, and for a body over 65 536 bytes.
-  - `a_status_used_nothing`: 429 with a usage object in its body gives `Status` and `Nothing`.
+  - `a_status_used_no_tokens`: 429 with a usage object in its body gives `Status` and `Unbilled`.
   - `a_closed_port_used_nothing`: failure `Transport` and `Nothing`.
   - `a_late_answer_used_the_prompt`: failure `Timeout` and `Prompt`. A socket that closes in the body gives `Transport` and `Prompt`.
   - `no_time_and_no_slot_used_nothing`: `Timeout` below the 10 ms margin and `Overloaded`, both `Nothing`.
 - [ ] **Step 2: Run them.** They fail to compile.
-- [ ] **Step 3: Implement.** Use `reqwest::Error::is_connect()` for `Nothing`. Never print the error: its text holds the URL.
+- [ ] **Step 3: Implement.** A failure with no answer says `Nothing` when the send mark is empty, else `Prompt` (Task 2). Never print the error: its text holds the URL.
 - [ ] **Step 4: Prove that no charge changes.** Extend `each_adapter_failure_gives_its_version_at_the_failure_severity`: each failure with `Reported(1000)` still charges 0, and the judge token counter does not move. The tests `the_charger_gets_total_tokens_with_tenant_billing` and `usage_none_charges_the_estimate` pass with no change of their numbers.
 - [ ] **Step 5: Run** the gateway tests, clippy and fmt. The chat cache tests (`the_chat_body_reports_cached_tokens`) pass unchanged.
 - [ ] **Step 6: Commit** `refactor(rs): keep the usage of a judge call that gives no verdict (SMA-1171)`
@@ -295,20 +296,28 @@ pub(crate) fn cached_prompt_tokens(usage: &Value) -> Option<u64>;  // prompt_tok
 **Interfaces — Produces:**
 
 ```rust
-/// Set by the adapter when the request leaves. Only the first mark counts.
-#[derive(Debug, Default)]
-pub struct SendMark(OnceLock<tokio::time::Instant>);
-impl SendMark { pub fn mark(&self); pub fn at(&self) -> Option<tokio::time::Instant>; }
+/// When the request of one call left the process. Only the first mark counts. A closed empty mark
+/// stays empty, and a sender that gets `false` from `mark` must not send. A clone shares the mark.
+#[derive(Debug, Default, Clone)]
+pub struct SendMark(Arc<OnceLock<Option<tokio::time::Instant>>>);
+impl SendMark {
+    pub fn mark(&self) -> bool;    // false: closed, do not send
+    pub fn close(&self) -> bool;   // ends the call; true: a request left
+    pub fn at(&self) -> Option<tokio::time::Instant>;
+}
+// Contract of `judge`: a verdict has a mark. An error says `JudgeUsed::Nothing` if and only if the
+// mark is empty. The mark does not change after the call ends or is dropped.
 
 // trait JudgeModel
 async fn judge(&self, input: &JudgeInput, deadline: tokio::time::Instant, sent: &SendMark) -> Result<Verdict, JudgeError>;
 ```
 
 - [ ] **Step 1: Failing tests** in `openai.rs`:
-  - `a_sent_request_is_marked`: a verdict, a 500, a closed port and a time-out each give `at().is_some()`.
+  - `a_sent_request_is_marked`: a verdict, a 500 and a time-out after the send each give `at().is_some()`.
+  - `nothing_used_if_and_only_if_there_is_no_mark`: a table that also holds a refused port, a stalled TLS handshake, a body read failure and a bad body.
   - `a_call_that_is_not_sent_has_no_mark`: below the margin, and with no free slot, `at()` is `None` and the mock saw no new request.
   - `a_dropped_call_keeps_its_mark`: drop the future while the mock holds its answer; `at()` is `Some`.
-- [ ] **Step 2: Implement.** Call `sent.mark()` after the permit and the body, directly before the send. `FakeModel` marks each call, so later tests get a record. `run_one` makes a mark and does not read it yet.
+- [ ] **Step 2: Implement.** Give the request body as a stream that calls `sent.mark()` on its first read, with a `content-length` header. `FakeModel` marks each call, except a call whose scripted result says `Nothing`. `run_one` makes a mark and does not read it yet.
 - [ ] **Step 3: Run** all gateway tests. **Commit** `refactor(rs): mark the send of a judge call (SMA-1171)`
 - [ ] **Step 4: Correct the doc text** "nine fixed judge failures" to ten in `rs/crates/libs/paigasus-observability/src/names.rs:95-97`. Run `repo:observability-drift`. Commit with the scope `rs`.
 
@@ -591,7 +600,7 @@ Differences between the design and the code, and faults. Numbers 1 to 6 are corr
 6. **`judge_stage` builds a new batch and copies fields by name.** A new field of `DetectBatch` is lost with no compiler error. Task 5 has a test for this field only.
 7. **The design wants one usage reader for the judge and the chat endpoint.** The two accept different answers, so one reader would change a charge. Ruling J5 shares only the cached tokens.
 8. **The design names drop reasons that the code does not have:** `retries_exhausted`, `refused` and `target_changed`. They belong to the export step, which is not built.
-9. **A time-out during the connect gets a prompt estimate.** The adapter cannot tell it from a time-out after the send. The record can then show tokens that the vendor did not use. The time limit is short, so this is rare.
+9. **What "sent" means.** A time-out or a failure before the connection asks for the body gives no row. After that point, the client does not know in each case what the vendor got. So a record can show tokens that the vendor did not use, for example when the server closed an idle connection during the write.
 10. **"The operator pays for these calls." is not the full truth with `billing = "tenant"`.** The operator pays the vendor, but the token budget of the organization is charged. The text is exact in the design, so this plan keeps it.
 
 # Not determined

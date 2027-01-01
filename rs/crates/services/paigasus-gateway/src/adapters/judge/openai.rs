@@ -10,8 +10,9 @@ use std::fmt;
 use std::time::Duration;
 
 use async_trait::async_trait;
+use futures::Stream;
 use paigasus_gateway_core::parse_value_strict;
-use reqwest::header::{ACCEPT_ENCODING, AUTHORIZATION, CONTENT_TYPE, HeaderValue};
+use reqwest::header::{ACCEPT_ENCODING, AUTHORIZATION, CONTENT_LENGTH, CONTENT_TYPE, HeaderValue};
 use secrecy::{ExposeSecret, SecretString};
 use serde_json::{Map, Value, json};
 use tokio::sync::Semaphore;
@@ -208,27 +209,34 @@ impl OpenAiJudge {
     }
 
     /// Send the request, read the body with its cap, then parse the answer.
-    async fn exchange(&self, body: Vec<u8>) -> Result<Verdict, JudgeError> {
+    async fn exchange(&self, body: Vec<u8>, sent: &SendMark) -> Result<Verdict, JudgeError> {
+        let length = body.len();
         let mut response = self
             .client
             .post(self.url.clone())
             .header(CONTENT_TYPE, "application/json")
             .header(ACCEPT_ENCODING, "identity")
             .header(AUTHORIZATION, self.auth.clone())
-            .body(body)
+            // The body is a stream, so give the length: else the request is sent in chunks.
+            .header(CONTENT_LENGTH, length)
+            .body(marked_body(body, sent.clone()))
             .send()
             .await
             // Never print the error: its `Display` holds the URL.
-            // A connect failure sent nothing. Any other failure can come after the request left.
             .map_err(|e| JudgeError {
                 failure: transfer_failure(&e),
-                used: if e.is_connect() { JudgeUsed::Nothing } else { JudgeUsed::Prompt },
+                used: unanswered(sent),
             })?;
+        // An answer is here, so the request left. The first mark keeps its time.
+        let _ = sent.mark();
         // Every status except 200 is `status`. This is stricter than spec D7 ("non-2xx") on
         // purpose: a chat completion answers 200, so a 201 or a 204 is not a known answer. A
         // redirect is not followed, so it is a status too.
         if response.status() != reqwest::StatusCode::OK {
-            return Err(JudgeFailure::Status.into());
+            return Err(JudgeError {
+                failure: JudgeFailure::Status,
+                used: JudgeUsed::Unbilled,
+            });
         }
         let mut buf: Vec<u8> = Vec::new();
         while let Some(chunk) = response.chunk().await.map_err(|e| JudgeError {
@@ -245,6 +253,31 @@ impl OpenAiJudge {
             buf.extend_from_slice(&chunk);
         }
         parse_answer(&buf)
+    }
+}
+
+/// The request body. The connection asks for it only when it writes the request, so the mark is
+/// the time at which the request leaves: a connect that is slow or fails never asks for it. A
+/// closed mark gives an error and no bytes, so a call that reported "not sent" sends nothing later.
+fn marked_body(body: Vec<u8>, sent: SendMark) -> reqwest::Body {
+    reqwest::Body::wrap_stream(body_stream(body, sent))
+}
+
+fn body_stream(body: Vec<u8>, sent: SendMark) -> impl Stream<Item = Result<Vec<u8>, std::io::Error>> + Send + 'static {
+    futures::stream::once(async move { if sent.mark() { Ok(body) } else { Err(std::io::Error::other("the judge call ended")) } })
+}
+
+/// What a call with no answer used: `Prompt` when the request left. It closes the mark.
+fn unanswered(sent: &SendMark) -> JudgeUsed {
+    if sent.close() { JudgeUsed::Prompt } else { JudgeUsed::Nothing }
+}
+
+/// Closes the mark when the call ends, also when its future is dropped.
+struct CloseOnDrop<'a>(&'a SendMark);
+
+impl Drop for CloseOnDrop<'_> {
+    fn drop(&mut self) {
+        self.0.close();
     }
 }
 
@@ -348,12 +381,14 @@ impl JudgeModel for OpenAiJudge {
         // D15: a full `max_in_flight` fails at once. It never waits for a permit.
         let _permit = self.in_flight.try_acquire().map_err(|_| JudgeError::from(JudgeFailure::Overloaded))?;
         let body = self.request_body(input);
-        sent.mark();
-        // The bound covers the send and the body read.
-        timeout_at(bound, self.exchange(body)).await.map_err(|_| JudgeError {
-            failure: JudgeFailure::Timeout,
-            used: JudgeUsed::Prompt,
-        })?
+        let _close = CloseOnDrop(sent);
+        // The bound covers the connect, the send and the body read.
+        timeout_at(bound, self.exchange(body, sent)).await.unwrap_or_else(|_| {
+            Err(JudgeError {
+                failure: JudgeFailure::Timeout,
+                used: unanswered(sent),
+            })
+        })
     }
 }
 
@@ -667,9 +702,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_status_used_nothing() {
+    async fn a_status_used_no_tokens() {
         let m = mock_reply(429, envelope(BLOCK)).await;
-        assert_eq!(judge_at(&m).judge(&input(), far(), &SendMark::default()).await, Err(failed(JudgeFailure::Status, JudgeUsed::Nothing)));
+        assert_eq!(judge_at(&m).judge(&input(), far(), &SendMark::default()).await, Err(failed(JudgeFailure::Status, JudgeUsed::Unbilled)));
     }
 
     #[tokio::test]
@@ -754,9 +789,6 @@ mod tests {
     async fn a_sent_request_is_marked() {
         let verdict = mock_reply(200, envelope(BLOCK)).await;
         let error = mock_reply(500, String::new()).await;
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        drop(listener);
         let slow = mock(|_, _| async {
             tokio::time::sleep(Duration::from_secs(2)).await;
             reply(200, envelope(BLOCK))
@@ -765,7 +797,6 @@ mod tests {
         for (name, judge, wait) in [
             ("verdict", judge_at(&verdict), Duration::from_secs(30)),
             ("status 500", judge_at(&error), Duration::from_secs(30)),
-            ("closed port", judge_with(&format!("http://{addr}/v1"), settings(), 64), Duration::from_secs(30)),
             ("time-out", judge_at(&slow), Duration::from_millis(300)),
         ] {
             let sent = SendMark::default();
@@ -775,7 +806,7 @@ mod tests {
             assert!(at >= before && at <= Instant::now(), "{name}");
             // Only the first mark counts.
             tokio::time::sleep(Duration::from_millis(2)).await;
-            sent.mark();
+            assert!(sent.mark(), "{name}");
             assert_eq!(sent.at(), Some(at), "{name}");
         }
     }
@@ -815,6 +846,141 @@ mod tests {
         }
         assert!(sent.at().is_some());
         assert_eq!(m.hits(), 1);
+    }
+
+    /// A base URL that no server answers: the port is closed.
+    async fn refused_base() -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        drop(listener);
+        format!("http://{addr}/v1")
+    }
+
+    /// An `https` base URL whose server accepts the TCP connection and never answers the TLS
+    /// handshake. The connection is never ready, so no request can leave. It needs no network.
+    async fn stalled_base() -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let mut held = Vec::new();
+            while let Ok((sock, _)) = listener.accept().await {
+                held.push(sock);
+            }
+        });
+        format!("https://{addr}/v1")
+    }
+
+    /// A base URL whose server sends the headers of a 200 answer and closes in the body.
+    async fn cut_body_base() -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let mut request = [0u8; 65_536];
+                let _ = sock.read(&mut request).await;
+                let _ = sock.write_all(b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 100\r\n\r\n{\"choices\":").await;
+                let _ = sock.flush().await;
+                // The client reads the headers before the close.
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                drop(sock);
+            }
+        });
+        format!("http://{addr}/v1")
+    }
+
+    /// The two signals of a call agree: `used` is `Nothing` if and only if there is no mark.
+    #[tokio::test]
+    async fn nothing_used_if_and_only_if_there_is_no_mark() {
+        let good = mock_reply(200, envelope(BLOCK)).await;
+        let status = mock_reply(500, envelope(BLOCK)).await;
+        let bad = mock_reply(200, "<html>".to_owned()).await;
+        let slow = mock(|_, _| async {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            reply(200, envelope(BLOCK))
+        })
+        .await;
+        // The connect time limit of the client ends before the bound of the call.
+        let config: JudgeConfig = serde_json::from_value(json!({"base_url": stalled_base().await, "model": MODEL, "api_key_env": "JUDGE_API_KEY", "timeout_ms": 200})).unwrap();
+        let connect_limit = OpenAiJudge::from_config(&config, SecretString::from(KEY)).unwrap();
+        let long = Duration::from_secs(30);
+        let short = Duration::from_millis(300);
+        let rows = [
+            ("success", judge_at(&good), long, None),
+            (
+                "refused port",
+                judge_with(&refused_base().await, settings(), 64),
+                long,
+                Some((JudgeFailure::Transport, JudgeUsed::Nothing)),
+            ),
+            (
+                "connect time-out, call bound",
+                judge_with(&stalled_base().await, settings(), 64),
+                short,
+                Some((JudgeFailure::Timeout, JudgeUsed::Nothing)),
+            ),
+            ("connect time-out, client limit", connect_limit, long, Some((JudgeFailure::Timeout, JudgeUsed::Nothing))),
+            ("no free slot", judge_with(&good.base, settings(), 0), long, Some((JudgeFailure::Overloaded, JudgeUsed::Nothing))),
+            ("no time", judge_at(&good), Duration::from_millis(5), Some((JudgeFailure::Timeout, JudgeUsed::Nothing))),
+            ("time-out after the send", judge_at(&slow), short, Some((JudgeFailure::Timeout, JudgeUsed::Prompt))),
+            ("status 500", judge_at(&status), long, Some((JudgeFailure::Status, JudgeUsed::Unbilled))),
+            (
+                "body read failure",
+                judge_with(&cut_body_base().await, settings(), 64),
+                long,
+                Some((JudgeFailure::Transport, JudgeUsed::Prompt)),
+            ),
+            ("bad body", judge_at(&bad), long, Some((JudgeFailure::Shape, JudgeUsed::Answer))),
+        ];
+        for (name, judge, wait, want) in rows {
+            let sent = SendMark::default();
+            let got = judge.judge(&input(), Instant::now() + wait, &sent).await;
+            let nothing = matches!(got, Err(JudgeError { used: JudgeUsed::Nothing, .. }));
+            assert_eq!(nothing, sent.at().is_none(), "{name}: {got:?}, mark {:?}", sent.at());
+            assert_eq!(got.err(), want.map(|(failure, used)| failed(failure, used)), "{name}");
+        }
+    }
+
+    /// The pipeline can drop the call during the connect. The mark stays empty, and it is closed.
+    #[tokio::test]
+    async fn a_call_dropped_during_the_connect_closes_the_mark() {
+        let judge = judge_with(&stalled_base().await, settings(), 64);
+        let sent = SendMark::default();
+        let input = input();
+        tokio::select! {
+            got = judge.judge(&input, far(), &sent) => panic!("the handshake never ends: {got:?}"),
+            () = tokio::time::sleep(Duration::from_millis(200)) => {}
+        }
+        assert!(!sent.mark(), "closed: nothing can be sent later");
+        assert_eq!(sent.at(), None);
+    }
+
+    /// The body goes out as one message with its length, not in chunks.
+    #[tokio::test]
+    async fn the_request_has_a_content_length() {
+        let m = mock_reply(200, envelope(BLOCK)).await;
+        let judge = judge_at(&m);
+        judge.judge(&input(), far(), &SendMark::default()).await.unwrap();
+        let rec = m.only();
+        assert_eq!(rec.body, judge.request_body(&input()));
+        assert_eq!(rec.headers.get("content-length").unwrap(), &rec.body.len().to_string());
+        assert!(rec.headers.get("transfer-encoding").is_none());
+    }
+
+    #[tokio::test]
+    async fn the_body_stream_marks_the_send_and_a_closed_mark_gives_no_bytes() {
+        use futures::StreamExt;
+        let open = SendMark::default();
+        let stream = body_stream(b"body".to_vec(), open.clone());
+        assert_eq!(open.at(), None, "not marked before the first read");
+        let read: Vec<_> = stream.map(|r| r.unwrap()).collect().await;
+        assert_eq!(read, [b"body".to_vec()]);
+        assert!(open.at().is_some());
+        let ended = SendMark::default();
+        ended.close();
+        let read: Vec<_> = body_stream(b"body".to_vec(), ended.clone()).collect().await;
+        assert!(read.len() == 1 && read[0].is_err(), "no bytes after the call ended");
+        assert_eq!(ended.at(), None);
     }
 
     #[test]
@@ -901,7 +1067,7 @@ mod tests {
             let m = mock_reply(status, envelope(BLOCK)).await;
             assert_eq!(
                 judge_at(&m).judge(&input(), far(), &SendMark::default()).await,
-                Err(failed(JudgeFailure::Status, JudgeUsed::Nothing)),
+                Err(failed(JudgeFailure::Status, JudgeUsed::Unbilled)),
                 "{status}"
             );
         }
@@ -1143,7 +1309,7 @@ mod tests {
     #[tokio::test]
     async fn redirects_are_not_followed() {
         let m = mock(|_, _| std::future::ready(Response::builder().status(302).header("location", "/v1/other").body(Body::from(envelope(BLOCK))).unwrap())).await;
-        assert_eq!(judge_at(&m).judge(&input(), far(), &SendMark::default()).await, Err(failed(JudgeFailure::Status, JudgeUsed::Nothing)));
+        assert_eq!(judge_at(&m).judge(&input(), far(), &SendMark::default()).await, Err(failed(JudgeFailure::Status, JudgeUsed::Unbilled)));
         assert_eq!(m.hits(), 1);
     }
 }

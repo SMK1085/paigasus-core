@@ -135,7 +135,7 @@ impl JudgeDetector {
             let outcome = if hit.block { "cache_block" } else { "cache_allow" };
             return (verdict_finding(&hit).into_iter().collect(), Some(outcome));
         }
-        // Nothing reads the mark yet. The usage record of the judge will read it.
+        // One mark for one call. The usage record of the judge will read it.
         let sent = SendMark::default();
         match self.model.judge(&input, batch.deadline, &sent).await {
             Ok(v) => {
@@ -643,7 +643,8 @@ mod tests {
             "gate"
         }
 
-        async fn judge(&self, input: &JudgeInput, _deadline: Instant, _sent: &SendMark) -> Result<Verdict, JudgeError> {
+        async fn judge(&self, input: &JudgeInput, _deadline: Instant, sent: &SendMark) -> Result<Verdict, JudgeError> {
+            assert!(sent.mark());
             let now = self.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
             self.max.fetch_max(now, Ordering::SeqCst);
             if self.entered.fetch_add(1, Ordering::SeqCst) < 4 {

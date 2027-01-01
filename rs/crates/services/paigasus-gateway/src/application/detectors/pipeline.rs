@@ -1796,7 +1796,8 @@ mod tests {
         fn model_id(&self) -> &str {
             "slow-model"
         }
-        async fn judge(&self, _input: &JudgeInput, _deadline: Instant, _sent: &SendMark) -> Result<Verdict, JudgeError> {
+        async fn judge(&self, _input: &JudgeInput, _deadline: Instant, sent: &SendMark) -> Result<Verdict, JudgeError> {
+            assert!(sent.mark());
             tokio::time::sleep(self.0).await;
             Ok(Verdict {
                 block: false,

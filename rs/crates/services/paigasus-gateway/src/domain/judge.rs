@@ -127,12 +127,16 @@ impl TokenUsage {
 }
 
 /// What a failed judge call used at the vendor (SMA-1171). It does not change the token charge:
-/// a failed call charges nothing.
+/// a failed call charges nothing. `Nothing` means "not sent", and it agrees with [`SendMark`]: a
+/// failed call says `Nothing` if and only if its mark is empty.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum JudgeUsed {
-    /// Not sent, a connect failure, or a status that is not 200.
+    /// No byte of the request body left the process: a call that was not sent, or a failure or a
+    /// time limit before the connection wrote the request.
     Nothing,
-    /// Sent, and no complete answer arrived.
+    /// The request left, and the status of the answer is not 200.
+    Unbilled,
+    /// The request left, and no complete answer arrived. The vendor can have got it or not.
     Prompt,
     /// A 200 answer with no usage numbers that the adapter can read.
     Answer,
@@ -232,20 +236,31 @@ pub const JUDGE_OUTCOMES: [&str; 15] = [
     "panicked",
 ];
 
-/// Set by the adapter when the request leaves (SMA-1171). Only the first mark counts.
-#[derive(Debug, Default)]
-pub struct SendMark(OnceLock<tokio::time::Instant>);
+/// When the request of one judge call left the process (SMA-1171). Use one mark for one call.
+///
+/// The mark means: the connection started to write the request. Before that, no byte of the request
+/// body left. After that, the client does not always know what arrived. Only the first mark counts.
+/// A closed mark that is empty stays empty, so a sender that gets `false` from [`SendMark::mark`]
+/// must not send. A clone shares the mark.
+#[derive(Debug, Default, Clone)]
+pub struct SendMark(Arc<OnceLock<Option<tokio::time::Instant>>>);
 
 impl SendMark {
-    /// Record that the request leaves now.
-    pub fn mark(&self) {
-        self.0.get_or_init(tokio::time::Instant::now);
+    /// Record that the request leaves now. `false` when the mark is closed: then do not send.
+    #[must_use]
+    pub fn mark(&self) -> bool {
+        self.0.get_or_init(|| Some(tokio::time::Instant::now())).is_some()
+    }
+
+    /// End the call: after this, [`SendMark::at`] does not change. `true` when a request left.
+    pub fn close(&self) -> bool {
+        self.0.get_or_init(|| None).is_some()
     }
 
     /// When the request left, or `None` when no request left.
     #[must_use]
     pub fn at(&self) -> Option<tokio::time::Instant> {
-        self.0.get().copied()
+        self.0.get().copied().flatten()
     }
 }
 
@@ -255,8 +270,11 @@ pub trait JudgeModel: Send + Sync {
     /// The model identifier. It is part of the cache key.
     fn model_id(&self) -> &str;
 
-    /// Judge one input before `deadline`. An implementation marks `sent` directly before it sends
-    /// the request. A call that sends nothing leaves the mark empty.
+    /// Judge one input before `deadline`.
+    ///
+    /// An implementation marks `sent` when the request leaves, and not before (see [`SendMark`]).
+    /// A verdict has a mark. An error says [`JudgeUsed::Nothing`] if and only if `sent` is empty.
+    /// The mark does not change after the call ends or is dropped.
     async fn judge(&self, input: &JudgeInput, deadline: tokio::time::Instant, sent: &SendMark) -> Result<Verdict, JudgeError>;
 }
 
@@ -302,6 +320,22 @@ mod tests {
         for n in ["block", "allow", "cache_block", "cache_allow", "panicked"] {
             assert!(JUDGE_OUTCOMES.contains(&n), "{n}");
         }
+    }
+
+    #[test]
+    fn a_closed_mark_takes_no_mark() {
+        let empty = SendMark::default();
+        assert!(!empty.close());
+        assert!(!empty.mark(), "do not send");
+        assert_eq!(empty.at(), None);
+        let sent = SendMark::default();
+        let other = sent.clone();
+        assert!(other.mark());
+        let at = sent.at();
+        assert!(at.is_some(), "a clone shares the mark");
+        assert!(sent.close());
+        assert!(sent.mark(), "the request left before the close");
+        assert_eq!(sent.at(), at);
     }
 
     #[test]
