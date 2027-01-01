@@ -36,4 +36,19 @@ describe('RecordBody', () => {
     expect(screen.getByRole('list', { name: 'Parts of the cost' }).children).toHaveLength(2);
     await expectNoAxeViolations();
   });
+
+  it('shows a time in the shared format, and the exact ISO text after it in the small secondary style', () => {
+    const view = recordView(answer, { kind: 'organization', orgId: 'o' }, new Map());
+    if (view === null) throw new Error('no record');
+    const { container } = inZone(<RecordBody record={view} />);
+    const times = container.querySelectorAll('time');
+    expect(times).toHaveLength(1);
+    expect(times[0]?.textContent).toBe('31 Dec 2026, 10:00:05 UTC');
+    const exact = screen.getByText('2026-12-31T10:00:05.000Z');
+    expect(exact.className).toContain('text-muted-foreground');
+    expect(exact.className).toContain('text-xs');
+    // In a narrow window the exact text goes to the next line as one unit.
+    expect(exact.className).toContain('whitespace-nowrap');
+    expect(exact.closest('dd')).toBe(times[0]?.closest('dd'));
+  });
 });

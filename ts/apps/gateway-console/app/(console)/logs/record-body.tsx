@@ -4,7 +4,7 @@
 // (see error-tail.tsx).
 import type { ReactElement, ReactNode } from 'react';
 import { ZoneLink } from '@paigasus/app-shell';
-import { FactItem, FactList, SectionCard } from '@paigasus/ui';
+import { DateTime, FactItem, FactList, SectionCard } from '@paigasus/ui';
 import { Estimated } from '../usage/cells';
 import { UsageUnavailable } from '../usage/frame';
 import { visibleName } from '../usage/names';
@@ -16,7 +16,14 @@ import type { Fact, RecordView } from './record-view';
 function Value({ fact }: { readonly fact: Fact }): ReactElement {
   let value: ReactNode = fact.value;
   if (fact.kind === 'name') value = <bdi>{visibleName(fact.value)}</bdi>;
-  if (fact.kind === 'time') value = <time dateTime={fact.value}>{fact.value}</time>;
+  if (fact.kind === 'time') {
+    // A person reads the shared format. A tool copies the exact text.
+    value = (
+      <>
+        <DateTime value={fact.value} seconds /> <span className="text-muted-foreground text-xs whitespace-nowrap sm:ml-1">{fact.value}</span>
+      </>
+    );
+  }
   return (
     <>
       {fact.href === undefined ? (

@@ -62,7 +62,8 @@ test('R62: a person opens a request from the list and comes back (SMA-1163)', as
   await expect(page.locator('h1')).toHaveText('Request');
   const record = page.getByTestId('record-page');
   await expect(record).toContainText('$0.25');
-  await expect(record.locator('time')).toHaveText(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
+  await expect(record.locator('time')).toHaveText(/^\d{1,2} [A-Z][a-z]{2} \d{4}, \d{2}:\d{2}:\d{2} UTC$/);
+  await expect(record.getByText(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/)).toBeVisible();
 
   await page.goBack();
   await page.waitForURL((url) => url.pathname === LOGS_PATH && url.searchParams.get('result') === 'refused');
