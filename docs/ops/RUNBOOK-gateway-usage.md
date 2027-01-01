@@ -107,7 +107,8 @@ cannot get them back. See "Retention".
 ### Read times
 
 The reader of the usage data uses its own pool of at most 4 connections for each replica
-(SMA-1156). The server stops a statement after 5 seconds. Nothing calls the reader yet.
+(SMA-1156). The server stops a statement after 5 seconds. `UsageService` calls the reader, see
+"Read usage" (SMA-1158).
 
 A test on 2026-12-31 measured the reads on PostgreSQL 16.15 (arm64) in Docker (8 CPUs, 8 GB, 1 GB
 of shared memory, default server settings) on an Apple M5 Max. The data was 3 000 000 records over 3
@@ -169,7 +170,8 @@ Set `PAIGASUS_GATEWAY_GRPC_URL` in the gateway console. With a private CA, also 
 
 The reads use at most four connections for each replica, and the writer uses at most two. A
 statement stops after 5 s. One replica serves at most 32 reads at the same time, and 4 for one
-person or API key. A read above these limits gets `rate-limited`.
+person or API key. A read above these limits gets `rate-limited`. One call has 9 s for IAM and for
+the database together.
 
 The listener also keeps at most 256 connections, and it closes each connection above that. At most
 16 calls authenticate at the same time, before they take a read place. A new call ends the oldest
