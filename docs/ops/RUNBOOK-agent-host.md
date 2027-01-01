@@ -285,8 +285,10 @@ These families exist only when `[grpc_tls]` is set (SMA-1064). Each replica repo
 
 These two metrics need a gateway that probes. No gateway release does this yet. Until then, no
 gateway calls the two RPCs, and the lag series does not exist. When gateways probe, a lag above one
-period for some minutes means that the gateways fall behind. The fix is then more probe capacity in
-the gateways, or one more gateway replica.
+period for some minutes means that the gateways fall behind, but only while the value still
+changes. The gauge keeps its last value when a claim returns no agent. So first make sure that the
+lag is current: the `health` series of `agent_host_agent_observation_reports_total` must increase.
+The fix is then more probe capacity in the gateways, or one more gateway replica.
 
 ---
 
