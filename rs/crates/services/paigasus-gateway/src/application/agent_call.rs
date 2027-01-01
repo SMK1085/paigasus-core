@@ -245,6 +245,13 @@ impl AgentCallDraft {
     }
 }
 
+/// Set the reason of a refusal, on a route that keeps a record.
+pub(crate) fn refuse(draft: &mut Option<&mut AgentCallDraft>, reason: CallReason) {
+    if let Some(draft) = draft {
+        draft.refuse(reason);
+    }
+}
+
 impl Drop for AgentCallDraft {
     fn drop(&mut self) {
         let mut record = self.record.clone();

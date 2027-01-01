@@ -2,6 +2,8 @@
 
 //! Unit-test helpers shared by `application` and `adapters::limits` (cfg(test) only).
 
+mod memory_agent_call_log;
+
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
@@ -17,6 +19,8 @@ use crate::domain::usage::{TokenCounts, UsageKind, UsageOutcome, UsageRecord, Us
 use crate::domain::usage_cost::CostStatus;
 use crate::domain::usage_read::{UsageScope, UsageView};
 use crate::domain::{CallerContext, Credential};
+
+pub(crate) use memory_agent_call_log::MemoryAgentCallLog;
 
 pub(crate) const ORG_A: Uuid = Uuid::from_u128(0x0190a100_0000_7000_8000_0000000000a1);
 pub(crate) const ORG_A_PRN: &str = "prn:pgs:iam:::organization/0190a100-0000-7000-8000-0000000000a1";
@@ -177,22 +181,6 @@ impl MemorySink {
         let mut records = self.records();
         assert_eq!(records.len(), 1, "exactly one record");
         records.remove(0)
-    }
-}
-
-/// An agent call log that keeps each record.
-#[derive(Default)]
-pub(crate) struct MemoryAgentCallLog(Mutex<Vec<AgentCallRecord>>);
-
-impl AgentCallLog for MemoryAgentCallLog {
-    fn record(&self, record: AgentCallRecord) {
-        self.0.lock().expect("not poisoned").push(record);
-    }
-}
-
-impl MemoryAgentCallLog {
-    pub(crate) fn records(&self) -> Vec<AgentCallRecord> {
-        self.0.lock().expect("not poisoned").clone()
     }
 }
 

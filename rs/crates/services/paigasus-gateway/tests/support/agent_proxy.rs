@@ -23,6 +23,7 @@ use paigasus_gateway::adapters::iam::{AgentAuthz, CallerCredential, DpopContext,
 use paigasus_gateway::application::agent_credential::SealedAgentOpener;
 use paigasus_gateway::application::limits::Limits;
 use paigasus_gateway::config::GatewayConfig;
+use paigasus_gateway::domain::agent_call::CallReason;
 use paigasus_gateway::runtime::{AgentRuntime, build_agents};
 use paigasus_gateway::service_info::Capabilities;
 use paigasus_model_seal::{AgentCredentialAad, RecipientPublicKey, seal_agent_credential};
@@ -34,6 +35,7 @@ use tokio::sync::watch;
 use tonic::Status;
 use uuid::Uuid;
 
+use super::agent_calls::{Calls, MemoryAgentCallLog};
 use super::agent_host::FakeAgentHost;
 use super::model_iam::{TEST_PRIVATE_KEY, TEST_PUBLIC_KEY, org_prn, test_key_ring};
 
@@ -82,6 +84,8 @@ impl Lookup for Names {
 pub enum Who {
     /// A service account with the id, the id of the key, and the scope.
     Key(u128, &'static str, String),
+    /// A service account of [`ORG`] whose principal is this text.
+    Principal(&'static str),
     /// A user with the id and the scopes of the grants. The role is `platform_admin` at Root and
     /// `agent_user` at each other scope.
     User(u128, Vec<String>),
@@ -141,6 +145,13 @@ impl Iam for TestIam {
                 status: "active".to_owned(),
                 key_id: (*key).to_owned(),
                 scope_prn: scope.clone(),
+                ..Default::default()
+            }),
+            Some(Who::Principal(text)) => Ok(IntrospectApiKeyResponse {
+                principal_prn: (*text).to_owned(),
+                status: "active".to_owned(),
+                key_id: "key-id".to_owned(),
+                scope_prn: org_prn(ORG),
                 ..Default::default()
             }),
             _ => Err(IamError::Rpc(Status::unauthenticated("not a key"))),
@@ -305,6 +316,8 @@ pub struct Setup {
     pub ready: bool,
     /// The address of the agent host, when it is not the fake.
     pub host: Option<String>,
+    /// Where the call records go.
+    pub calls: Calls,
 }
 
 impl Default for Setup {
@@ -316,6 +329,7 @@ impl Default for Setup {
             dpop: false,
             ready: true,
             host: None,
+            calls: Calls::default(),
         }
     }
 }
@@ -327,8 +341,21 @@ pub struct TestGateway {
     pub host: FakeAgentHost,
     pub runtime: Arc<AgentRuntime>,
     pub config: GatewayConfig,
+    /// The records of [`Calls::Memory`].
+    pub calls: Arc<MemoryAgentCallLog>,
     _dir: TempDir,
     _shutdown: watch::Sender<()>,
+}
+
+/// Each route test checks that no error answer has no reason.
+impl Drop for TestGateway {
+    fn drop(&mut self) {
+        if !std::thread::panicking() {
+            let records = self.calls.records();
+            let bad: Vec<_> = records.iter().filter(|r| r.reason == Some(CallReason::Unclassified)).collect();
+            assert!(bad.is_empty(), "a call with no reason: {bad:?}");
+        }
+    }
 }
 
 pub fn agents_config(dir: &TempDir, host: &str, agents: &str, private: &[&str]) -> GatewayConfig {
@@ -384,7 +411,9 @@ impl TestGateway {
         let lookup: Arc<dyn Lookup> = names.clone();
         let runtime = Arc::new(build_agents(&config, Arc::clone(&lookup)).await.unwrap().expect("the agents are on"));
         let iam = Arc::new(TestIam::default());
-        let proxy = runtime.proxy(&config, lookup, iam.clone(), Arc::new(SealedAgentOpener::new(test_key_ring()))).unwrap();
+        let calls = Arc::new(MemoryAgentCallLog::default());
+        let credentials = Arc::new(SealedAgentOpener::new(test_key_ring()));
+        let proxy = runtime.proxy(&config, lookup, iam.clone(), credentials, setup.calls.recorder(&calls)).unwrap();
         let (shutdown, rx) = watch::channel(());
         let task = Arc::clone(&runtime);
         tokio::spawn(async move { task.run(rx).await });
@@ -421,6 +450,7 @@ impl TestGateway {
             host,
             runtime,
             config,
+            calls,
             _dir: dir,
             _shutdown: shutdown,
         };

@@ -26,7 +26,7 @@ use std::time::Duration;
 use bytes::Bytes;
 use futures::{Stream, StreamExt, stream};
 use metrics::{counter, gauge, histogram};
-use paigasus_gateway_core::agui::{BoundThreadId, EntryPath as ThreadPath, EventFilter, FilterItem, InputError, InputRules, RunEnd, StreamFailure, ThreadKey, ThreadParts, parse_run_input};
+use paigasus_gateway_core::agui::{BoundThreadId, EntryPath as ThreadPath, EventFilter, FilterItem, InputError, InputRules, RunEnd, RunInput, StreamFailure, ThreadKey, ThreadParts, parse_run_input};
 use paigasus_iam_core::tenancy::AgentId;
 use paigasus_kernel::Prn;
 use paigasus_observability::names;
@@ -40,10 +40,11 @@ use crate::adapters::deny_list::DenyList;
 use crate::adapters::http::GatewayError;
 use crate::adapters::http::auth::authorize_agent_for;
 use crate::adapters::iam::{AgentAuthz, CallerCredential};
+use crate::application::agent_call::{AgentCallDraft, AgentCallRecorder, refuse};
 use crate::application::agent_credential::AgentCredentialOpener;
 use crate::application::agent_routes::{AgentRouteCache, RouteEnd};
 use crate::application::mcp::streams::{StreamCounter, StreamGuard};
-use crate::domain::agent_call::StreamEnd;
+use crate::domain::agent_call::{CallReason, StreamEnd};
 use crate::domain::agent_routes::{AgentProtocol, AgentRoute, EntryPath};
 use crate::domain::{CallerContext, Credential};
 
@@ -153,10 +154,12 @@ pub struct AgentProxy {
     thread_key: ThreadKey,
     streams: StreamCounter,
     settings: AgentRunSettings,
+    calls: Arc<AgentCallRecorder>,
 }
 
 impl AgentProxy {
     #[must_use]
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         routes: Arc<AgentRouteCache>,
         clients: AgentClients,
@@ -165,6 +168,7 @@ impl AgentProxy {
         credentials: Arc<dyn AgentCredentialOpener>,
         thread_key: ThreadKey,
         settings: AgentRunSettings,
+        calls: Arc<AgentCallRecorder>,
     ) -> Self {
         Self {
             routes,
@@ -175,7 +179,14 @@ impl AgentProxy {
             thread_key,
             streams: StreamCounter::with_gauge(names::GATEWAY_AGENT_STREAMS_OPEN, settings.max_streams_per_org, settings.max_streams_per_principal),
             settings,
+            calls,
         }
+    }
+
+    /// The recorder of the call records (SMA-1044).
+    #[must_use]
+    pub fn calls(&self) -> &Arc<AgentCallRecorder> {
+        &self.calls
     }
 
     /// `agents.max_request_bytes`.
@@ -188,9 +199,11 @@ impl AgentProxy {
     ///
     /// # Errors
     /// `AgentRegistryUnavailable` while the routes or the refused addresses are not known, `AgentNotFound`
-    /// for each refusal, or the error of the question to IAM.
-    pub async fn admit(&self, caller: &AgentCaller, org: Uuid, label: &str) -> Result<Arc<AgentRoute>, GatewayError> {
+    /// for each refusal, or the error of the question to IAM. Only `draft` and the log get the reason.
+    pub async fn admit(&self, caller: &AgentCaller, org: Uuid, label: &str, mut draft: Option<&mut AgentCallDraft>) -> Result<Arc<AgentRoute>, GatewayError> {
+        let call_id = draft.as_ref().map(|d| tracing::field::display(d.call_id()));
         if !self.denied.ready() {
+            refuse(&mut draft, CallReason::RegistryUnavailable);
             return Err(GatewayError::AgentRegistryUnavailable);
         }
         // Computed for each request, so that an unknown label does not take longer than a known one.
@@ -199,33 +212,47 @@ impl AgentProxy {
         // header. A person with no relation to the org can have a right only through a policy of the operator,
         // which also permits an agent that does not exist. So this question comes before the cache. IAM takes a
         // DPoP proof for one question only, so such a person needs a grant when they use DPoP.
-        if !caller.org_known && !self.ask(caller, org, absent).await? {
-            tracing::info!(reason = "org", principal = %caller.context.principal_prn, "agent call refused");
+        if !caller.org_known && !self.ask(caller, org, absent, &mut draft).await? {
+            refuse(&mut draft, CallReason::OrgRefused);
+            tracing::info!(call_id, reason = "org", principal = %caller.context.principal_prn, "agent call refused");
             return Err(GatewayError::AgentNotFound);
         }
-        let route = self.routes.route(org, label).await.map_err(|_| GatewayError::AgentRegistryUnavailable)?;
+        let route = self.routes.route(org, label).await.map_err(|_| {
+            refuse(&mut draft, CallReason::RegistryUnavailable);
+            GatewayError::AgentRegistryUnavailable
+        })?;
+        if let (Some(draft), Some(route)) = (&mut draft, &route) {
+            draft.route(route);
+        }
         let agent = route.as_ref().map_or(absent, |r| r.agent_id);
-        let allowed = self.ask(caller, org, agent).await?;
-        let reason = match &route {
-            None => "no_route",
-            Some(r) if r.protocol != AgentProtocol::AgUi => "protocol",
-            Some(r) if !r.permits(EntryPath::Interactive) => "entry_path",
-            Some(_) if !allowed => "right",
+        let allowed = self.ask(caller, org, agent, &mut draft).await?;
+        let (reason, recorded) = match &route {
+            None => ("no_route", CallReason::NoRoute),
+            Some(r) if r.protocol != AgentProtocol::AgUi => ("protocol", CallReason::Protocol),
+            Some(r) if !r.permits(EntryPath::Interactive) => ("entry_path", CallReason::EntryPath),
+            Some(_) if !allowed => ("right", CallReason::NoRight),
             Some(r) => return Ok(Arc::clone(r)),
         };
+        refuse(&mut draft, recorded);
         // The label of the request is not in the line: it can be any text.
-        tracing::info!(reason, org = %org, principal = %caller.context.principal_prn, label = route.as_ref().map(|r| r.label.as_str()), "agent call refused");
+        tracing::info!(call_id, reason, org = %org, principal = %caller.context.principal_prn, label = route.as_ref().map(|r| r.label.as_str()), "agent call refused");
         Err(GatewayError::AgentNotFound)
     }
 
-    /// The question `InvokeAgent` for an interactive call.
-    async fn ask(&self, caller: &AgentCaller, org: Uuid, agent: Uuid) -> Result<bool, GatewayError> {
+    /// The question `InvokeAgent` for an interactive call. A "yes" confirms the org of `draft`.
+    async fn ask(&self, caller: &AgentCaller, org: Uuid, agent: Uuid, draft: &mut Option<&mut AgentCallDraft>) -> Result<bool, GatewayError> {
         let key_id = match &caller.context.credential {
             Credential::ApiKey { key_id } => Some(key_id.as_str()),
             Credential::Oidc => None,
         };
         let resource = AgentId::from_parts(org, agent).canonical();
-        authorize_agent_for(self.authz.as_ref(), &caller.credential, &caller.context.principal_prn, &resource, EntryPath::Interactive, key_id).await
+        let answer = authorize_agent_for(self.authz.as_ref(), &caller.credential, &caller.context.principal_prn, &resource, EntryPath::Interactive, key_id).await;
+        match (&answer, &mut *draft) {
+            (Ok(true), Some(draft)) => draft.confirm_org(),
+            (Err(err), draft) => refuse(draft, question_reason(err)),
+            _ => {}
+        }
+        answer
     }
 
     /// The agent id for the question about a label with no route.
@@ -248,13 +275,18 @@ impl AgentProxy {
     ///
     /// # Errors
     /// The body breaks a rule, the credential of the agent does not open, the caller or the org has too many open
-    /// streams, or the agent gave no event stream.
-    pub async fn run(&self, caller: &AgentCaller, org: Uuid, route: &Arc<AgentRoute>, body: &[u8]) -> Result<AgentRun, RunRefusal> {
+    /// streams, or the agent gave no event stream. Each of them sets its reason on `draft`: without one, the record
+    /// says that the client closed.
+    pub async fn run(&self, caller: &AgentCaller, org: Uuid, route: &Arc<AgentRoute>, body: &[u8], draft: &mut Option<AgentCallDraft>) -> Result<AgentRun, RunRefusal> {
         let rules = InputRules {
             max_request_bytes: self.settings.max_request_bytes,
             allow_system_messages: route.allow_system_messages,
         };
-        let input = parse_run_input(body, &rules).map_err(RunRefusal::Input)?;
+        let input = parse_run_input(body, &rules);
+        if let Some(draft) = draft {
+            note_input(draft, body, &input);
+        }
+        let input = input.map_err(RunRefusal::Input)?;
         let dropped_fields = input.dropped().header_value();
         // Before the slot: a call that cannot start takes no slot. The blob, its generation and the URL are from
         // the same route. An agent with a credential never gets a call without it.
@@ -264,22 +296,29 @@ impl AgentProxy {
                 Ok(bearer) => Some(bearer),
                 Err(_) => {
                     let refusal = GatewayError::AgentCredentialUnavailable;
-                    let mut record = RunRecord::new(caller, org, route, dropped_fields);
-                    record.outcome = CREDENTIAL_UNAVAILABLE;
-                    record.status = Some(refusal.status().as_u16());
+                    let mut record = RunRecord::new(caller, org, route, dropped_fields, draft.take(), None);
+                    record.failed(CREDENTIAL_UNAVAILABLE, CallReason::CredentialUnavailable, &refusal);
                     return Err(RunRefusal::Gateway(refusal));
                 }
             },
         };
         let Some(slot) = self.streams.try_open(org, &caller.context.principal_prn) else {
-            tracing::info!(reason = "stream_cap", org = %org, principal = %caller.context.principal_prn, label = %route.label, "agent call refused");
+            let call_id = draft.as_ref().map(|d| tracing::field::display(d.call_id()));
+            refuse(&mut draft.as_mut(), CallReason::StreamCap);
+            tracing::info!(call_id, reason = "stream_cap", org = %org, principal = %caller.context.principal_prn, label = %route.label, "agent call refused");
             return Err(RunRefusal::Gateway(GatewayError::RateLimited { retry_after_secs: 1 }));
         };
         // The service account of a key, or the user: never the id of the key.
-        let principal = Prn::parse(&caller.context.principal_prn).map_err(|_| RunRefusal::Gateway(GatewayError::Internal))?.resource_id();
+        let principal = Prn::parse(&caller.context.principal_prn)
+            .map_err(|_| {
+                refuse(&mut draft.as_mut(), CallReason::Internal);
+                RunRefusal::Gateway(GatewayError::Internal)
+            })?
+            .resource_id();
         let bound = self.bind(org, principal, route.agent_id, input.thread_id());
-        let mut record = RunRecord::new(caller, org, route, dropped_fields.clone());
+        let mut record = RunRecord::new(caller, org, route, dropped_fields.clone(), draft.take(), Some(&bound));
         let deadline = record.started + self.settings.max_stream;
+        record.log_start();
         let started = self.clients.start(org, &route.url, bearer.as_ref(), input.to_body(&bound)).await;
         // The clear value does not live as long as the stream.
         drop(bearer);
@@ -290,12 +329,14 @@ impl AgentProxy {
                     AgentCallError::Credential => GatewayError::AgentCredentialRefused,
                     _ => GatewayError::AgentUnavailable,
                 };
-                record.outcome = e.outcome();
-                record.status = Some(refusal.status().as_u16());
+                record.failed(e.outcome(), e.reason(), &refusal);
                 return Err(RunRefusal::Gateway(refusal));
             }
         };
         record.status = Some(200);
+        if let Some(call) = &mut record.call {
+            call.stream_started();
+        }
         let relay = Relay {
             upstream,
             filter: EventFilter::new(self.settings.max_event_bytes, &bound, input.thread_id()),
@@ -312,8 +353,37 @@ impl AgentProxy {
     }
 }
 
+/// The reason of a failed question to IAM. [`authorize_agent_for`] gives no other error than these and `Internal`.
+fn question_reason(err: &GatewayError) -> CallReason {
+    match err {
+        GatewayError::IamUnavailable => CallReason::IamUnavailable,
+        GatewayError::RateLimited { .. } => CallReason::IamRateLimit,
+        GatewayError::InvalidCredential | GatewayError::InvalidDpopProof => CallReason::CallerRefused,
+        _ => CallReason::Internal,
+    }
+}
+
+/// Put what the gateway knows of the body into `draft`. A body over the limit has no size there, because the gateway
+/// does not always read such a body to its end.
+fn note_input(draft: &mut AgentCallDraft, body: &[u8], input: &Result<RunInput, InputError>) {
+    if let Err(InputError::TooLarge { .. }) = input {
+        draft.refuse(CallReason::BodyTooLarge);
+        return;
+    }
+    draft.body_read(body.len() as u64);
+    match input {
+        Ok(input) => draft.input(input.run_id(), input.dropped()),
+        Err(rule) => {
+            if matches!(rule, InputError::Resume) {
+                draft.resume_refused();
+            }
+            draft.refuse(CallReason::InputRefused);
+        }
+    }
+}
+
 /// The log line and the metrics of one call to an agent. The drop writes them, so a client that goes away
-/// gets a line too. It holds no content.
+/// gets a line too. It holds no content. The call record follows, when the drop of `call` gives it.
 struct RunRecord {
     /// The run id of the gateway. It is not the `runId` of the client, which the client can use two times.
     run_id: Uuid,
@@ -330,12 +400,18 @@ struct RunRecord {
     status: Option<u16>,
     events: u64,
     dropped_events: u64,
+    call: Option<AgentCallDraft>,
 }
 
 impl RunRecord {
-    fn new(caller: &AgentCaller, org: Uuid, route: &AgentRoute, dropped_fields: Option<String>) -> Self {
+    /// `bound` is absent when the call ends before the binding.
+    fn new(caller: &AgentCaller, org: Uuid, route: &AgentRoute, dropped_fields: Option<String>, mut call: Option<AgentCallDraft>, bound: Option<&BoundThreadId>) -> Self {
+        let run_id = uuid::Builder::from_random_bytes(rand::random()).into_uuid();
+        if let Some(call) = &mut call {
+            call.bound(run_id, &bound.map(ToString::to_string).unwrap_or_default());
+        }
         Self {
-            run_id: uuid::Builder::from_random_bytes(rand::random()).into_uuid(),
+            run_id,
             label: route.label.clone(),
             agent: route.agent_id,
             org,
@@ -351,17 +427,60 @@ impl RunRecord {
             status: None,
             events: 0,
             dropped_events: 0,
+            call,
+        }
+    }
+
+    /// The line before the call to the agent. It stays when the process ends during the call.
+    fn log_start(&self) {
+        let ids = self.call.as_ref().and_then(AgentCallDraft::request_ids);
+        tracing::info!(
+            agent_run_id = %self.run_id,
+            call_id = self.call_id(),
+            request_id = ids.map(|ids| tracing::field::display(ids.request_id)),
+            correlation_id = ids.map(|ids| tracing::field::display(ids.correlation_id)),
+            org = %self.org,
+            principal = %self.principal,
+            agent = %self.label,
+            agent_id = %self.agent,
+            "agent call started"
+        );
+    }
+
+    fn call_id(&self) -> Option<impl tracing::Value> {
+        self.call.as_ref().map(|call| tracing::field::display(call.call_id()))
+    }
+
+    /// The call gave no stream.
+    fn failed(&mut self, outcome: &'static str, reason: CallReason, refusal: &GatewayError) {
+        let status = refusal.status().as_u16();
+        self.outcome = outcome;
+        self.status = Some(status);
+        if let Some(call) = &mut self.call {
+            call.status(status);
+            call.refuse(reason);
+        }
+    }
+
+    /// The answer stream took `frame`.
+    fn sent(&mut self, frame: &Bytes) {
+        if let Some(call) = &mut self.call {
+            call.sent(frame.len() as u64);
         }
     }
 }
 
 impl Drop for RunRecord {
     fn drop(&mut self) {
+        if let Some(call) = &mut self.call {
+            call.counted(self.events, self.dropped_events);
+        }
         let elapsed = self.started.elapsed();
         counter!(names::GATEWAY_AGENT_RUNS_TOTAL, "outcome" => self.outcome).increment(1);
         histogram!(names::GATEWAY_AGENT_RUN_DURATION_SECONDS, "outcome" => self.outcome).record(elapsed.as_secs_f64());
         tracing::info!(
             agent_run_id = %self.run_id,
+            call_id = self.call_id(),
             agent = %self.label,
             agent_id = %self.agent,
             org = %self.org,
@@ -498,7 +617,14 @@ impl Relay {
             }
         };
         record.outcome = end.as_str();
-        // The log line comes before the end of the body.
+        if !frames.is_closed() {
+            ready.iter().for_each(|frame| record.sent(frame));
+        }
+        // A panic of this task does not come here, so its record has no end, and says `broken`.
+        if let Some(call) = &mut record.call {
+            call.stream_ended(end);
+        }
+        // The log line and the record come before the end of the body.
         drop(record);
         let _ = rest.send(ready);
     }
@@ -510,6 +636,7 @@ impl Relay {
                 match tokio::time::timeout_at(self.clock.deadline, frames.reserve()).await {
                     Ok(Ok(place)) => {
                         if let Some(frame) = self.ready.pop_front() {
+                            self.record.sent(&frame);
                             place.send(frame);
                         }
                         self.clock.client_sent = Instant::now();
@@ -531,7 +658,9 @@ impl Relay {
             }
             if Instant::now() >= self.clock.keepalive_at() {
                 // A full channel means that the client does not read. Then a comment has no use.
-                let _ = frames.try_send(KEEPALIVE);
+                if frames.try_send(KEEPALIVE).is_ok() {
+                    self.record.sent(&KEEPALIVE);
+                }
                 self.clock.client_sent = Instant::now();
             }
             let Ok(read) = tokio::time::timeout_at(self.clock.wake(), self.upstream.next()).await else {
@@ -621,9 +750,14 @@ mod tests {
     use tokio::sync::watch;
 
     use super::*;
+    use crate::application::agent_call::CallFacts;
     use crate::application::agent_routes::AgentRouteSettings;
+    use crate::domain::agent_call::CredentialType;
     use crate::domain::agent_routes::{AgentRouteSource, AgentSourceError, OrgAgentRoutes, SealedAgentCredential};
+    use crate::domain::decision_log::OsEntropy;
+    use crate::domain::limits::SystemClock;
     use crate::domain::model_routes::SealedSecret;
+    use crate::test_support::MemoryAgentCallLog;
 
     #[test]
     fn each_call_error_has_a_primed_outcome() {
@@ -704,6 +838,7 @@ mod tests {
         source: Arc<Source>,
         routes: Arc<AgentRouteCache>,
         started: Instant,
+        calls: Arc<MemoryAgentCallLog>,
         logs: paigasus_logging::test_support::LogBuffer,
         _guard: tracing::subscriber::DefaultGuard,
         _stop: watch::Sender<()>,
@@ -741,6 +876,18 @@ mod tests {
                 thread_id: "t",
             });
             let started = Instant::now();
+            let calls = Arc::new(MemoryAgentCallLog::default());
+            let recorder = Arc::new(AgentCallRecorder::new(calls.clone(), Arc::new(SystemClock), Arc::new(OsEntropy)));
+            let facts = CallFacts {
+                org: Some(ORG),
+                org_confirmed: true,
+                principal_prn: "p".to_owned(),
+                scope_prn: "s".to_owned(),
+                credential: CredentialType::OidcBearer,
+                api_key_id: None,
+            };
+            let mut draft = AgentCallDraft::start(&recorder, facts);
+            draft.stream_started();
             let upstream = stream::iter(steps).then(|(secs, text)| async move {
                 tokio::time::sleep(Duration::from_secs(secs)).await;
                 Ok(Bytes::from_static(text.as_bytes()))
@@ -751,7 +898,7 @@ mod tests {
                 ready: VecDeque::new(),
                 clock: Clock::new(started + Duration::from_secs(3600), Duration::from_secs(600), Duration::from_secs(15)),
                 routes: Arc::clone(&routes),
-                record: RunRecord::new(&caller, ORG, &route, None),
+                record: RunRecord::new(&caller, ORG, &route, None, Some(draft), Some(&bound)),
                 route,
             };
             let slot = StreamCounter::with_gauge(names::GATEWAY_AGENT_STREAMS_OPEN, 1, 1).try_open(ORG, "p").unwrap();
@@ -760,6 +907,7 @@ mod tests {
                 source,
                 routes,
                 started,
+                calls,
                 logs,
                 _guard: guard,
                 _stop: stop,
@@ -770,7 +918,7 @@ mod tests {
             *self.source.0.lock().unwrap() = state;
         }
 
-        /// Read to the end: the events, the number of comments, the seconds and the outcome.
+        /// Read to the end: the events, the number of comments, the seconds and the outcome. The record has the same end.
         async fn finish(mut self) -> (Vec<serde_json::Value>, usize, u64, String) {
             let (mut events, mut comments) = (Vec::new(), 0);
             while let Some(frame) = self.frames.next().await {
@@ -781,7 +929,10 @@ mod tests {
             }
             let log = self.logs.text();
             let outcome = log.split("\"outcome\":\"").nth(1).or_else(|| log.split("outcome=\"").nth(1)).expect("a log line");
-            (events, comments, self.started.elapsed().as_secs(), outcome.split('"').next().unwrap().to_owned())
+            let outcome = outcome.split('"').next().unwrap().to_owned();
+            let ends: Vec<_> = self.calls.records().iter().map(|r| r.stream_end.map(StreamEnd::as_str)).collect();
+            assert_eq!(ends, [Some(outcome.as_str())]);
+            (events, comments, self.started.elapsed().as_secs(), outcome)
         }
     }
 

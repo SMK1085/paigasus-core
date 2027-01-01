@@ -214,6 +214,7 @@ impl AgentRuntime {
         lookup: Arc<dyn paigasus_net_guard::Lookup>,
         authz: Arc<dyn AgentAuthz>,
         credentials: Arc<dyn AgentCredentialOpener>,
+        calls: Arc<AgentCallRecorder>,
     ) -> anyhow::Result<Arc<AgentProxy>> {
         let agents = &config.agents;
         let clients = AgentClients::build(agents, Arc::clone(&self.denied), lookup)?;
@@ -230,7 +231,7 @@ impl AgentRuntime {
         prime_agent_run_metrics();
         prime_agent_credential_metrics();
         let (routes, denied) = (Arc::clone(&self.routes), Arc::clone(&self.denied));
-        Ok(Arc::new(AgentProxy::new(routes, clients, denied, authz, credentials, thread_key, settings)))
+        Ok(Arc::new(AgentProxy::new(routes, clients, denied, authz, credentials, thread_key, settings, calls)))
     }
 }
 

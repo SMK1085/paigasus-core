@@ -25,9 +25,12 @@ use super::AppState;
 use super::bytes::EnvelopeBytes;
 use super::error::{GatewayError, RenderedError};
 use super::path::StringPath;
+use crate::adapters::iam::CallerCredential;
+use crate::application::agent_call::{AgentCallDraft, CallFacts, refuse};
 use crate::application::agent_run::{AgentCaller, AgentProxy, AgentRun, RunRefusal};
+use crate::domain::agent_call::{CallReason, CredentialType};
 use crate::domain::agent_routes::AgentRoute;
-use crate::domain::org_of;
+use crate::domain::{Credential, org_of};
 
 /// The endpoint name of the request rate.
 const ENDPOINT: &str = "agents";
@@ -50,13 +53,15 @@ struct Routes {
     ag_ui: String,
 }
 
-/// `GET /agents/{label}`.
+/// `GET /agents/{label}`. It calls no agent, so it gives no call record.
 pub async fn describe(State(state): State<AppState>, label: Result<StringPath, Response>, caller: Option<Extension<AgentCaller>>) -> Response {
-    let admitted = match admit(&state, label, caller).await {
+    let Some((proxy, caller)) = parts(&state, caller) else {
+        return GatewayError::Internal.into_response();
+    };
+    let (_, route) = match admit(&state, &proxy, &caller, label, None).await {
         Ok(admitted) => admitted,
         Err(err) => return err.into_response(),
     };
-    let route = &admitted.route;
     let mut response = Json(Descriptor {
         label: &route.label,
         description: &route.description,
@@ -72,19 +77,38 @@ pub async fn describe(State(state): State<AppState>, label: Result<StringPath, R
 
 /// `POST /agents/{label}/ag-ui`: one AG-UI run.
 pub async fn run_ag_ui(State(state): State<AppState>, label: Result<StringPath, Response>, caller: Option<Extension<AgentCaller>>, request: Request) -> Response {
-    let Admitted { proxy, caller, org, route } = match admit(&state, label, caller).await {
+    let Some((proxy, caller)) = parts(&state, caller) else {
+        return GatewayError::Internal.into_response();
+    };
+    // The drop of the draft gives the record, so each return and a dropped request give one.
+    let mut slot = Some(AgentCallDraft::start(proxy.calls(), facts(&caller)));
+    let response = run_call(&state, &proxy, &caller, label, request, &mut slot).await;
+    // A call that reached the agent took the draft.
+    if let Some(mut draft) = slot {
+        draft.returned(response.status().as_u16());
+    }
+    response
+}
+
+/// The steps of a run. Each refusal sets its reason on the draft.
+async fn run_call(state: &AppState, proxy: &AgentProxy, caller: &AgentCaller, label: Result<StringPath, Response>, request: Request, slot: &mut Option<AgentCallDraft>) -> Response {
+    let (org, route) = match admit(state, proxy, caller, label, slot.as_mut()).await {
         Ok(admitted) => admitted,
         Err(err) => return err.into_response(),
     };
-    let body = match EnvelopeBytes::from_request(request, &state).await {
+    let body = match EnvelopeBytes::from_request(request, state).await {
         Ok(EnvelopeBytes(body)) => body,
         // The size is a rule of the run input: 400, as each other rule (section 8.8).
         Err(response) if matches!(response.extensions().get(), Some(RenderedError(GatewayError::RequestTooLarge))) => {
+            refuse(&mut slot.as_mut(), CallReason::BodyTooLarge);
             return input_refused(&InputError::TooLarge { limit: proxy.max_request_bytes() });
         }
-        Err(response) => return response,
+        Err(response) => {
+            refuse(&mut slot.as_mut(), CallReason::InputRefused);
+            return response;
+        }
     };
-    match proxy.run(&caller, org, &route, &body).await {
+    match proxy.run(caller, org, &route, &body, slot).await {
         Ok(run) => stream(run),
         Err(RunRefusal::Input(rule)) => input_refused(&rule),
         Err(RunRefusal::Gateway(err)) => err.into_response(),
@@ -108,29 +132,62 @@ fn stream(run: AgentRun) -> Response {
     response
 }
 
-struct Admitted {
-    proxy: Arc<AgentProxy>,
-    caller: AgentCaller,
-    org: Uuid,
-    route: Arc<AgentRoute>,
+/// `None` cannot occur: the router mounts the routes only with the proxy, and the auth layer always sets the caller.
+fn parts(state: &AppState, caller: Option<Extension<AgentCaller>>) -> Option<(Arc<AgentProxy>, AgentCaller)> {
+    Some((state.agents.clone()?, caller?.0))
 }
 
-/// The steps between the authentication and the body.
-async fn admit(state: &AppState, label: Result<StringPath, Response>, caller: Option<Extension<AgentCaller>>) -> Result<Admitted, GatewayError> {
-    // The router mounts the routes only with the proxy, and the auth layer always sets the caller.
-    let (Some(proxy), Some(Extension(caller))) = (state.agents.clone(), caller) else {
-        return Err(GatewayError::Internal);
-    };
-    let org = org_of(&caller.context.scope_prn).ok_or(GatewayError::AgentNotFound)?;
-    if let Some(limits) = &state.limits {
-        if caller.org_known {
-            limits.admit_request_only(&caller.context, ENDPOINT).await?;
-        } else {
-            limits.admit_principal_only(&caller.context, ENDPOINT).await?;
-        }
+/// What the draft can know of the caller. It never gets the credential.
+fn facts(caller: &AgentCaller) -> CallFacts {
+    let context = &caller.context;
+    CallFacts {
+        org: org_of(&context.scope_prn),
+        org_confirmed: caller.org_known,
+        principal_prn: context.principal_prn.clone(),
+        scope_prn: context.scope_prn.clone(),
+        credential: match &caller.credential {
+            CallerCredential::ApiKey(_) => CredentialType::ApiKey,
+            CallerCredential::Bearer(_) => CredentialType::OidcBearer,
+            CallerCredential::Dpop { .. } => CredentialType::OidcDpop,
+        },
+        api_key_id: match &context.credential {
+            Credential::ApiKey { key_id } => Some(key_id.clone()),
+            Credential::Oidc => None,
+        },
     }
+}
+
+/// The steps between the authentication and the body: the org and the route. `draft` is absent on the route that
+/// gives no record.
+async fn admit(
+    state: &AppState,
+    proxy: &AgentProxy,
+    caller: &AgentCaller,
+    label: Result<StringPath, Response>,
+    mut draft: Option<&mut AgentCallDraft>,
+) -> Result<(Uuid, Arc<AgentRoute>), GatewayError> {
     // A label that is not UTF-8 is an unknown label. It takes the same steps.
     let label = label.map_or_else(|_| String::new(), |StringPath(label)| label);
-    let route = proxy.admit(&caller, org, &label).await?;
-    Ok(Admitted { proxy, caller, org, route })
+    if let Some(draft) = &mut draft {
+        draft.caller_label(&label);
+    }
+    let Some(org) = org_of(&caller.context.scope_prn) else {
+        refuse(&mut draft, CallReason::NoOrg);
+        return Err(GatewayError::AgentNotFound);
+    };
+    if let Some(limits) = &state.limits {
+        let admitted = if caller.org_known {
+            limits.admit_request_only(&caller.context, ENDPOINT).await
+        } else {
+            limits.admit_principal_only(&caller.context, ENDPOINT).await
+        };
+        if let Err(refusal) = admitted {
+            let err = GatewayError::from(refusal);
+            let limited = matches!(err, GatewayError::RateLimited { .. });
+            refuse(&mut draft, if limited { CallReason::RateLimit } else { CallReason::Internal });
+            return Err(err);
+        }
+    }
+    let route = proxy.admit(caller, org, &label, draft).await?;
+    Ok((org, route))
 }

@@ -234,7 +234,13 @@ async fn serve() -> anyhow::Result<()> {
     let agent_proxy = match &agents {
         Some(agents) => {
             let credentials = Arc::new(SealedAgentOpener::new(model_keys));
-            Some(agents.proxy(&config, Arc::new(paigasus_net_guard::SystemLookup), Arc::new(iam.clone()), credentials)?)
+            Some(agents.proxy(
+                &config,
+                Arc::new(paigasus_net_guard::SystemLookup),
+                Arc::new(iam.clone()),
+                credentials,
+                Arc::clone(&agent_calls.recorder),
+            )?)
         }
         None => None,
     };
