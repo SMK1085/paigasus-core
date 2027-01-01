@@ -65,7 +65,7 @@ use crate::application::credential_test::Person;
 use crate::application::decision_trace::ExportCaller;
 use crate::domain::agent_routes::EntryPath;
 use crate::domain::{CallerContext, CallerLabels, Credential, KeyScope, OrgHeader, agent_org_prn, is_root, key_scope_of, org_of, resolve_org};
-use paigasus_proto::paigasus::iam::v1::{IntrospectApiKeyResponse, IntrospectResponse};
+use paigasus_proto::paigasus::iam::v1::{IntrospectApiKeyResponse, IntrospectResponse, RoleGrantRef};
 
 /// The wire action string the gateway authorizes every chat request against. Hardcoded because the
 /// gateway cannot import iam-core's `Action` enum across the gRPC boundary — it sends the literal
@@ -511,6 +511,8 @@ pub struct UsageCaller {
     pub credential: CallerCredential,
     /// The scope PRN of an API key, from IAM. `None` for a signed-in person.
     pub key_scope: Option<String>,
+    /// The role grants of a signed-in person, from IAM. Empty for an API key.
+    pub role_grants: Vec<RoleGrantRef>,
 }
 
 impl std::fmt::Debug for UsageCaller {
@@ -549,24 +551,29 @@ pub fn usage_token(headers: &HeaderMap) -> Result<String, GatewayError> {
 pub async fn authenticate_usage_caller(iam: &dyn Iam, headers: &HeaderMap) -> Result<UsageCaller, GatewayError> {
     let token = usage_token(headers)?;
     let (key, api_key_inconclusive) = key_leg(iam, &token).await;
-    let (principal_prn, key_scope, credential) = match key {
+    let (principal_prn, key_scope, role_grants, credential) = match key {
         Some(resp) => {
             if resp.scope_prn.is_empty() {
                 tracing::error!(key_id = %resp.key_id, "introspect returned an empty scope_prn — IAM plumbing bug (SMA-446 D11)");
                 return Err(GatewayError::MissingScope);
             }
-            (resp.principal_prn, Some(resp.scope_prn), CallerCredential::ApiKey(token))
+            (resp.principal_prn, Some(resp.scope_prn), Vec::new(), CallerCredential::ApiKey(token))
         }
         None => {
             let user = oidc_leg(iam, &token, api_key_inconclusive).await?;
-            (user.principal_prn, None, CallerCredential::Bearer(token))
+            (user.principal_prn, None, user.role_grants, CallerCredential::Bearer(token))
         }
     };
     // The own view filters by this value, so an empty one is a fault.
     if principal_prn.is_empty() {
         return Err(GatewayError::Internal);
     }
-    Ok(UsageCaller { principal_prn, credential, key_scope })
+    Ok(UsageCaller {
+        principal_prn,
+        credential,
+        key_scope,
+        role_grants,
+    })
 }
 
 /// The read of a team or a project with the credential of the caller (SMA-1158), with the IAM call

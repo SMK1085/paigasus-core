@@ -7,6 +7,17 @@
 //! allow on a team or a project is not enough: the gateway also reads the node with the credential
 //! of the caller (`GetTeam`, `GetProject`). IAM answers that read only when the stored PRN is the
 //! asked one, and the gateway compares the organization of the answer with the slot again.
+//!
+//! The rule for a team and a project follows from this: `ReadUsage` on the node is not enough. The
+//! caller also needs the right to read the node (`GetTeam`, `GetProject`). The usage of a removed
+//! team or project is readable only through the organization scope with a filter. The gateway has
+//! no credential of its own for this read, and it must not get one.
+//!
+//! IAM writes an audit record for each question that it denies. So for a person and an organization
+//! the gateway does not ask `ReadUsage` first. It reads the role grants that IAM gave with the
+//! authentication. With no administrator role there, it asks `ReadOwnUsage` first.
+
+use paigasus_proto::paigasus::iam::v1::RoleGrantRef;
 
 use crate::adapters::http::auth::{UsageCaller, authorize_self_for, stored_node_for};
 use crate::adapters::http::error::GatewayError;
@@ -14,9 +25,14 @@ use crate::adapters::iam::{Iam, NodeKind, TenancyNodes};
 use crate::domain::usage_read::{UsageScope, UsageView};
 use crate::domain::{KeyScope, key_scope_of};
 
-/// Ask IAM what `caller` can see of `scope`, in this order: the scope of an API key (no call), then
-/// `ReadUsage`, then the node of a team or a project, then, for a person and an organization only,
-/// `ReadOwnUsage`.
+/// The log line of the refusal of the node read. It holds no value of the request.
+const NODE_NOT_GIVEN: &str = "IAM allows ReadUsage, but does not give the team or the project to this caller";
+
+/// Ask IAM what `caller` can see of `scope`. The scope of an API key comes first, with no call.
+/// A person with no administrator role for an organization scope gets the question `ReadOwnUsage`,
+/// and `ReadUsage` only after a deny. Each other caller gets the question `ReadUsage`, then the node
+/// read of a team or a project, and a person with an organization scope then `ReadOwnUsage` after a
+/// deny.
 ///
 /// # Errors
 ///
@@ -37,15 +53,45 @@ pub async fn authorize_usage_read(iam: &dyn Iam, nodes: &dyn TenancyNodes, calle
             return Err(GatewayError::UsageScopeOutsideKey);
         }
     }
-    match authorize_self_for(iam, &caller.credential, &caller.principal_prn, "ReadUsage", &prn, None).await {
+    // Only a person and an organization have a second, smaller view.
+    let has_own_view = caller.key_scope.is_none() && matches!(scope, UsageScope::Organization { .. });
+    if has_own_view && !may_hold_read_usage(&caller.role_grants, &prn) {
+        return match ask(iam, caller, "ReadOwnUsage", &prn).await {
+            Ok(()) => Ok(own_view(caller, scope)),
+            // A custom policy can give `ReadUsage` with no role, so IAM still decides.
+            Err(GatewayError::AuthzDenied) => {
+                ask(iam, caller, "ReadUsage", &prn).await?;
+                proven_view(nodes, caller, scope, &prn).await
+            }
+            Err(err) => Err(err),
+        };
+    }
+    match ask(iam, caller, "ReadUsage", &prn).await {
         Ok(()) => proven_view(nodes, caller, scope, &prn).await,
-        // Only a deny asks for the smaller view, and only for a person and an organization.
-        Err(GatewayError::AuthzDenied) if caller.key_scope.is_none() && matches!(scope, UsageScope::Organization { .. }) => {
-            authorize_self_for(iam, &caller.credential, &caller.principal_prn, "ReadOwnUsage", &prn, None).await?;
-            Ok(UsageView::after_read_own_usage(scope.org(), caller.principal_prn.clone()))
+        // Only a deny asks for the smaller view.
+        Err(GatewayError::AuthzDenied) if has_own_view => {
+            ask(iam, caller, "ReadOwnUsage", &prn).await?;
+            Ok(own_view(caller, scope))
         }
         Err(err) => Err(err),
     }
+}
+
+async fn ask(iam: &dyn Iam, caller: &UsageCaller, action: &str, prn: &str) -> Result<(), GatewayError> {
+    authorize_self_for(iam, &caller.credential, &caller.principal_prn, action, prn, None).await
+}
+
+fn own_view(caller: &UsageCaller, scope: UsageScope) -> UsageView {
+    UsageView::after_read_own_usage(scope.org(), caller.principal_prn.clone())
+}
+
+/// Whether a role of the caller can give `ReadUsage` on the organization: `platform_admin`, or
+/// `org_admin` at this organization. These are the system roles of IAM with this right (SMA-1121).
+/// The answer only chooses the first question. It never gives a right.
+fn may_hold_read_usage(grants: &[RoleGrantRef], organization_prn: &str) -> bool {
+    grants
+        .iter()
+        .any(|grant| grant.role_key == "platform_admin" || (grant.role_key == "org_admin" && grant.scope_prn == organization_prn))
 }
 
 /// The view of the whole scope, after `ReadUsage`. An organization PRN has no slot to forge. A
@@ -57,7 +103,11 @@ async fn proven_view(nodes: &dyn TenancyNodes, caller: &UsageCaller, scope: Usag
         UsageScope::Team { .. } => NodeKind::Team,
         UsageScope::Project { .. } => NodeKind::Project,
     };
-    let node = stored_node_for(nodes, &caller.credential, kind, prn).await?;
+    let node = stored_node_for(nodes, &caller.credential, kind, prn).await.inspect_err(|error| {
+        if *error == GatewayError::AuthzDenied {
+            tracing::warn!("{NODE_NOT_GIVEN}");
+        }
+    })?;
     let organization = UsageScope::Organization { org: scope.org() }.prn();
     if node.prn != prn || node.org_prn != organization {
         return Err(GatewayError::AuthzDenied);
@@ -113,6 +163,10 @@ mod tests {
         node_prn: Option<String>,
         /// The key introspection. `None`: the token is no API key.
         key_scope: Option<String>,
+        /// The role grants `(scope_prn, role_key)` that the token introspection gives.
+        grants: Vec<(String, &'static str)>,
+        /// The questions that IAM answered with a deny. IAM writes one audit record for each.
+        denied: Mutex<Vec<String>>,
         calls: Mutex<Vec<String>>,
     }
 
@@ -130,6 +184,15 @@ mod tests {
         fn key(mut self, scope_prn: impl Into<String>) -> Self {
             self.key_scope = Some(scope_prn.into());
             self
+        }
+
+        fn grant(mut self, role: &'static str, scope_prn: impl Into<String>) -> Self {
+            self.grants.push((scope_prn.into(), role));
+            self
+        }
+
+        fn denied(&self) -> Vec<String> {
+            self.denied.lock().unwrap().clone()
         }
 
         fn calls(&self) -> Vec<String> {
@@ -165,6 +228,14 @@ mod tests {
             Ok(IntrospectResponse {
                 principal_prn: PERSON.to_owned(),
                 status: "active".to_owned(),
+                role_grants: self
+                    .grants
+                    .iter()
+                    .map(|(scope_prn, role_key)| RoleGrantRef {
+                        scope_prn: scope_prn.clone(),
+                        role_key: (*role_key).to_owned(),
+                    })
+                    .collect(),
                 ..Default::default()
             })
         }
@@ -172,11 +243,11 @@ mod tests {
             assert_eq!(principal_prn, PERSON, "the principal comes from the answer of IAM");
             self.record(format!("{action} {resource_prn}"));
             let found = self.rights.iter().find(|((a, r), _)| *a == action && r == resource_prn);
-            match found.map(|(_, answer)| *answer) {
-                Some(Ok(allowed)) => Ok(allowed),
-                Some(Err(code)) => Err(IamError::Rpc(Status::new(code, ""))),
-                None => Ok(false),
+            let answer = found.map_or(Ok(false), |(_, answer)| *answer);
+            if answer == Ok(false) {
+                self.denied.lock().unwrap().push(format!("{action} {resource_prn}"));
             }
+            answer.map_err(|code| IamError::Rpc(Status::new(code, "")))
         }
         async fn authorize_audited(&self, _: &CallerCredential, _: &str, _: &str, _: &str, _: &BTreeMap<String, String>) -> Result<bool, IamError> {
             unreachable!("a usage read writes no audit row")
@@ -249,7 +320,7 @@ mod tests {
 
     #[tokio::test]
     async fn read_usage_on_an_organization_gives_the_scope_view_with_one_question() {
-        let iam = FakeIam::default().allow("ReadUsage", org_scope(ORG_A));
+        let iam = FakeIam::default().grant("org_admin", org_scope(ORG_A).prn()).allow("ReadUsage", org_scope(ORG_A));
         let view = view_of(&iam, org_scope(ORG_A)).await.unwrap();
         assert_eq!((view.visibility(), *view.scope(), view.own_principal()), (Visibility::Scope, org_scope(ORG_A), None));
         assert_eq!(iam.calls()[2..], [format!("ReadUsage {}", org_scope(ORG_A).prn())]);
@@ -319,12 +390,76 @@ mod tests {
         }
     }
 
+    /// IAM writes an audit record for each deny. A page load of a member must cause none.
     #[tokio::test]
-    async fn a_denied_person_gets_the_own_view_of_the_organization() {
-        let iam = FakeIam::default().allow("ReadOwnUsage", org_scope(ORG_A));
+    async fn a_member_gets_the_own_view_and_iam_denies_no_question() {
+        let other_org = org_scope(ORG_B).prn();
+        for grants in [
+            vec![],
+            vec![(org_scope(ORG_A).prn(), "org_member")],
+            // No right at the organization comes from these roles.
+            vec![(team_scope(ORG_A).prn(), "team_admin"), (project_scope(ORG_A).prn(), "project_admin")],
+            vec![(other_org, "org_admin")],
+        ] {
+            let iam = FakeIam { grants, ..FakeIam::default() }.allow("ReadOwnUsage", org_scope(ORG_A));
+            let view = view_of(&iam, org_scope(ORG_A)).await.unwrap();
+            assert_eq!((view.visibility(), *view.scope(), view.own_principal()), (Visibility::Own, org_scope(ORG_A), Some(PERSON)));
+            assert_eq!(iam.calls()[2..], [format!("ReadOwnUsage {}", org_scope(ORG_A).prn())]);
+            assert!(iam.denied().is_empty(), "{:?}", iam.denied());
+        }
+    }
+
+    #[tokio::test]
+    async fn an_administrator_role_asks_read_usage_first() {
+        for (role, scope_prn) in [
+            ("org_admin", org_scope(ORG_A).prn()),
+            ("platform_admin", "prn:pgs:iam:::root/00000000-0000-0000-0000-000000000000".to_owned()),
+        ] {
+            let iam = FakeIam::default().grant(role, scope_prn).allow("ReadUsage", org_scope(ORG_A));
+            assert_eq!(view_of(&iam, org_scope(ORG_A)).await.unwrap().visibility(), Visibility::Scope, "{role}");
+            assert_eq!(iam.calls()[2..], [format!("ReadUsage {}", org_scope(ORG_A).prn())], "{role}");
+            assert!(iam.denied().is_empty(), "{role}");
+        }
+    }
+
+    /// The token says administrator and IAM says no: the deny of IAM wins.
+    #[tokio::test]
+    async fn a_denied_administrator_gets_the_own_view() {
+        let iam = FakeIam::default().grant("org_admin", org_scope(ORG_A).prn()).allow("ReadOwnUsage", org_scope(ORG_A));
         let view = view_of(&iam, org_scope(ORG_A)).await.unwrap();
-        assert_eq!((view.visibility(), *view.scope(), view.own_principal()), (Visibility::Own, org_scope(ORG_A), Some(PERSON)));
+        assert_eq!(view.visibility(), Visibility::Own);
         assert_eq!(iam.calls()[2..], [format!("ReadUsage {}", org_scope(ORG_A).prn()), format!("ReadOwnUsage {}", org_scope(ORG_A).prn())]);
+    }
+
+    /// A custom policy can give `ReadUsage` with no role. A caller with no own view still gets it.
+    #[tokio::test]
+    async fn read_usage_of_a_caller_with_no_role_and_no_own_view_is_still_asked() {
+        let iam = FakeIam::default().allow("ReadUsage", org_scope(ORG_A));
+        assert_eq!(view_of(&iam, org_scope(ORG_A)).await.unwrap().visibility(), Visibility::Scope);
+        assert_eq!(iam.calls()[2..], [format!("ReadOwnUsage {}", org_scope(ORG_A).prn()), format!("ReadUsage {}", org_scope(ORG_A).prn())]);
+    }
+
+    /// `ReadUsage` on a team or a project also needs the read of the node. The log names the cause.
+    #[test]
+    fn a_refused_node_read_has_its_own_log_line_with_no_prn() {
+        let (logs, _capture) = paigasus_logging::test_support::capture_logs();
+        let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        runtime.block_on(async {
+            let plain = FakeIam::default();
+            assert_eq!(view_of(&plain, team_scope(ORG_A)).await.unwrap_err(), GatewayError::AuthzDenied);
+        });
+        assert!(!logs.text().contains(NODE_NOT_GIVEN), "{}", logs.text());
+        runtime.block_on(async {
+            let iam = FakeIam {
+                node_error: Some((Code::NotFound, None)),
+                ..FakeIam::default()
+            }
+            .allow("ReadUsage", team_scope(ORG_A));
+            assert_eq!(view_of(&iam, team_scope(ORG_A)).await.unwrap_err(), GatewayError::AuthzDenied);
+        });
+        let text = logs.text();
+        assert!(text.contains(NODE_NOT_GIVEN), "{text}");
+        assert!(!text.contains("prn:") && !text.contains("0190a100"), "{text}");
     }
 
     #[tokio::test]
@@ -354,7 +489,10 @@ mod tests {
             // Not a deny: IAM refused our self-query, which is a plumbing fault.
             (Code::PermissionDenied, GatewayError::Internal),
         ] {
-            let iam = FakeIam::default().allow("ReadOwnUsage", org_scope(ORG_A)).fault("ReadUsage", org_scope(ORG_A), code);
+            let iam = FakeIam::default()
+                .grant("org_admin", org_scope(ORG_A).prn())
+                .allow("ReadOwnUsage", org_scope(ORG_A))
+                .fault("ReadUsage", org_scope(ORG_A), code);
             assert_eq!(view_of(&iam, org_scope(ORG_A)).await.unwrap_err(), want, "{code:?}");
             assert_eq!(iam.calls().len(), 3, "{:?}", iam.calls());
         }
