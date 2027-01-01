@@ -312,8 +312,11 @@ pub trait ExternalAgentRegistry: Send + Sync {
     /// List the agents of an organization, in order of id.
     async fn list(&self, org: Uuid, include_archived: bool, page: PageRequest) -> Result<Page<ExternalAgentRecord>, RegistryError>;
     /// Apply `patch` to the stored values. `version` is the version that the caller read, or `None`
-    /// for no check. A new URL resets the observation. A patch of only `enabled` is an enable or a
-    /// disable in the change record.
+    /// for no check. A patch of only `enabled` is an enable or a disable in the change record.
+    ///
+    /// A new URL or a new health path resets the result of the health probe, ends an open claim and
+    /// makes the agent due. A new URL, a new credential and the removal of a stored credential set the
+    /// credential result back to not known.
     ///
     /// A new URL with a stored credential and [`CredentialChange::Keep`] is
     /// [`RegistryError::AgentCredentialDecisionRequired`]. A new credential with a wrong expected

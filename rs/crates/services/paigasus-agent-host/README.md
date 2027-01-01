@@ -918,7 +918,7 @@ the URL, the protocol, the protocol version, `enabled`, the entry paths, `allow_
 credential. A reseal changes neither number.
 A change of the URL or of the health path clears the result of the last health probe. A change of
 the URL, a new credential and a removed credential set the credential result to not known. An archive
-stops the health probes of the agent.
+stops the health probes of the agent. An archive keeps the credential result.
 
 **Rights.** A write needs the IAM action `ManageExternalAgents` on the organization. The role
 `external_agent_registrar` holds only this action, and `agent_admin` holds it too. A read needs that action or `ReadAgents`. A caller with only
@@ -956,15 +956,19 @@ holds. The calls work over all organizations, and the scope of the API key is no
 
 - `ClaimAgentProbes` returns the active agents whose health probe is due, also the disabled ones. One
   call returns at most 50 agents. The answer holds no credential. `claim_secs` is the length of the
-  claim. A caller that names only probe kinds that the host does not know gets no agent.
+  claim. A caller that names only probe kinds that the host does not know gets no agent. When no
+  report of a claim arrives, the agent is due again at the later of its due time and the end of the
+  claim. So a `claim_secs` that is larger than the period then makes the real period longer.
 - `ReportAgentObservations` stores the results of the health probes, and what an agent did with its
   credential at a real call. One call has at most 100 entries. A longer list is refused with
   `invalid-agent-field` for the field `reports`, and the host stores none of them. The host stores the
   entries in their order.
 
 A fence protects each stored value. The host ignores a result when the route generation changed. It
-also ignores a health result when a later claim or a new address ended the claim. An entry that is late
-or not valid adds 1 to `ignored` in the answer. It is not an error.
+also ignores a health result when a later claim or a new address ended the claim. When the route
+generation of an active agent changed and the claim of the health result is the right one, the host
+makes the agent due at once. An entry that is late or not valid adds 1 to `ignored` in the answer. It
+is not an error.
 
 Nothing calls the two calls before a gateway that probes. Until then, `reachability` of each external
 agent stays `not_checked`.

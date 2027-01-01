@@ -154,7 +154,8 @@ const CLAIM_SQL: &str = "UPDATE agent_observation o SET health_claim_expires_at 
      FROM unnest($1::uuid[], $2::uuid[]) AS k(org_id, agent_id) WHERE o.org_id = k.org_id AND o.agent_id = k.agent_id";
 
 /// `$1` = orgs, `$2` = agents. A new statement on purpose: it sees each admin write that committed
-/// before the lock. An admin write that commits later waits for the lock and then ends this claim.
+/// before the lock. Of the later admin writes, only a change of the URL or of the health path and an
+/// archive end this claim. After another change of the route, the generation refuses the report.
 pub const READ_CLAIMED_SQL: &str = "SELECT a.org_id, a.id, o.health_claim_seq, x.url, x.health_path, x.protocol, x.protocol_version, x.route_generation \
      FROM unnest($1::uuid[], $2::uuid[]) AS k(org_id, agent_id) \
      JOIN agent_observation o ON o.org_id = k.org_id AND o.agent_id = k.agent_id \
