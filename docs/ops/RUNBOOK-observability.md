@@ -150,7 +150,7 @@ own bounded `route` template) so scrape/health traffic doesn't dominate the RED 
 | `gateway_limit_unscoped_requests_total` | counter | — | Chat requests whose scope PRN names no organization. Expected 0; non-zero is a scope parse mismatch or an IAM defect. With an org rate or a budget configured, these requests get `500 internal`. The `warn` line `chat request scope names no organization` is rate-limited to one per endpoint per 10 s per replica and carries a `suppressed` count (which can include an earlier incident). It shows the principal and scope of the first request in each window only; use this counter, not the log, for the rate (SMA-729). Alert: `GatewayLimitUnscopedRequests`. |
 | `gateway_limit_store_unavailable_total` | counter | `op`, `kind` | Limit-store calls that failed or met an open breaker. `op` ∈ `check` (the request was admitted with NO limit) / `charge` (the tokens were NOT counted). `kind` ∈ `io` (Redis down or unreachable) / `server` (Redis answered with an error: OOM under `noeviction`, `READONLY`, a script error) / `decode` (a reply of the wrong shape). |
 | `gateway_limit_charges_dropped_total` | counter | `reason` | Charges that were not sent. `reason` ∈ `no_runtime` (a guard dropped outside the async runtime) / `shutdown` (still running after the 5 s shutdown drain) / `period_expired` (more than one day after its budget period ended). |
-| `gateway_redis_breaker_state` | gauge | `role` | A Redis circuit breaker: 0 closed, 1 half-open, 2 open. `role` ∈ `limits` (only with `backend = "redis"`) / `decision_log` (the decision log is on) / `agent_call_log` (the call log is on, SMA-1044). Per replica: aggregate `max by (job, role)`, never `sum`. |
+| `gateway_redis_breaker_state` | gauge | `role` | A Redis circuit breaker: 0 closed, 1 half-open, 2 open. `role` ∈ `limits` (only with `backend = "redis"`) / `decision_log` (the decision log is on) / `agent_call_log` (the call log is on, SMA-1044) / `tool_history` (the tool history uses Redis, SMA-753). Per replica: aggregate `max by (job, role)`, never `sum`. |
 | `gateway_redis_breaker_transitions_total` | counter | `role`, `to` | One per transition of that breaker; `to` ∈ `closed` / `half_open` / `open`. Catches a flapping breaker that the gauge misses between scrapes. |
 | `gateway_tool_interception_records_dropped_total` | counter | `reason` | Upstream SSE records the tool-call interceptor did not forward; `reason` ∈ `malformed` / `oversized` / `after_done` / `late_fragment`. A conforming upstream keeps this at 0. |
 | `gateway_tool_interception_decisions_total` | counter | `decision`, `basis` | One per decided tool call; `decision` ∈ `allow` / `block`, `basis` ∈ `decider` / `on_failure`. |
@@ -2601,12 +2601,10 @@ The record is not a guarantee. An absent record does not prove that no call occu
 
 **What no alert shows: records that `discard old` removed.** The stream removes its oldest records when
 it is at a size limit. No metric counts them, and the drop alert and the stall alert do not fire. The
-limit of 500000 messages for each subject decreases the harm that one org can do to the others. It does
-not isolate the orgs. With the default account disk the byte limit of the stream is 1 GiB. Three full
-subjects of typical records (0.8 KiB) are larger than that, and one org with records at the field limits
-(3.5 KiB) can fill the stream. `discard old` then removes the oldest records of all orgs. 1 GiB holds
-30 days only below about 0.5 calls for each second for all orgs. To check, compare the time of the first
-message in `nats stream info GATEWAY_AGENT_CALLS` with the maximum age of 30 days.
+limit for each subject decreases the harm to other orgs, but it does not isolate them. The sizes are in
+[`RUNBOOK-nats.md`, section 11](RUNBOOK-nats.md#11-the-gateway-agent-call-records-account-stream-and-identity-sma-1044).
+To check, compare the time of the first message in `nats stream info GATEWAY_AGENT_CALLS` with the maximum
+age of 30 days.
 
 #### `GatewayAgentCallLogDrops` (warning)
 
@@ -2623,10 +2621,12 @@ not publish. `publish_rejected` and `redis_deleted`: see the relay logs.
 publish grant for `gateway.agent_call.>`, the broker refuses each publish. The relay then deletes each
 record from Redis and counts `publish_rejected`. This alert fires, and the stall alert does not. The
 deleted records are lost. The log line is `the agent-call-log NATS publisher has no permission to publish`.
-Run `PUSH=1 ops/nats/provision-decisions.sh` again, deploy the new `gateway-agent-call-publisher.creds` to the
-gateway, and then restart the gateway. The script writes the file to `$OUT_DIR` and does not deliver it. The
-grants are in the file, and a live connection keeps the old grants until it connects again. Until then the
-relay deletes each record. Without `PUSH=1` the script does not push the account.
+Until the grant is repaired, the relay deletes each record.
+
+**Repair a grant.** Run `PUSH=1 ops/nats/provision-decisions.sh` again, deploy the new
+`gateway-agent-call-publisher.creds` to the gateway, and then restart the gateway. The script writes the file
+to `$OUT_DIR` and does not deliver it. The grants are in the file, and a live connection keeps the old grants
+until it connects again. Without `PUSH=1` the script does not push the account.
 
 **Remediation:** make Redis healthy, or repair the relay (see `GatewayAgentCallLogRelayStalled`). Most
 dropped records are lost. The line `agent call started` in the gateway log is a second trace of a call.
@@ -2662,10 +2662,8 @@ the only early signal: the drop alert fires only when the Redis backlog is full.
 **Remediation:** repair the cause. The relay then publishes the backlog. The records wait in Redis while
 the backlog is below `stream_max_len`.
 
-For a missing grant (stream info or inbox): run `PUSH=1 ops/nats/provision-decisions.sh` again, deploy the new
-`gateway-agent-call-publisher.creds` to the gateway, and then restart the gateway. The script writes the file
-to `$OUT_DIR` and does not deliver it. The grants are in the file, and a live connection keeps the old grants
-until it connects again. Without `PUSH=1` the script does not push the account.
+For a missing grant (stream info or inbox), do the steps of "Repair a grant" in
+[`GatewayAgentCallLogDrops`](#gatewayagentcalllogdrops-warning).
 
 #### `GatewayAgentCallLogRedisBreakerOpen` (warning)
 

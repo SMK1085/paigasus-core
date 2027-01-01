@@ -543,18 +543,17 @@ org.
    Remove duplicates by `call_id`.
 9. **Each deploy with open streams loses their records.** The same is true for each other end of the process.
    No metric counts them. The line `agent call started` stays in the log.
-10. **A caller can push out old records.** Each refused request gives a record. The limit of 500000 messages
-    for each subject decreases the harm to other orgs. **It does not isolate the orgs.** A typical record is
-    about 0.8 KiB (785 bytes), and a record at the field limits is about 3.5 KiB (3623 bytes). The default
-    stream of 1 GiB holds about 1.4 million typical records. Three full subjects are larger than the stream,
-    and one org with records at the limits can fill it. `_none` is one subject, and each signed-in person can
-    write to it. The stream then removes the oldest records of all orgs. **No alert shows this:** not the drop
-    alert and not the stalled-relay alert.
+10. **A caller can push out old records.** Each refused request gives a record. The limit for each subject
+    decreases the harm to other orgs, but it does not isolate them, and the drop alert and the stalled-relay alert
+    do not show this case. The sizes are in
+    [`RUNBOOK-nats.md`, section 11](RUNBOOK-nats.md#11-the-gateway-agent-call-records-account-stream-and-identity-sma-1044).
 11. A tenant does not see a record on `_none`.
 12. With the record path off, the log grows with each request, and it holds text that a caller selects.
+13. A client that closes the connection during the body read gives a record with `input_refused` and status 400,
+    although no client got that answer. This is measured on macOS. See the test
+    `a_closed_client_gives_exactly_one_record`.
 
-The stream keeps a record for 30 days at most. 1 GiB holds 30 days only below about 0.5 calls for each
-second, for all orgs together, refused calls included.
+The stream keeps a record for 30 days at most, and for a shorter time when it is at a size limit.
 
 ### Failures
 
@@ -674,7 +673,7 @@ printf '%s\n' "$answer"
 ```
 
 The last line shows why the loop stopped. At the end of the records it is the error `no message found` (404).
-An other error, for example a permission error, means that the read is not complete.
+Another error, for example a permission error, means that the read is not complete.
 
 Decode one record. Run `buf` at the root of this repository, in the same shell. `<seq>` is a number from the
 loop. Do not copy the records into the repository.

@@ -430,13 +430,15 @@ deployment. The gateway has no create grant and never makes it.
 **What the script does with an existing call stream.** It changes nothing. It refuses (exit 1) a stream that
 is a mirror or has sources, and a stream with other subjects, another `max_bytes` or another limit for each
 subject. The message names the edit command. The relay only warns about a difference, and it does not compare
-`max_bytes`.
+`max_bytes` or the number of replicas.
 
 **Size.** A typical record is about 0.8 KiB (785 bytes). A record at the field limits is about 3.5 KiB (3623
 bytes). The 1 GiB stream holds about 1.4 million typical records. The limit of 500000 messages for each subject
 decreases the harm that one org can do to the others. It does not isolate the orgs. Three full subjects are
-larger than the stream, and one org with records at the limits can fill it. The drop alert and the
-stalled-relay alert do not show this case.
+larger than the stream, and one org with records at the limits can fill it. `_none` is one subject, and each
+signed-in person can write to it. At a size limit, the stream removes the oldest records of all orgs. 1 GiB
+holds 30 days only below about 0.5 calls for each second, for all orgs together, refused calls included.
+The drop alert and the stalled-relay alert do not show this case.
 
 **Grant changes.** A creds file holds the grants of its user. After `nsc edit user` or a new run of the script,
 deploy the new `gateway-agent-call-publisher.creds` with the gateway, and then restart the gateway.
