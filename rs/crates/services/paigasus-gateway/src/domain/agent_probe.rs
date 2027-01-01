@@ -17,6 +17,7 @@ pub enum ProbeFailure {
     /// The gateway does not permit the scheme or the address for the org, or the URL has user info.
     AddressRefused,
     Dns,
+    /// The connection failed, or it ended before a valid answer, also during the TLS handshake.
     Connect,
     Tls,
     Timeout,

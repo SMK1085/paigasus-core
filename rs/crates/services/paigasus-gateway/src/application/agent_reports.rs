@@ -541,6 +541,48 @@ mod tests {
         assert_eq!(logs.text().matches("does not serve ReportAgentObservations").count(), 1, "{}", logs.text());
     }
 
+    #[test]
+    fn each_series_of_the_probe_and_of_the_reports_starts_at_zero() {
+        let recorder = DebuggingRecorder::new();
+        let snapshotter = recorder.snapshotter();
+        metrics::with_local_recorder(&recorder, prime_agent_observation_metrics);
+        let got: BTreeMap<(String, Vec<(String, String)>), u64> = snapshotter
+            .snapshot()
+            .into_vec()
+            .into_iter()
+            .map(|(key, _, _, value)| {
+                let key = key.key();
+                let mut labels: Vec<(String, String)> = key.labels().map(|l| (l.key().to_owned(), l.value().to_owned())).collect();
+                labels.sort();
+                let DebugValue::Counter(value) = value else {
+                    panic!("{} is not a counter", key.name());
+                };
+                ((key.name().to_owned(), labels), value)
+            })
+            .collect();
+
+        let mut want = BTreeMap::new();
+        let mut series = |name: &str, labels: &[(&str, &str)]| {
+            let labels = labels.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect();
+            want.insert((name.to_owned(), labels), 0);
+        };
+        for result in ["reachable", "not_reachable", "skipped"] {
+            series(names::GATEWAY_AGENT_PROBES_TOTAL, &[("result", result)]);
+        }
+        for reason in ["not_ready", "host_unimplemented", "task_ended"] {
+            series(names::GATEWAY_AGENT_PROBE_WORKER_PAUSES_TOTAL, &[("reason", reason)]);
+        }
+        for result in ["ok", "full", "failed"] {
+            series(names::GATEWAY_AGENT_PROBE_CLAIMS_TOTAL, &[("result", result)]);
+        }
+        for kind in ["health", "credential"] {
+            for result in ["sent", "failed", "held_back", "dropped"] {
+                series(names::GATEWAY_AGENT_OBSERVATION_REPORTS_TOTAL, &[("kind", kind), ("result", result)]);
+            }
+        }
+        assert_eq!(got, want);
+    }
+
     #[tokio::test(start_paused = true)]
     async fn the_task_ends_at_the_shutdown_with_no_wait() {
         let run = Task::start();

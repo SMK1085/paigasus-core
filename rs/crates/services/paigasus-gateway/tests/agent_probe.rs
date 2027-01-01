@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use paigasus_gateway::adapters::agent_host::{AgentHostAddress, GrpcAgentObservations, LinkCredential, LookupRules};
+use paigasus_gateway::application::agent_reports::{REPORT_QUEUE, ReportTimes};
 use paigasus_gateway::domain::agent_probe::{AgentObservations as _, Observation, ObservationReport};
 use paigasus_gateway::domain::agent_routes::{AgentSourceError, CredentialResult};
 use paigasus_gateway::runtime::ObserverTimes;
@@ -77,7 +78,10 @@ fn times() -> ObserverTimes {
     ObserverTimes {
         tick: Duration::from_millis(50),
         first_delay_max: Duration::ZERO,
-        flush_after: Duration::from_millis(20),
+        report: ReportTimes {
+            flush_after: Duration::from_millis(20),
+            ..ReportTimes::default()
+        },
         ..ObserverTimes::default()
     }
 }
@@ -212,11 +216,13 @@ async fn only_an_answer_about_the_credential_gives_a_report() {
     assert_eq!(got, want);
 }
 
+/// The report task hangs in its call, so the queue fills. A call that waited for a place would not end.
 #[tokio::test]
 async fn a_call_does_not_wait_for_a_report() {
+    // The results alternate, so each call makes one report.
     let calls = Arc::new(AtomicUsize::new(0));
     let count = Arc::clone(&calls);
-    let agent = TestAgent::start(move |seen| match count.fetch_add(1, Ordering::SeqCst) {
+    let agent = TestAgent::start(move |seen| match count.fetch_add(1, Ordering::SeqCst) % 2 {
         0 => echo(seen),
         _ => answer(401),
     })
@@ -224,15 +230,17 @@ async fn a_call_does_not_wait_for_a_report() {
     let gateway = TestGateway::with_agent(observed(), &agent).await;
     gateway.host.hang_reports();
 
-    let started = std::time::Instant::now();
     assert_eq!(call(&gateway, "bot").await, 200);
-    let first = started.elapsed();
-    // The report task is now in a call with no answer.
+    // The report task is now in a call with no answer, and the queue is empty.
     wait_until(|| gateway.host.report_calls() == 1).await;
-    let started = std::time::Instant::now();
-    assert_eq!(call(&gateway, "bot").await, 502);
-    let both = first + started.elapsed();
-    assert!(both < Duration::from_secs(2), "{both:?}");
+    // These calls fill each place of the queue, and then two more calls find no place.
+    for n in 1..=REPORT_QUEUE + 2 {
+        let status = tokio::time::timeout(Duration::from_secs(10), call(&gateway, "bot"))
+            .await
+            .unwrap_or_else(|_| panic!("call {n} waited for a report"));
+        assert_eq!(status, if n % 2 == 0 { 200 } else { 502 }, "call {n}");
+    }
+    assert_eq!(gateway.host.report_calls(), 1);
 }
 
 // ---- Acceptance criteria over HTTP ----------------------------------------------------------------

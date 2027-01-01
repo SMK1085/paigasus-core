@@ -18,11 +18,10 @@ use paigasus_proto::paigasus::agents::v1 as pb;
 use paigasus_proto::paigasus::agents::v1::agent_route_service_client::AgentRouteServiceClient;
 use tonic::metadata::{Ascii, MetadataValue};
 use tonic::transport::Channel;
-use tonic::{Code, Request};
 use uuid::Uuid;
 
 use super::AgentHostAddress;
-use crate::adapters::iam::client::with_correlation;
+use super::link::AgentLink;
 use crate::adapters::policy_source::iam::read_service_bearer;
 use crate::domain::agent_routes::{AgentProtocol, AgentRoute, AgentRouteSource, AgentSourceError, CredentialResult, EntryPath, OrgAgentRoutes, SealedAgentCredential};
 use crate::domain::model_routes::SealedSecret;
@@ -68,9 +67,7 @@ impl LinkCredential {
 /// Reads the routes from the agent host.
 pub struct GrpcAgentRouteSource {
     client: AgentRouteServiceClient<Channel>,
-    credential: LinkCredential,
-    call_timeout: Duration,
-    address: Arc<AgentHostAddress>,
+    link: AgentLink,
 }
 
 impl GrpcAgentRouteSource {
@@ -78,9 +75,7 @@ impl GrpcAgentRouteSource {
     pub fn new(channel: Channel, credential: LinkCredential, call_timeout: Duration, address: Arc<AgentHostAddress>) -> Self {
         Self {
             client: AgentRouteServiceClient::new(channel).max_decoding_message_size(AGENT_ROUTES_DECODE_LIMIT),
-            credential,
-            call_timeout,
-            address,
+            link: AgentLink::new(credential, call_timeout, address),
         }
     }
 }
@@ -88,26 +83,17 @@ impl GrpcAgentRouteSource {
 #[async_trait]
 impl AgentRouteSource for GrpcAgentRouteSource {
     async fn routes(&self, org: Uuid) -> Result<OrgAgentRoutes, AgentSourceError> {
-        if self.address.addresses().is_none() {
-            return Err(AgentSourceError::Unresolved);
-        }
-        let bearer = self.credential.read().await.map_err(AgentSourceError::Unavailable)?;
-        let mut req = with_correlation(Request::new(pb::ListAgentRoutesRequest {
-            org_prn: format!("prn:pgs:iam:::organization/{}", org.hyphenated()),
-            // SMA-1045: without this, the host leaves out each agent that has a credential.
-            accepts_sealed_credentials: true,
-        }));
-        req.metadata_mut().insert("authorization", bearer);
-        // The timer covers the complete call: the connection, the headers, the message and the trailers.
-        let answer = tokio::time::timeout(self.call_timeout, self.client.clone().list_agent_routes(req))
-            .await
-            .map_err(|_| AgentSourceError::Unavailable("the call timed out".to_owned()))?;
-        match answer {
-            Ok(resp) => routes_from_response(org, resp.into_inner()),
-            Err(status) if status.code() == Code::Unimplemented => Err(AgentSourceError::Unsupported),
-            // The message of the status can hold text of the peer. The code is sufficient.
-            Err(status) => Err(AgentSourceError::Unavailable(format!("agent host {:?}", status.code()))),
-        }
+        let request = self
+            .link
+            .request(pb::ListAgentRoutesRequest {
+                org_prn: format!("prn:pgs:iam:::organization/{}", org.hyphenated()),
+                // SMA-1045: without this, the host leaves out each agent that has a credential.
+                accepts_sealed_credentials: true,
+            })
+            .await?;
+        let mut client = self.client.clone();
+        let answer = self.link.answer(client.list_agent_routes(request)).await?;
+        routes_from_response(org, answer)
     }
 }
 

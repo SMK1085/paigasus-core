@@ -634,10 +634,10 @@ mod tests {
             first_delay_max: Duration::from_secs(15),
             ..settings(4)
         };
-        let run = Run::start(settings, reachable, |_, _| {});
-        tokio::time::sleep_until(run.start + Duration::from_millis(15_001)).await;
-        let claims = run.source.claims();
-        assert_eq!(claims.len(), 1);
-        assert!(claims[0].at - run.start <= Duration::from_millis(15_001));
+        let runs: Vec<Run> = (0..8).map(|_| Run::start(settings, reachable, |_, _| {})).collect();
+        tokio::time::sleep(Duration::from_millis(15_001)).await;
+        let delays: Vec<Duration> = runs.iter().map(|run| run.source.claims().first().expect("a claim").at - run.start).collect();
+        // The delay is random, so the replicas do not all ask at the same moment.
+        assert!(delays.iter().any(|delay| *delay != delays[0]), "{delays:?}");
     }
 }

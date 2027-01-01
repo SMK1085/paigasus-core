@@ -224,7 +224,7 @@ impl AgentRuntime {
             let settings = ProbeWorkerSettings {
                 tick: times.tick,
                 first_delay_max: times.first_delay_max,
-                host_pause: times.host_pause,
+                host_pause: times.report.host_pause,
                 max_parallel: config.probe.max_parallel as usize,
                 probe_limit: limit,
             };
@@ -234,10 +234,7 @@ impl AgentRuntime {
             worker,
             queue,
             source: Arc::clone(&self.observations),
-            times: ReportTimes {
-                flush_after: times.flush_after,
-                host_pause: times.host_pause,
-            },
+            times: times.report,
         };
         (CallReports::new(sender, times.holdback), observer)
     }
@@ -286,8 +283,8 @@ impl AgentRuntime {
 pub struct ObserverTimes {
     pub tick: Duration,
     pub first_delay_max: Duration,
-    pub host_pause: Duration,
-    pub flush_after: Duration,
+    /// The times of the report task. Its `host_pause` is also the pause of the probe worker.
+    pub report: ReportTimes,
     pub holdback: Duration,
 }
 
@@ -296,8 +293,7 @@ impl Default for ObserverTimes {
         Self {
             tick: Duration::from_secs(15),
             first_delay_max: Duration::from_secs(15),
-            host_pause: Duration::from_secs(300),
-            flush_after: Duration::from_secs(1),
+            report: ReportTimes::default(),
             holdback: Duration::from_secs(60),
         }
     }
@@ -1558,6 +1554,17 @@ mod mcp_tests {
             first_delay_max: Duration::ZERO,
             ..ObserverTimes::default()
         }
+    }
+
+    #[test]
+    fn the_production_times_of_the_probe_and_of_the_reports() {
+        let ObserverTimes {
+            tick,
+            first_delay_max,
+            report: ReportTimes { flush_after, host_pause },
+            holdback,
+        } = ObserverTimes::default();
+        assert_eq!([tick, first_delay_max, host_pause, flush_after, holdback], [15, 15, 300, 1, 60].map(Duration::from_secs));
     }
 
     /// SMA-1047: a defect of an optional probe must not stop the model traffic.

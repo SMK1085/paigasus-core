@@ -2,8 +2,7 @@
 
 //! The probe claim and the observation report over `AgentRouteService` of the agent host (SMA-1047).
 //!
-//! It uses the link of [`source`](super): the same credential, read for each call, and no call while the
-//! name of the agent host is not resolved.
+//! Each call uses the rules of the link of the route source: see `link`.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -14,20 +13,17 @@ use paigasus_kernel::Prn;
 use paigasus_proto::paigasus::agents::v1 as pb;
 use paigasus_proto::paigasus::agents::v1::agent_route_service_client::AgentRouteServiceClient;
 use tonic::transport::Channel;
-use tonic::{Code, Request, Response, Status};
 
 use super::AgentHostAddress;
+use super::link::AgentLink;
 use super::source::{LinkCredential, agent_id_of};
-use crate::adapters::iam::client::with_correlation;
 use crate::domain::agent_probe::{AgentObservations, ClaimedWork, Observation, ObservationReport, ProbeFailure, ProbeWork};
 use crate::domain::agent_routes::{AgentSourceError, CredentialResult};
 
 /// Claims probe work and sends reports.
 pub struct GrpcAgentObservations {
     client: AgentRouteServiceClient<Channel>,
-    credential: LinkCredential,
-    call_timeout: Duration,
-    address: Arc<AgentHostAddress>,
+    link: AgentLink,
 }
 
 impl GrpcAgentObservations {
@@ -35,31 +31,7 @@ impl GrpcAgentObservations {
     pub fn new(channel: Channel, credential: LinkCredential, call_timeout: Duration, address: Arc<AgentHostAddress>) -> Self {
         Self {
             client: AgentRouteServiceClient::new(channel),
-            credential,
-            call_timeout,
-            address,
-        }
-    }
-
-    /// A request with the credential of the link.
-    async fn request<T>(&self, message: T) -> Result<Request<T>, AgentSourceError> {
-        if self.address.addresses().is_none() {
-            return Err(AgentSourceError::Unresolved);
-        }
-        let bearer = self.credential.read().await.map_err(AgentSourceError::Unavailable)?;
-        let mut request = with_correlation(Request::new(message));
-        request.metadata_mut().insert("authorization", bearer);
-        Ok(request)
-    }
-
-    /// Wait for one call. The timer covers the complete call.
-    async fn answer<T>(&self, call: impl Future<Output = Result<Response<T>, Status>> + Send) -> Result<T, AgentSourceError> {
-        match tokio::time::timeout(self.call_timeout, call).await {
-            Err(_) => Err(AgentSourceError::Unavailable("the call timed out".to_owned())),
-            Ok(Ok(response)) => Ok(response.into_inner()),
-            Ok(Err(status)) if status.code() == Code::Unimplemented => Err(AgentSourceError::Unsupported),
-            // The message of the status can hold text of the peer. The code is sufficient.
-            Ok(Err(status)) => Err(AgentSourceError::Unavailable(format!("agent host {:?}", status.code()))),
+            link: AgentLink::new(credential, call_timeout, address),
         }
     }
 }
@@ -68,24 +40,26 @@ impl GrpcAgentObservations {
 impl AgentObservations for GrpcAgentObservations {
     async fn claim(&self, max: u32) -> Result<ClaimedWork, AgentSourceError> {
         let request = self
+            .link
             .request(pb::ClaimAgentProbesRequest {
                 max,
                 kinds: vec![pb::AgentProbeKind::Health as i32],
             })
             .await?;
         let mut client = self.client.clone();
-        let answer = self.answer(client.claim_agent_probes(request)).await?;
+        let answer = self.link.answer(client.claim_agent_probes(request)).await?;
         Ok(work_from_response(answer))
     }
 
     async fn report(&self, reports: &[ObservationReport]) -> Result<(), AgentSourceError> {
         let request = self
+            .link
             .request(pb::ReportAgentObservationsRequest {
                 reports: reports.iter().map(report_on_the_wire).collect(),
             })
             .await?;
         let mut client = self.client.clone();
-        self.answer(client.report_agent_observations(request)).await.map(drop)
+        self.link.answer(client.report_agent_observations(request)).await.map(drop)
     }
 }
 

@@ -242,7 +242,7 @@ time. When the metric `agent_host_agent_probe_lag_seconds` of the agent host is 
 |---|---|
 | `address-refused` | The gateway does not permit the scheme or the address for the organization, or the URL has user info. The probe makes no connection. |
 | `dns-failed` | The host name does not resolve. |
-| `connect-failed` | The connection failed. Also each DNS fault that the gateway cannot tell from a connection fault. |
+| `connect-failed` | The connection failed, or it ended before a valid answer, also during the TLS handshake. Also each DNS fault that the gateway cannot tell from a connection fault. |
 | `tls-failed` | The TLS handshake or the certificate failed. |
 | `timeout` | No answer in `timeout_ms`, or no connection in `agents.connect_timeout_ms`. |
 | `redirect` | The health path answered with a 3xx status. |
