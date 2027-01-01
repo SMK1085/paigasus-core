@@ -2,8 +2,18 @@
 //
 // The fixed texts of an external agent (SMA-1041). CLIENT-SAFE. No text repeats a message of the agent
 // host. An error that has no text here uses the copy of the zone (error-copy.ts).
+import type { BadgeTone } from '@paigasus/ui';
+import type { ExternalStatus } from '../../lib/external-status';
 import type { ChangeExternalResult, ExternalFailure, ExternalField, ExternalInvalid } from '../(console)/orgs/[org]/agents/external/external-state';
 import { PRESENTATION_COPY } from './error-copy';
+
+/** The one status of an external agent (SMA-1047). */
+export const EXTERNAL_STATUS_COPY: Readonly<Record<ExternalStatus, { readonly text: string; readonly tone: BadgeTone }>> = {
+  'not-checked': { text: 'Not checked', tone: 'muted' },
+  reachable: { text: 'Reachable', tone: 'neutral' },
+  'not-reachable': { text: 'Not reachable', tone: 'warning' },
+  'not-authorized': { text: 'Not authorized', tone: 'warning' },
+};
 
 /** The text at a field that the console or the host refuses. */
 export const EXTERNAL_FIELD_COPY: Readonly<Record<ExternalField, string>> = {

@@ -8,8 +8,9 @@
 // `address_redacted`.
 import 'server-only';
 import { organizationPrn, parseAgentPrn } from '@paigasus/console-core';
-import { AgentEntryPath, AgentReachability, ExternalAgentProtocol, type ExternalAgent } from '@paigasus/sdk/agents';
+import { AgentCredentialResult, AgentEntryPath, AgentReachability, ExternalAgentProtocol, type ExternalAgent } from '@paigasus/sdk/agents';
 import type { EntryPathName } from '../app/(console)/orgs/[org]/agents/external/external-state';
+import { externalStatusOf, type CredentialOutcome, type ExternalStatus, type Reachability } from './external-status';
 import { timeOf } from './time';
 
 export type ExternalAgentRow = {
@@ -20,7 +21,9 @@ export type ExternalAgentRow = {
   readonly protocol: string;
   readonly enabled: boolean;
   readonly archived: boolean;
-  readonly health: string;
+  readonly status: ExternalStatus;
+  /** The time of the last check of the gateway, or `null` before the first check. */
+  readonly checked: string | null;
 };
 
 export type ExternalAgentView = ExternalAgentRow & {
@@ -39,7 +42,6 @@ export type ExternalAgentView = ExternalAgentRow & {
   readonly created: string | null;
   readonly updated: string | null;
   readonly archivedAt: string | null;
-  readonly checked: string | null;
 };
 
 const ENTRY_PATHS: ReadonlyMap<AgentEntryPath, EntryPathName> = new Map([
@@ -54,19 +56,15 @@ export function originOf(url: string): string | null {
   return parsed.protocol === 'https:' || parsed.protocol === 'http:' ? parsed.origin : null;
 }
 
-function healthOf(value: AgentReachability | undefined): string {
-  switch (value) {
-    case undefined:
-    case AgentReachability.UNSPECIFIED:
-    case AgentReachability.NOT_CHECKED:
-      return 'Not checked';
-    case AgentReachability.REACHABLE:
-      return 'Reachable';
-    case AgentReachability.NOT_REACHABLE:
-      return 'Not reachable';
-    default:
-      return 'Unknown';
-  }
+// An absent or unknown value says nothing about the agent.
+function reachabilityOf(value: AgentReachability | undefined): Reachability {
+  if (value === AgentReachability.REACHABLE) return 'reachable';
+  return value === AgentReachability.NOT_REACHABLE ? 'not-reachable' : 'not-checked';
+}
+
+function credentialOutcomeOf(value: AgentCredentialResult | undefined): CredentialOutcome {
+  if (value === AgentCredentialResult.ACCEPTED) return 'accepted';
+  return value === AgentCredentialResult.REFUSED ? 'refused' : 'not-known';
 }
 
 /** `null` for an agent of another organization, or for a PRN that this app cannot read. */
@@ -80,7 +78,8 @@ export function toExternalRow(orgId: string, agent: ExternalAgent): ExternalAgen
     protocol: agent.protocol === ExternalAgentProtocol.AG_UI ? 'AG-UI' : 'Unknown',
     enabled: agent.enabled,
     archived: agent.archiveTime !== undefined,
-    health: healthOf(agent.observation?.reachability),
+    status: externalStatusOf(reachabilityOf(agent.observation?.reachability), agent.observation?.reachabilityReason ?? '', credentialOutcomeOf(agent.observation?.credentialResult)),
+    checked: timeOf(agent.observation?.lastCheckTime),
   };
 }
 
@@ -100,6 +99,5 @@ export function toExternalView(orgId: string, agent: ExternalAgent): ExternalAge
     created: timeOf(agent.createTime),
     updated: timeOf(agent.updateTime),
     archivedAt: timeOf(agent.archiveTime),
-    checked: timeOf(agent.observation?.lastCheckTime),
   };
 }

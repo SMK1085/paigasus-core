@@ -10,6 +10,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ZoneProvider } from '@paigasus/app-shell';
 import { organizationPrn, resetDiscoveryForTest } from '@paigasus/console-core';
+import { AgentCredentialResult, AgentReachability } from '@paigasus/sdk/agents';
 import { ToastProvider } from '@paigasus/ui';
 import { agentsError, createFakeExternalAgents, type FakeAgentsHandlers, type FakeExternalAgentsOptions } from '@paigasus/console-core/testing';
 import { agentPrn } from '../../lib/agent-prn';
@@ -51,6 +52,9 @@ const CAPS = ['agents.registry', 'agents.external'];
 const CAPS_CREDENTIAL = [...CAPS, 'agents.external.credential'];
 const AGENTS = `/agents/orgs/${ORG}/agents`;
 const PRN = agentPrn(ORG, AGENT);
+/** 2026-12-31T08:00:00Z. */
+const CHECK = 1_798_704_000n;
+const CHECK_ISO = '2026-12-31T08:00:00Z';
 
 let env: IntegrationEnv;
 
@@ -138,6 +142,35 @@ describe('the section "External agents"', () => {
     expect(html.slice(html.indexOf('data-testid="agent-table"'), html.indexOf('data-testid="external-agents-section"'))).not.toContain('planner');
     // An address is never a link.
     expect(html).not.toContain('href="http');
+  });
+
+  it.each([
+    ['http-401', 'Not authorized'],
+    ['timeout', 'Not reachable'],
+  ])('shows one status for a refused credential and the reason %s: %s', async (reason, text) => {
+    world({
+      seeds: [
+        {
+          id: AGENT,
+          label: 'planner',
+          url: 'https://a.example.com/',
+          reachability: AgentReachability.NOT_REACHABLE,
+          reachabilityReason: reason,
+          lastCheckTime: CHECK,
+          credentialResult: AgentCredentialResult.REFUSED,
+        },
+      ],
+    });
+    const external = section(await list());
+    expect(external).toContain(`>${text}<`);
+    expect(external).toContain(`<time dateTime="${CHECK_ISO}"`);
+    expect(external).not.toContain(reason);
+  });
+
+  it('shows "Reachable" for an observation with no credential field, as an old agent host sends it', async () => {
+    const old = { agentPrn: PRN, orgPrn: organizationPrn(ORG), label: 'planner', url: 'https://a.example.com/', observation: { reachability: AgentReachability.REACHABLE } };
+    world({}, { listExternalAgents: () => ({ agents: [old], nextPageToken: '' }) });
+    expect(section(await list())).toContain('>Reachable<');
   });
 
   it('is absent, with no call and no error, on a host with no agents.external', async () => {

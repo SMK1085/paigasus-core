@@ -17,7 +17,8 @@ function rowOf(orgId: string, agent: ExternalAgentRow): ExternalAgentTableRow {
     protocol: agent.protocol,
     enabled: agent.enabled,
     archived: agent.archived,
-    health: agent.health,
+    status: agent.status,
+    checked: agent.checked,
     href: externalAgentPath(orgId, agent.id),
   };
 }

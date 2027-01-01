@@ -7,7 +7,7 @@ import type { ReactElement, ReactNode } from 'react';
 import { DateTime, SectionCard } from '@paigasus/ui';
 import type { EntryPathName } from '../(console)/orgs/[org]/agents/external/external-state';
 import type { ExternalAgentView } from '../../lib/external-view';
-import { ExternalAgentState, UNKNOWN_FRAMEWORK } from './external-agent-state';
+import { ExternalAgentState, ExternalAgentStatus, UNKNOWN_FRAMEWORK } from './external-agent-state';
 import { Untrusted } from './untrusted';
 
 const ENTRY_PATH_TEXT: Readonly<Record<EntryPathName, string>> = { interactive: 'Interactive', 'agent-call': 'Call of a different agent', inbox: 'Inbox' };
@@ -88,7 +88,9 @@ export function ExternalAgentDetails({ agent, actions, credential, access }: Ext
       {access}
       <SectionCard title="Observed state" data-testid="external-agent-observed">
         <dl className={LIST_CLASS}>
-          <Row label="Health">{agent.health}</Row>
+          <Row label="Status">
+            <ExternalAgentStatus status={agent.status} />
+          </Row>
           {agent.checked === null ? null : (
             <Row label="Last check">
               <DateTime value={agent.checked} fallback={null} />
