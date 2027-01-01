@@ -550,7 +550,7 @@ org.
 11. A tenant does not see a record on `_none`.
 12. With the record path off, the log grows with each request, and it holds text that a caller selects.
 13. A client that closes the connection during the body read gives a record with `input_refused` and status 400,
-    although no client got that answer. This is measured on macOS. See the test
+    although no client got that answer. This is measured on macOS and on Linux. See the test
     `a_closed_client_gives_exactly_one_record`.
 
 The stream keeps a record for 30 days at most, and for a shorter time when it is at a size limit.

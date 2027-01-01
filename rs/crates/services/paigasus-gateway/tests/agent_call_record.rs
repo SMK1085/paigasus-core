@@ -405,8 +405,7 @@ async fn a_closed_client_gives_exactly_one_record() {
     assert_eq!((r.reason, r.status, r.stream, r.stream_end), (Some(CallReason::ClientClosed), 0, false, None));
     assert_eq!((r.agent_id, r.label.as_str(), r.org_id), (Some(Uuid::from_u128(1)), "bot", Some(ORG)));
 
-    // During the body read. The read fails before the server drops the request. Measured on macOS only.
-    // If Linux CI gives `CLIENT_CLOSED` with status 0, accept the two exact pairs and write the reason here.
+    // During the body read. The read fails before the server drops the request (measured on macOS and on Linux).
     let gateway = TestGateway::with_agent(Setup::default(), &agent).await;
     let connection = client(&gateway, &body[..10], body.len()).await;
     until(|| !gateway.iam.asked().is_empty()).await;
