@@ -28,7 +28,7 @@ use crate::application::charge_guard::ChargeSource;
 use crate::application::warn_limit::WarnLimiter;
 use crate::config::JudgeBilling;
 use crate::domain::detectors::{DetectBatch, Detector, DetectorError, Subject};
-use crate::domain::judge::{DETECTOR_JUDGE, JUDGE_BLOCK, JudgeError, JudgeFailure, JudgeFinding, JudgeInput, JudgeModel, PROMPT_VERSION, TokenUsage};
+use crate::domain::judge::{DETECTOR_JUDGE, JUDGE_BLOCK, JudgeError, JudgeFailure, JudgeFinding, JudgeInput, JudgeModel, PROMPT_VERSION, SendMark, TokenUsage};
 use crate::domain::limits::MAX_TOKENS_PER_CHARGE;
 
 /// One warn per failure member in this window, per process (D7).
@@ -135,7 +135,9 @@ impl JudgeDetector {
             let outcome = if hit.block { "cache_block" } else { "cache_allow" };
             return (verdict_finding(&hit).into_iter().collect(), Some(outcome));
         }
-        match self.model.judge(&input, batch.deadline).await {
+        // One mark for one call. The usage record of the judge will read it.
+        let sent = SendMark::default();
+        match self.model.judge(&input, batch.deadline, &sent).await {
             Ok(v) => {
                 self.bill(batch, &input, v.usage);
                 let cached = CachedVerdict {
@@ -149,7 +151,8 @@ impl JudgeDetector {
                 let outcome = if v.block { "block" } else { "allow" };
                 (verdict_finding(&cached).into_iter().collect(), Some(outcome))
             }
-            Err(JudgeError(failure)) => self.fail(batch, failure),
+            // What the failed call used is not charged (SMA-1171).
+            Err(JudgeError { failure, .. }) => self.fail(batch, failure),
         }
     }
 
@@ -239,7 +242,7 @@ mod tests {
     use super::*;
     use crate::application::tool_policy::testing::{FakeModel, ProbeCharger};
     use crate::domain::detectors::Caller;
-    use crate::domain::judge::{Category, Verdict};
+    use crate::domain::judge::{Category, JudgeUsed, Verdict};
     use crate::domain::limits::SystemClock;
 
     const ORG: Uuid = Uuid::from_u128(0x0190a100_0000_7000_8000_0000000000a1);
@@ -287,6 +290,7 @@ mod tests {
                 prompt: t - 1,
                 completion: 1,
                 total: t,
+                cached: None,
             }),
         })
     }
@@ -426,7 +430,14 @@ mod tests {
             let snapshotter = recorder.snapshotter();
             let _local = metrics::set_default_local_recorder(&recorder);
             let probe = ProbeCharger::new();
-            let d = detector(FakeModel::new(vec![Err(JudgeError(failure))]), JudgeBilling::Tenant, Severity::Low, 4);
+            // SMA-1171: the failure says that the vendor billed 1000 tokens. It still charges 0.
+            let used = JudgeUsed::Reported(TokenUsage {
+                prompt: 900,
+                completion: 100,
+                total: 1000,
+                cached: None,
+            });
+            let d = detector(FakeModel::new(vec![Err(JudgeError { failure, used })]), JudgeBilling::Tenant, Severity::Low, 4);
             let out = d.detect(one_call(Some(probe.clone()))).await.expect("never Err");
             assert_eq!(out.len(), 1);
             assert_eq!(out[0].len(), 1, "{failure:?}");
@@ -437,6 +448,7 @@ mod tests {
             let c = Counters::take(&snapshotter);
             assert_eq!(c.calls(failure.as_str()), Some(1));
             assert_eq!(probe.total(), 0, "a failure charges nothing");
+            assert_eq!((c.tokens("tenant"), c.tokens("operator"), c.charged()), (None, None, None), "{failure:?}");
         }
     }
 
@@ -502,7 +514,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_failure_is_not_cached() {
-        let model = FakeModel::new(vec![Err(JudgeError(JudgeFailure::Transport)), verdict(true, Some(10))]);
+        let model = FakeModel::new(vec![Err(JudgeFailure::Transport.into()), verdict(true, Some(10))]);
         let d = detector(model.clone(), JudgeBilling::Tenant, Severity::High, 4);
         let first = d.detect(one_call(None)).await.expect("never Err");
         assert_eq!(first[0][0].version, "transport");
@@ -631,7 +643,8 @@ mod tests {
             "gate"
         }
 
-        async fn judge(&self, input: &JudgeInput, _deadline: Instant) -> Result<Verdict, JudgeError> {
+        async fn judge(&self, input: &JudgeInput, _deadline: Instant, sent: &SendMark) -> Result<Verdict, JudgeError> {
+            assert!(sent.mark());
             let now = self.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
             self.max.fetch_max(now, Ordering::SeqCst);
             if self.entered.fetch_add(1, Ordering::SeqCst) < 4 {
@@ -676,7 +689,7 @@ mod tests {
     #[tokio::test]
     async fn the_failure_warn_is_rate_limited_and_holds_no_content() {
         let (logs, _guard) = capture_logs();
-        let d = detector(FakeModel::new(vec![Err(JudgeError(JudgeFailure::Transport))]), JudgeBilling::Tenant, Severity::High, 4);
+        let d = detector(FakeModel::new(vec![Err(JudgeFailure::Transport.into())]), JudgeBilling::Tenant, Severity::High, 4);
         d.detect(one_call(None)).await.expect("never Err");
         d.detect(one_call(None)).await.expect("never Err");
         let text = logs.text();

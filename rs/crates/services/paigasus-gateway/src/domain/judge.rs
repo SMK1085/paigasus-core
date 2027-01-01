@@ -4,7 +4,7 @@
 //! The text of a request is never logged. `JudgeInput` prints lengths and a count only.
 
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use async_trait::async_trait;
 use paigasus_gateway_core::MessageText;
@@ -112,11 +112,36 @@ pub struct TokenUsage {
     pub prompt: u64,
     pub completion: u64,
     pub total: u64,
+    /// The part of `prompt` that the vendor read from its cache, when the vendor says it.
+    pub cached: Option<u64>,
 }
 
 impl TokenUsage {
     /// No tokens.
-    pub const ZERO: TokenUsage = TokenUsage { prompt: 0, completion: 0, total: 0 };
+    pub const ZERO: TokenUsage = TokenUsage {
+        prompt: 0,
+        completion: 0,
+        total: 0,
+        cached: None,
+    };
+}
+
+/// What a failed judge call used at the vendor (SMA-1171). It does not change the token charge:
+/// a failed call charges nothing. `Nothing` means "not sent", and it agrees with [`SendMark`]: a
+/// failed call says `Nothing` if and only if its mark is empty.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JudgeUsed {
+    /// No byte of the request body left the process: a call that was not sent, or a failure or a
+    /// time limit before the connection wrote the request.
+    Nothing,
+    /// The request left, and the status of the answer is not 200.
+    Unbilled,
+    /// The request left, and no complete answer arrived. The vendor can have got it or not.
+    Prompt,
+    /// A 200 answer with no usage numbers that the adapter can read.
+    Answer,
+    /// A 200 answer with usage numbers.
+    Reported(TokenUsage),
 }
 
 /// The verdict of the judge model.
@@ -179,7 +204,17 @@ impl JudgeFailure {
 
 /// The error of a judge call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct JudgeError(pub JudgeFailure);
+pub struct JudgeError {
+    pub failure: JudgeFailure,
+    pub used: JudgeUsed,
+}
+
+impl From<JudgeFailure> for JudgeError {
+    /// A failure of a call that used nothing.
+    fn from(failure: JudgeFailure) -> Self {
+        JudgeError { failure, used: JudgeUsed::Nothing }
+    }
+}
 
 /// The outcome names of the judge metric (D18): four verdict outcomes, the ten failures and
 /// `panicked`.
@@ -201,6 +236,34 @@ pub const JUDGE_OUTCOMES: [&str; 15] = [
     "panicked",
 ];
 
+/// When the request of one judge call left the process (SMA-1171). Use one mark for one call.
+///
+/// The mark means: the connection started to write the request. Before that, no byte of the request
+/// body left. After that, the client does not always know what arrived. Only the first mark counts.
+/// A closed mark that is empty stays empty, so a sender that gets `false` from [`SendMark::mark`]
+/// must not send. A clone shares the mark.
+#[derive(Debug, Default, Clone)]
+pub struct SendMark(Arc<OnceLock<Option<tokio::time::Instant>>>);
+
+impl SendMark {
+    /// Record that the request leaves now. `false` when the mark is closed: then do not send.
+    #[must_use]
+    pub fn mark(&self) -> bool {
+        self.0.get_or_init(|| Some(tokio::time::Instant::now())).is_some()
+    }
+
+    /// End the call: after this, [`SendMark::at`] does not change. `true` when a request left.
+    pub fn close(&self) -> bool {
+        self.0.get_or_init(|| None).is_some()
+    }
+
+    /// When the request left, or `None` when no request left.
+    #[must_use]
+    pub fn at(&self) -> Option<tokio::time::Instant> {
+        self.0.get().copied().flatten()
+    }
+}
+
 /// The judge model port.
 #[async_trait]
 pub trait JudgeModel: Send + Sync {
@@ -208,7 +271,11 @@ pub trait JudgeModel: Send + Sync {
     fn model_id(&self) -> &str;
 
     /// Judge one input before `deadline`.
-    async fn judge(&self, input: &JudgeInput, deadline: tokio::time::Instant) -> Result<Verdict, JudgeError>;
+    ///
+    /// An implementation marks `sent` when the request leaves, and not before (see [`SendMark`]).
+    /// A verdict has a mark. An error says [`JudgeUsed::Nothing`] if and only if `sent` is empty.
+    /// The mark does not change after the call ends or is dropped.
+    async fn judge(&self, input: &JudgeInput, deadline: tokio::time::Instant, sent: &SendMark) -> Result<Verdict, JudgeError>;
 }
 
 #[cfg(test)]
@@ -256,8 +323,32 @@ mod tests {
     }
 
     #[test]
+    fn a_closed_mark_takes_no_mark() {
+        let empty = SendMark::default();
+        assert!(!empty.close());
+        assert!(!empty.mark(), "do not send");
+        assert_eq!(empty.at(), None);
+        let sent = SendMark::default();
+        let other = sent.clone();
+        assert!(other.mark());
+        let at = sent.at();
+        assert!(at.is_some(), "a clone shares the mark");
+        assert!(sent.close());
+        assert!(sent.mark(), "the request left before the close");
+        assert_eq!(sent.at(), at);
+    }
+
+    #[test]
     fn zero_usage_is_all_zero() {
-        assert_eq!(TokenUsage::ZERO, TokenUsage { prompt: 0, completion: 0, total: 0 });
+        assert_eq!(
+            TokenUsage::ZERO,
+            TokenUsage {
+                prompt: 0,
+                completion: 0,
+                total: 0,
+                cached: None
+            }
+        );
     }
 
     #[test]
