@@ -440,6 +440,9 @@ async fn a_flood_of_bad_tokens_does_not_stop_a_valid_read() {
     assert_eq!(service.iam.pending.load(Ordering::SeqCst), MAX_AUTHENTICATIONS);
     let refused = flood.iter().filter(|task| task.is_finished()).count();
     assert_eq!(refused, 64 - MAX_AUTHENTICATIONS);
+    // The flood holds no place of a read.
+    let places: Vec<_> = (0..MAX_CALLS).map(|_| grpc.limits.enter().expect("each place of a read is free")).collect();
+    drop(places);
     // A call with no credential asks nothing and ends no waiting authentication.
     let status = grpc.get_usage_report(Request::new(report_request())).await.unwrap_err();
     assert_eq!(status.code(), Code::Unauthenticated);
