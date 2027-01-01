@@ -1139,6 +1139,25 @@ fn counted(series: &[Series], name: &str) -> Vec<(String, u64)> {
     all
 }
 
+/// The limit of the IAM steps drops the IAM call that runs. So no `gateway_iam_calls_total` sample
+/// shows it: only the usage read has the result `iam_unavailable`.
+#[test]
+fn an_iam_call_that_the_limit_of_the_steps_ends_gives_no_iam_call_metric() {
+    let (series, _logs) = recorded(true, async {
+        let service = service_with(FakeIam { hang: true, ..FakeIam::default() }, FakeReader::default());
+        service.grpc.get_usage_report(request(report_request())).await.unwrap_err();
+    });
+    assert!(series.iter().all(|(name, ..)| name != "gateway_iam_calls_total"), "{series:?}");
+    let reads: Vec<_> = series.iter().filter(|(name, ..)| name == "gateway_usage_reads_total").collect();
+    assert_eq!(reads.len(), 1, "{series:?}");
+    assert!(format!("{reads:?}").contains("iam_unavailable"), "{reads:?}");
+    // The control: a call that ends gives the sample.
+    let (series, _logs) = recorded(true, async {
+        allowed_service(FakeReader::default()).grpc.get_usage_report(request(report_request())).await.expect("a read");
+    });
+    assert!(series.iter().any(|(name, ..)| name == "gateway_iam_calls_total"), "{series:?}");
+}
+
 fn durations(series: &[Series]) -> usize {
     series
         .iter()

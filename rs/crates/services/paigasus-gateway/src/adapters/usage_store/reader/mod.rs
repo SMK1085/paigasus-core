@@ -77,7 +77,8 @@ pub struct PgUsageReader {
     warns: WarnLimiter<()>,
     /// The time of all statements of one read, from the moment that the read has its connection.
     /// It is the statement timeout: 5 s by default. With the wait for a connection and
-    /// [`BACKSTOP`], a read ends after 8 s, which is the limit of a call of the usage service.
+    /// [`BACKSTOP`], a read ends after at most 8 s. The usage service has the same limit for a read
+    /// at the store (`READ_LIMIT`), so its own limit does not end a read of this reader.
     budget: Duration,
 }
 
@@ -253,5 +254,12 @@ mod tests {
         assert_eq!(read_error(&Error::RowNotFound), UsageReadError::Unavailable);
         assert_eq!(read_error(&Error::Decode("x".into())), UsageReadError::InvalidData);
         assert_eq!(read_error(&Error::ColumnNotFound("x".into())), UsageReadError::InvalidData);
+    }
+
+    /// The reader ends each read in `READ_LIMIT` by itself: the wait for a connection, the budget
+    /// and the margin.
+    #[test]
+    fn the_limits_of_a_read_are_within_the_read_limit_of_the_service() {
+        assert!(READ_ACQUIRE_TIMEOUT + READ_STATEMENT_TIMEOUT + BACKSTOP <= crate::application::usage_read::limits::READ_LIMIT);
     }
 }

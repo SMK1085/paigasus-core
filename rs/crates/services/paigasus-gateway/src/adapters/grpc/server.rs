@@ -43,8 +43,10 @@ pub fn spawn_usage_server(listener: TcpListener, tls: Option<UsageGrpcTls>, serv
 fn spawn_with_limits(listener: TcpListener, tls: Option<UsageGrpcTls>, service: UsageGrpc, limits: ListenerLimits, shutdown: &watch::Receiver<()>, servers: &mut JoinSet<anyhow::Result<()>>) {
     let router = Server::builder()
         .layer(paigasus_observability::CorrelationLayer)
+        // The `GOAWAY` of the age limit. Do not set `max_connection_age_grace` of tonic: with it,
+        // tonic 0.14 sends no `GOAWAY`, and it drops the connection after the age and the grace
+        // time. The cut after the grace time is in `connections`.
         .max_connection_age(limits.max_age)
-        .max_connection_age_grace(limits.age_grace)
         .timeout(CALL_BACKSTOP)
         .http2_max_header_list_size(MAX_HEADER_LIST)
         .max_concurrent_streams(MAX_STREAMS_PER_CONNECTION)
@@ -87,6 +89,8 @@ async fn bounded_drain(serve: impl Future<Output = Result<(), tonic::transport::
 #[cfg(test)]
 mod tests {
     use std::net::SocketAddr;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     use paigasus_proto::paigasus::gateway::v1::usage_service_client::UsageServiceClient;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -198,24 +202,123 @@ mod tests {
         pings.abort();
     }
 
-    /// A read that is in flight at the age limit ends well, and the next one uses a new
-    /// connection.
+    const PREFACE: &[u8] = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n\0\0\0\x04\0\0\0\0\0";
+
+    /// Reads frames until a `GOAWAY`. `false`: the server ended the connection with none.
+    async fn reads_a_goaway(stream: &mut TcpStream) -> bool {
+        loop {
+            let mut header = [0u8; 9];
+            if stream.read_exact(&mut header).await.is_err() {
+                return false;
+            }
+            let length = u32::from_be_bytes([0, header[0], header[1], header[2]]);
+            let mut payload = vec![0u8; length as usize];
+            if stream.read_exact(&mut payload).await.is_err() {
+                return false;
+            }
+            if header[3] == 7 {
+                return true;
+            }
+        }
+    }
+
+    /// At the age limit the server asks the client to close the connection. A client that does not
+    /// do it is cut when the grace time is over, and not before.
     #[tokio::test]
-    async fn a_read_across_the_age_limit_ends_well_and_the_client_connects_again() {
+    async fn the_age_limit_sends_a_goaway_and_cuts_after_the_grace_time() {
         let limits = ListenerLimits {
-            per_peer: 2,
             max_age: Duration::from_secs(1),
-            age_grace: Duration::from_secs(10),
+            age_grace: Duration::from_secs(3),
             ..ListenerLimits::default()
         };
-        let listener = listen(limits, Duration::from_secs(2)).await;
-        let mut client = client(listener.addr).await;
+        let listener = listen(limits, Duration::ZERO).await;
         let started = Instant::now();
-        client.get_usage_report(request(report_request())).await.expect("a read across the age limit");
-        assert!(started.elapsed() >= Duration::from_secs(2));
-        for _ in 0..3 {
-            client.get_usage_report(request(report_request())).await.expect("a read on a new connection");
+        let mut stream = TcpStream::connect(listener.addr).await.expect("connect");
+        stream.write_all(PREFACE).await.expect("the preface");
+        assert!(tokio::time::timeout(Duration::from_secs(3), reads_a_goaway(&mut stream)).await.expect("a GOAWAY in time"), "no GOAWAY");
+        assert!(started.elapsed() >= Duration::from_millis(900), "{:?}", started.elapsed());
+        assert!(closed(&mut stream, Duration::from_secs(8)).await, "the connection stayed open");
+        assert!(started.elapsed() >= Duration::from_millis(3_900), "{:?}", started.elapsed());
+    }
+
+    /// A proxy that counts the connections of the client.
+    async fn counting_proxy(to: SocketAddr) -> (SocketAddr, Arc<AtomicUsize>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("an address");
+        let count = Arc::new(AtomicUsize::new(0));
+        let accepted = Arc::clone(&count);
+        tokio::spawn(async move {
+            while let Ok((mut from, _)) = listener.accept().await {
+                accepted.fetch_add(1, Ordering::SeqCst);
+                tokio::spawn(async move {
+                    let mut server = TcpStream::connect(to).await.expect("connect");
+                    let _ = tokio::io::copy_bidirectional(&mut from, &mut server).await;
+                });
+            }
+        });
+        (addr, count)
+    }
+
+    /// A read that is in flight at the age limit ends well. A read that starts after the limit
+    /// uses a new connection, also while the first one still runs, so no cut reaches it.
+    #[tokio::test]
+    async fn a_read_after_the_age_limit_uses_a_new_connection_and_is_not_cut() {
+        let limits = ListenerLimits {
+            max_age: Duration::from_secs(1),
+            age_grace: Duration::from_secs(2),
+            ..ListenerLimits::default()
+        };
+        let listener = listen(limits, Duration::from_millis(1_800)).await;
+        let (proxy, connections) = counting_proxy(listener.addr).await;
+        let mut first = client(proxy).await;
+        let mut second = first.clone();
+        let in_flight = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            first.get_usage_report(request(report_request())).await
+        });
+        // On the first connection this read would end after the cut at 3 s.
+        tokio::time::sleep(Duration::from_millis(1_600)).await;
+        // The client of tonic gives up a call that it did not send, while the first connection
+        // still drains: `CANCELLED`. The next call opens the new connection. The client of the
+        // console (connect-node) opens it for the first call.
+        if let Err(status) = second.get_usage_report(request(report_request())).await {
+            assert_eq!(status.code(), tonic::Code::Cancelled, "{status:?}");
+            second.get_usage_report(request(report_request())).await.expect("a read after the age limit");
         }
+        in_flight.await.expect("the task").expect("the read in flight at the age limit");
+        assert_eq!(connections.load(Ordering::SeqCst), 2);
+    }
+
+    /// The server states its bounds of streams and of header bytes in its first frame.
+    #[tokio::test]
+    async fn the_server_states_its_bounds_of_streams_and_headers() {
+        let listener = listen(ListenerLimits::default(), Duration::ZERO).await;
+        let mut stream = TcpStream::connect(listener.addr).await.expect("connect");
+        stream.write_all(PREFACE).await.expect("the preface");
+        let mut header = [0u8; 9];
+        stream.read_exact(&mut header).await.expect("a frame");
+        assert_eq!(header[3], 4, "the first frame is SETTINGS");
+        let mut payload = vec![0u8; u32::from_be_bytes([0, header[0], header[1], header[2]]) as usize];
+        stream.read_exact(&mut payload).await.expect("the settings");
+        let setting = |id: u16| {
+            payload
+                .as_chunks::<6>()
+                .0
+                .iter()
+                .find(|entry| u16::from_be_bytes([entry[0], entry[1]]) == id)
+                .map(|entry| u32::from_be_bytes([entry[2], entry[3], entry[4], entry[5]]))
+        };
+        // SETTINGS_MAX_CONCURRENT_STREAMS and SETTINGS_MAX_HEADER_LIST_SIZE.
+        assert_eq!((setting(3), setting(6)), (Some(32), Some(64 * 1024)));
+    }
+
+    #[tokio::test]
+    async fn a_request_above_64_kib_is_refused() {
+        let listener = listen(ListenerLimits::default(), Duration::ZERO).await;
+        let mut message = report_request();
+        message.filter.get_or_insert_default().model_name = "m".repeat(64 * 1024);
+        let status = client(listener.addr).await.get_usage_report(request(message)).await.unwrap_err();
+        assert_eq!(status.code(), tonic::Code::OutOfRange, "{status:?}");
     }
 
     /// A call that outlives the grace time is cut. The grace time of the listener is above the time
