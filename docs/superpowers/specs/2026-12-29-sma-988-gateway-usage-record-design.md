@@ -631,8 +631,8 @@ project. It has no field that selects the view. For each of the four calls:
 5. For a team or a project, an allowed `ReadUsage` is not enough, because IAM does not check the
    organization in the PRN. The gateway also reads the node (`GetTeam`, `GetProject`) with the
    credential of the caller. So `ReadUsage` at a team or a project also needs the right to read that
-   node. The usage of a removed team or project is readable only through the organization scope
-   with a filter. The gateway has no credential of its own for this read.
+   node. When IAM does not give the node, its usage is readable through the organization scope with
+   a filter. The gateway has no credential of its own for this read.
 
 A consequence of step 2: a policy that gives `ReadUsage` with no role grant is not visible to the
 gateway. A person with such a policy, with role grants of roles with no `ReadUsage` only, and with
@@ -653,7 +653,15 @@ result smaller. A filter with another principal gives an empty result. `GetUsage
 - A record with no team (an organization key or a person) is visible at the organization scope only.
 - The caller sends a Bearer token or an API key. DPoP is refused, as on the trace export.
 - An allowed read writes no audit row. IAM writes a denied row for a question that it denies. A page
-  load of a member or of an administrator causes no denied question.
+  sends two reads, the report and the filter lists, and each read asks its own questions. On an
+  organization page with no team or project filter, these cause no denied question: a person with
+  `ReadUsage` there, and a person whose role grants are all of roles with no `ReadUsage` and who has
+  `ReadOwnUsage`.
+- Each other person with no `ReadUsage` on the scope of the page causes two denied questions for one
+  page load. Examples are a `team_admin` on the organization page, and a member on a team or a project
+  page. The console does not show the tab of a team or a project to a person with no administrator role
+  there (SMA-1159), when it knows all the role grants of the person.
+  SMA-1160 removes the remaining denied questions.
 
 **Listener.** `grpc_addr` in the gateway configuration. When usage is on and it is not set, the gateway
 starts with a warning, writes the records, serves no reads and does not advertise `gateway.usage`

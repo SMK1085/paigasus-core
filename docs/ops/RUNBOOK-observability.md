@@ -361,6 +361,7 @@ below are **starting points** — tune `for:` durations and numeric thresholds p
 | `GatewayUsageStoreDown` | `min by (job) (gateway_usage_store_up) == 0` for 5m | warning |
 | `GatewayUsageRetentionBlocked` | `sum by (job) (increase(gateway_usage_retention_blocked_total[150m])) > 0` for 3h | warning |
 | `GatewayUsageReadsFailing` | in 30m at least 5 usage reads of the gateway, or of one of its replicas, have the result `store_unavailable`, `too_slow`, `error` or `cancelled`, and they are more than 20 % of these and the `ok` reads, for 2m | warning |
+| `GatewayUsageReadsIamUnavailable` | in 30m at least 5 usage reads of the gateway, or of one of its replicas, have the result `iam_unavailable`, and they are more than 20 % of these and the `ok` and failed reads, for 2m | warning |
 | `GatewayGrpcCertificateReloadFailing` | `sum by (job, instance) (increase(gateway_grpc_tls_reload_failures_total[3m])) > 0` for 15m | warning |
 | `GatewayGrpcCertificateExpiringSoon` | `min by (job, instance) (gateway_grpc_tls_certificate_expiry_timestamp_seconds) - time() < 86400` for 5m | warning |
 | `TargetDown` | `up == 0` for 2m | critical |
@@ -2739,13 +2740,31 @@ The rule reads this condition two times, and one of them is sufficient:
 The gateway gets one alert, with the label `job` and no label `instance`. Find the replica with the
 query in "Confirm".
 
-The alert does not count `denied`, `invalid` and `limited`: a caller can cause them at will. It does
-not count `iam_unavailable`: see `GatewayIamDependencyUnavailable` for an IAM fault. That alert does
-not fire when each IAM call ends in time but the calls of one read together take more than 4 s. Then
-only `gateway_usage_reads_total` with `iam_unavailable` shows it.
+The alert does not count `denied`, `invalid` and `limited`: a caller can cause them at will, and
+reads that wait for the database cause `limited`. It does not count `iam_unavailable`: the alert
+`GatewayUsageReadsIamUnavailable` reads it.
 
-**A high rate of `limited` together with `too_slow` or `cancelled` is the sign of a hanging store.**
-The reads that hang hold the 3 places at the database, and each other read gets `limited` after 2 s.
+**The results.** Each usage read has one `result` in `gateway_usage_reads_total`.
+
+| `result` | When the gateway records it | Alert that counts it as a fault |
+|---|---|---|
+| `ok` | The read answered. A record that does not exist is also `ok` | None. Both alerts count it as a good read |
+| `denied` | No usable credential, the DPoP scheme, no right, or an API key outside its scope | No alert |
+| `invalid` | A field of the request is not valid, or the database refused a value, or the model filter is not possible for the range | No alert |
+| `limited` | A bound of the calls was full, or the read got no place at the database in 2 s | No alert |
+| `iam_unavailable` | An IAM call gave no usable decision (for example it did not answer, or it answered `Internal`), or the IAM steps did not end in 4 s | `GatewayUsageReadsIamUnavailable` |
+| `store_unavailable` | The database has no migration yet, no connection in 2 s, a failed statement, or no answer at all 6 s after the read got its connection | `GatewayUsageReadsFailing` |
+| `too_slow` | The database stopped a statement (SQLSTATE `57014`). All statements of one read have 5 s together. A database that gives no answer cannot say this | `GatewayUsageReadsFailing` |
+| `error` | Stored data that the gateway cannot read, or a defect of the gateway | `GatewayUsageReadsFailing` |
+| `cancelled` | The call ended with no answer: the client gave up, the connection closed, or the server ended the call after 14.5 s | `GatewayUsageReadsFailing` |
+
+The usage service also has a limit of 8 s for a read at the database, which gives `too_slow`. The
+reader ends each read at its own limits first, so this limit does not occur in practice.
+
+**The sign of a database that gives no answer is `store_unavailable`, together with `limited`.**
+Each read that hangs holds one of the 3 places at the database for at most 8 s. Each other read waits
+2 s for a place and then gets `limited`. A client that gives up first gives `cancelled`. A database
+that answers but is slow, or a locked table, gives `too_slow`.
 
 A client can also end its own calls, and they count as `cancelled`. So look at the other results and
 at `gateway_usage_store_up` before you look for a fault in the database.
@@ -2762,19 +2781,49 @@ fault that they share, for example the database. Then look at `gateway_usage_sto
 
 **Remediation.**
 
-- `cancelled`: the client gave up before the answer, or the time limit of the server ended the call.
-  The console waits 10 s, and one call can take 14 s. `gateway_usage_abandoned_reads_total` counts
-  the reads of the database that ended after their call: `too_slow` or `store_unavailable` there
-  shows a slow or failed database. A read of the database goes on after a cancel, and it keeps its
-  place until it ends. This counter has no alert of its own: each read that it counts belongs to a
+- `cancelled`: the client gave up before the answer, the connection closed, or the server ended the
+  call after 14.5 s. The console waits 15 s, and one call can take 14 s.
+  `gateway_usage_abandoned_reads_total` counts the reads of the database that ended after their
+  call: `too_slow` or `store_unavailable` there shows a slow or failed database. A read of the
+  database goes on after a cancel, and it keeps its place until it ends. This counter has no alert of its own: each read that it counts belongs to a
   call that counts as `cancelled`, which the alert reads.
-- `store_unavailable`: the database does not answer, or it is too busy. See
-  `GatewayUsageStoreDown`.
-- `too_slow`: a statement of a read stopped after 5 s, or a read reached its limit of 8 s.
-  A long time range or a large scope reads many rows. Look at the load of the database, and see "Read times" in
+- `store_unavailable`: the database does not answer, refuses a connection or a statement, or has no
+  migration yet. See `GatewayUsageStoreDown`, and find `a read of the usage store` in the log.
+- `too_slow`: the database stopped a statement of a read, usually because the statements of the read
+  took more than 5 s. A long time range or a large scope reads many rows. Look at the load and the
+  locks of the database, and see "Read times" in
   [`RUNBOOK-gateway-usage.md`](./RUNBOOK-gateway-usage.md).
 - `error`: find the `usage read` lines with the result `error` in the gateway log. The warnings of
   the reader near them name the cause. This is a defect or stored data that the gateway cannot read.
+
+### `GatewayUsageReadsIamUnavailable` — usage reads get no IAM decision (warning)
+
+**Meaning.** In the last 30 minutes at least 5 usage reads had the result `iam_unavailable`. They are
+more than 20 % of these reads and of the reads that succeeded or failed. The Usage and Spend pages
+show an error for these reads. The rule reads the condition for all replicas of one `job` together
+and for one replica alone, as `GatewayUsageReadsFailing` does. The alert has the label `job` and no
+label `instance`.
+
+**First step.** If `GatewayIamDependencyUnavailable` also fires, work on that alert.
+
+**That alert does not see each fault.** It reads the IAM calls with the result `unavailable`. An IAM
+call that answers `Internal` has the result `error` there. An IAM call that the 4 s limit of the IAM
+steps ends is not counted there at all. This occurs when `iam.call_timeout_ms` is above 4000, or when
+several slow calls of one read use the 4 s together.
+
+**Confirm.** Find the replica, and look at the IAM calls:
+
+```promql
+sum by (instance, result) (increase(gateway_usage_reads_total{job="<job>"}[30m]))
+sum by (operation, result) (increase(gateway_iam_calls_total{job="<job>"}[30m]))
+```
+
+The gateway log has the line `the IAM steps of a usage read did not end within their time limit`
+for a read that the 4 s limit ended. For most other IAM faults the gateway writes no line of its own,
+so use the metric and the log of IAM.
+
+**Remediation.** Look at the health and the log of IAM, and at the network path from the gateway to
+IAM. If IAM is only slow, look at its database and its load.
 
 ### `GatewayGrpcCertificateReloadFailing` — the gRPC certificate cannot be reloaded (warning)
 

@@ -189,8 +189,8 @@ files.
 Set `PAIGASUS_GATEWAY_GRPC_URL` in the gateway console. With a private CA, also set
 `PAIGASUS_GATEWAY_GRPC_CA_PATH`. This CA replaces the default roots for this connection.
 
-The reads use at most four connections for each replica, and the writer uses at most two. A
-statement stops after 5 s.
+The reads use at most four connections for each replica. The writes and the maintenance use at most
+two. A statement stops after 5 s.
 
 **Bounds of one replica.** A read above a bound of the calls gets `rate-limited`, and the caller can
 try again. The result is `limited` in `gateway_usage_reads_total`.
@@ -207,19 +207,28 @@ try again. The result is `limited` in `gateway_usage_reads_total`.
 A read keeps its place at the database until it ends, also when its caller went away. A token above
 32 KiB is refused.
 
-**Connections.** The gateway closes a connection that sends no call for 10 s, or that has no call for
-5 minutes. At 10 minutes it asks the client to close the connection. The calls in flight then get
-15.5 s more, and after that the gateway closes the connection. The console opens a new connection.
-This is usual traffic.
+**Connections.** The gateway limits the time of each connection. A new connection that sends no call
+for 10 s is closed. A connection that has no call for 5 minutes is also closed. These two closes send
+no `GOAWAY`. A client can lose a call that it sends at the same moment.
+
+At 10 minutes the gateway sends a `GOAWAY`. A client opens no new call on that connection after the
+`GOAWAY`. The calls in flight go on, and the console sends its next call on a new connection. A
+connection that is still open 15.5 s after that time is closed. A call ends after at most 14 s, so
+this close does not cut a call that started before the `GOAWAY`. These closes are usual traffic.
+
+Some clients report `cancelled` one time for a call that they make while the old connection ends. A
+retry works. The Rust client of `tonic` did this in a test. The client of the console did not.
+
+The gateway also sends a ping each 30 s, and it closes a connection that does not answer in 20 s.
 
 **Accept errors.** An error such as "no free file descriptor" pauses the accept for 100 ms. With no
 TLS, the log has the warning `cannot accept a usage connection`, at most one each 60 s. Look at the
 open files of the process and at its limit.
 
-**Time.** The IAM calls of one read have 4 s together. Then the result is `iam_unavailable`. The
-wait for the database has 2 s, and the read has 8 s. So one call can take 14 s. A client of the
-usage reads must wait 15 s. The console waits 10 s today, so it does not see an answer that takes
-longer.
+**Time.** The IAM steps of one read have 4 s together: the authentication, the rights questions and
+the node read. Then the result is `iam_unavailable`. A read waits at most 2 s for a place at the
+database. The read at the database ends after at most 8 s: 2 s for a connection, 5 s for its
+statements and 1 s of margin. So one call can take 14 s. The server ends a call after 14.5 s. A client of the usage reads must wait 15 s, as the console does.
 
 **What the bounds do not stop.** The peer address is the address of the connection. Behind a proxy,
 or for a client that shares the address of the console, the bound of a peer does not separate them.
@@ -229,21 +238,36 @@ console can show this. Permit only the gateway console to reach the port.
 
 **Who sees what.** `ReadUsage` on a scope gives all records of that scope. `ReadOwnUsage` on an
 organization gives a person the records of their own calls only. An API key reads only inside the
-scope of the key. For a team or a project, the gateway asks IAM for its organization with the
+scope of the key. For a team or a project, the gateway also reads the node from IAM with the
 credential of the caller. So `ReadUsage` on a team or a project also needs the right to read that
-node. The usage of a removed team or project is readable only at the organization scope, with a team
-or project filter. The log of the gateway has this line for a refused node read:
+node. When IAM does not give the node, read the usage at the organization scope with a team or a
+project filter. The log of the gateway has this line for a refused node read:
 `IAM allows ReadUsage, but does not give the team or the project to this caller`.
 
 **Denied questions in the IAM audit.** IAM writes an audit record for each question that it denies.
-The gateway asks `ReadOwnUsage` first only for a person whose role grants all give no `ReadUsage`:
-`org_member`, `team_member`, `project_member`, `gateway_user`, `tool_policy_reader`,
-`agent_event_writer`, `agent_admin`, `agent_host`, `mcp_user`, `model_credential_resealer`,
-`external_agent_registrar`, `agent_gateway`, `agent_user` and `agent_credential_resealer`. So a page
-load of a plain member makes no record. Each other person gets the question `ReadUsage` first. A
-person with an `org_admin`, `team_admin` or `project_admin` grant that does not reach the
-organization makes one record for each usage read of that organization. A read of a team or a project
-with no right makes one record too.
+On an organization scope, the gateway asks `ReadOwnUsage` first for a person whose role grants all
+give no `ReadUsage`: `org_member`, `team_member`, `project_member`, `gateway_user`,
+`tool_policy_reader`, `agent_event_writer`, `agent_admin`, `agent_host`, `mcp_user`,
+`model_credential_resealer`, `external_agent_registrar`, `agent_gateway`, `agent_user` and
+`agent_credential_resealer`. Each other caller gets the question `ReadUsage` first. On a team or a
+project scope, each caller gets the question `ReadUsage` first, because no own view exists there.
+
+A Usage page or a Spend page of the console sends two usage reads: the report and the filter lists.
+Each read asks its own questions. So one page load makes these records:
+
+| Person and page | Denied records of one page load |
+|---|---|
+| A person with `ReadUsage` on the scope | 0 |
+| An organization page, a person whose grants are all in the list above | 0 |
+| An organization page, a person with no `ReadUsage` there and a `team_admin` or `project_admin` grant, or an `org_admin` grant of another organization | 2 |
+| An organization page, a person with no `ReadUsage` there and a role that the gateway does not know, or no role grant | 2 |
+| A team page or a project page, a person with no `ReadUsage` there | 2, and the page shows 403 |
+| An organization page with a team or a project filter in the URL, a member with no `ReadUsage` there | 1, and the page shows 403 |
+
+The console does not show the tab "Usage" of a team or a project to a person with no administrator
+role there (SMA-1159). It shows the tab when it cannot list all the role grants of the person. So the
+team case and the project case of a member usually need a direct URL. SMA-1160 is the issue that
+removes the other records.
 
 **A person sees only their own calls, but must see all calls.** Look for a static policy that gives
 this person `ReadUsage` with no role grant (`PutPolicy`). The gateway cannot see such a policy. The
@@ -252,10 +276,9 @@ grant, and they have `ReadOwnUsage`. To correct it, give the person a role with 
 organization, for example `org_admin`.
 
 **The menu has the entry, but the page shows an error.** The capability follows the configuration,
-and not the database. Look at `gateway_usage_store_up` and at `gateway_usage_reads_total` by
-`result`. `cancelled`: the client gave up before the answer. The console waits 10 s. Then look at
-`gateway_usage_abandoned_reads_total` for the result of the read of the database. `store_unavailable`: see "When the database is down". `too_slow`: the time range or the
-filter reads too many rows. `iam_unavailable`: the gateway cannot reach IAM.
+and not the database. Look at `gateway_usage_reads_total` by `result`. The table in
+[`RUNBOOK-observability.md`](./RUNBOOK-observability.md), section "GatewayUsageReadsFailing", gives
+the cause of each result.
 
 **The menu has no entry.** Usage is off, `grpc_addr` is not set (look for the warning at the start of
 the gateway), `PAIGASUS_GATEWAY_GRPC_URL` is not set, or the console did not read the service info
