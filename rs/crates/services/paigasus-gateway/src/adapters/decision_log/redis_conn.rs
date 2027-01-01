@@ -11,6 +11,8 @@ use paigasus_redis::{BreakerMetrics, RedisHandle};
 use secrecy::{ExposeSecret, SecretString};
 use tokio::sync::watch;
 
+use super::lane::{DECISIONS, Lane};
+
 /// The `role` label of the decision-log breaker series.
 pub const DECISION_LOG_BREAKER_ROLE: &str = "decision_log";
 
@@ -20,10 +22,15 @@ const BACKOFF_MAX: Duration = Duration::from_secs(30);
 /// The breaker series of the decision log carry the gateway's names and `role="decision_log"`.
 #[must_use]
 pub fn breaker_metrics() -> BreakerMetrics {
+    lane_breaker_metrics(&DECISIONS)
+}
+
+/// The breaker series of a lane carry the gateway's names and the role of the lane.
+fn lane_breaker_metrics(lane: &Lane) -> BreakerMetrics {
     BreakerMetrics {
         state: names::GATEWAY_REDIS_BREAKER_STATE,
         transitions: names::GATEWAY_REDIS_BREAKER_TRANSITIONS_TOTAL,
-        role: DECISION_LOG_BREAKER_ROLE,
+        role: lane.breaker_role,
     }
 }
 
@@ -49,24 +56,29 @@ impl RedisSlot {
     }
 }
 
+/// [`connect_lane_redis`] of the decision lane.
+pub async fn connect_loop(url: SecretString, slot: RedisSlot, shutdown: watch::Receiver<()>) {
+    connect_lane_redis(&DECISIONS, url, slot, shutdown).await;
+}
+
 /// Connect to Redis with a backoff from 1 s that doubles to 30 s, and put the handle into `slot`. It returns
 /// when it has connected or when the shutdown signal comes. The log line holds the error kind and never the
 /// error text, because that text can hold the URL.
-pub async fn connect_loop(url: SecretString, slot: RedisSlot, mut shutdown: watch::Receiver<()>) {
+pub async fn connect_lane_redis(lane: &'static Lane, url: SecretString, slot: RedisSlot, mut shutdown: watch::Receiver<()>) {
     let mut backoff = BACKOFF_START;
     loop {
         let attempt = tokio::select! {
-            r = paigasus_redis::connect(url.expose_secret(), breaker_metrics()) => r,
+            r = paigasus_redis::connect(url.expose_secret(), lane_breaker_metrics(lane)) => r,
             _ = shutdown.changed() => return,
         };
         match attempt {
             Ok(handle) => {
                 slot.set(handle);
-                tracing::info!("the decision log connected to Redis");
+                tracing::info!("{} connected to Redis", lane.log_name);
                 return;
             }
             Err(err) => {
-                tracing::warn!(kind = ?err.kind(), retry_in_secs = backoff.as_secs(), "the decision log cannot connect to Redis");
+                tracing::warn!(kind = ?err.kind(), retry_in_secs = backoff.as_secs(), "{} cannot connect to Redis", lane.log_name);
             }
         }
         tokio::select! {

@@ -10,8 +10,9 @@ use std::time::Duration;
 
 use futures::FutureExt;
 use metrics::counter;
-use paigasus_observability::names;
 use tokio::sync::watch;
+
+use super::lane::{DECISIONS, Lane};
 
 /// The pause after a panic, so that an iteration that panics at once does not spin.
 const RESTART_PAUSE: Duration = Duration::from_millis(50);
@@ -22,18 +23,27 @@ pub fn shutdown_requested(shutdown: &watch::Receiver<()>) -> bool {
     shutdown.has_changed().unwrap_or(true)
 }
 
+/// [`run_lane_supervised`] of the decision lane.
+pub async fn run_supervised<F, Fut>(task: &'static str, shutdown: watch::Receiver<()>, iteration: F)
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = ()>,
+{
+    run_lane_supervised(&DECISIONS, task, shutdown, iteration).await;
+}
+
 /// Run `iteration` again and again until the shutdown signal. An iteration must return when the signal
 /// comes, and it must use its own clone of the receiver: this function reads the signal with `has_changed`,
-/// so it never consumes the signal. A panic in an iteration counts `task_restarts{task}` and the loop goes on.
-pub async fn run_supervised<F, Fut>(task: &'static str, shutdown: watch::Receiver<()>, mut iteration: F)
+/// so it never consumes the signal. A panic in an iteration counts `task_restarts{task}` of `lane` and the loop goes on.
+pub async fn run_lane_supervised<F, Fut>(lane: &'static Lane, task: &'static str, shutdown: watch::Receiver<()>, mut iteration: F)
 where
     F: FnMut() -> Fut,
     Fut: Future<Output = ()>,
 {
     while !shutdown_requested(&shutdown) {
         if AssertUnwindSafe(iteration()).catch_unwind().await.is_err() {
-            tracing::error!(task, "a decision-log task iteration panicked; the task goes on");
-            counter!(names::GATEWAY_DECISION_LOG_TASK_RESTARTS_TOTAL, "task" => task).increment(1);
+            tracing::error!(task, "a {}-log task iteration panicked; the task goes on", lane.adjective);
+            counter!(lane.metrics.task_restarts, "task" => task).increment(1);
             let mut sd = shutdown.clone();
             tokio::select! {
                 () = tokio::time::sleep(RESTART_PAUSE) => {}
@@ -48,6 +58,7 @@ mod tests {
     use super::*;
     use crate::test_support::counter as read_counter;
     use metrics_util::debugging::DebuggingRecorder;
+    use paigasus_observability::names;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 

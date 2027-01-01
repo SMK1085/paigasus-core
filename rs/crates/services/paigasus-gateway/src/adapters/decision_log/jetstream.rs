@@ -22,6 +22,7 @@ use async_nats::jetstream::{self, context::PublishErrorKind};
 use secrecy::ExposeSecret;
 use uuid::Uuid;
 
+use super::lane::{DECISIONS, Lane, LaneNats, LossCheck};
 use crate::config::DecisionLogNatsConfig;
 
 /// The name of the stream.
@@ -39,7 +40,7 @@ pub const NO_ORG_TOKEN: &str = "_none";
 /// would never arrive and each publish would time out.
 pub const INBOX_PREFIX: &str = "_INBOX_GW_DEC";
 /// The client name that the broker shows for this connection.
-const CLIENT_NAME: &str = "paigasus-gateway-decision-relay";
+pub(super) const CLIENT_NAME: &str = "paigasus-gateway-decision-relay";
 /// The lower-case start of the text that the broker sends when a publish is not allowed. The broker text is
 /// `Permissions Violation for Publish to "<subject>"`; the prefix also covers the older `... for Publication`.
 const PERMISSION_VIOLATION: &str = "permissions violation for publ";
@@ -50,12 +51,12 @@ pub fn is_publish_violation(text: &str) -> bool {
     text.to_lowercase().contains(PERMISSION_VIOLATION)
 }
 
-/// The two refused-publish counters of the decision-log connection. `publish` counts refusals of a
-/// `gateway.decision.` subject. `kv` counts every other refusal, the generation bucket included. Only `publish`
-/// turns a publish timeout into a permanent error, so a refused KV call never deletes an event.
+/// The two refused-publish counters of the connection of one lane. `publish` counts refusals of a subject of the
+/// lane (`gateway.decision.` for the decision lane). `kv` counts every other refusal, the generation bucket included.
+/// Only `publish` turns a publish timeout into a permanent error, so a refused KV call never deletes an event.
 #[derive(Debug, Clone, Default)]
 pub struct Violations {
-    /// Refusals of a `gateway.decision.` subject.
+    /// Refusals of a subject of the lane.
     pub publish: Arc<AtomicU64>,
     /// Refusals of any other subject, and of a text that names no subject.
     pub kv: Arc<AtomicU64>,
@@ -64,7 +65,7 @@ pub struct Violations {
 /// The side of a refused publish.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ViolationRoute {
-    /// A `gateway.decision.` subject.
+    /// A subject of the lane.
     Publish,
     /// Any other subject, or no quoted subject.
     Kv,
@@ -78,12 +79,17 @@ pub fn violation_subject(text: &str) -> Option<&str> {
     Some(&text[start..start + len])
 }
 
-/// Add 1 to the counter of the side that a refused publish belongs to, and return that side. A subject that
-/// starts with `gateway.decision.` is the publish side. All other texts, with or without a subject, are the KV
-/// side: a KV refusal must never delete an event, so an unknown text goes to the side that deletes nothing.
+/// [`route_lane_violation`] of the decision lane.
 pub fn route_violation(text: &str, v: &Violations) -> ViolationRoute {
+    route_lane_violation(&DECISIONS, text, v)
+}
+
+/// Add 1 to the counter of the side that a refused publish belongs to, and return that side. A subject that
+/// starts with the subject prefix of `lane` and a dot is the publish side. All other texts, with or without a subject, are the KV
+/// side: a KV refusal must never delete an event, so an unknown text goes to the side that deletes nothing.
+pub fn route_lane_violation(lane: &Lane, text: &str, v: &Violations) -> ViolationRoute {
     let route = match violation_subject(text) {
-        Some(subject) if subject.starts_with("gateway.decision.") => ViolationRoute::Publish,
+        Some(subject) if subject.strip_prefix(lane.subject_prefix).is_some_and(|rest| rest.starts_with('.')) => ViolationRoute::Publish,
         _ => ViolationRoute::Kv,
     };
     match route {
@@ -128,23 +134,25 @@ pub const MAX_MESSAGE_SIZE: i32 = 65_536;
 #[derive(Debug, thiserror::Error)]
 pub enum NatsError {
     /// The creds file could not be read.
-    #[error("decision_log.nats.creds_file {path} could not be read")]
+    #[error("{setting}.nats.creds_file {path} could not be read")]
     Credentials {
+        setting: &'static str,
         path: String,
         #[source]
         source: std::io::Error,
     },
     /// The creds file is not a creds file or a bare nkey seed.
-    #[error("decision_log.nats.creds_file {path} could not be parsed")]
+    #[error("{setting}.nats.creds_file {path} could not be parsed")]
     CredentialsParse {
+        setting: &'static str,
         path: String,
         #[source]
         source: paigasus_nats_creds::CredsError,
     },
     /// The client could not be built. Only the error kind is kept: the source of an address error can quote
     /// the URL, which can hold credentials.
-    #[error("decision_log.nats connect failed: {0}")]
-    Connect(async_nats::ConnectErrorKind),
+    #[error("{setting}.nats connect failed: {kind}")]
+    Connect { setting: &'static str, kind: async_nats::ConnectErrorKind },
 }
 
 /// The `max_bytes` of the stream for the account storage limit `account_max_storage` (P-20). The rule is the rule of
@@ -332,23 +340,40 @@ pub fn classify(kind: PublishErrorKind, api: Option<ApiError>, violation_seen: b
     }
 }
 
-/// Make the JetStream context. The creds file is read and parsed once here, so a missing or bad file is a boot
+/// [`connect_lane`] of the decision lane.
+///
+/// # Errors
+///
+/// The errors of [`connect_lane`].
+pub async fn connect(cfg: &DecisionLogNatsConfig, violations: Violations) -> Result<jetstream::Context, NatsError> {
+    let nats = LaneNats {
+        url: &cfg.url,
+        creds_file: cfg.creds_file.as_deref(),
+        ca_file: cfg.ca_file.as_deref(),
+    };
+    connect_lane(&DECISIONS, nats, violations).await
+}
+
+/// Make the JetStream context of `lane`. The creds file is read and parsed once here, so a missing or bad file is a boot
 /// error that names the path. Then the callback re-reads it on every connect attempt, so a rotation takes
 /// effect on the next reconnect. A broker that is down is not an error: the client connects in the background.
 /// `violations` holds two generation counters. The event callback routes each refused publish by its quoted
-/// subject ([`route_violation`]) and adds 1 to one of them. A publish reads `violations.publish` before it starts
+/// subject ([`route_lane_violation`]) and adds 1 to one of them. A publish reads `violations.publish` before it starts
 /// and calls a `TimedOut` permanent only if it changed (P-14). `violations.kv` counts the other refusals, so a
 /// refused KV call never makes a publish permanent.
 ///
 /// # Errors
 ///
 /// [`NatsError`] when the creds file cannot be read or parsed, or when the options are refused.
-pub async fn connect(cfg: &DecisionLogNatsConfig, violations: Violations) -> Result<jetstream::Context, NatsError> {
-    let mut opts = match &cfg.creds_file {
+pub async fn connect_lane(lane: &'static Lane, nats: LaneNats<'_>, violations: Violations) -> Result<jetstream::Context, NatsError> {
+    let setting = lane.setting;
+    let mut opts = match nats.creds_file {
         Some(path) => {
-            let raw = tokio::fs::read_to_string(path).await.map_err(|source| NatsError::Credentials { path: path.clone(), source })?;
-            paigasus_nats_creds::parse_credentials(&raw).map_err(|source| NatsError::CredentialsParse { path: path.clone(), source })?;
-            let path = path.clone();
+            let path = path.to_owned();
+            let raw = tokio::fs::read_to_string(&path)
+                .await
+                .map_err(|source| NatsError::Credentials { setting, path: path.clone(), source })?;
+            paigasus_nats_creds::parse_credentials(&raw).map_err(|source| NatsError::CredentialsParse { setting, path: path.clone(), source })?;
             async_nats::ConnectOptions::with_auth_callback(move |nonce| {
                 let path = path.clone();
                 async move { paigasus_nats_creds::auth_from_credentials(&path, &nonce).await }
@@ -356,8 +381,8 @@ pub async fn connect(cfg: &DecisionLogNatsConfig, violations: Violations) -> Res
         }
         None => async_nats::ConnectOptions::new(),
     };
-    opts = opts.name(CLIENT_NAME).custom_inbox_prefix(INBOX_PREFIX).retry_on_initial_connect().max_reconnects(None);
-    if let Some(ca) = &cfg.ca_file {
+    opts = opts.name(lane.client_name).custom_inbox_prefix(lane.inbox_prefix).retry_on_initial_connect().max_reconnects(None);
+    if let Some(ca) = nats.ca_file {
         opts = opts.add_root_certificates(PathBuf::from(ca));
     }
     let last_kv_log = Arc::new(AtomicU64::new(0));
@@ -369,25 +394,29 @@ pub async fn connect(cfg: &DecisionLogNatsConfig, violations: Violations) -> Res
                 async_nats::Event::ServerError(err) => {
                     let text = err.to_string();
                     if is_publish_violation(&text) {
-                        match route_violation(&text, &violations) {
-                            ViolationRoute::Publish => tracing::error!("the decision-log NATS publisher has no permission to publish"),
+                        match route_lane_violation(lane, &text, &violations) {
+                            ViolationRoute::Publish => tracing::error!("the {}-log NATS publisher has no permission to publish", lane.adjective),
                             ViolationRoute::Kv => {
                                 // At most one log line each 60 s: the KV step runs on a timer. A clock failure gives 0, which logs nothing.
                                 let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
                                 if should_log_kv(&last_kv_log, now) {
-                                    tracing::error!("the decision-log NATS publisher has no permission for the generation bucket");
+                                    let target = match lane.loss {
+                                        LossCheck::GenerationRecord => "the generation bucket",
+                                        LossCheck::CountNoGroup(_) => "a JetStream API subject",
+                                    };
+                                    tracing::error!("the {}-log NATS publisher has no permission for {target}", lane.adjective);
                                 }
                             }
                         }
                     }
                 }
-                async_nats::Event::Connected => tracing::info!("the decision-log NATS client is connected"),
-                async_nats::Event::Disconnected | async_nats::Event::Closed => tracing::warn!(event = %event, "the decision-log NATS connection event"),
+                async_nats::Event::Connected => tracing::info!("the {}-log NATS client is connected", lane.adjective),
+                async_nats::Event::Disconnected | async_nats::Event::Closed => tracing::warn!(event = %event, "the {}-log NATS connection event", lane.adjective),
                 _ => {}
             }
         }
     });
-    let client = opts.connect(cfg.url.expose_secret()).await.map_err(|e| NatsError::Connect(e.kind()))?;
+    let client = opts.connect(nats.url.expose_secret()).await.map_err(|e| NatsError::Connect { setting, kind: e.kind() })?;
     Ok(jetstream::new(client))
 }
 

@@ -14,13 +14,13 @@ use std::time::Duration;
 use bytes::Bytes;
 use futures::FutureExt;
 use metrics::counter;
-use paigasus_observability::names;
 use tokio::sync::{Mutex, mpsc, watch};
 use tokio::time::Instant;
 
+use super::DropReason;
+use super::lane::{DECISIONS, Lane};
 use super::redis_conn::RedisSlot;
-use super::supervised::run_supervised;
-use super::{DropReason, count_dropped};
+use super::supervised::run_lane_supervised;
 
 /// Events in one pipeline.
 const BATCH: usize = 64;
@@ -47,6 +47,7 @@ struct Backlog {
 }
 
 struct State {
+    lane: &'static Lane,
     rx: Mutex<mpsc::Receiver<Bytes>>,
     backlog: Mutex<Backlog>,
     slot: RedisSlot,
@@ -90,10 +91,10 @@ fn tally(results: &[redis::RedisResult<redis::Value>], expected: usize) -> Tally
 
 /// Run `fut`, the write of a batch of `n` events. A panic inside it counts the batch as `write_error`: the batch
 /// already left the queue, so no other counter sees it. The panic is returned for the caller to handle.
-async fn counted<F: Future<Output = ()>>(n: u64, fut: F) -> Result<(), Box<dyn Any + Send>> {
+async fn counted<F: Future<Output = ()>>(lane: &Lane, n: u64, fut: F) -> Result<(), Box<dyn Any + Send>> {
     let result = AssertUnwindSafe(fut).catch_unwind().await;
     if result.is_err() {
-        count_dropped(DropReason::WriteError, n);
+        lane.count_dropped(DropReason::WriteError, n);
     }
     result
 }
@@ -111,7 +112,7 @@ impl State {
     /// Write one batch, or count each event of it as dropped. A panic counts the batch as `write_error`.
     async fn write_batch(&self, batch: Vec<Bytes>) -> Result<(), Box<dyn Any + Send>> {
         let n = batch.len() as u64;
-        counted(n, self.write_batch_inner(batch)).await
+        counted(self.lane, n, self.write_batch_inner(batch)).await
     }
 
     async fn write_batch_inner(&self, batch: Vec<Bytes>) {
@@ -121,7 +122,7 @@ impl State {
             panic!("a test panic inside write_batch");
         }
         let Some(handle) = self.slot.get() else {
-            count_dropped(DropReason::RedisUnavailable, n);
+            self.lane.count_dropped(DropReason::RedisUnavailable, n);
             return;
         };
         let mut conn = handle.clone();
@@ -134,7 +135,7 @@ impl State {
                     backlog.written_since = 0;
                 }
                 Err(err) => {
-                    count_dropped(classify(&err), n);
+                    self.lane.count_dropped(classify(&err), n);
                     return;
                 }
             }
@@ -144,7 +145,7 @@ impl State {
         let take = usize::try_from(room).unwrap_or(usize::MAX).min(batch.len());
         let over = (batch.len() - take) as u64;
         if take == 0 {
-            count_dropped(DropReason::BacklogFull, over);
+            self.lane.count_dropped(DropReason::BacklogFull, over);
             return;
         }
         let guard = self.settings.max_len.saturating_mul(2);
@@ -162,15 +163,15 @@ impl State {
             Ok(results) => {
                 let tally = tally(&results, take);
                 backlog.written_since += tally.written;
-                counter!(names::GATEWAY_DECISION_LOG_WRITTEN_TOTAL).increment(tally.written);
+                counter!(self.lane.metrics.written).increment(tally.written);
                 for reason in tally.dropped {
-                    count_dropped(reason, 1);
+                    self.lane.count_dropped(reason, 1);
                 }
-                count_dropped(DropReason::BacklogFull, over);
+                self.lane.count_dropped(DropReason::BacklogFull, over);
             }
             Err(err) => {
-                count_dropped(classify(&err), take as u64);
-                count_dropped(DropReason::BacklogFull, over);
+                self.lane.count_dropped(classify(&err), take as u64);
+                self.lane.count_dropped(DropReason::BacklogFull, over);
             }
         }
     }
@@ -206,7 +207,7 @@ impl State {
                 match tokio::time::timeout_at(self.deadline(), &mut write).await {
                     Ok(r) => r,
                     Err(_) => {
-                        count_dropped(DropReason::Shutdown, n);
+                        self.lane.count_dropped(DropReason::Shutdown, n);
                         return;
                     }
                 }
@@ -236,22 +237,28 @@ impl State {
             }
             let n = batch.len() as u64;
             if Instant::now() >= deadline {
-                count_dropped(DropReason::Shutdown, n);
+                self.lane.count_dropped(DropReason::Shutdown, n);
                 continue;
             }
             // A timeout drops the batch that was in flight: its result is not known, so it counts as shutdown.
             match tokio::time::timeout_at(deadline, self.write_batch(batch)).await {
-                Err(_) => count_dropped(DropReason::Shutdown, n),
-                Ok(Err(_)) => tracing::error!("a decision-log writer batch panicked while it drained"),
+                Err(_) => self.lane.count_dropped(DropReason::Shutdown, n),
+                Ok(Err(_)) => tracing::error!("a {}-log writer batch panicked while it drained", self.lane.adjective),
                 Ok(Ok(())) => {}
             }
         }
     }
 }
 
-/// Run the writer until the shutdown signal, then drain for at most `budget`.
+/// [`run_lane_writer`] of the decision lane.
 pub async fn run_writer(rx: mpsc::Receiver<Bytes>, slot: RedisSlot, s: WriterSettings, shutdown: watch::Receiver<()>, budget: Duration) {
+    run_lane_writer(&DECISIONS, rx, slot, s, shutdown, budget).await;
+}
+
+/// Run the writer of `lane` until the shutdown signal, then drain for at most `budget`.
+pub async fn run_lane_writer(lane: &'static Lane, rx: mpsc::Receiver<Bytes>, slot: RedisSlot, s: WriterSettings, shutdown: watch::Receiver<()>, budget: Duration) {
     let state = Arc::new(State {
+        lane,
         rx: Mutex::new(rx),
         backlog: Mutex::new(Backlog::default()),
         slot,
@@ -261,7 +268,7 @@ pub async fn run_writer(rx: mpsc::Receiver<Bytes>, slot: RedisSlot, s: WriterSet
     });
     let it_state = Arc::clone(&state);
     let it_shutdown = shutdown.clone();
-    run_supervised("writer", shutdown, move || {
+    run_lane_supervised(lane, "writer", shutdown, move || {
         let state = Arc::clone(&it_state);
         let sd = it_shutdown.clone();
         async move { state.iteration(sd).await }
@@ -274,6 +281,7 @@ pub async fn run_writer(rx: mpsc::Receiver<Bytes>, slot: RedisSlot, s: WriterSet
 mod tests {
     use super::*;
     use metrics_util::debugging::{DebugValue, DebuggingRecorder};
+    use paigasus_observability::names;
 
     /// A key that makes `write_batch_inner` panic.
     pub(super) const PANIC_KEY: &str = "panic-in-write-batch";
