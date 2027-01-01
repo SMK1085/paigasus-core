@@ -775,6 +775,7 @@ readonly externalObservation?: Pick<FakeExternalAgentSeed, 'reachability' | 'rea
 - [ ] **Step 1: Focused Rust checks**, in `rs/`:
 
 ```bash
+export PATH="$HOME/.proto/shims:$HOME/.proto/bin:$PATH"
 cargo fmt --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo nextest run --locked -p paigasus-gateway -p paigasus-observability   # the gateway needs Docker for some suites
@@ -783,6 +784,7 @@ cargo nextest run --locked -p paigasus-gateway -p paigasus-observability   # the
 - [ ] **Step 2: Focused TypeScript checks.** Use the Moon targets. `pnpm --filter <package> test` can run nothing and exit 0.
 
 ```bash
+export PATH="$HOME/.proto/shims:$HOME/.proto/bin:$PATH"
 moon run ts:lint ts:fmt
 moon run paigasus-console-core-ts:typecheck paigasus-console-core-ts:test
 moon run agents-console-ts:typecheck agents-console-ts:test agents-console-ts:test-e2e
@@ -793,6 +795,7 @@ moon run agents-console-ts:typecheck agents-console-ts:test agents-console-ts:te
 - [ ] **Step 4: The bash versions of this Mac.** One bash cannot run each gate. Run these again with the other bash, and read those results:
 
 ```bash
+export PATH="$HOME/.proto/shims:$HOME/.proto/bin:$PATH"
 /bin/bash ci/affected-graph/run.sh
 /opt/homebrew/bin/bash ci/ruff/run.sh
 /opt/homebrew/bin/bash ci/next-public/run.sh

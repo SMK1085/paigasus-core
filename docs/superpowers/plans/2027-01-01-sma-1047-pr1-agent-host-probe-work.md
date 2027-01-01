@@ -38,9 +38,9 @@
 
 ## Docker and Postgres in the tests
 
-Each test file with the suffix `_pg`, and `external_agents_grpc.rs`, `external_agents_http.rs` and `boot_pg.rs`, needs Docker. The helper `support::inbox::migrated_postgres()` starts one Postgres 16 container for the test run through `paigasus-test-docker`, and it gives each test its own migrated database. When Docker is not available, the tests return early and pass, and only `docker_preflight` fails. So read the result of `docker_preflight` before you trust a green run. The IAM test `agent_gateway_authz.rs` also needs Docker. The config tests, the unit tests, `docker_inventory` and `server_wide_sql` need no Docker.
+Each test file with the suffix `_pg`, and `external_agents_grpc.rs`, `external_agents_http.rs` and `boot_pg.rs`, needs Docker. The helper `support::inbox::migrated_postgres()` starts one Postgres 16 container for the test run through `paigasus-test-docker`, and it gives each test its own migrated database. When Docker is not available and `PAIGASUS_REQUIRE_DOCKER=1` is not set, the tests return early and pass, and only `docker_preflight` fails. So read the result of `docker_preflight` before you trust a green run. The IAM test `agent_gateway_authz.rs` also needs Docker. The config tests, the unit tests, `docker_inventory` and `server_wide_sql` need no Docker.
 
-Short form in this plan: **`T <file> [filter]`** means `cd rs && cargo nextest run --locked -p paigasus-agent-host --features test-model --test <file> [filter]`. Use `--lib` in place of `--test <file>` for a unit test.
+Short form in this plan: **`T <file> [filter]`** means `cd rs && PAIGASUS_REQUIRE_DOCKER=1 cargo nextest run --locked -p paigasus-agent-host --features test-model --test <file> [filter]`. Use `--lib` in place of `--test <file>` for a unit test.
 
 ## Contract that PR 2 relies on
 
@@ -781,7 +781,7 @@ The test exists. It proves that `ReportAgentObservations` at Root is refused wit
     assert!(!allowed(&ch, &key, &sa_prn, "ManageExternalAgents", &root).await, "the Root node");
 ```
 
-- [ ] **Step 2: Run it.** `cd rs && cargo nextest run --locked -p paigasus-iam --test agent_gateway_authz`. It passes at once, because the role is already right. So the mutation is the only proof: add `ManageExternalAgents` to the actions of `agent_gateway` in `paigasus-iam-core/src/authz/roles.rs` (near 352), see the test fail, and undo the change.
+- [ ] **Step 2: Run it.** `cd rs && PAIGASUS_REQUIRE_DOCKER=1 cargo nextest run --locked -p paigasus-iam --test agent_gateway_authz`. It passes at once, because the role is already right. So the mutation is the only proof: add `ManageExternalAgents` to the actions of `agent_gateway` in `paigasus-iam-core/src/authz/roles.rs` (near 352), see the test fail, and undo the change.
 - [ ] **Step 3: Commit.** `test(rs): pin that the gateway role cannot change an external agent (SMA-1047)`
 
 ---
