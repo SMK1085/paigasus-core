@@ -298,6 +298,8 @@ tasks:
       # an edge it happens to share.
       - 'contracts:generate'
     inputs:
+      # SMA-1159. tests/unit/gateway-grpc-url.test.ts reads this list, which the chart test reads too.
+      - '/charts/paigasus/tests/gateway-grpc-urls.txt'
       - '@group(sources)'
       - 'app/**/*'
       # The composition root and the zone proxy, for the same reason as in `build`.

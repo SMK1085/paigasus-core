@@ -27,7 +27,7 @@ addenda. `charts/paigasus/README.md` holds the developer detail.
 | `zones.iam.backend.grpcTls.caBundle.version` | no | Change it after the CA changes, so every console and the agent host restart |
 | `agentHost.grpcTls.*` | no | The same five values for the gRPC port of the agent host (SMA-1064). The clients are gateway-console and agents-console. Read § 14 before you set them |
 | `zones.gateway.backend.url` | when `gateway` is on | The base URL of an existing gateway backend. The chart does not deploy it |
-| `zones.gateway.backend.grpcUrl` | no | The gRPC listener of that gateway, as `http://host:port` or `https://host:port`. The gateway console then shows the usage pages (§ 15). Empty: no usage pages |
+| `zones.gateway.backend.grpcUrl` | no | The gRPC listener of that gateway, as `http://host[:port]` or `https://host[:port]`. The gateway console then shows the usage pages (§ 15). Empty: no usage pages |
 | `zones.gateway.backend.grpcTls.caBundle.*` | no | `existingConfigMap` or `existingSecret`, `key` (default `ca.crt`) and `version`: the private CA of that listener. The same meaning as for IAM (§ 15) |
 | `zones.agents.*` | no | The agents console. Off by default. It has no backend key to set: the agent host serves it. Read § 12 before you turn it on |
 | `ingress.enabled` | no | Default `true`. `false`: the chart renders no Ingress. Then set `httpRoute.enabled`, or route the traffic yourself (§ 11). It must be a boolean |
@@ -120,7 +120,7 @@ checks, and that file renders on every install. The chart refuses:
   `backendRequest`, or has a value that is not a duration; and a merged `backendRequest` longer
   than the merged `request` when `request` is not `0s`;
 - with the `gateway` zone on, a `zones.gateway.backend.grpcUrl` that is not a string of the form
-  `http://host:port` or `https://host:port` (no user, no path, no space);
+  `http://host[:port]` or `https://host[:port]` (no user, no path, no space, a port from 1 to 65535);
 - with the `gateway` zone on, a `zones.gateway.backend.grpcTls` with a key other than `caBundle`, or
   a `caBundle` with an unknown key, two sources, a source without an `https` `grpcUrl`, or a `key`
   that is `tls.key` or not a valid key name.
@@ -1824,13 +1824,20 @@ private CA.
 1. Configure the gateway: `grpc_addr`, `[grpc_tls]` (`gateway.toml.example`) and `[usage]`. See
    `docs/ops/RUNBOOK-gateway-usage.md`.
 2. Set `zones.gateway.backend.grpcUrl`, for example `https://gateway.internal:8089`. Use the name that
-   the certificate holds.
+   the certificate holds. The form is `http://host` or `https://host`, with an optional port from 1
+   to 65535. Give no path and no final slash. Write an international domain name in its ASCII form
+   (punycode).
 3. For a private CA, put the CA certificate in a ConfigMap. Set
    `zones.gateway.backend.grpcTls.caBundle.existingConfigMap` to its name.
 
 The chart sets `PAIGASUS_GATEWAY_GRPC_URL` and `PAIGASUS_GATEWAY_GRPC_CA_PATH` in the pod of
 gateway-console only. No other pod gets them. Without a chart, set these two variables on the
 gateway console yourself.
+
+The chart refuses an address that the console cannot parse. The console checks its configuration as
+one unit, as it does for the IAM and agent host addresses. So without the chart, a bad
+`PAIGASUS_GATEWAY_GRPC_URL` makes **each** page of the gateway console answer 500, and not only the
+usage pages.
 
 The console reads the CA once, at start. After the CA changes, change
 `zones.gateway.backend.grpcTls.caBundle.version`, so that the pod restarts.

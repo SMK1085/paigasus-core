@@ -884,10 +884,15 @@ expect_render "gateway grpc a CA" "${GWS[@]}" --set "$GW.grpcTls.caBundle.existi
 expect_render "gateway grpc a plain address" "${GWZ[@]}" --set "$GW.grpcUrl=http://gw.example.test:8089"
 expect_render "gateway grpc null" "${GWZ[@]}" --set "$GW.grpcUrl=null" --set "$GW.grpcTls=null"
 expect_render "gateway grpc does not run for a zone that is off" --set zones.gateway.enabled=false --set "$GW.grpcUrl=nonsense"
-for url in gw.example.test:8089 https://user@gw.example.test:8089 "https://gw.example.test:8089/usage" "https://gw.example.test:8089 " ftp://gw.example.test; do
-  expect_fail "gateway grpc address $url" "$GW.grpcUrl must be an address of the form http://host:port or https://host:port" \
-    "${GWZ[@]}" --set-string "$GW.grpcUrl=$url"
-done
+# The list is shared with a test of the console, so the two rules cannot drift.
+while IFS=$'\t' read -r verdict _ url <&3; do
+  case "$verdict" in
+    ok) expect_render "gateway grpc address $url" "${GWZ[@]}" --set-string "$GW.grpcUrl=$url" ;;
+    refuse) expect_fail "gateway grpc address $url" "$GW.grpcUrl must be an address of the form" \
+      "${GWZ[@]}" --set-string "$GW.grpcUrl=$url" ;;
+    *) echo "FAIL [gateway grpc list]: unknown verdict $verdict"; ec=1 ;;
+  esac
+done 3< <(grep -v '^#' "$HERE/gateway-grpc-urls.txt")
 expect_fail "gateway grpc address a number" "$GW.grpcUrl must be a string, got int64" \
   "${GWZ[@]}" --set "$GW.grpcUrl=1"
 expect_fail "gateway grpc a CA with no address" "$GW.grpcTls.caBundle.existingConfigMap is set, and $GW.grpcUrl is not an https address" \

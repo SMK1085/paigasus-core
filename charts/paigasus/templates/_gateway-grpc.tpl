@@ -48,6 +48,50 @@ true
 {{- end -}}
 
 {{/*
+paigasus.gatewayGrpcUrlValid takes the address (a string), not the root context. It gives "true" for
+an address that the chart permits, else "".
+
+The console parses the value with the URL parser of Node, and an address that it refuses makes each
+page of the gateway console answer 500. So this rule must NOT be less strict than that parser. It is
+more strict in some cases (port 0, an empty label, a number that is not a dotted IPv4 address).
+tests/gateway-grpc-urls.txt holds the values that a test of each side runs.
+*/}}
+{{- define "paigasus.gatewayGrpcUrlValid" -}}
+{{- $url := . -}}
+{{- $ok := false -}}
+{{- if regexMatch `^https?://(\[[0-9A-Fa-f:]+\]|[A-Za-z0-9_.-]+)(:[0-9]{1,5})?$` $url -}}
+{{- $authority := regexReplaceAll `^https?://` $url "" -}}
+{{- $port := regexFind `:[0-9]+$` $authority -}}
+{{- $host := trimSuffix $port $authority -}}
+{{- $portOk := true -}}
+{{- if $port -}}
+{{- $number := atoi (regexReplaceAll `^:0*` $port "") -}}
+{{- $portOk = and (ge $number 1) (le $number 65535) -}}
+{{- end -}}
+{{- $hostOk := false -}}
+{{- if hasPrefix "[" $host -}}
+{{- /* IPv6: eight groups, or at most seven groups with one "::". */ -}}
+{{- $inner := trimSuffix "]" (trimPrefix "[" $host) -}}
+{{- $full := regexMatch `^[0-9A-Fa-f]{1,4}(:[0-9A-Fa-f]{1,4}){7}$` $inner -}}
+{{- $short := and (regexMatch `^([0-9A-Fa-f]{1,4}(:[0-9A-Fa-f]{1,4})*)?::([0-9A-Fa-f]{1,4}(:[0-9A-Fa-f]{1,4})*)?$` $inner) (le (len (regexFindAll `[0-9A-Fa-f]+` $inner -1)) 7) -}}
+{{- $hostOk = or $full $short -}}
+{{- else -}}
+{{- $name := trimSuffix "." $host -}}
+{{- if regexMatch `^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*$` $name -}}
+{{- /* A host with a number as its last label is an IPv4 address for the parser. */ -}}
+{{- if regexMatch `^([0-9]+|0[xX][0-9A-Fa-f]*)$` (last (splitList "." $name)) -}}
+{{- $hostOk = regexMatch `^((25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])\.){3}(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])$` $name -}}
+{{- else -}}
+{{- $hostOk = true -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- $ok = and $portOk $hostOk -}}
+{{- end -}}
+{{- if $ok -}}true{{- end -}}
+{{- end -}}
+
+{{/*
 paigasus.validateGatewayGrpc: the refusals, for an enabled gateway zone. It reads the raw values,
 because a helper reads a value of a wrong type as "not set". A message never holds the address: an
 address with user information can hold a password.
@@ -60,8 +104,8 @@ address with user information can hold a password.
 {{- if not (kindIs "string" $url) -}}
 {{- fail (printf "%s.grpcUrl must be a string, got %s" $path (kindOf $url)) -}}
 {{- end -}}
-{{- if and $url (not (regexMatch `^https?://[^/?#@\s]+$` $url)) -}}
-{{- fail (printf "%s.grpcUrl must be an address of the form http://host:port or https://host:port, with no user, no path and no space" $path) -}}
+{{- if and $url (not (include "paigasus.gatewayGrpcUrlValid" $url)) -}}
+{{- fail (printf "%s.grpcUrl must be an address of the form http://host or https://host, with an optional port from 1 to 65535, and with no user, no path, no final slash and no space. The host is a DNS name in ASCII, an IPv4 address or an IPv6 address in brackets" $path) -}}
 {{- end -}}
 {{- $tls := get $backend "grpcTls" -}}
 {{- if or (not (hasKey $backend "grpcTls")) (kindIs "invalid" $tls) -}}{{- $tls = dict -}}{{- end -}}
