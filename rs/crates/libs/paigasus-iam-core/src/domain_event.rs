@@ -40,6 +40,7 @@ pub enum EventType {
     AgentPolicySetPublished,
     McpServersChanged,
     ModelsChanged,
+    UsageExportChanged,
 }
 
 impl EventType {
@@ -49,7 +50,7 @@ impl EventType {
     /// test cannot see a `#[cfg(test)]` constant. Kept exhaustive by
     /// `all_lists_every_event_type`, whose wildcard-free match stops compiling when a variant is
     /// added.
-    pub const ALL: [EventType; 28] = [
+    pub const ALL: [EventType; 29] = [
         Self::PrincipalCreated,
         Self::PrincipalArchived,
         Self::RoleGranted,
@@ -78,6 +79,7 @@ impl EventType {
         Self::AgentPolicySetPublished,
         Self::McpServersChanged,
         Self::ModelsChanged,
+        Self::UsageExportChanged,
     ];
 
     pub fn as_wire(&self) -> &'static str {
@@ -110,6 +112,7 @@ impl EventType {
             Self::AgentPolicySetPublished => "iam.agent_policy.set_published",
             Self::McpServersChanged => "iam.policy.mcp_servers.changed",
             Self::ModelsChanged => "iam.policy.models.changed",
+            Self::UsageExportChanged => "iam.policy.usage_export.changed",
         }
     }
 
@@ -143,6 +146,7 @@ impl EventType {
             "iam.agent_policy.set_published" => Some(Self::AgentPolicySetPublished),
             "iam.policy.mcp_servers.changed" => Some(Self::McpServersChanged),
             "iam.policy.models.changed" => Some(Self::ModelsChanged),
+            "iam.policy.usage_export.changed" => Some(Self::UsageExportChanged),
             _ => None,
         }
     }
@@ -222,10 +226,17 @@ mod tests {
                 | EventType::ToolPolicySettingsChanged
                 | EventType::AgentPolicySetPublished
                 | EventType::McpServersChanged
-                | EventType::ModelsChanged => {}
+                | EventType::ModelsChanged
+                | EventType::UsageExportChanged => {}
             }
         }
-        assert_eq!(EventType::ALL.len(), 28);
+        assert_eq!(EventType::ALL.len(), 29);
+    }
+
+    #[test]
+    fn the_usage_export_event_round_trips() {
+        assert_eq!(EventType::UsageExportChanged.as_wire(), "iam.policy.usage_export.changed");
+        assert_eq!(EventType::parse("iam.policy.usage_export.changed"), Some(EventType::UsageExportChanged));
     }
 
     #[test]
@@ -236,6 +247,7 @@ mod tests {
             EventType::ToolPolicySettingsChanged,
             EventType::McpServersChanged,
             EventType::ModelsChanged,
+            EventType::UsageExportChanged,
         ] {
             let w = et.as_wire();
             assert!(w.starts_with("iam.policy."));

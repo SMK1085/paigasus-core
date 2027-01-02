@@ -10,3 +10,8 @@ encryption. RFC 9180 Appendix A has no vector for this suite.
 the crate got its second seal context (SMA-1045). It proves that blobs that exist still open. It is
 sealed to the RFC 7748 section 6.1 public key of Alice, with the AAD and the test secret of
 `../seal_open.rs`. Do not make it again with newer code.
+
+`usage-export-v1.hex` is one sealed usage export secret, in hex on one line. It was made with the
+first `seal_usage_export` (SMA-1179). It proves that a stored blob still opens. It is sealed to the
+same public key, with `export_aad()` and the test secret of `../seal_open.rs`. Do not make it again
+with newer code.

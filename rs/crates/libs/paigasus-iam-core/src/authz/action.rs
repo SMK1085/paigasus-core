@@ -165,6 +165,20 @@ pub enum Action {
     ReadUsage,
     /// Read the usage records of the calls of the caller (SMA-1121). A read. Held by `org_member`.
     ReadOwnUsage,
+    /// Read, write and remove the usage export target of an organization (SMA-1179). A non-restore
+    /// write, so all three are refused on an archived organization. A holder decides where the usage
+    /// records of the organization go. Held by `org_admin`.
+    ManageUsageExport,
+    /// Read the usage export targets with their sealed secrets, which the gateway uses to send the
+    /// usage records (SMA-1179). A read. A blob does not open without the private key of the
+    /// gateway. Held by `tool_policy_reader`, the gateway service role, at Root.
+    ReadUsageExportRoutes,
+    /// Seal the stored secrets of the usage export targets to a new gateway key (SMA-1179). A
+    /// non-restore write. Ask it at `Root` only. A holder can read the sealed blobs that do not use
+    /// the current key, and can replace a blob when it knows the target id and the generation. So it
+    /// can put another secret in place, but it cannot change the endpoint. Only
+    /// `usage_export_resealer`, a Root role, and `platform_admin` have it.
+    ResealUsageExportTargets,
 }
 
 impl Action {
@@ -250,17 +264,23 @@ impl Action {
         Action::ReadToolGrants,
         Action::ReadUsage,
         Action::ReadOwnUsage,
+        Action::ManageUsageExport,
+        Action::ReadUsageExportRoutes,
+        Action::ResealUsageExportTargets,
     ];
 
     /// The actions that a request through the agent egress sidecar must not perform (SMA-954
     /// §6.9). These actions change what an agent may do or whether a tool call defers, so an
     /// agent could otherwise widen its own power or stop its own tool call from waiting for an
     /// approval. `ManageMcpServers` is here for a related reason: an MCP server registration
-    /// chooses which server a tool call reaches. `ManageExternalAgents` is here for the same reason: a
-    /// registration chooses where a call goes. `ReadAgentRoutes` and `ReportAgentObservations` are
-    /// here because only the gateway needs them, and an agent has no use for them. Role grants are not here: a grant changes who may
-    /// act, not whether a tool call defers. `Authorize::check` in `paigasus-iam` refuses these
-    /// actions for a marked request.
+    /// chooses which server a tool call reaches. `ManageExternalAgents` is here for the same
+    /// reason: a registration chooses where a call goes. `ReadAgentRoutes` and
+    /// `ReportAgentObservations` are here because only the gateway needs them, and an agent has no
+    /// use for them. `ManageUsageExport` is here because a target chooses where the usage records
+    /// go. `ReadUsageExportRoutes` is here as `ReadAgentRoutes` is: an agent has no reason to read
+    /// a sealed secret. `ResealUsageExportTargets` is here as the other reseal actions are. Role
+    /// grants are not here: a grant changes who may act, not whether a tool call defers.
+    /// `Authorize::check` in `paigasus-iam` refuses these actions for a marked request.
     pub const REFUSED_FOR_AGENT_EGRESS: &[Action] = &[
         Action::PutPolicy,
         Action::DeletePolicy,
@@ -279,6 +299,9 @@ impl Action {
         Action::ManageExternalAgents,
         Action::ReadAgentRoutes,
         Action::ReportAgentObservations,
+        Action::ManageUsageExport,
+        Action::ReadUsageExportRoutes,
+        Action::ResealUsageExportTargets,
     ];
 
     /// The exact Cedar action id, verbatim from `SCHEMA_SRC` — this string doubles as
@@ -366,6 +389,9 @@ impl Action {
             Action::ReadToolGrants => "ReadToolGrants",
             Action::ReadUsage => "ReadUsage",
             Action::ReadOwnUsage => "ReadOwnUsage",
+            Action::ManageUsageExport => "ManageUsageExport",
+            Action::ReadUsageExportRoutes => "ReadUsageExportRoutes",
+            Action::ResealUsageExportTargets => "ResealUsageExportTargets",
         }
     }
 
@@ -425,7 +451,8 @@ impl Action {
             | Action::ReadCredentials
             | Action::ReadToolGrants
             | Action::ReadUsage
-            | Action::ReadOwnUsage => false,
+            | Action::ReadOwnUsage
+            | Action::ReadUsageExportRoutes => false,
             Action::CreateOrganization
             | Action::RenameOrganization
             | Action::ArchiveOrganization
@@ -473,7 +500,9 @@ impl Action {
             | Action::ManageModelGrants
             | Action::ResealModelCredentials
             | Action::ResealAgentCredentials
-            | Action::ManageToolGrants => true,
+            | Action::ManageToolGrants
+            | Action::ManageUsageExport
+            | Action::ResealUsageExportTargets => true,
         }
     }
 
@@ -497,7 +526,10 @@ impl Action {
             | Action::ManageExternalAgents
             | Action::ReadAgentRoutes
             | Action::ReportAgentObservations
-            | Action::ManageToolGrants => true,
+            | Action::ManageToolGrants
+            | Action::ManageUsageExport
+            | Action::ReadUsageExportRoutes
+            | Action::ResealUsageExportTargets => true,
             Action::GetOrganization
             | Action::ListOrganizations
             | Action::GetTeam
@@ -613,6 +645,9 @@ mod tests {
                 Action::ManageExternalAgents,
                 Action::ReadAgentRoutes,
                 Action::ReportAgentObservations,
+                Action::ManageUsageExport,
+                Action::ReadUsageExportRoutes,
+                Action::ResealUsageExportTargets,
             ]
         );
         for a in Action::ALL {
@@ -642,6 +677,21 @@ mod tests {
             assert!(!action.is_write());
             assert!(!action.refused_for_agent_egress());
             assert!(Action::ALL.contains(&action));
+        }
+    }
+
+    #[test]
+    fn the_usage_export_actions_are_classified_and_round_trip() {
+        for (action, wire, is_write) in [
+            (Action::ManageUsageExport, "ManageUsageExport", true),
+            (Action::ReadUsageExportRoutes, "ReadUsageExportRoutes", false),
+            (Action::ResealUsageExportTargets, "ResealUsageExportTargets", true),
+        ] {
+            assert_eq!(action.as_wire(), wire);
+            assert_eq!(Action::parse(wire), Some(action));
+            assert_eq!(action.is_write(), is_write, "{wire}");
+            assert!(action.refused_for_agent_egress(), "{wire}");
+            assert!(!action.is_restore(), "{wire}");
         }
     }
 
@@ -729,7 +779,10 @@ mod tests {
                 | Action::ManageToolGrants
                 | Action::ReadToolGrants
                 | Action::ReadUsage
-                | Action::ReadOwnUsage => {}
+                | Action::ReadOwnUsage
+                | Action::ManageUsageExport
+                | Action::ReadUsageExportRoutes
+                | Action::ResealUsageExportTargets => {}
             }
         }
         for a in Action::ALL {
@@ -737,8 +790,8 @@ mod tests {
         }
         assert_eq!(
             Action::ALL.len(),
-            80,
-            "2 SMA-793 agent permissions + 27 pre-existing + 7 M4 + 1 audit + 1 invoke-model + 3 outbox dead-letter + 1 SMA-481 RetireSystemPolicy + 1 SMA-584 CreateUser + 4 SMA-712 user identity + 6 SMA-774 tool policies + 2 SMA-775 tool policy settings + 1 SMA-781 tool policy re-compile + 1 SMA-787 WriteInboxEvent + 2 SMA-852 agent registry + 1 SMA-802 ExportToolDecisions + 3 MCP gateway + 2 SMA-794 credentials + 1 SearchUsers + 2 SMA-917 tool grants + 4 BYOK models + 1 SMA-994 reseal + 3 SMA-1039 external agents + 1 SMA-1073 InvokeAgent + 1 SMA-1045 agent credential reseal + 2 SMA-1121 usage reads"
+            83,
+            "2 SMA-793 agent permissions + 27 pre-existing + 7 M4 + 1 audit + 1 invoke-model + 3 outbox dead-letter + 1 SMA-481 RetireSystemPolicy + 1 SMA-584 CreateUser + 4 SMA-712 user identity + 6 SMA-774 tool policies + 2 SMA-775 tool policy settings + 1 SMA-781 tool policy re-compile + 1 SMA-787 WriteInboxEvent + 2 SMA-852 agent registry + 1 SMA-802 ExportToolDecisions + 3 MCP gateway + 2 SMA-794 credentials + 1 SearchUsers + 2 SMA-917 tool grants + 4 BYOK models + 1 SMA-994 reseal + 3 SMA-1039 external agents + 1 SMA-1073 InvokeAgent + 1 SMA-1045 agent credential reseal + 2 SMA-1121 usage reads + 3 SMA-1179 usage export"
         );
     }
     /// SMA-793: the two agent permission actions are reads (spec 5.14) and round-trip.

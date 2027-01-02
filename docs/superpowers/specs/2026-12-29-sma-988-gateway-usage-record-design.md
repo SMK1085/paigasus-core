@@ -731,6 +731,12 @@ permission check, the audit log, the sealing and the refresh path. A second secr
 gateway would need all of these again. It is a new table, and not a row in `model_credential`. A
 Langfuse key is not a vendor key: a model must not use it, and it must not show in the Models page.
 
+> **Amended on 2027-01-02.** A test with own Langfuse servers showed that the first form does not work on
+> v3. Before, this document had the column `project_ref` (the Langfuse project id), the project id in the
+> AAD, and the headers `Authorization: Bearer <secret key>` and `langfuse-project-id`. Now the column is
+> `public_ref` (the Langfuse public key). The gateway sends Basic authentication (`public_key:secret`) and
+> no project header. The text below has the new form.
+
 **`usage_export_target`** (IAM), at most one row for each organization:
 
 | Column | Note |
@@ -738,16 +744,16 @@ Langfuse key is not a vendor key: a model must not use it, and it must not show 
 | `org_id` | Primary key |
 | `kind` | `langfuse` |
 | `endpoint` | The base URL, for example `https://cloud.langfuse.com`. The adapter adds the path |
-| `project_ref` | The Langfuse project id. It is not a secret |
+| `public_ref` | The Langfuse public key. It is not a secret |
 | `state` | `active`, `disabled` |
 | `sealed_secret`, `secret_hint` | The secret key, sealed. The last four characters |
 | `generation` | Plus 1 for each change of the secret |
 | `created_at`, `updated_at`, `created_by`, `updated_by` | |
 
 - `paigasus-model-seal` seals the key, with a new HPKE `info` text. The AAD holds the organization,
-  the kind, the endpoint, the project id and the generation. So a blob does not open for another
+  the kind, the endpoint, the public key and the generation. So a blob does not open for another
   organization or another endpoint.
-- A change of the endpoint or the project id needs the secret key again, as for a model `base_url`.
+- A change of the endpoint or the public key needs the secret key again, as for a model `base_url`.
 - **Key rotation.** The rule of `paigasus-model-seal` says that a new type of blob must join the proof
   before an operator removes an old gateway key. So `model-credentials reseal` also handles these
   blobs, also in `--dry-run`.
@@ -832,7 +838,7 @@ An organization administrator types the endpoint. So it gets the rules of a mode
   "Langfuse export". It shows when the gateway has `gateway.usage.export` and `mayI` allows
   `ManageUsageExport`. There is no menu entry.
 - **Who:** `org_admin` and the platform administrator. Each other person gets the 403 view.
-- **Form:** endpoint, project id, secret key (write only, with the hint), on or off. The page says
+- **Form:** endpoint, public key, secret key (write only, with the hint), on or off. The page says
   what leaves the platform: "The gateway sends the ids of teams, projects, keys and people, model
   names, tokens, cost and times. It sends no prompt, no answer, no name and no e-mail address." The id
   of a person is the PRN, an opaque id. The readers of the Langfuse project can follow one person with
@@ -852,11 +858,12 @@ An organization administrator types the endpoint. So it gets the rules of a mode
 
 #### 9.6 The adapter
 
+> Amended on 2027-01-02: see the note at the table `usage_export_target`.
+
 - **Wire:** OTLP over HTTP/protobuf to `<endpoint>/api/public/otel/v1/traces`. Langfuse does not
-  accept gRPC. The headers, from the Langfuse documentation: `Authorization: Bearer <secret key>`,
-  `langfuse-project-id` and `x-langfuse-ingestion-version: 4`. **Not verified:** which versions of
-  an own Langfuse server accept this form. The builder tests it with a real server before the form
-  is final.
+  accept gRPC. The headers: `Authorization: Basic base64(public_key:secret)` and
+  `x-langfuse-ingestion-version: 4`. A test on 2027-01-02 showed that own servers from v3.24.0
+  accept this form. Langfuse cloud (v4.108.0) accepts it too.
 - The adapter builds finished spans from the record. The gateway does not turn on tracing for this.
 - **Mapping:** one record is one trace with one observation.
 

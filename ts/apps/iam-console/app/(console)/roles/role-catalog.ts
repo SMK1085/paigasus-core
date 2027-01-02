@@ -25,6 +25,7 @@ export const ROLE_SCOPES: Readonly<Record<string, readonly ScopeKind[]>> = {
   agent_gateway: ['root'],
   agent_user: ['organization', 'agent'],
   agent_credential_resealer: ['root'],
+  usage_export_resealer: ['root'],
 };
 
 const WORDS: Readonly<Record<ScopeKind, string>> = { root: 'Platform', organization: 'Organization', team: 'Team', project: 'Project', agent: 'Agent' };

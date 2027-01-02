@@ -8,6 +8,9 @@
 //! The file also covers the right to reseal agent credentials (SMA-1045). The role
 //! `agent_credential_resealer` at Root gives it. `platform_admin` also has it. No test in this file
 //! covers `platform_admin`. The decision table in `paigasus-iam-core` (`authz/roles.rs`) covers it.
+//!
+//! The file also covers the role `usage_export_resealer` (SMA-1179), which gives the reseal of the
+//! usage export targets at Root.
 
 mod support;
 
@@ -176,6 +179,29 @@ async fn the_reseal_role_at_root_gives_the_right_to_reseal_agent_credentials() {
     w.state.orgs.archive(second_id, &PrincipalId::from_prn(w.admin.clone())).await.expect("archive the second org");
     assert!(allowed(&w.ch, &w.key, &w.sa_prn, RESEAL, &root).await, "Root is never archived");
     assert!(!allowed(&w.ch, &w.key, &w.sa_prn, RESEAL, &second).await, "an archived org refuses the write");
+
+    w.server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_grant_of_the_export_reseal_role_works_only_at_root() {
+    const EXPORT_RESEAL: &str = "ResealUsageExportTargets";
+    let Some(w) = world().await else { return };
+    let root = root_prn().canonical();
+
+    assert!(!allowed(&w.ch, &w.key, &w.sa_prn, EXPORT_RESEAL, &root).await, "no grant yet");
+
+    w.state.roles.grant(&w.admin, &w.sa_prn, "org_admin", &w.key_scope).await.expect("grant org_admin in the own org");
+    assert!(!allowed(&w.ch, &w.key, &w.sa_prn, EXPORT_RESEAL, &w.key_scope).await, "an org_admin in its own org");
+    assert!(!allowed(&w.ch, &w.key, &w.sa_prn, EXPORT_RESEAL, &root).await, "an org_admin");
+
+    let refused = w.state.roles.grant(&w.admin, &w.sa_prn, "usage_export_resealer", &w.key_scope).await;
+    assert!(matches!(refused, Err(TenancyError::InvalidScope(_))), "the role is for Root only");
+
+    w.state.roles.grant(&w.admin, &w.sa_prn, "usage_export_resealer", &root).await.expect("grant at Root");
+    assert!(allowed(&w.ch, &w.key, &w.sa_prn, EXPORT_RESEAL, &root).await, "a key with the scope of one org");
+    assert!(!allowed(&w.ch, &w.key, &w.sa_prn, "ResealModelCredentials", &root).await, "not the vendor keys");
+    assert!(!allowed(&w.ch, &w.key, &w.sa_prn, RESEAL, &root).await, "not the agent credentials");
 
     w.server.abort();
 }

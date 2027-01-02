@@ -222,6 +222,12 @@ enum Capability {
   // (SMA-1045). Present when the public key setting is present. A client must not send a credential
   // without it: an older host ignores the field.
   CAPABILITY_AGENTS_EXTERNAL_CREDENTIAL = 22;
+
+  // "gateway.usage.export" — the gateway sends the usage records of an organization to the target
+  // that the organization set, and serves GetUsageExportStatus and TestUsageExport. No gateway
+  // reports it yet. The gateway reports it when usage is on and
+  // `usage.organization_exports.enabled` is on.
+  CAPABILITY_GATEWAY_USAGE_EXPORT = 23;
 }
 
 message GetServiceInfoRequest {}

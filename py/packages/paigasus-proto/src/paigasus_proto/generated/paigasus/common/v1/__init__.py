@@ -198,6 +198,14 @@ class Capability(betterproto2.Enum):
     without it: an older host ignores the field.
     """
 
+    GATEWAY_USAGE_EXPORT = 23
+    """
+    "gateway.usage.export" — the gateway sends the usage records of an organization to the target
+    that the organization set, and serves GetUsageExportStatus and TestUsageExport. No gateway
+    reports it yet. The gateway reports it when usage is on and
+    `usage.organization_exports.enabled` is on.
+    """
+
     @classmethod
     def betterproto_value_to_renamed_proto_names(cls) -> dict[int, str]:
         return {
@@ -224,6 +232,7 @@ class Capability(betterproto2.Enum):
             20: "CAPABILITY_GATEWAY_USAGE",
             21: "CAPABILITY_IAM_AUTHZ_GUARDS",
             22: "CAPABILITY_AGENTS_EXTERNAL_CREDENTIAL",
+            23: "CAPABILITY_GATEWAY_USAGE_EXPORT",
         }
 
     @classmethod
@@ -252,6 +261,7 @@ class Capability(betterproto2.Enum):
             "CAPABILITY_GATEWAY_USAGE": 20,
             "CAPABILITY_IAM_AUTHZ_GUARDS": 21,
             "CAPABILITY_AGENTS_EXTERNAL_CREDENTIAL": 22,
+            "CAPABILITY_GATEWAY_USAGE_EXPORT": 23,
         }
 
 
@@ -950,6 +960,36 @@ class ErrorReason(betterproto2.Enum):
     """
     "policy-self-lockout" — the change of a policy would take away the caller's own right to put or delete
     policies. Nothing is saved. gRPC FAILED_PRECONDITION, HTTP 409.
+    """
+
+    USAGE_EXPORT_ENDPOINT_INVALID = 102
+    """
+    "usage-export-endpoint-invalid" — the endpoint of a usage export target is not valid. gRPC
+    INVALID_ARGUMENT, HTTP 400.
+    """
+
+    USAGE_EXPORT_FIELD_INVALID = 103
+    """
+    "usage-export-field-invalid" — another field of a usage export request is not valid. Metadata
+    `field` names the field. gRPC INVALID_ARGUMENT, HTTP 400.
+    """
+
+    USAGE_EXPORT_SECRET_REQUIRED = 104
+    """
+    "usage-export-secret-required" — a new usage export target, or a change of its kind, endpoint or
+    public key, without a secret. gRPC FAILED_PRECONDITION, HTTP 409.
+    """
+
+    USAGE_EXPORT_TARGET_CHANGED = 105
+    """
+    "usage-export-target-changed" — the usage export target changed after it was read. gRPC ABORTED,
+    HTTP 409.
+    """
+
+    USAGE_EXPORT_TARGET_NOT_FOUND = 106
+    """
+    "usage-export-target-not-found" — the organization has no usage export target. gRPC NOT_FOUND,
+    HTTP 404.
     """
 
     MISSING_AUTHORIZATION = 300
@@ -1674,6 +1714,11 @@ class ErrorReason(betterproto2.Enum):
             99: "ERROR_REASON_MODEL_CREDENTIAL_CHANGED",
             100: "ERROR_REASON_AGENT_GRANTS_DISABLED",
             101: "ERROR_REASON_POLICY_SELF_LOCKOUT",
+            102: "ERROR_REASON_USAGE_EXPORT_ENDPOINT_INVALID",
+            103: "ERROR_REASON_USAGE_EXPORT_FIELD_INVALID",
+            104: "ERROR_REASON_USAGE_EXPORT_SECRET_REQUIRED",
+            105: "ERROR_REASON_USAGE_EXPORT_TARGET_CHANGED",
+            106: "ERROR_REASON_USAGE_EXPORT_TARGET_NOT_FOUND",
             300: "ERROR_REASON_MISSING_AUTHORIZATION",
             301: "ERROR_REASON_INVALID_API_KEY",
             302: "ERROR_REASON_INSUFFICIENT_PERMISSIONS",
@@ -1877,6 +1922,11 @@ class ErrorReason(betterproto2.Enum):
             "ERROR_REASON_MODEL_CREDENTIAL_CHANGED": 99,
             "ERROR_REASON_AGENT_GRANTS_DISABLED": 100,
             "ERROR_REASON_POLICY_SELF_LOCKOUT": 101,
+            "ERROR_REASON_USAGE_EXPORT_ENDPOINT_INVALID": 102,
+            "ERROR_REASON_USAGE_EXPORT_FIELD_INVALID": 103,
+            "ERROR_REASON_USAGE_EXPORT_SECRET_REQUIRED": 104,
+            "ERROR_REASON_USAGE_EXPORT_TARGET_CHANGED": 105,
+            "ERROR_REASON_USAGE_EXPORT_TARGET_NOT_FOUND": 106,
             "ERROR_REASON_MISSING_AUTHORIZATION": 300,
             "ERROR_REASON_INVALID_API_KEY": 301,
             "ERROR_REASON_INSUFFICIENT_PERMISSIONS": 302,

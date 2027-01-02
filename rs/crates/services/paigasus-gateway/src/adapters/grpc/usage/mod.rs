@@ -12,6 +12,10 @@
 //! future of the call, and its result is `cancelled`. A read of the store runs in its own task and
 //! goes on. When it ends with no call that takes its answer, it counts in a second counter, so a
 //! slow or a failed store is visible also when each client gives up first.
+//!
+//! The two export calls (SMA-1179), `GetUsageExportStatus` and `TestUsageExport`, are stubs. They
+//! answer `capability-disabled` to each caller, and read no credential, no store and no IAM answer.
+//! They write no sample, and they are not in `METHODS`.
 
 pub mod convert;
 pub mod request;
@@ -23,7 +27,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use paigasus_observability::names;
-use paigasus_proto::paigasus::common::v1::ErrorReason;
+use paigasus_proto::paigasus::common::v1::{Capability, ErrorReason};
 use paigasus_proto::paigasus::gateway::v1 as pb;
 use paigasus_proto::paigasus::gateway::v1::usage_service_server::UsageService;
 use tokio::time::{Instant, timeout, timeout_at};
@@ -33,7 +37,7 @@ use tonic_types::StatusExt;
 use tracing::Instrument;
 
 use crate::adapters::grpc::connections::ConnectionInfo;
-use crate::adapters::grpc::status::{from_gateway_error, from_read_error, invalid_field, usage_status};
+use crate::adapters::grpc::status::{capability_disabled, from_gateway_error, from_read_error, invalid_field, usage_status};
 use crate::adapters::grpc::usage::request::InvalidField;
 use crate::adapters::http::auth::{UsageCaller, authenticate_usage_caller, usage_token};
 use crate::adapters::http::error::GatewayError;
@@ -305,6 +309,14 @@ impl UsageService for UsageGrpc {
             Ok((convert::one_record(&view, record), view.visibility()))
         })
         .await
+    }
+
+    async fn get_usage_export_status(&self, _: Request<pb::GetUsageExportStatusRequest>) -> Result<Response<pb::GetUsageExportStatusResponse>, Status> {
+        Err(capability_disabled(Capability::GatewayUsageExport))
+    }
+
+    async fn test_usage_export(&self, _: Request<pb::TestUsageExportRequest>) -> Result<Response<pb::TestUsageExportResponse>, Status> {
+        Err(capability_disabled(Capability::GatewayUsageExport))
     }
 }
 

@@ -35,6 +35,7 @@ describe('roles', () => {
       mcp_user: 'MCP user',
       model_credential_resealer: 'Model credential resealer',
       agent_credential_resealer: 'Agent credential resealer',
+      usage_export_resealer: 'Usage export resealer',
       tool_policy_reader: 'Tool policy reader',
       agent_event_writer: 'Agent event writer',
     };

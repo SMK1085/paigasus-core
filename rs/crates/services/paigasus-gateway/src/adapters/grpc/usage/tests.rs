@@ -86,6 +86,7 @@ impl Iam for FakeIam {
         Ok(IntrospectApiKeyResponse::default())
     }
     async fn introspect_token(&self, token: &str, _: Option<DpopContext>) -> Result<IntrospectResponse, IamError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
         tokio::time::sleep(self.delay).await;
         Ok(IntrospectResponse {
             principal_prn: if token == "second" { second_person() } else { person() },
@@ -94,6 +95,7 @@ impl Iam for FakeIam {
         })
     }
     async fn is_authorized_self(&self, _: &CallerCredential, _: &str, action: &str, _: &str) -> Result<bool, IamError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
         tokio::time::sleep(self.delay).await;
         Ok(match action {
             "ReadUsage" => self.read_usage,
@@ -111,6 +113,7 @@ impl Iam for FakeIam {
 #[async_trait]
 impl TenancyNodes for FakeIam {
     async fn stored_node(&self, _: &CallerCredential, _: NodeKind, prn: &str) -> Result<StoredNode, IamError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
         tokio::time::sleep(self.delay + self.node_delay).await;
         Ok(StoredNode {
             prn: prn.to_owned(),
@@ -441,6 +444,54 @@ async fn a_call_with_no_credential_asks_nothing() {
     assert_eq!((status.code(), reason(&status).as_str()), (Code::Unauthenticated, "missing-authorization"));
     assert_eq!(service.iam.calls.load(Ordering::SeqCst), 0);
     assert!(service.reader.views.lock().unwrap().is_empty());
+}
+
+/// The status of both export calls, with or with no credential.
+async fn export_calls(grpc: &UsageGrpc, credential: bool) -> [Status; 2] {
+    fn wrap<T>(credential: bool, message: T) -> Request<T> {
+        if credential { request(message) } else { Request::new(message) }
+    }
+    [
+        grpc.get_usage_export_status(wrap(credential, pb::GetUsageExportStatusRequest { org_prn: org_prn() }))
+            .await
+            .expect_err("the call is off"),
+        grpc.test_usage_export(wrap(credential, pb::TestUsageExportRequest { org_prn: org_prn() }))
+            .await
+            .expect_err("the call is off"),
+    ]
+}
+
+#[tokio::test]
+async fn the_export_calls_are_off() {
+    for credential in [false, true] {
+        let service = service();
+        for status in export_calls(&service.grpc, credential).await {
+            assert_eq!(status.code(), Code::Unimplemented, "{status:?}");
+            assert_eq!(status.message(), "This function is not enabled on this gateway.");
+            let info = status.get_details_error_info().expect("an ErrorInfo");
+            assert_eq!((info.reason.as_str(), info.domain.as_str()), ("capability-disabled", "gateway.paigasus.io"));
+            assert_eq!(info.metadata["capability"], "gateway.usage.export");
+            assert_eq!(info.metadata["retryable"], "false");
+        }
+        assert_eq!(service.iam.calls.load(Ordering::SeqCst), 0, "no call of IAM");
+        assert!(service.reader.views.lock().unwrap().is_empty(), "no read");
+    }
+    // The control: a read is counted.
+    let control = service();
+    control.grpc.get_usage_report(request(report_request())).await.expect("a read");
+    assert!(control.iam.calls.load(Ordering::SeqCst) > 0);
+}
+
+/// `result_label` maps UNIMPLEMENTED to `error`, and an alert counts `error`.
+#[test]
+fn the_export_calls_write_no_read_sample() {
+    let (series, _logs) = recorded(true, async {
+        let service = service();
+        export_calls(&service.grpc, false).await;
+        export_calls(&service.grpc, true).await;
+    });
+    assert_eq!(counted(&series, "gateway_usage_reads_total"), Vec::<(String, u64)>::new(), "{series:?}");
+    assert_eq!(durations(&series), 0);
 }
 
 fn with_token<T>(token: &str, message: T) -> Request<T> {

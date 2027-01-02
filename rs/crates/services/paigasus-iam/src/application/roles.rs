@@ -107,13 +107,14 @@ fn scope_resource_prn(scope: &GrantScope) -> Prn {
 ///    of a platform admin is `GrantRole` AT Root: "may grant roles at platform scope". In the
 ///    starter policy set only `platform_admin` holds it. Every other role is granted below Root,
 ///    and Cedar's `resource in ?resource` never puts Root under a lower scope. The other Root
-///    roles are `tool_policy_reader`, `model_credential_resealer`, `agent_gateway` and
-///    `agent_credential_resealer`, and none holds `GrantRole`. `agent_gateway` holds
-///    `ReadAgentRoutes` and `ReportAgentObservations`. `tool_policy_reader` holds
-///    `ReadCompiledToolPolicies`, `ReadMcpServers` and `ReadModelRoutes`.
-///    `model_credential_resealer` holds only `ResealModelCredentials`.
-///    `agent_credential_resealer` holds only `ResealAgentCredentials`. A custom Cedar policy needs
-///    `PutPolicy`, which is Root-only.
+///    roles are `tool_policy_reader`, `model_credential_resealer`, `agent_gateway`,
+///    `agent_credential_resealer` and `usage_export_resealer`, and none holds `GrantRole`.
+///    `agent_gateway` holds `ReadAgentRoutes` and `ReportAgentObservations`. `tool_policy_reader`
+///    holds `ReadCompiledToolPolicies`, `ReadMcpServers`, `ReadModelRoutes` and
+///    `ReadUsageExportRoutes`. `model_credential_resealer` holds only `ResealModelCredentials`.
+///    `agent_credential_resealer` holds only `ResealAgentCredentials`. `usage_export_resealer`
+///    holds only `ResealUsageExportTargets`. A custom Cedar policy needs `PutPolicy`, which is
+///    Root-only.
 ///
 /// A denial is `Forbidden`.
 pub(crate) async fn authorize_grant_of(authorize: &Authorize, actor: &Prn, role_key: &str, scope: &GrantScope) -> Result<(), TenancyError> {

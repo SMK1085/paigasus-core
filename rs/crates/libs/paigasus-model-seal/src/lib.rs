@@ -1,15 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! The HPKE seal and open of credentials (SMA-986, SMA-1045).
+//! The HPKE seal and open of credentials (SMA-986, SMA-1045, SMA-1179).
 //!
-//! There are two types of credential, each with its own [`SealContext`]:
+//! There are three types of credential, each with its own [`SealContext`]:
 //!
 //! - A model credential. IAM seals a vendor key to the gateway's recipient public key. The gateway
 //!   opens it with its key ring ([`seal`], [`open`], [`CredentialAad`]).
 //! - An agent credential. It is the bearer credential of an external agent, sealed to the same
 //!   gateway key ([`seal_agent_credential`], [`open_agent_credential`], [`AgentCredentialAad`]).
+//! - A usage export secret. It is the secret of the usage export target of an organization, sealed
+//!   to the same gateway key ([`seal_usage_export`], [`open_usage_export`], [`UsageExportAad`]).
 //!
-//! A blob of one type does not open as the other type. This crate is the only place that calls the
+//! A blob of one type does not open as another type. This crate is the only place that calls the
 //! `aws-lc-sys` HPKE functions, and the only place with `unsafe` code for them (ADR-0029, C5).
 //!
 //! The suite: base mode, DHKEM(X25519, HKDF-SHA256), HKDF-SHA256, AES-256-GCM, with the `info`
@@ -19,8 +21,10 @@
 //!
 //! The rule to remove an old private key: before an operator removes it,
 //! `paigasus-gateway model-credentials reseal --dry-run` proves that no blob needs it. The command
-//! checks IAM and the agent host. A third type of blob that is sealed to the gateway key must be
-//! added to the command, and the runbook must require it.
+//! checks the model credentials of IAM and the agent host. It does not check the usage export
+//! secrets yet. IAM stores none yet, and the command must check them before IAM stores one. A fourth
+//! type of blob that is sealed to the gateway key must be added to the command, and the runbook must
+//! require it.
 #![deny(unsafe_code)]
 #![deny(unsafe_op_in_unsafe_fn)]
 
@@ -31,6 +35,6 @@ mod blob;
 mod hpke;
 mod keys;
 
-pub use aad::{AgentCredentialAad, CredentialAad, ScopeRef, SealContext};
-pub use blob::{BLOB_OVERHEAD, BLOB_VERSION, INFO, OpenError, SealError, blob_key_id, open, open_agent_credential, seal, seal_agent_credential};
+pub use aad::{AgentCredentialAad, CredentialAad, ScopeRef, SealContext, UsageExportAad};
+pub use blob::{BLOB_OVERHEAD, BLOB_VERSION, INFO, OpenError, SealError, blob_key_id, open, open_agent_credential, open_usage_export, seal, seal_agent_credential, seal_usage_export};
 pub use keys::{KeyFileError, KeyId, KeyRing, KeyRingError, KeyRingLoadError, RecipientPublicKey};

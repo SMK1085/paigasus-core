@@ -52,6 +52,10 @@ plugins:
       - 'skip_debug=.paigasus.agents.v1.AgentCredentialSecret'
       - 'skip_debug=.paigasus.agents.v1.SealedAgentCredential'
       - 'skip_debug=.paigasus.agents.v1.ResealExternalAgentCredentialRequest'
+      # SMA-1179 — the same for the secret of a usage export target and for its blob.
+      - 'skip_debug=.paigasus.iam.v1.UsageExportSecret'
+      - 'skip_debug=.paigasus.iam.v1.SealedUsageExportSecret'
+      - 'skip_debug=.paigasus.iam.v1.ResealUsageExportTargetRequest'
   - remote: buf.build/community/neoeinstein-tonic:v0.5.0
     out: ../rs/crates/libs/paigasus-proto/src/generated
     opt:

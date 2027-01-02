@@ -17,6 +17,7 @@ fn gateway_files() -> Vec<FileDescriptorProto> {
 /// one: no field selects the view, and the gateway applies a filter with AND on top of the view, so a
 /// filter can only make the result smaller (see `UsageFilter` in `usage.proto`).
 const REQUEST_FIELDS: &[&str] = &[
+    "GetUsageExportStatusRequest.org_prn",
     "GetUsageRecordRequest.id",
     "GetUsageRecordRequest.scope_prn",
     "GetUsageReportRequest.breakdown_limit",
@@ -52,6 +53,7 @@ const REQUEST_FIELDS: &[&str] = &[
     "ListUsageRecordsRequest.scope_prn",
     "ListUsageRecordsRequest.since",
     "ListUsageRecordsRequest.until",
+    "TestUsageExportRequest.org_prn",
 ];
 
 /// The message that `type_name` names. `None` for a well-known type, which the walk treats as one value.
@@ -128,8 +130,11 @@ fn a_new_field_in_a_nested_request_message_is_seen() {
 }
 
 #[test]
-fn the_service_has_the_four_reads() {
-    assert_eq!(method_names("UsageService"), ["GetUsageReport", "ListUsageFacets", "ListUsageRecords", "GetUsageRecord"]);
+fn the_service_has_four_reads_and_two_export_calls() {
+    assert_eq!(
+        method_names("UsageService"),
+        ["GetUsageReport", "ListUsageFacets", "ListUsageRecords", "GetUsageRecord", "GetUsageExportStatus", "TestUsageExport"]
+    );
 }
 
 /// A caller that does not know `breakdown_order` sends nothing, so 0 is the default of the field.

@@ -265,6 +265,11 @@ mod tests {
         "model-credential-changed",
         "agent-grants-disabled",
         "policy-self-lockout",
+        "usage-export-endpoint-invalid",
+        "usage-export-field-invalid",
+        "usage-export-secret-required",
+        "usage-export-target-changed",
+        "usage-export-target-not-found",
         // Gateway
         "missing-authorization",
         "invalid-api-key",
@@ -387,7 +392,7 @@ mod tests {
         let unexpected: Vec<_> = actual.difference(&expected).collect();
         assert!(missing.is_empty(), "declared in the test but not in the registry: {missing:?}");
         assert!(unexpected.is_empty(), "in the registry but not declared in the test: {unexpected:?}");
-        assert_eq!(actual.len(), 197, "the registry should hold 197 reasons");
+        assert_eq!(actual.len(), 202, "the registry should hold 202 reasons");
     }
 
     #[test]

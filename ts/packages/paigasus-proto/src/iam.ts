@@ -19,3 +19,4 @@
 // consumers. Here the layout stays free to move behind this barrel.
 export * from './generated/paigasus/iam/v1/iam_pb';
 export * from './generated/paigasus/iam/v1/models_pb';
+export * from './generated/paigasus/iam/v1/usage_export_pb';

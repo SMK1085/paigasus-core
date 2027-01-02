@@ -450,6 +450,11 @@ the old IAM tag and the replica count.
 
 ---
 
+### 4.8 Upgrade to the usage export role
+
+- Before you upgrade IAM, look for a policy of your own with the id `usage_export_resealer`. IAM does
+  not start when it finds one. See `operator_collision` in `RUNBOOK-observability.md`.
+
 ## 5. Rotate the gateway key
 
 A rotation replaces the gateway key pair. Two databases hold blobs that are sealed to the old key:

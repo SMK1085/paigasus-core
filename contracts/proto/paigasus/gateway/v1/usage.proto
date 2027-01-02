@@ -23,11 +23,19 @@ import "google/protobuf/timestamp.proto";
 //   iam-unavailable, store-unavailable                              UNAVAILABLE
 //   internal                                                        INTERNAL
 // GetUsageRecord also answers usage-record-not-found (NOT_FOUND).
+// GetUsageExportStatus and TestUsageExport also answer capability-disabled (UNIMPLEMENTED), with the
+// metadata `capability` = "gateway.usage.export". Today both answer only that, to each caller: the
+// gateway reads no credential, no store and no answer of IAM for them.
 service UsageService {
   rpc GetUsageReport(GetUsageReportRequest) returns (GetUsageReportResponse);
   rpc ListUsageFacets(ListUsageFacetsRequest) returns (ListUsageFacetsResponse);
   rpc ListUsageRecords(ListUsageRecordsRequest) returns (ListUsageRecordsResponse);
   rpc GetUsageRecord(GetUsageRecordRequest) returns (GetUsageRecordResponse);
+  // The state of the export of the usage records of one organization to its own target.
+  rpc GetUsageExportStatus(GetUsageExportStatusRequest) returns (GetUsageExportStatusResponse);
+  // Sends one test to the stored target of the organization. It needs a signed-in person: an API
+  // key cannot start it. A disabled target has no route, so nobody can test it.
+  rpc TestUsageExport(TestUsageExportRequest) returns (TestUsageExportResponse);
 }
 
 enum UsageKind {
@@ -290,4 +298,58 @@ message UsageRecord {
   string project_name = 38;
   string principal_name = 39;
   string key_prefix = 40;
+}
+
+// Why the last send to an export target failed. No value holds a text of the other server.
+enum UsageExportFailure {
+  // No failure.
+  USAGE_EXPORT_FAILURE_UNSPECIFIED = 0;
+  USAGE_EXPORT_FAILURE_KEY_REFUSED = 1;
+  USAGE_EXPORT_FAILURE_ADDRESS_REFUSED = 2;
+  USAGE_EXPORT_FAILURE_NOT_REACHABLE = 3;
+  USAGE_EXPORT_FAILURE_SERVER_ERROR = 4;
+  USAGE_EXPORT_FAILURE_KEY_NOT_READABLE = 5;
+  // A 4xx answer that is not about the key, for example 404 for a wrong path.
+  USAGE_EXPORT_FAILURE_REJECTED = 6;
+  USAGE_EXPORT_FAILURE_RATE_LIMITED = 7;
+}
+
+// The result of a test of an export target. "No target" is an error of the call, not an outcome.
+enum UsageExportTestOutcome {
+  USAGE_EXPORT_TEST_OUTCOME_UNSPECIFIED = 0;
+  USAGE_EXPORT_TEST_OUTCOME_ACCEPTED = 1;
+  USAGE_EXPORT_TEST_OUTCOME_KEY_REFUSED = 2;
+  USAGE_EXPORT_TEST_OUTCOME_ADDRESS_REFUSED = 3;
+  USAGE_EXPORT_TEST_OUTCOME_NOT_REACHABLE = 4;
+  USAGE_EXPORT_TEST_OUTCOME_SERVER_ERROR = 5;
+  USAGE_EXPORT_TEST_OUTCOME_KEY_NOT_READABLE = 6;
+  USAGE_EXPORT_TEST_OUTCOME_REJECTED = 7;
+}
+
+message GetUsageExportStatusRequest {
+  string org_prn = 1;
+}
+
+// A reader compares the status with the target of IAM. With an empty or another `target_id` there
+// is no status. With the same `target_id` and an older `generation` the status is from before the
+// last change of the stored key. A reseal also increases the generation, so "older" can also mean a
+// key rotation with the same secret.
+message GetUsageExportStatusResponse {
+  string target_id = 1;
+  int64 generation = 2;
+  optional google.protobuf.Timestamp last_success_at = 3;
+  UsageExportFailure last_failure = 4;
+  optional google.protobuf.Timestamp last_failure_at = 5;
+  int64 lost_records_24h = 6;
+}
+
+message TestUsageExportRequest {
+  string org_prn = 1;
+}
+
+message TestUsageExportResponse {
+  UsageExportTestOutcome outcome = 1;
+  // The target and the generation that the test used.
+  string target_id = 2;
+  int64 generation = 3;
 }
