@@ -16,6 +16,9 @@ code. **[Call]** is a decision of this document, open for correction.
 
 ## 1. Problem and intent
 
+`relay.rs` in this document is
+`rs/crates/services/paigasus-iam/src/adapters/events/relay.rs`.
+
 `PublishError` (`paigasus-iam-core/src/ports.rs:727`) has one variant, `Backend` **[Read]**. The
 relay treats each publish failure the same way: `attempts += 1`, retry on the next poll tick, park
 at `max_attempts` (`relay.rs:194-212`) **[Read]**. SMA-471 raised `max_attempts` from 5 to 60. A
@@ -33,8 +36,9 @@ that can be transient keeps today's behaviour exactly.
 - `NatsEventPublisher` returns it for a small, fixed list of deterministic rejections.
 - `OutboxRelay::tick_with` parks such a row at once, with `parked_at` and `last_error`.
 - A permanent failure does not open the publisher's circuit breaker and does not waste its probe.
-- A full batch of rows that park does not stop the backlog continuation: the rows behind it are
-  drained in the same run, not one poll interval later **[Owner]**.
+- A full batch of rows that park at once does not stop the backlog continuation: the
+  never-attempted rows behind it are drained in the same run, not one poll interval later
+  **[Owner]**.
 
 **Non-goals**
 
@@ -160,21 +164,27 @@ Today the run loop starts another tick at once only when the batch was full and
 `drained > failures` (`relay.rs:336`) **[Read]**. A parked row counts as a failure, so a full
 batch of poison rows ends the run, and the rows behind it wait one poll interval.
 
-New rule: a parked row is progress, because it left the set of eligible rows for good. The loop
-continues when
+New rule: a row that parked **for a permanent failure** is progress, because it left the set of
+eligible rows for good and says nothing about the health of the broker. `TickReport` gets one
+field, `parked_permanent` (a subset of `parked`). The loop continues when
 
 ```text
-drained == batch_size  &&  drained > failures - parked
+drained == batch_size  &&  drained > failures - parked_permanent
 ```
 
-`parked` is a subset of `failures` **[Read]**, so the right side is the count of rows that failed
-and stay eligible. `TickReport` needs no new field. The rule covers both ways to park: at once
-(this change) and at `max_attempts` (a poll tick that parks a full batch now continues too).
+A park at `max_attempts` is **not** progress. `max_attempts = 1` is a legal config
+(`config.rs:1725` rejects only 0) **[Read]**; with it, each transient failure parks at once, and
+counting those parks would let one outage dead-letter the whole never-attempted backlog in one
+run. That is the anti-goal of section 2. Today the run stops after one batch, and it still does.
 
-It cannot loop without end: each continued tick published or parked at least one row, so the
-eligible set got smaller, and continuation ticks are `TickMode::Fresh`, which never selects a row
-that failed and was kept. A full batch of transient failures still ends the run, as today. The
-shutdown check between ticks stays as it is.
+It cannot loop without end: continuation ticks are `TickMode::Fresh`, and each `Fresh` tick takes
+all its rows out of the `attempts = 0` set (published, parked, or `attempts = 1`). Only new
+commits and replays refill that set. A full batch of transient failures ends the run, as today.
+The shutdown check between ticks and the debounce after the run stay as they are. A long run
+delays the next poll tick, as a long healthy backlog does today.
+
+Continuations stay `Fresh`. Rows behind the poison batch that already failed once are not in a
+continuation; they are retried one batch per poll tick, as today.
 
 The predicate moves into a small pure function, so the existing unit test
 (`continuation_predicate_requires_a_full_batch_that_made_progress`) tests the shipped code and not
@@ -198,16 +208,26 @@ failure spell of about 90 s) to `IamOutboxEventsParked`.
 
 Each of these describes parking as "after `max_attempts`" or names `Permanent` as a follow-up:
 
-- `config.rs`, doc of `outbox.max_attempts`; `iam.toml.example` near line 241.
+- `config.rs`, doc of `outbox.max_attempts`; `iam.toml.example` near line 241 (it also shows
+  `max_attempts = 5` as the default; the default is 60 **[Read]**).
 - `relay.rs` module doc and the comments near lines 12-15, 49, 75-76, 334-335 and 482-486.
 - `nats_publisher.rs` module doc: the classification table.
 - `main.rs`, the `describe_counter!` text of the parked counter.
 - `docs/ops/RUNBOOK-observability.md`: the rows and sections near lines 116, 475, 488-517,
   673-675 and 739-743. The mass-parking text gets the new case: many rows with `permanent:` in
-  seconds means a broker size limit, not an outage.
+  seconds means a broker size limit, not an outage. Also: near 588-590 (a replay into a broken
+  publisher parks again on the next attempt only for a permanent failure; replay resets
+  `attempts`), near 591-605 (the time estimate for a large replay: replayed rows have
+  `attempts = 0`, so the continuation drains them in one run), and near 707-717 (an oversized
+  payload now shows on `IamOutboxEventsParked`, not on `IamOutboxPublishFailures`). The
+  recovery steps of section 6 go in as a numbered procedure.
 - `ops/observability/prometheus/rules/iam.rules.yml`, the comment near lines 20-22.
 - `dead_letters.rs`, doc of `ASSUMED_DEDUP_WINDOW_SECS`, point 2 (a row can park without the
-  `max_attempts` delay). PR 864 (SMA-488) is merged; this branch is rebased on it.
+  `max_attempts` delay) and point 3 (for a permanent park, `parked_at` is close to the first
+  attempt, so the over-warning is the usual case). One exception is stated there: an earlier
+  attempt can time out after the broker stored the message, and a later attempt can then park
+  as permanent when a limit dropped in between. So `permanent:` does not prove "never
+  delivered". PR 864 (SMA-488) is merged; this branch is rebased on it.
 - ADR-0016 is in Notion. The PR body names the sentence to update; this change does not edit it.
 
 ## 5. Tests
@@ -233,14 +253,24 @@ Written first.
   - A row with invalid payload JSON parks on the first tick.
   - A row with an unknown `event_type` has `attempts = 1`, `parked = false` after one tick.
   - Regression: a `Backend` error still gives `attempts = 1`, `parked = false`.
-- **Continuation (unit, `relay.rs`):** the pure predicate with batch 100: (100 drained, 0
-  failures, 0 parked) continues; (100, 99, 0) continues; (100, 100, 0) stops; (100, 100, 100)
-  continues; (100, 100, 1) continues; (99, 0, 0) stops; (99, 99, 99) stops.
-- **Continuation (run loop, Docker):** `batch_size = 2`, a poll interval far longer than the
-  test, four rows where the first two are poison (the fake publisher returns `Permanent`) and the
-  last two are healthy. One nudge: both healthy rows are published and both poison rows are
-  parked before the poll interval ends. The same seed with `Backend` errors for the first two:
-  the healthy rows are NOT published by that nudge (the run stops, as today).
+- **Continuation (unit, `relay.rs`):** the pure predicate with batch 100, as (drained, failures,
+  parked_permanent): (100, 0, 0) continues; (100, 99, 0) continues; (100, 100, 0) stops, which
+  includes a full batch parked at `max_attempts`; (100, 100, 100) continues; (100, 100, 1)
+  continues; (99, 0, 0) stops; (99, 99, 99) stops.
+- **Continuation (run loop, `tests/relay_nudge_pg.rs`, Docker):** in the shape of that file's
+  tests (a 600 s poll interval, one `notify_one`, rows seeded with its `seed_row`), with a new
+  fake publisher that fails by event id. `batch_size = 2`.
+  - Four rows, the first two poison (`Permanent`), the last two healthy. One nudge: both healthy
+    rows are published and both poison rows are parked.
+  - The same seed with `Backend` errors for the first two: after a fixed wait the healthy rows
+    are not published (the run stops, as today).
+  - `max_attempts = 1`, four rows, `Backend` errors for all: one nudge parks exactly two rows;
+    the other two keep `attempts = 0`.
+- **Two relays (Docker):** two relays on one database, a mix of poison and healthy rows, each
+  relay ticks until the set is empty: each poison row is parked with `attempts = 1`, and each
+  healthy row is published exactly once.
+- **Prime (`tests/boot_lifecycle_pg.rs`):** T1 and T2 also expect `iam_outbox_relay_parked_total`
+  at zero after boot.
 - **NATS (`tests/nats_publisher.rs`, Docker):**
   - An event above the server's `max_payload` (above 1 MiB), published 3 times (the breaker's
     failure threshold): each gives `PublishError::Permanent` with the size in the chain; then a
@@ -261,9 +291,31 @@ that the changed files select (`repo:observability-drift` for the runbook and th
 - **A wrong broker limit now parks fast.** If an operator sets `max_payload` or the stream's
   `max_msg_size` below the size of ordinary events, the relay parks the whole backlog of
   never-attempted rows in one continuation run (seconds; today it is one batch per 5 minutes),
-  and the breaker does not open. Each later event parks on its own tick. This is the price of
-  section 4.5 **[Owner]**. Nothing is lost: the rows are in the dead-letter list, and
-  `IamOutboxEventsParked` fires. Recovery: raise the limit, then bulk replay. The runbook says so.
+  with one ERROR log line per row, and the breaker does not open. Each later event parks on its
+  own tick. This is the price of section 4.5 **[Owner]**. `IamOutboxEventsParked` fires. No cap
+  on the run **[Call]**: the next nudge or poll would continue it, so a cap only delays the same
+  result. Recovery, also in the runbook:
+  1. Raise the limit.
+  2. For `max_payload`: restart every IAM replica. The client checks the size against a value it
+     caches per connection and updates on connect or on a server INFO **[Read]**. Whether a
+     server config reload sends that INFO is not verified, so the procedure does not rely on it.
+     `max_msg_size` is checked by the server and needs no restart.
+  3. Replay ONE row and confirm that it publishes. If it parks again, `last_error` names the
+     limit still in use.
+  4. Bulk replay with the parked window set to the incident. One call replays at most 10,000
+     rows **[Read]**, so repeat until it returns 0. Bulk replay cannot select by cause; without
+     the window it also re-queues unrelated dead letters.
+  5. Keep `outbox.retention.parked_days = 0` (the default) until this is done. With a value
+     above 0 the sweep deletes parked rows, so "nothing is lost" holds only inside that period.
+- **Each replica spends the retry budget.** Every replica's poll tick selects every unparked row
+  and adds 1 to the shared `attempts` **[Read]**. So a transient failure parks after about
+  `max_attempts × poll_interval / replicas`: 5 minutes with one replica, 2.5 with two. This
+  exists today and the cadence is a non-goal here, but the sentences this change rewrites
+  (`config.rs`, the runbook, the rules comment) state it in that form and stop promising "about
+  5 minutes". It must be settled before the chart allows more than one replica; SMA-491 changes
+  the tick transaction and is the place for it.
+- With more than one replica, each has its own cached `max_payload`. One replica with an old
+  value can park a row that another could publish. Replay recovers it (step 2 above).
 - With more than one replica, two relays can run a continuation at the same time. `SKIP LOCKED`
   keeps their batches apart **[Read]**; a replica whose batch is short because the other holds
   the rows ends its run, which is today's behaviour.
@@ -302,6 +354,26 @@ breaker method, and the exact log texts.
 - More than one IAM replica is planned. The unknown-`event_type` rule (4.4) is therefore a
   requirement, not a precaution.
 
-**Second challenge**
+**Second challenge (verdict: approve with changes, no blocker)**
 
-Pending.
+Folded in:
+
+- MAJOR: only a permanent park counts as progress. Counting a park at `max_attempts` broke the
+  anti-goal with `max_attempts = 1` (4.5, new field `parked_permanent`, one more run-loop test).
+- MAJOR: the recovery from a wrong size limit was incomplete (section 6, five steps).
+- MAJOR: N replicas divide the retry budget. Stated as a known limit and in the rewritten
+  documentation; the fix is referred to SMA-491.
+- The goal says "never-attempted rows"; the run-loop tests name their file, seed helper and
+  fake; tests for two relays and for the prime; four more runbook places and the wrong default
+  in `iam.toml.example`; point 3 of the `dead_letters.rs` doc; the full path of `relay.rs`.
+
+Not acted on:
+
+- A WARN at connect when the live stream has a `max_msg_size`: a useful guard, but a new
+  behaviour outside SMA-490. A candidate for the next sweep.
+
+**Open question for the owner**
+
+- Rows that already failed once and sit behind a poison batch are still retried one batch per
+  poll tick, because continuations select never-attempted rows only. Removing that needs a
+  continuation that selects all rows with a cursor, a larger change. This design leaves it.
