@@ -399,7 +399,7 @@ disabled, archived or unknown organization. So the gateway has one "no target" a
 target stores the public key and the secret key. The public key is not a secret. The key selects the
 Langfuse project, so the target has no project id. The owner decided this on 2027-01-02.
 
-A test agent measured these facts on 2027-01-02, on own servers in Docker:
+A test agent measured these facts on 2027-01-02, on own servers in Docker and on Langfuse cloud:
 
 | Server | `Bearer <secret>` + `langfuse-project-id` | `Basic public:secret` |
 |---|---|---|
@@ -407,15 +407,33 @@ A test agent measured these facts on 2027-01-02, on own servers in Docker:
 | v3.24.0 | 401 | 207, stored, trace visible in the project of the key |
 | v3.227.3 | 401 | 200, stored, trace visible in the project of the key |
 | v4.108.0 | 200 | 200, stored in the project of the key |
-| Langfuse cloud | not tested yet | not tested yet (waits for the keys of the owner; PR 1 does not merge before it) |
+| Langfuse cloud (v4.108.0) | 200, stored (the owner saw the trace) | 200, stored (the owner saw the trace) |
 
-- No tested version reads the header `langfuse-project-id` for a project key. A wrong key gives 401. An
-  endpoint that already has the OTLP path gives 404.
+- No tested own server reads the header `langfuse-project-id` for a project key. A wrong key gives 401 on
+  own servers. An endpoint that already has the OTLP path gives 404, also on Langfuse cloud.
 - The lowest supported own server is v3.24.0. The runbook of PR 2 says so.
 - A Langfuse key for several projects needs a project header. It is not supported. The settings page must
   say "use a project API key".
-- **Before PR 1 merges,** Langfuse cloud must accept the Basic form. The keys come only from environment
-  variables that the owner sets. No key goes into a file of the repository, a log or a report.
+- The keys of a test come only from environment variables that the owner sets. No key goes into a file of
+  the repository, a log or a report.
+
+**Langfuse cloud.** The test ran on 2027-01-02 against `cloud.langfuse.com`, with a project API key. The
+server version was 4.108.0, from `/api/public/health`. The Basic form passed the test.
+
+| Request | Result |
+|---|---|
+| Basic, the correct public key and secret key | 200. The owner saw the trace in the Langfuse page |
+| Basic, a wrong secret key | 401 |
+| Basic, a wrong public key and the correct secret key | 200 |
+| Bearer secret key and `langfuse-project-id` | 200. The owner saw the trace in the Langfuse page |
+| A doubled OTLP path | 404 |
+
+- No request gave 207 or a timeout.
+- A 200 answer is a receipt of the queue. It does not prove that the server stored the data. The test key
+  had no `traces:read` right, so the test could not read the trace back (403). The owner looked in the page.
+- **Inference, not proven:** the cloud takes the project from the secret key and does not check the public
+  key. So a send does not find a wrong public key in a target. The design does not change.
+- Paigasus uses the Basic form only, because the Bearer form fails on own v3 servers.
 
 **Notes for step 13:**
 
@@ -627,7 +645,8 @@ Two pull requests **[Owner]**. Each one is green alone and harmless alone.
 - The approved design says one pull request for each sub-issue. This document departs from that.
 - **Two issues:** Linear can close an issue when its first pull request merges. So each pull request has its
   own issue. No branch, commit or pull request text names the other issue or the parent issue.
-- **Before PR 1 merges:** the test of the credential form with real Langfuse servers (section 7.7).
+- **Before PR 1 merges:** the test of the credential form with real Langfuse servers (section 7.7). It passed
+  on 2027-01-02.
 - **Rollout:** IAM first, then the gateway. Update the gateway before the next key rotation.
 - **Runbooks in PR 2:** `RUNBOOK-model-credentials.md` (reseal with three blocks, the
   extra grant, minimum versions, an archived organization, rollback over `m0029`) and `RUNBOOK-gateway-usage.md` (how to set and remove a target with the API).

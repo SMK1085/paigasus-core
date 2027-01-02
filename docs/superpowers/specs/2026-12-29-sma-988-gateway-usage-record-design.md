@@ -863,7 +863,7 @@ An organization administrator types the endpoint. So it gets the rules of a mode
 - **Wire:** OTLP over HTTP/protobuf to `<endpoint>/api/public/otel/v1/traces`. Langfuse does not
   accept gRPC. The headers: `Authorization: Basic base64(public_key:secret)` and
   `x-langfuse-ingestion-version: 4`. A test on 2027-01-02 showed that own servers from v3.24.0
-  accept this form. Langfuse cloud is not tested yet.
+  accept this form. Langfuse cloud (v4.108.0) accepts it too.
 - The adapter builds finished spans from the record. The gateway does not turn on tracing for this.
 - **Mapping:** one record is one trace with one observation.
 

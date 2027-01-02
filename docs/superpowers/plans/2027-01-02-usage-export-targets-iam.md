@@ -87,10 +87,10 @@ Spec 7.7. Start this first: a bad result changes the bytes of Task 4 and the con
 
 **Environment, set by the owner:** `LANGFUSE_TEST_ENDPOINT`, `LANGFUSE_TEST_PROJECT_ID`, `LANGFUSE_TEST_SECRET_KEY`, and optionally `LANGFUSE_TEST_PUBLIC_KEY`. The script reads them. Never print them, pass them as an argument, or write them to a file. Turn off shell tracing. When one of the first three is absent, report "cloud test: waits for the owner", continue with the own servers and with Tasks 3 to 7, and report that PR 1 must not merge.
 
-**Result on 2027-01-02.** Steps 1 to 3 are done for the own servers. The cloud run is open. The owner
-decided the form: Basic authentication with a public key and the secret key, and no project id (spec 7.7).
-The text of the steps below describes the test of the old form.
-The cloud run needs `LANGFUSE_TEST_PUBLIC_KEY` and `LANGFUSE_TEST_SECRET_KEY` with the endpoint.
+**Result on 2027-01-02.** Steps 1 to 3 are done for the own servers and for Langfuse cloud. The test
+passed (spec 7.7). The owner confirmed the cloud trace in the Langfuse page. The owner decided the form:
+Basic authentication with a public key and the secret key, and no project id. The text of the steps below
+describes the test of the old form.
 
 | Server | `Bearer <secret>` + `langfuse-project-id` | `Basic public:secret` |
 |---|---|---|
@@ -98,7 +98,7 @@ The cloud run needs `LANGFUSE_TEST_PUBLIC_KEY` and `LANGFUSE_TEST_SECRET_KEY` wi
 | v3.24.0 | 401 | 207, stored, trace visible in the project of the key |
 | v3.227.3 | 401 | 200, stored, trace visible in the project of the key |
 | v4.108.0 | 200 | 200, stored in the project of the key |
-| Langfuse cloud | not tested yet | not tested yet (waits for the keys of the owner; PR 1 does not merge before it) |
+| Langfuse cloud (v4.108.0) | 200, stored (the owner saw the trace) | 200, stored (the owner saw the trace) |
 
 - [x] **Step 1 (own servers): Write `SCRATCH/otlp_probe.py`.** Run it with `uv run --no-project --with opentelemetry-proto --with requests python SCRATCH/otlp_probe.py <case>`. It sends one `ExportTraceServiceRequest` as protobuf to `<endpoint>/api/public/otel/v1/traces`. The span name is `paigasus.test`, and the trace id is random. The headers are `Authorization: Bearer <secret>`, `langfuse-project-id`, `x-langfuse-ingestion-version: 4` and `Content-Type: application/x-protobuf`. It prints only the case, the trace id and the status code.
 
@@ -110,8 +110,8 @@ The cloud run needs `LANGFUSE_TEST_PUBLIC_KEY` and `LANGFUSE_TEST_SECRET_KEY` wi
   | `doubled-path` | the endpoint already has `/api/public/otel/v1/traces` | not 2xx; record the code |
 
 - [x] **Step 2: Start the two own servers in Docker,** v3.22.0 and the latest v3, each with the compose file of its own release tag and local keys that you make for the test. Assumed: a setup with no Langfuse account is possible through the `LANGFUSE_INIT_*` variables. Read the self-host documentation. If it is not possible, report it.
-- [x] **Step 3 (own servers; the cloud run is open): Run the four cases on each of the three servers.** Prove "visible" in the project page or with the public trace API. The API can need the public key. If you have neither for the cloud project, ask the owner to look for the trace id.
-- [ ] **Step 4: Apply the rule.**
+- [x] **Step 3: Run the four cases on each of the three servers.** Prove "visible" in the project page or with the public trace API. The API can need the public key. If you have neither for the cloud project, ask the owner to look for the trace id.
+- [x] **Step 4: Apply the rule.**
 
   | Result | What changes |
   |---|---|
@@ -120,7 +120,7 @@ The cloud run needs `LANGFUSE_TEST_PUBLIC_KEY` and `LANGFUSE_TEST_SECRET_KEY` wi
   | The latest own server or the cloud needs a public key too | **Stop and report.** After the approval of the owner: `LangfuseExportSettings` holds `public_key = 1` and no project id (Task 3), the last field of `UsageExportAad` is `public_ref` (Task 4), the table has a nullable column `public_ref` with a CHECK for Langfuse (Task 8), and Put treats a change of the public key as a change of the endpoint (Tasks 9 and 10). This row applied, also for the own v3 servers |
   | `wrong-project` gives 2xx | **Stop and report.** The project id does not protect against a wrong target |
 
-- [ ] **Step 5: Put the result table into spec 7.7:** server, version, case, status code. No key, project id, host of a person or trace id. Stop the containers that you started. Commit `docs(repo): record the Langfuse credential test (SMA-1179)`.
+- [x] **Step 5: Put the result table into spec 7.7:** server, version, case, status code. No key, project id, host of a person or trace id. Stop the containers that you started. Commit `docs(repo): record the Langfuse credential test (SMA-1179)`.
 
 ### Task 3: The contracts of IAM and the registries
 
