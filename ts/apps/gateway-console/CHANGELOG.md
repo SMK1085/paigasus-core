@@ -8,6 +8,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 A maintainer writes this file by hand. The version source is the `version` field of this app's
 `package.json`. release-plz does not process this app (SMA-688, spec D1).
 
+## [0.14.0] - 2027-01-02
+
+### Added
+
+- The page of a model request has the link "Show the judge calls of this request" (SMA-1174, #856). A member who sees only
+  the own requests has no such link.
+- Notes on the page of a judge call about its key, team and project, and about the link to the parent call (#853, #856).
+
+### Changed
+
+- A judge call has its own price note and no cost lines (SMA-1172, #853).
+- An API key with no account name shows its prefix in the tables of the Usage and Spend pages and in the
+  filter (#853).
+- The mark "system" in the Logs table is on its own line. The list of the system calls does not show it (#853).
+
+### Upgrade notes
+
+- No setting must change. Only gateway 0.17.0 or later writes the records of the judge calls. Before the first record, the
+  list of the judge calls is empty.
+
 ## [0.13.0] - 2027-01-01
 
 ### Added
