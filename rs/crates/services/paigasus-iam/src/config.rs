@@ -685,24 +685,28 @@ pub struct OutboxConfig {
     /// Max rows locked (`FOR UPDATE SKIP LOCKED`) and processed per tick. Validated non-zero in
     /// [`IamConfig::validate`] (a zero batch size would make every tick drain nothing forever).
     pub batch_size: u64,
-    /// Attempts (publish failures) before a row is parked (`parked = true`, excluded from
-    /// future ticks). Validated non-zero in [`IamConfig::validate`] (a zero limit would park
-    /// every row on its very first failed attempt, before ever getting a retry).
+    /// Attempts (publish failures) before a row with a TRANSIENT failure is parked
+    /// (`parked = true`, excluded from future ticks). Validated non-zero in
+    /// [`IamConfig::validate`] (a zero limit would park every row on its very first failed
+    /// attempt, before ever getting a retry).
     ///
-    /// Defaults to **60** (SMA-471 D9, raised from `5`): a row survives
-    /// `max_attempts × poll_interval_secs` of consecutive publish failures before parking, which
-    /// at the default `poll_interval_secs = 5` is ≈5 minutes — enough that a routine broker
-    /// restart does not dead-letter the whole in-flight backlog into the SMA-469 dead-letter
-    /// surface (the old default of `5` gave only ~25 seconds).
+    /// A PERMANENT failure does not use this budget (SMA-490): a row that can never be published
+    /// is parked at once, and its `last_error` starts with `permanent: `. The table in
+    /// `nats_publisher.rs` lists the permanent publish failures, and `row_to_domain_event` in
+    /// `relay.rs` the permanent defects of a row. Everything else is transient.
     ///
-    /// **The cost, paid on every deployment regardless of `[outbox.publisher].backend`:** the
-    /// relay drains strictly `ORDER BY id` (FIFO) one attempt per row per tick, so a
-    /// *permanently* failing row — not transient, believed impossible today since all eight
-    /// payload shapes are small fixed objects (spec §5) — now head-of-line blocks every healthy
-    /// row behind it (up to `batch_size` of them) for ~5 minutes instead of ~25 seconds before it
-    /// parks and the relay moves on. Accepted; `PublishError::Permanent`, parking a deterministic
-    /// failure immediately instead of retrying it to exhaustion, is the follow-up that removes
-    /// this cost (spec §7).
+    /// Defaults to **60** (SMA-471 D9, raised from `5`). A row survives about
+    /// `max_attempts × poll_interval_secs / replicas` of consecutive publish failures before it
+    /// parks. The division is there because the poll tick of EACH replica adds 1 to the shared
+    /// `attempts`. At the default `poll_interval_secs = 5` that is about 5 minutes with one
+    /// replica and about 2.5 minutes with two. The purpose of the budget is that a routine broker
+    /// restart does not dead-letter the in-flight backlog into the SMA-469 dead-letter surface
+    /// (the old default of `5` gave about 25 seconds with one replica).
+    ///
+    /// **The cost:** a poll tick drains `ORDER BY id`, one attempt per row. So up to `batch_size`
+    /// rows that fail again and again with a transient error are at the head of each poll tick
+    /// until they park. With `wake_on_commit`, never-attempted rows still get through on the
+    /// nudged ticks, which skip rows that already failed.
     pub max_attempts: u32,
     /// SMA-489 D11. When `true` (the default) each `PgOutbox::enqueue` emits
     /// `pg_notify('iam_outbox_event','')` on the mutation's own transaction, and `main.rs`

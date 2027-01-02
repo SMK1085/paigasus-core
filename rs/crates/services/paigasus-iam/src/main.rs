@@ -122,9 +122,12 @@ async fn serve() -> anyhow::Result<()> {
         }
         // SMA-713: the relay's first counter increment happens only after the migration. Prime the
         // series at zero before the listener binds, so Prometheus has a zero baseline and
-        // `increase()` sees the first publish failure. Gated like the relay itself.
+        // `increase()` sees the first publish failure. SMA-490: the parked counter needs the same
+        // baseline, because a permanent failure can park a row on the first tick. Gated like the
+        // relay itself.
         if config.outbox.relay_enabled {
             metrics::counter!(names::IAM_OUTBOX_RELAY_PUBLISH_FAILURES_TOTAL).increment(0);
+            metrics::counter!(names::IAM_OUTBOX_RELAY_PARKED_TOTAL).increment(0);
         }
     }
 
@@ -987,7 +990,7 @@ fn describe_iam_metrics() {
     describe_counter!(names::IAM_OUTBOX_RELAY_PUBLISH_FAILURES_TOTAL, "Outbox rows whose EventPublisher::publish call failed in a relay tick.");
     describe_counter!(
         names::IAM_OUTBOX_RELAY_PARKED_TOTAL,
-        "Outbox rows newly parked (poison — exceeded [outbox].max_attempts) in a relay tick."
+        "Outbox rows newly parked (poison) in a relay tick: at [outbox].max_attempts, or at once for a permanent failure."
     );
     describe_gauge!(
         names::IAM_OUTBOX_OLDEST_UNPUBLISHED_AGE_SECONDS,

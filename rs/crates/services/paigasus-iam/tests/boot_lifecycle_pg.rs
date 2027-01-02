@@ -284,6 +284,11 @@ async fn a_lock_blocked_replica_is_bound_and_reports_migrating() {
         Some("0"),
         "SMA-713 T1: main must prime the publish-failure counter at zero when the relay is enabled; /metrics:\n{metrics}"
     );
+    assert_eq!(
+        sample_value(&metrics, "iam_outbox_relay_parked_total"),
+        Some("0"),
+        "SMA-490: main must prime the parked counter at zero when the relay is enabled; /metrics:\n{metrics}"
+    );
 
     // An APP route, through the real binary. `/readyz` above keeps its `{"status":…}` body — it
     // is a probe, outside CorrelationLayer, and its three values ARE AC 1 — but `/v1/*` is the
@@ -413,6 +418,11 @@ async fn a_relay_disabled_replica_does_not_prime_the_publish_failure_counter() {
         sample_value(&metrics, "iam_outbox_relay_publish_failures_total"),
         None,
         "SMA-713 T2: with the relay disabled, main must not prime the publish-failure counter; /metrics:\n{metrics}"
+    );
+    assert_eq!(
+        sample_value(&metrics, "iam_outbox_relay_parked_total"),
+        None,
+        "SMA-490: with the relay disabled, main must not prime the parked counter; /metrics:\n{metrics}"
     );
 
     assert!(
