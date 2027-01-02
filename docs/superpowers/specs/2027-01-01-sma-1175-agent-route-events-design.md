@@ -354,9 +354,11 @@ next load from the first class that has an entry whose failure pause is over:
 row failed, and neither was a failure of the link. A failure of the link does not count and does not
 reset the count: it says nothing about the org. A good load resets it. While a load of a hanging entry
 runs, the queue skips every other hanging entry. The hanging entries of the classes 1 to 3 take turns:
-only the one whose pause ended first competes, with its normal order, so an org that works again is
-loaded while others hang for good. A failure does not change the order of the table for
-the classes 1 to 3. Without the limit, 12 orgs whose loads time out hold all 4 places.
+of the hanging entries that come before each healthy entry, the one whose pause ended first is loaded,
+so an org that works again is loaded while others hang for good. A hanging entry that comes behind a
+healthy entry takes no turn: above the ceiling of the polled mode, a hanging org that nobody uses would
+else hold the turn for as long as it stays in memory. A failure does not change the order of the table
+for the classes 1 to 3. Without the limit, 12 orgs whose loads time out hold all 4 places.
 
 Measured on the paused clock, in the polled mode, with an answer time of 1 s **[Measured]**:
 
@@ -451,6 +453,11 @@ rules of 8.4. So each entry is read again after (entries in memory) × 2 s.
 The repair read also runs in an outage. While the link is refused, the pause of the queue (8.4) limits
 it to one call each 5 s. When the calls time out, it is one call each 2 s. An org whose load fails goes
 behind the other entries (8.4), so some orgs that always fail do not take each repair read.
+
+While 3 or more changed orgs hang for good (8.4), an org whose last two loads failed gets no repair
+read, so a change with no number in it stays hidden; its numbered changes still apply **[Measured]**:
+0 loads in 2000 s with 3 or 4 changed orgs that hang for good, 997 with 0 to 2. This applies to the
+covered mode only: the polled mode has no repair read.
 
 The reason: the poll of today heals each difference in 30 s, whatever its cause. Without this read,
 an entry in use is never read again without a numbered change. A manual SQL change, a later
@@ -694,4 +701,6 @@ Implementation (Task 7, review): the last good pass still counts for an entry wh
 Implementation (Task 7, review): the entries whose last two loads failed together hold at most one place
 of the reload queue (8.4); found by the review: 12 orgs whose loads time out stopped all other reloads.
 They take turns for that place; found by the next review: without turns, 3 orgs that hang for good
-stopped the reloads of each other hanging org, also after it worked again.
+stopped the reloads of each other hanging org, also after it worked again. Only the hanging entries
+that come before each healthy entry take turns; found by the review after that: above the ceiling of
+the polled mode, one hanging org that nobody uses held the turn and stopped each other hanging org.

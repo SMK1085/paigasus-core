@@ -1620,6 +1620,38 @@ async fn after_one_timeout_above_the_ceiling_an_org_is_loaded_like_the_others() 
     assert!(org >= 1 && org >= others, "{org} loads, and each other org at least {others}");
 }
 
+/// Above the ceiling, a hanging org with no waiter is loaded after all healthy orgs with one, so almost never. It must
+/// not hold the turn of the hanging orgs for that time.
+#[tokio::test(start_paused = true)]
+async fn a_hanging_org_that_nobody_uses_does_not_hold_the_turn_above_the_ceiling() {
+    let rig = rig_with_an_old_host().await;
+    // These two are the oldest. Both hang after two timeouts, before the other orgs come.
+    for org in [OTHER, ORG] {
+        rig.cache.org(org).await.expect("available");
+        rig.source.set_routes(org, Mode::Hang);
+        tokio::time::sleep(secs(0.002)).await;
+    }
+    // The loads at 30 s and at 38 s time out.
+    rig.until(45.0).await;
+    assert!([OTHER, ORG].iter().all(|org| lock(&rig.cache.inner.state).entries[org].hangs()));
+    for i in 0..1500 {
+        rig.cache.org(nth(i)).await.expect("available");
+    }
+    rig.source.set_answer_time(1.0);
+    // Nobody uses OTHER, and it hangs for good.
+    client(&rig, ORG);
+    (0..1500).for_each(|i| client(&rig, nth(i)));
+    rig.until(600.0).await;
+    rig.source.set_routes(ORG, Mode::Up);
+    let before: Vec<usize> = (0..1500).map(|i| rig.source.loads_of(nth(i))).collect();
+    let org_before = rig.source.loads_of(ORG);
+    rig.until(2600.0).await;
+    let org = rig.source.loads_of(ORG) - org_before;
+    let others = (0..1500).zip(before).map(|(i, before)| rig.source.loads_of(nth(i)) - before).min().expect("an org");
+    // Measured: 6 loads, and each other org at least 5.
+    assert!(org >= 4 && org + 1 >= others, "{org} loads in 2000 s, and each other org at least {others}");
+}
+
 /// The stated cost of the rule: the hanging orgs take one of the four places. With no limit for them, each stream ends.
 #[tokio::test(start_paused = true)]
 async fn orgs_that_time_out_near_the_ceiling_end_only_some_streams() {
