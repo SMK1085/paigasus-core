@@ -20,7 +20,7 @@ use async_nats::jetstream;
 use axum::http::StatusCode;
 use paigasus_gateway::adapters::history::HmacHistoryDigester;
 use paigasus_gateway::adapters::http::interception::ToolInterception;
-use paigasus_gateway::adapters::nats::{PolicyEvents, connect, connect_iam_events};
+use paigasus_gateway::adapters::nats::connect_iam_events;
 use paigasus_gateway::adapters::policy_source::file::FilePolicySource;
 use paigasus_gateway::application::agent_routes::{RouteEventTarget, RouteNotice};
 use paigasus_gateway::application::tool_policy::{CacheSettings, CedarDecider, Invalidate, PolicyCache, RequestToolPolicy};
@@ -94,12 +94,12 @@ async fn reach(counter: &Counting, want: usize, what: &str) -> usize {
 
 /// Connect a subscriber, start its `run` loop, and wait until the server has its subscription.
 ///
-/// The first invalidation is the one of the first connect. `connect` registers the subscription
+/// The first invalidation is the one of the first connect. `connect_iam_events` registers the subscription
 /// before it returns, so the flush (a PING/PONG round trip queued after the SUB) returns only when
 /// the server has the SUB.
 async fn subscriber(url: &str, shutdown: watch::Receiver<()>) -> (Arc<Counting>, async_nats::Client, tokio::task::JoinHandle<anyhow::Result<()>>) {
     let counter = Arc::new(Counting::default());
-    let events: PolicyEvents = connect(&cfg(url), Arc::clone(&counter) as Arc<dyn Invalidate>).await.expect("connect");
+    let (events, _) = connect_iam_events(&cfg(url), Arc::clone(&counter) as Arc<dyn Invalidate>, None).await.expect("connect");
     let client = events.client().clone();
     let task = tokio::spawn(events.run(shutdown));
     reach(&counter, 1, "the first connect invalidates").await;
@@ -166,7 +166,7 @@ async fn a_resubscribe_invalidates_and_delivers() {
     let Some((_node, url)) = start_nats().await else { return };
     let (_tx, rx) = watch::channel(());
     let counter = Arc::new(Counting::default());
-    let mut events: PolicyEvents = connect(&cfg(&url), Arc::clone(&counter) as Arc<dyn Invalidate>).await.expect("connect");
+    let (mut events, _) = connect_iam_events(&cfg(&url), Arc::clone(&counter) as Arc<dyn Invalidate>, None).await.expect("connect");
     let client = events.client().clone();
     reach(&counter, 1, "the first connect invalidates").await;
     let base = counter.get();
@@ -204,7 +204,7 @@ async fn a_non_policy_subject_does_not_invalidate() {
     assert_eq!(counter.get(), base + 1, "iam.role.granted must not invalidate");
 }
 
-/// § 6.3.5: "A NATS outage never blocks a request." `connect` to a closed port returns at once
+/// § 6.3.5: "A NATS outage never blocks a request." `connect_iam_events` to a closed port returns at once
 /// (`retry_on_initial_connect`), and a request with the tool policy on is answered. No Docker.
 #[tokio::test]
 async fn nats_down_never_blocks_a_request() {
@@ -234,10 +234,13 @@ async fn nats_down_never_blocks_a_request() {
         Arc::new(HmacHistoryDigester::keyless()),
     );
 
-    let events = tokio::time::timeout(Duration::from_secs(5), connect(&cfg(&format!("nats://127.0.0.1:{closed}")), Arc::clone(&cache) as Arc<dyn Invalidate>))
-        .await
-        .expect("connect does not wait for the broker")
-        .expect("connect returns a client while the broker is down");
+    let (events, _) = tokio::time::timeout(
+        Duration::from_secs(5),
+        connect_iam_events(&cfg(&format!("nats://127.0.0.1:{closed}")), Arc::clone(&cache) as Arc<dyn Invalidate>, None),
+    )
+    .await
+    .expect("connect does not wait for the broker")
+    .expect("connect returns a client while the broker is down");
     let (_tx, rx) = watch::channel(());
     let _task = tokio::spawn(events.run(rx));
 
@@ -319,7 +322,7 @@ async fn mcp_servers_changed_clears_the_cache() {
 
     let (_tx, rx) = watch::channel(());
     let counting = Arc::new(Counting::default());
-    let events: PolicyEvents = connect(&cfg(&url), Arc::new(Both(Arc::clone(&cache), Arc::clone(&counting))) as Arc<dyn Invalidate>)
+    let (events, _) = connect_iam_events(&cfg(&url), Arc::new(Both(Arc::clone(&cache), Arc::clone(&counting))) as Arc<dyn Invalidate>, None)
         .await
         .expect("connect");
     let client = events.client().clone();

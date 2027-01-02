@@ -988,7 +988,11 @@ fn judge_build_error(e: JudgeBuildError) -> anyhow::Error {
 
 /// SMA-752 § 6.3.5, SMA-986: the NATS invalidation subscription for `target`, only with an
 /// `[iam_events.nats]` table (or the deprecated `[tool_policy.nats]`). It does not depend on
-/// `[tool_policy] enabled`. Otherwise `None`: the refresh alone keeps the caches current. The caller spawns [`PolicyEvents::run`] on the server `JoinSet`.
+/// `[tool_policy] enabled`. Otherwise `None`: the refresh alone keeps the caches current.
+///
+/// With `routes`, also the subscription on the route change events on the same client (SMA-1175).
+/// `routes` is the route cache, which exists only with `[agents] enabled = true`. The caller spawns
+/// [`PolicyEvents::run`] and [`RouteEvents::run`] on the server `JoinSet`.
 ///
 /// A broker that is down is not an error: the client connects in the background.
 ///
@@ -996,17 +1000,6 @@ fn judge_build_error(e: JudgeBuildError) -> anyhow::Error {
 ///
 /// [`crate::adapters::nats::NatsError`] (a creds file that cannot be read or parsed, or options
 /// that the client refuses).
-pub async fn build_policy_events(config: &GatewayConfig, target: Arc<dyn Invalidate>) -> anyhow::Result<Option<PolicyEvents>> {
-    Ok(build_iam_events(config, target, None).await?.0)
-}
-
-/// [`build_policy_events`], and with `routes` also the subscription on the route change events on the
-/// same client (SMA-1175). `routes` is the route cache, which exists only with `[agents] enabled =
-/// true`. The caller spawns [`RouteEvents::run`] on the server `JoinSet` too.
-///
-/// # Errors
-///
-/// As [`build_policy_events`].
 pub async fn build_iam_events(config: &GatewayConfig, target: Arc<dyn Invalidate>, routes: Option<Arc<dyn RouteEventTarget>>) -> anyhow::Result<(Option<PolicyEvents>, Option<RouteEvents>)> {
     let Some(nats) = config.iam_events_nats() else {
         return Ok((None, None));
@@ -2040,9 +2033,10 @@ mod tool_policy_tests {
         let cache = build_tool_policy(&tp_config(true, None), rec(), None).expect("builds").policy.expect("on").0;
 
         assert!(
-            build_policy_events(&tp_config(true, None), Arc::clone(&cache) as Arc<dyn Invalidate>)
+            build_iam_events(&tp_config(true, None), Arc::clone(&cache) as Arc<dyn Invalidate>, None)
                 .await
                 .expect("no error")
+                .0
                 .is_none(),
             "no nats table: refresh only"
         );
@@ -2053,12 +2047,12 @@ mod tool_policy_tests {
             ),
             true,
         );
-        let events = tokio::time::timeout(Duration::from_secs(5), build_policy_events(&iam_events_cfg, Arc::clone(&cache) as Arc<dyn Invalidate>))
+        let (events, _) = tokio::time::timeout(Duration::from_secs(5), build_iam_events(&iam_events_cfg, Arc::clone(&cache) as Arc<dyn Invalidate>, None))
             .await
             .expect("the broker is not waited for")
             .expect("a down broker is not an error");
         assert!(events.is_some(), "[iam_events.nats] builds the subscription too");
-        let events = tokio::time::timeout(Duration::from_secs(5), build_policy_events(&tp_config(true, Some(&url)), Arc::clone(&cache) as Arc<dyn Invalidate>))
+        let (events, _) = tokio::time::timeout(Duration::from_secs(5), build_iam_events(&tp_config(true, Some(&url)), Arc::clone(&cache) as Arc<dyn Invalidate>, None))
             .await
             .expect("the broker is not waited for")
             .expect("a down broker is not an error");
@@ -2124,7 +2118,7 @@ mod tool_policy_tests {
         let mut cfg = tp_config(true, Some("nats://user:hunter2@127.0.0.1:1"));
         cfg.tool_policy.nats.as_mut().expect("nats").creds_file = Some("/nonexistent/gw.creds".to_string());
         let cache = build_tool_policy(&cfg, rec(), None).expect("builds").policy.expect("on").0;
-        let err = build_policy_events(&cfg, Arc::clone(&cache) as Arc<dyn Invalidate>).await.err().expect("an error");
+        let err = build_iam_events(&cfg, Arc::clone(&cache) as Arc<dyn Invalidate>, None).await.err().expect("an error");
         let text = format!("{err:#}");
         assert!(text.contains("/nonexistent/gw.creds"), "{text}");
         assert!(!text.contains("hunter2"), "{text}");

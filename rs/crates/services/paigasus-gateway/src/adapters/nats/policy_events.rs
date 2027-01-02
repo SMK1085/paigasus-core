@@ -14,8 +14,8 @@
 //!   the client was away. So do a new subscription after the old one ended and a slow-consumer
 //!   event (the client dropped messages). Delivery is at most once; the cache refresh is the
 //!   backstop.
-//! - A NATS outage never blocks a request: [`connect`] returns at once and the client connects in
-//!   the background (`retry_on_initial_connect`).
+//! - A NATS outage never blocks a request: [`connect_iam_events`] returns at once and the client
+//!   connects in the background (`retry_on_initial_connect`).
 //!
 //! Logs and metrics name the subject only. They never hold a payload, the URL or a credential.
 
@@ -41,15 +41,6 @@ pub struct PolicyEvents {
     client: async_nats::Client,
     subscriber: async_nats::Subscriber,
     target: Arc<dyn Invalidate>,
-}
-
-/// Build the client and subscribe on [`POLICY_SUBJECT`].
-///
-/// # Errors
-///
-/// As [`connect_iam_events`].
-pub async fn connect(cfg: &ToolPolicyNatsConfig, target: Arc<dyn Invalidate>) -> Result<PolicyEvents, NatsError> {
-    Ok(connect_iam_events(cfg, target, None).await?.0)
 }
 
 /// Build one client and subscribe on [`POLICY_SUBJECT`] and, with `routes`, also on

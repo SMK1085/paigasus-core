@@ -135,21 +135,19 @@ impl AgentRouteSource for GrpcAgentRouteSource {
             after_seq: cursor.map_or(0, |c| c.seq),
         };
         let answer = self.call(message, |mut client, req| async move { client.list_agent_route_changes(req).await }).await?;
-        changes_from_response(cursor, answer)
+        changes_from_response(answer)
     }
 }
 
-/// The page of changes after `cursor`. As for the routes, one wrong value makes the complete answer
-/// wrong: a caller that skips a change, or that moves its cursor back, would miss a change for ever.
-fn changes_from_response(cursor: Option<&RouteCursor>, answer: pb::ListAgentRouteChangesResponse) -> Result<RouteChanges, AgentSourceError> {
+/// One page of changes. As for the routes, one wrong value makes the complete answer wrong: a caller
+/// that skips a change would miss it for ever. This reads the message only. The route cache checks the
+/// answer against its cursor, for each source.
+fn changes_from_response(answer: pb::ListAgentRouteChangesResponse) -> Result<RouteChanges, AgentSourceError> {
     if answer.epoch.is_empty() {
         return Err(AgentSourceError::Decode("the changes have no epoch"));
     }
     if answer.reset && !answer.changes.is_empty() {
         return Err(AgentSourceError::Decode("a reset has changes"));
-    }
-    if !answer.reset && cursor.is_some_and(|c| answer.next_seq < c.seq) {
-        return Err(AgentSourceError::Decode("next_seq is below the cursor"));
     }
     let changes = answer.changes.into_iter().map(org_change_of).collect::<Result<_, _>>()?;
     Ok(RouteChanges {
@@ -269,10 +267,6 @@ mod tests {
         routes_from_response(ORG, pb::ListAgentRoutesResponse { routes: rows, ..Default::default() }).map(|load| load.routes)
     }
 
-    fn cursor(seq: i64) -> RouteCursor {
-        RouteCursor { epoch: "e1".to_owned(), seq }
-    }
-
     fn change() -> pb::AgentRouteOrgChange {
         pb::AgentRouteOrgChange {
             org_prn: format!("prn:pgs:iam:::organization/{ORG}"),
@@ -303,7 +297,7 @@ mod tests {
         for org_prn in bad {
             let mut a = answer();
             a.changes.push(pb::AgentRouteOrgChange { org_prn: org_prn.clone(), ..change() });
-            let err = changes_from_response(Some(&cursor(7)), a).expect_err(&org_prn);
+            let err = changes_from_response(a).expect_err(&org_prn);
             assert!(matches!(err, AgentSourceError::Decode(_)), "{org_prn}");
             assert!(!err.to_string().contains("canary"), "{err}");
         }
@@ -314,37 +308,26 @@ mod tests {
         for seq in [0, -1] {
             let mut a = answer();
             a.changes[0].seq = seq;
-            assert!(matches!(changes_from_response(Some(&cursor(7)), a), Err(AgentSourceError::Decode(_))), "{seq}");
+            assert!(matches!(changes_from_response(a), Err(AgentSourceError::Decode(_))), "{seq}");
         }
         // `route_seq` 0 is an org whose first change is a reseal.
         let mut a = answer();
         a.changes[0].route_seq = 0;
-        assert_eq!(changes_from_response(Some(&cursor(7)), a).expect("valid").changes[0].route_seq, 0);
+        assert_eq!(changes_from_response(a).expect("valid").changes[0].route_seq, 0);
     }
 
     #[test]
     fn an_answer_with_an_empty_epoch_is_a_decode_error() {
         let mut a = answer();
         a.epoch = String::new();
-        assert!(matches!(changes_from_response(None, a), Err(AgentSourceError::Decode(_))));
-    }
-
-    #[test]
-    fn a_next_seq_below_the_cursor_without_reset_is_a_decode_error() {
-        assert!(matches!(changes_from_response(Some(&cursor(9)), answer()), Err(AgentSourceError::Decode(_))));
-        assert!(changes_from_response(Some(&cursor(8)), answer()).is_ok(), "an equal number is valid");
-        // A reset can go below the cursor: the database of the agent host was restored.
-        let mut reset = answer();
-        reset.changes = Vec::new();
-        reset.reset = true;
-        assert_eq!(changes_from_response(Some(&cursor(9)), reset).expect("a reset").next_seq, 8);
+        assert!(matches!(changes_from_response(a), Err(AgentSourceError::Decode(_))));
     }
 
     #[test]
     fn a_reset_answer_with_changes_is_a_decode_error() {
         let mut a = answer();
         a.reset = true;
-        assert!(matches!(changes_from_response(Some(&cursor(7)), a), Err(AgentSourceError::Decode(_))));
+        assert!(matches!(changes_from_response(a), Err(AgentSourceError::Decode(_))));
     }
 
     fn sealed(blob: Vec<u8>, generation: i64) -> Option<pb::SealedAgentCredential> {

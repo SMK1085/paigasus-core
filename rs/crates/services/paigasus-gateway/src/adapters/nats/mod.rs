@@ -10,5 +10,5 @@ pub mod policy_events;
 pub mod route_events;
 
 pub use client::{INBOX_PREFIX, NatsError};
-pub use policy_events::{POLICY_SUBJECT, PolicyEvents, connect, connect_iam_events};
+pub use policy_events::{POLICY_SUBJECT, PolicyEvents, connect_iam_events};
 pub use route_events::{ROUTE_SUBJECT, RouteEvents, notice_of};
