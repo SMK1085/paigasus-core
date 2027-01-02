@@ -152,19 +152,22 @@ pub const GATEWAY_AGENT_RUN_DURATION_SECONDS: &str = "gateway_agent_run_duration
 pub const GATEWAY_AGENT_STREAMS_OPEN: &str = "gateway_agent_streams_open";
 /// Events that the gateway read from external agents (SMA-1043). `result` = `passed` | `dropped`. Primed at 0 for both.
 pub const GATEWAY_AGENT_EVENTS_TOTAL: &str = "gateway_agent_events_total";
-/// Health probes of external agents that ended (SMA-1047). `result` = `reachable` | `not_reachable` | `skipped`. No label
-/// carries an org, an agent or a URL. Primed at 0 for all three.
+/// Probes of external agents that ended. `kind` = `health` (SMA-1047) with `result` = `reachable` | `not_reachable` |
+/// `skipped`; `kind` = `detection` (SMA-1052) with `result` = `identified` | `unknown` | `incomplete` | `skipped`. No label
+/// carries an org, an agent, a URL or a framework. Primed at 0 for each pair.
 pub const GATEWAY_AGENT_PROBES_TOTAL: &str = "gateway_agent_probes_total";
-/// Starts of a state in which the probe worker makes no claim (SMA-1047). `reason` = `not_ready` |
+/// Starts of a state in which a probe worker makes no claim (SMA-1047). Each kind has its own worker. `reason` = `not_ready` |
 /// `host_unimplemented` | `task_ended`. `task_ended` counts each probe task or report task that ended before the
 /// shutdown. Primed at 0 for all three.
 pub const GATEWAY_AGENT_PROBE_WORKER_PAUSES_TOTAL: &str = "gateway_agent_probe_worker_pauses_total";
-/// Seconds of one health probe of an external agent (SMA-1047).
+/// Seconds of one probe of an external agent (SMA-1047). `kind` = `health` | `detection` (SMA-1052: all requests of a run).
 pub const GATEWAY_AGENT_PROBE_DURATION_SECONDS: &str = "gateway_agent_probe_duration_seconds";
-/// Claims of probe work at the agent host (SMA-1047). `result` = `ok` | `full` | `failed`. Primed at 0 for all three.
+/// Claims of probe work at the agent host (SMA-1047). `kind` = `health` | `detection`; `result` = `ok` | `full` | `failed`.
+/// Primed at 0 for each pair.
 pub const GATEWAY_AGENT_PROBE_CLAIMS_TOTAL: &str = "gateway_agent_probe_claims_total";
-/// Observations of external agents for the agent host (SMA-1047). `kind` = `health` | `credential`; `result` = `sent` |
-/// `failed` | `held_back` | `dropped`. No label carries an org, an agent or a URL. Primed at 0 for each pair.
+/// Observations of external agents for the agent host (SMA-1047). `kind` = `health` | `credential` | `framework`
+/// (SMA-1052); `result` = `sent` | `failed` | `held_back` | `dropped`. No label carries an org, an agent or a URL. Primed
+/// at 0 for each pair.
 pub const GATEWAY_AGENT_OBSERVATION_REPORTS_TOTAL: &str = "gateway_agent_observation_reports_total";
 /// Tool-history store calls that failed or ran past the request budget (SMA-753 D13). `op` = `lookup` |
 /// `write` | `reserve` | `settle` | `append`; `kind` = `io` | `server` | `decode` | `deadline`. Primed at 0
@@ -663,7 +666,8 @@ pub const IAM_OUTBOX_PARKED_ROWS: &str = "iam_outbox_parked_rows";
 /// `duplicate_window_secs` default (not plumbed config — see `ASSUMED_DEDUP_WINDOW_SECS`'s doc
 /// in `dead_letters.rs`): `true` means the row parked longer ago than that window, so the
 /// replay may republish an event the stream already holds; `false` means it parked recently
-/// enough that JetStream's dedup almost certainly still covers it. `scope="bulk"` is always
+/// enough that JetStream's dedup almost certainly still covers it — when the stream's window is
+/// at least 3600s; IAM logs a WARN at startup for a narrower stream (SMA-488). `scope="bulk"` is always
 /// `unknown` — `replay_matching_in` returns only a row COUNT, never the rows, so no per-row
 /// `parked_at` exists to compare.
 pub const IAM_OUTBOX_DEAD_LETTERS_REPLAYED_TOTAL: &str = "iam_outbox_dead_letters_replayed_total";

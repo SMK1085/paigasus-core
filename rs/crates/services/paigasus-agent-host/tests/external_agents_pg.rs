@@ -12,7 +12,7 @@ use paigasus_agent_host::adapters::persistence::external_agents::PgExternalAgent
 use paigasus_agent_host_core::context::{ContextPolicy, ContextPolicyPatch};
 use paigasus_agent_host_core::external_agent::{
     ChangeAction, ChangeAuthor, ChangeCredential, CredentialChange, CredentialReport, EntryPath, ExternalAgentPatch, ExternalAgentRecord, HealthReport, HealthResult, NewCredential, OrgRouteChange,
-    ProbeTiming, Reachability, ResealWrite, RouteChanges, RouteCursor, RouteStamp, StoredCredentialReport, WrittenAgent,
+    ProbeKind, ProbeTiming, Reachability, ResealWrite, RouteChanges, RouteCursor, RouteStamp, StoredCredentialReport, WrittenAgent,
 };
 use paigasus_agent_host_core::framework::{DetectedFramework, FrameworkConfidence, FrameworkDetection, FrameworkEvidence, FrameworkReport, FrameworkSignal, HISTORY_MAX, UNKNOWN};
 use paigasus_agent_host_core::ids::AgentId;
@@ -26,6 +26,9 @@ use uuid::Uuid;
 /// The SHA-256 digest of [`URL`] and of `https://agent.example.com/other`.
 const URL_SHA256: &str = "98083eac439578040195a268fb22bc8afed53e7fe8d8c66b9611424a2bddd637";
 const OTHER_SHA256: &str = "ad24828c3abcba651cfa584ecfac02565f31609d8888f0d8adc66fc23f66f3cc";
+
+/// The period of the detection probe. A report with no claim does not use it.
+const DAY: Duration = Duration::from_secs(86_400);
 
 fn u(n: u128) -> Uuid {
     Uuid::from_u128(n)
@@ -895,7 +898,7 @@ async fn each_write_action_moves_the_numbers_and_a_reseal_moves_only_seq() {
         claim: Duration::from_secs(30),
         period: Duration::from_secs(60),
     };
-    let probe = registry.claim_health_probes(10, timing).await.expect("claim").probes.remove(0);
+    let probe = registry.claim_probes(ProbeKind::Health, 10, timing).await.expect("claim").probes.remove(0);
     let health = HealthReport {
         agent: id.clone(),
         route_generation: i64::try_from(probe.route_generation).expect("a small number"),
@@ -1079,6 +1082,7 @@ fn framework_report(record: &ExternalAgentRecord, version: &str) -> FrameworkRep
     FrameworkReport {
         agent: record.id.clone(),
         route_generation: i64::try_from(record.route_generation).expect("a small number"),
+        claim_seq: None,
         detected: DetectedFramework {
             framework: "strands".to_owned(),
             version: Some(version.to_owned()),
@@ -1114,7 +1118,7 @@ async fn a_framework_report_is_stored_and_is_no_registry_change() {
     let before = (head(&db).await, registry.routes(org()).await.expect("routes"));
 
     let report = framework_report(&made, "1.0");
-    assert_eq!(registry.report_framework(&report).await, Ok(true));
+    assert_eq!(registry.report_framework(&report, DAY).await, Ok(true));
     let first = read(&registry, &made.id).await;
     let found = &first.observation.framework;
     let current = found.current.clone().expect("a value");
@@ -1122,14 +1126,14 @@ async fn a_framework_report_is_stored_and_is_no_registry_change() {
     assert_eq!((current.first_at, found.history.len()), (current.last_at, 0));
 
     // The same value: a later time. A new version: the old value goes into the history.
-    assert_eq!(registry.report_framework(&report).await, Ok(true));
+    assert_eq!(registry.report_framework(&report, DAY).await, Ok(true));
     let again = read(&registry, &made.id).await.observation.framework;
     let again = (again.current.expect("a value"), again.history);
     assert_eq!((again.0.first_at, again.1.len()), (current.first_at, 0));
     assert!(again.0.last_at > current.last_at);
     let mut next = framework_report(&made, "1.1");
     next.evidence.clear();
-    assert_eq!(registry.report_framework(&next).await, Ok(true));
+    assert_eq!(registry.report_framework(&next, DAY).await, Ok(true));
     let last = read(&registry, &made.id).await;
     assert_eq!(last.observation.framework.history, [again.0]);
     assert_eq!(last.observation.framework.evidence, [], "the evidence is of the last report");
@@ -1148,7 +1152,7 @@ async fn the_stored_history_has_a_limit() {
     let made = register(&db, &agent(1), "a").await;
     let registry = PgExternalAgentRegistry::new(db.clone());
     for n in 0..HISTORY_MAX + 3 {
-        assert_eq!(registry.report_framework(&framework_report(&made, &n.to_string())).await, Ok(true));
+        assert_eq!(registry.report_framework(&framework_report(&made, &n.to_string()), DAY).await, Ok(true));
     }
     let history = read(&registry, &made.id).await.observation.framework.history;
     let versions: Vec<_> = history.iter().map(|p| p.detected.version.clone().expect("a version")).collect();
@@ -1170,7 +1174,7 @@ async fn a_late_framework_report_is_ignored() {
             route_generation: generation,
             ..report.clone()
         };
-        assert_eq!(registry.report_framework(&late).await, Ok(false), "{generation} {org_id} {id}");
+        assert_eq!(registry.report_framework(&late, DAY).await, Ok(false), "{generation} {org_id} {id}");
     }
     assert_eq!(read(&registry, &made.id).await, made);
 
@@ -1179,10 +1183,10 @@ async fn a_late_framework_report_is_ignored() {
         .await
         .expect("disable")
         .record;
-    assert_eq!(registry.report_framework(&report).await, Ok(false), "the generation of before");
-    assert_eq!(registry.report_framework(&framework_report(&off, "1.0")).await, Ok(true));
+    assert_eq!(registry.report_framework(&report, DAY).await, Ok(false), "the generation of before");
+    assert_eq!(registry.report_framework(&framework_report(&off, "1.0"), DAY).await, Ok(true));
     let gone = registry.archive(&made.id, &key_author()).await.expect("archive").record;
-    assert_eq!(registry.report_framework(&framework_report(&gone, "2.0")).await, Ok(false), "an archived agent");
+    assert_eq!(registry.report_framework(&framework_report(&gone, "2.0"), DAY).await, Ok(false), "an archived agent");
 }
 
 /// A new URL can be a different service, so the detection and its history go. The declared value stays.
@@ -1194,7 +1198,7 @@ async fn only_a_change_of_the_url_clears_the_detection() {
     let registry = PgExternalAgentRegistry::new(db.clone());
     registry.set_declared_framework(&made.id, 1, Some("My own"), &key_author()).await.expect("declare");
     for version in ["1", "2"] {
-        assert_eq!(registry.report_framework(&framework_report(&made, version)).await, Ok(true));
+        assert_eq!(registry.report_framework(&framework_report(&made, version), DAY).await, Ok(true));
     }
     let detected = read(&registry, &made.id).await.observation.framework;
     assert_eq!(detected.history.len(), 1);
@@ -1262,7 +1266,7 @@ async fn a_report_that_waits_for_a_new_url_is_ignored() {
     let report = framework_report(&made, "1.0");
     let waits = tokio::spawn({
         let registry = registry.clone();
-        async move { registry.report_framework(&report).await }
+        async move { registry.report_framework(&report, DAY).await }
     });
     wait_for_lock_waits(&db, 1).await;
     writer.commit().await.expect("commit");

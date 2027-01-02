@@ -275,9 +275,19 @@ pub struct ProbeTiming {
     pub claim: Duration,
 }
 
-/// An agent whose health probe the caller must make now.
+/// What a probe looks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProbeKind {
+    /// Does the agent answer?
+    Health,
+    /// Which framework does the agent use (SMA-1052)?
+    Detection,
+}
+
+/// An agent whose probe the caller must make now.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClaimedProbe {
+    pub kind: ProbeKind,
     pub agent: AgentId,
     pub url: String,
     pub health_path: Option<String>,

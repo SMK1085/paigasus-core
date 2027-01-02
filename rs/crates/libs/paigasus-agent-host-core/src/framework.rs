@@ -111,6 +111,9 @@ impl DetectedFramework {
 pub struct FrameworkReport {
     pub agent: AgentId,
     pub route_generation: i64,
+    /// The claim of the detection probe. `None` for a result with no claim: it does not change the
+    /// schedule of the probe.
+    pub claim_seq: Option<i64>,
     pub detected: DetectedFramework,
     pub evidence: Vec<FrameworkEvidence>,
 }

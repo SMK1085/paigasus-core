@@ -27,7 +27,7 @@ use tokio::task::{JoinHandle, JoinSet};
 use tokio_util::task::TaskTracker;
 
 use crate::adapters::agent_call_log::{AGENT_CALLS, RedisAgentCallLog, TracingAgentCallLog, prime_agent_call_log_metrics};
-use crate::adapters::agent_client::{AgentClients, GuardedProber};
+use crate::adapters::agent_client::{AgentClients, GuardedFetcher, GuardedProber};
 use crate::adapters::agent_host::{AgentHostAddress, GrpcAgentObservations, GrpcAgentRouteSource, LinkCredential, LookupRules, ThreadKey};
 use crate::adapters::decision_log::jetstream;
 use crate::adapters::decision_log::lane::{DECISIONS, Lane};
@@ -48,6 +48,7 @@ use crate::adapters::upstream::{ExtraCaError, build_extra_ca_client};
 use crate::adapters::usage_store::{PgUsageReader, PgUsageWriter, StoreHealth, StoreTaskTimes, UsageRetention, UsageStoreTask};
 use crate::application::agent_call::AgentCallRecorder;
 use crate::application::agent_credential::{AgentCredentialOpener, prime_agent_credential_metrics};
+use crate::application::agent_detection::{self, FrameworkProber};
 use crate::application::agent_probe::{ProbeWorker, ProbeWorkerSettings, count_task_ended};
 use crate::application::agent_reports::{CallReports, ReportQueue, ReportTimes, prime_agent_observation_metrics, report_queue, run_reports};
 use crate::application::agent_routes::{AgentRouteCache, AgentRouteSettings, RouteEventTarget};
@@ -70,7 +71,7 @@ use crate::config::{
     AgentsConfig, DEFAULT_JUDGE_MAX_MESSAGE_BYTES, DependencyHost, EnvReader, GatewayConfig, IamTlsConfig, JudgeBilling, JudgeConfig, PolicySourceConfig, ProcessEnv, ProviderSecrets,
     ToolHistoryConfig, UsageStoreConfig, load_judge_key, load_webhook_secrets,
 };
-use crate::domain::agent_probe::AgentObservations;
+use crate::domain::agent_probe::{AgentObservations, AgentProber};
 use crate::domain::decision_log::{Entropy, TracingDecisionLog};
 use crate::domain::detectors::{WebhookEntry, WebhookRegistry};
 use crate::domain::limits::{ChargeDropReason, Clock, SystemClock};
@@ -209,29 +210,42 @@ impl AgentRuntime {
         }
     }
 
-    /// The reports of the calls, and the two tasks of the health probe that are not started yet (SMA-1047).
+    /// The reports of the calls, and the tasks of the probes that are not started yet (SMA-1047, SMA-1052).
+    /// Each probe kind has its own worker, so a detection probe takes no place of a health probe.
     /// With `[agents.probe] enabled = false`, only the report task exists, because calls make reports too.
     #[must_use]
     pub fn observer(&self, config: &AgentsConfig, times: ObserverTimes) -> (CallReports, AgentObserver) {
         prime_agent_observation_metrics();
         let (sender, queue) = report_queue();
-        let worker = config.probe.enabled.then(|| {
+        let worker = |prober: Arc<dyn AgentProber>, max_parallel: usize, probe_limit: Duration| {
+            let settings = ProbeWorkerSettings {
+                tick: times.tick,
+                first_delay_max: times.first_delay_max,
+                host_pause: times.report.host_pause,
+                max_parallel,
+                probe_limit,
+            };
+            ProbeWorker::new(Arc::clone(&self.observations), prober, sender.clone(), settings)
+        };
+        let mut workers = Vec::new();
+        if config.probe.enabled {
             let limit = Duration::from_millis(config.probe.timeout_ms);
             let prober = Arc::new(GuardedProber {
                 clients: Arc::clone(&self.clients),
                 limit,
             });
-            let settings = ProbeWorkerSettings {
-                tick: times.tick,
-                first_delay_max: times.first_delay_max,
-                host_pause: times.report.host_pause,
-                max_parallel: config.probe.max_parallel as usize,
-                probe_limit: limit,
-            };
-            ProbeWorker::new(Arc::clone(&self.observations), prober, sender.clone(), settings)
-        });
+            workers.push(("agent probe worker", worker(prober, config.probe.max_parallel as usize, limit)));
+        }
+        if config.probe.enabled && config.probe.detection {
+            let fetcher = Arc::new(GuardedFetcher {
+                clients: Arc::clone(&self.clients),
+                limit: DETECTION_REQUEST_LIMIT,
+            });
+            let limit = DETECTION_REQUEST_LIMIT * agent_detection::PATHS.len() as u32;
+            workers.push(("agent detection worker", worker(Arc::new(FrameworkProber::new(fetcher)), DETECTION_PARALLEL, limit)));
+        }
         let observer = AgentObserver {
-            worker,
+            workers,
             queue,
             source: Arc::clone(&self.observations),
             times: times.report,
@@ -299,10 +313,16 @@ impl Default for ObserverTimes {
     }
 }
 
-/// The probe worker and the report task before their start (SMA-1047).
+/// The time limit of one request of the detection probe (spec SMA-1038 section 10.3).
+const DETECTION_REQUEST_LIMIT: Duration = Duration::from_secs(5);
+/// The detection probes that are open at the same time in one replica. Each one sends its requests one after
+/// the other, so this is also the number of their open requests.
+const DETECTION_PARALLEL: usize = 4;
+
+/// The probe workers and the report task before their start (SMA-1047).
 pub struct AgentObserver {
-    /// `None` with `[agents.probe] enabled = false`.
-    worker: Option<ProbeWorker>,
+    /// The name of each task and its worker. Empty with `[agents.probe] enabled = false`.
+    workers: Vec<(&'static str, ProbeWorker)>,
     queue: ReportQueue,
     source: Arc<dyn AgentObservations>,
     times: ReportTimes,
@@ -314,8 +334,8 @@ impl AgentObserver {
     pub fn spawn(self, shutdown: &watch::Receiver<()>) {
         let reports = run_reports(self.queue, self.source, self.times, shutdown.clone());
         watch_task("agent observation report", tokio::spawn(reports), shutdown.clone());
-        if let Some(worker) = self.worker {
-            watch_task("agent probe worker", tokio::spawn(worker.run(shutdown.clone())), shutdown.clone());
+        for (name, worker) in self.workers {
+            watch_task(name, tokio::spawn(worker.run(shutdown.clone())), shutdown.clone());
         }
     }
 }
@@ -1314,7 +1334,7 @@ mod mcp_tests {
 
     use metrics_util::debugging::DebuggingRecorder;
 
-    use crate::domain::agent_probe::{ClaimedWork, ObservationReport};
+    use crate::domain::agent_probe::{ClaimedWork, ObservationReport, ProbeKind};
     use crate::domain::agent_routes::{AgentProtocol, AgentRoute, AgentSourceError, CredentialResult};
     use crate::test_support::{FakeObservations, counter};
 
@@ -1548,8 +1568,11 @@ mod mcp_tests {
 
     #[async_trait::async_trait]
     impl AgentObservations for PanicsInClaim {
-        async fn claim(&self, _: u32) -> Result<ClaimedWork, AgentSourceError> {
-            panic!("canary-panic-text")
+        async fn claim(&self, kind: ProbeKind, _: u32) -> Result<ClaimedWork, AgentSourceError> {
+            match kind {
+                ProbeKind::Health => panic!("canary-panic-text"),
+                ProbeKind::Detection => std::future::pending().await,
+            }
         }
 
         async fn report(&self, _: &[ObservationReport]) -> Result<(), AgentSourceError> {

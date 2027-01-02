@@ -140,17 +140,17 @@ impl AgentRouteService for Fake {
         let mut probes = self.probes.lock().unwrap();
         probes.claims.push(ClaimCall {
             max: message.max,
-            kinds: message.kinds,
+            kinds: message.kinds.clone(),
             authorization,
         });
         if let Some(status) = &probes.failure {
             return Err(status.clone());
         }
-        let take = probes.due.len().min(message.max.min(50) as usize);
-        Ok(Response::new(pb::ClaimAgentProbesResponse {
-            probes: probes.due.drain(..take).collect(),
-            claim_secs: 90,
-        }))
+        // As the agent host: only the asked kinds.
+        let (mut wanted, mut rest): (Vec<_>, Vec<_>) = probes.due.drain(..).partition(|row| message.kinds.contains(&row.kind));
+        rest.extend(wanted.split_off(wanted.len().min(message.max.min(50) as usize)));
+        probes.due = rest;
+        Ok(Response::new(pb::ClaimAgentProbesResponse { probes: wanted, claim_secs: 90 }))
     }
 
     async fn report_agent_observations(&self, request: Request<pb::ReportAgentObservationsRequest>) -> Result<Response<pb::ReportAgentObservationsResponse>, Status> {
@@ -414,6 +414,15 @@ pub fn route(org: Uuid, label: &str) -> pb::AgentRoute {
         allow_system_messages: false,
         sealed_credential: None,
         credential_result: 0,
+    }
+}
+
+/// One due detection of the agent `id` of `org`, with generation 1 (SMA-1052).
+pub fn detection_row(org: Uuid, id: u128, url: &str) -> pb::AgentProbe {
+    pb::AgentProbe {
+        kind: pb::AgentProbeKind::Detection as i32,
+        claim_id: format!("d-{id}"),
+        ..probe_row(org, id, url, "/ping")
     }
 }
 

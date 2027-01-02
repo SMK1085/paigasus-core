@@ -210,6 +210,7 @@ mod tests {
         FrameworkReport {
             agent: AgentId::new(Uuid::from_u128(1), Uuid::from_u128(2)),
             route_generation: 1,
+            claim_seq: None,
             detected: DetectedFramework {
                 framework: "strands".to_owned(),
                 version: Some("1.2.3-rc.1+b_4".to_owned()),

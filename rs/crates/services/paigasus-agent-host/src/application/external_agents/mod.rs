@@ -25,6 +25,7 @@ pub mod rules;
 pub mod sealer;
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use paigasus_agent_host_core::external_agent::{
     ChangeAuthor, ChangeCredential, ChangeRecord, CredentialChange, ExternalAgentFields, ExternalAgentPatch, ExternalAgentRecord, NewCredential, ProbeTiming, ROUTE_CHANGES_PAGE, RouteChanges,
@@ -316,16 +317,24 @@ impl ExternalAgentAdmin {
 pub struct AgentRoutes {
     registry: Arc<dyn ExternalAgentRegistry>,
     iam: Arc<dyn Iam>,
-    /// The times of the health probe.
+    /// The times of the health probe. The claim of a detection probe has the same length.
     timing: ProbeTiming,
+    /// The time from a stored detection to the next due time, before the jitter (SMA-1052).
+    detection_period: Duration,
     /// A credential report that changes the stored result is a change for the gateways (SMA-1175).
     events: Arc<dyn RouteEventSink>,
 }
 
 impl AgentRoutes {
     #[must_use]
-    pub fn new(registry: Arc<dyn ExternalAgentRegistry>, iam: Arc<dyn Iam>, timing: ProbeTiming, events: Arc<dyn RouteEventSink>) -> Self {
-        Self { registry, iam, timing, events }
+    pub fn new(registry: Arc<dyn ExternalAgentRegistry>, iam: Arc<dyn Iam>, timing: ProbeTiming, detection_period: Duration, events: Arc<dyn RouteEventSink>) -> Self {
+        Self {
+            registry,
+            iam,
+            timing,
+            detection_period,
+            events,
+        }
     }
 
     /// The IAM link. The transport authenticates the caller through it.

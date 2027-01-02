@@ -19,7 +19,7 @@ use paigasus_agent_host::application::external_agents::sealer::{AgentCredentialS
 use paigasus_agent_host::application::external_agents::{AgentRoutes, ExternalAgentAdmin};
 use paigasus_agent_host_core::external_agent::{
     ChangeAction, ChangeAuthor, ChangeCredential, ChangeRecord, CredentialChange, CredentialReport, CredentialResult, ExternalAgentFields, ExternalAgentPatch, ExternalAgentRecord, HealthReport,
-    NewCredential, ProbeClaim, ProbeTiming, ResealCandidate, ResealWrite, RouteChanges, RouteCursor, RouteSnapshot, RouteStamp, SealedBlob, StoredCredentialReport, WrittenAgent,
+    NewCredential, ProbeClaim, ProbeKind, ProbeTiming, ResealCandidate, ResealWrite, RouteChanges, RouteCursor, RouteSnapshot, RouteStamp, SealedBlob, StoredCredentialReport, WrittenAgent,
 };
 use paigasus_agent_host_core::framework::FrameworkReport;
 use paigasus_agent_host_core::ids::AgentId;
@@ -100,7 +100,9 @@ async fn serve_registry(registry: Arc<dyn ExternalAgentRegistry>, iam: StubIam, 
         period: Duration::from_secs(60),
         claim: Duration::from_secs(60),
     };
-    routes.install(Arc::new(AgentRoutes::new(registry, iam.clone(), timing, Arc::new(NoRouteEvents)))).unwrap();
+    routes
+        .install(Arc::new(AgentRoutes::new(registry, iam.clone(), timing, Duration::from_secs(86_400), Arc::new(NoRouteEvents))))
+        .unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(async move {
@@ -1025,8 +1027,8 @@ impl ExternalAgentRegistry for SpyRegistry {
         self.inner.reseal_credential(write, author).await
     }
 
-    async fn claim_health_probes(&self, max: u32, timing: ProbeTiming) -> Result<ProbeClaim, RegistryError> {
-        self.inner.claim_health_probes(max, timing).await
+    async fn claim_probes(&self, kind: ProbeKind, max: u32, timing: ProbeTiming) -> Result<ProbeClaim, RegistryError> {
+        self.inner.claim_probes(kind, max, timing).await
     }
 
     async fn report_health(&self, report: &HealthReport) -> Result<bool, RegistryError> {
@@ -1037,8 +1039,8 @@ impl ExternalAgentRegistry for SpyRegistry {
         self.inner.report_credential(report).await
     }
 
-    async fn report_framework(&self, report: &FrameworkReport) -> Result<bool, RegistryError> {
-        self.inner.report_framework(report).await
+    async fn report_framework(&self, report: &FrameworkReport, period: Duration) -> Result<bool, RegistryError> {
+        self.inner.report_framework(report, period).await
     }
 }
 
@@ -2411,6 +2413,7 @@ fn framework(name: &str, version: &str, confidence: pb::AgentFrameworkConfidence
         version: version.to_owned(),
         confidence: confidence.into(),
         evidence: vec![evidence("strands.ping", "a fixed note")],
+        claim_id: String::new(),
     }
 }
 
@@ -2613,4 +2616,72 @@ async fn old_clients_keep_the_framework_values() {
     let agent = admin.admin.update_external_agent(req(update)).await.expect("update").into_inner().agent.expect("the agent");
     assert_eq!((agent.declared_framework.as_str(), agent.description.as_str()), ("My own", "new"));
     assert_eq!(agent.observation.expect("the observation").framework, detected);
+}
+
+// SMA-1052: the detection probe.
+
+/// A gateway gets the detection work only when it names the kind. One call can ask for the two kinds.
+#[tokio::test]
+async fn a_claim_gives_detection_work_only_on_request() {
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    for n in [1, 2] {
+        register_external(&db, &AgentId::new(org(), u(n)), &format!("agent-{n}")).await;
+    }
+    let mut c = serve(&db, gateway()).await;
+    let (health, detection) = (i32::from(pb::AgentProbeKind::Health), i32::from(pb::AgentProbeKind::Detection));
+    let kinds = async |c: &mut Clients, max: u32, asked: &[i32]| {
+        let answer = claim(c, max, asked).await.expect("a claim");
+        answer.probes.iter().map(|p| p.kind).collect::<Vec<_>>()
+    };
+    assert_eq!(kinds(&mut c, 50, &[]).await, [health, health], "an older gateway names no kind");
+    assert_eq!(kinds(&mut c, 50, &[health]).await, [0; 0]);
+    assert_eq!(kinds(&mut c, 1, &[detection]).await, [detection]);
+
+    db.execute_unprepared("UPDATE agent_observation SET health_due_at = now(), health_claim_expires_at = NULL")
+        .await
+        .expect("due again");
+    assert_eq!(kinds(&mut c, 50, &[detection, 99, health]).await, [health, health, detection]);
+
+    db.execute_unprepared("UPDATE agent_observation SET health_due_at = now(), health_claim_expires_at = NULL, detection_due_at = now(), detection_claim_expires_at = NULL")
+        .await
+        .expect("due again");
+    assert_eq!(kinds(&mut c, 3, &[health, detection]).await, [health, health, detection], "one limit for the two kinds");
+}
+
+/// Criterion 8: a detection with its claim is stored, and the declared value stays the effective value. A
+/// second detection is due only later. A claim id that is not valid is ignored.
+#[tokio::test]
+async fn a_detection_probe_reports_with_its_claim() {
+    use pb::AgentFrameworkConfidence as Confidence;
+    use pb::AgentFrameworkSource as Source;
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    let id = AgentId::new(org(), u(1));
+    register_external(&db, &id, "support").await;
+    let mut admin = serve(&db, key(MANAGE)).await;
+    let mut gate = serve(&db, gateway()).await;
+    admin.admin.set_declared_framework(req(declare_request(&prn_of(&id), 1, "langgraph"))).await.expect("declare");
+    let kind = [i32::from(pb::AgentProbeKind::Detection)];
+    let probe = claim(&mut gate, 50, &kind).await.expect("a claim").probes.remove(0);
+    let report = |claim_id: &str| {
+        let found = pb::AgentFrameworkObservation {
+            claim_id: claim_id.to_owned(),
+            ..framework("helikon", "0.9.14", Confidence::High)
+        };
+        vec![framework_entry(&id, found)]
+    };
+    for bad in ["x", "0", "-1", "2"] {
+        assert_eq!(observe(&mut gate, report(bad)).await.expect("a report"), (0, 1), "{bad}");
+    }
+    assert_eq!(get(&mut admin, &id).await.observation.expect("the observation").framework, None);
+    assert_eq!(observe(&mut gate, report(&probe.claim_id)).await.expect("a report"), (1, 0));
+
+    let agent = get(&mut admin, &id).await;
+    assert_eq!(shown(&agent), ("langgraph", Source::Declared, ""));
+    let found = agent.observation.expect("the observation").framework.expect("the detection");
+    assert_eq!((found.framework.as_str(), found.version.as_str()), ("helikon", "0.9.14"));
+    assert_eq!((agent.route_generation, agent.version), (1, 2), "the report changes no number");
+    // The period of the server is one day.
+    let next = "SELECT count(*) AS n FROM agent_observation WHERE detection_claim_expires_at IS NULL \
+                AND detection_due_at BETWEEN now() + interval '21 hours' AND now() + interval '27 hours'";
+    assert_eq!(support::scalar_i64(&db, next).await, 1);
 }

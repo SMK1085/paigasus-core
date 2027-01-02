@@ -5,6 +5,7 @@
 // inbox. The controls show only when the host says that the caller can manage external agents. The link
 // Call shows for each caller of an enabled AG-UI agent: the gateway decides if the person may call it.
 // The access card (SMA-1073) shows who may call it. IAM decides who sees that list and who changes it.
+// The framework card (SMA-1054) shows only for a host that has framework values.
 import type { Metadata } from 'next';
 import type { ReactElement } from 'react';
 import { notFound } from 'next/navigation';
@@ -15,6 +16,7 @@ import { AgentAccessSection } from '../../../../../../_components/agent-access-s
 import { AgentsUnavailable } from '../../../../../../_components/agents-unavailable';
 import { ExternalAgentActions } from '../../../../../../_components/external-agent-actions';
 import { ExternalAgentCredential } from '../../../../../../_components/external-agent-credential';
+import { ExternalAgentFrameworkControl } from '../../../../../../_components/external-agent-framework';
 import { ExternalAgentDetails } from '../../../../../../_components/external-agent-details';
 import { PageError } from '../../../../../../_components/page-error';
 import { currentSession, discovery, iamClientsForToken, mayI, myScopes } from '../../../../../../../lib/console';
@@ -24,7 +26,7 @@ import { principalLabels } from '../../../../../../../lib/principals';
 import { listBindableServiceAccountsAction } from '../../actions';
 import { grantAgentAccessAction, revokeAgentAccessAction, searchPeopleAction } from '../access/actions';
 import { readAccess } from '../access/read-access';
-import { archiveExternalAgentAction, clearExternalAgentCredentialAction, setExternalAgentCredentialAction, setExternalAgentEnabledAction } from '../actions';
+import { archiveExternalAgentAction, clearExternalAgentCredentialAction, setExternalAgentCredentialAction, setExternalAgentEnabledAction, setExternalAgentFrameworkAction } from '../actions';
 import { loadExternalAgent } from '../load';
 
 type Props = { params: Promise<{ org: string; agent: string }> };
@@ -101,6 +103,19 @@ export default async function ExternalAgentPage({ params }: Props): Promise<Reac
         returnTo={externalAgentPath(orgId, agentId)}
       />
     ) : undefined;
+  const frameworkControl =
+    canManage && agent.frameworkDetail !== null ? (
+      <ExternalAgentFrameworkControl
+        key={agent.prn}
+        setAction={setExternalAgentFrameworkAction}
+        agentPrn={agent.prn}
+        label={agent.label}
+        version={agent.version}
+        declared={agent.frameworkDetail.declared}
+        archived={agent.archived}
+        returnTo={externalAgentPath(orgId, agentId)}
+      />
+    ) : undefined;
   const session = await currentSession();
   const [iamState, ask] = await Promise.all([discovery().getServiceState('iam', session.accessToken), mayI()]);
   const iam = iamClientsForToken(session.accessToken, await requestCorrelationId());
@@ -125,7 +140,7 @@ export default async function ExternalAgentPage({ params }: Props): Promise<Reac
       data-testid="external-agent"
       header={<PageHeader title={agentLabel(agent.label)} className="wrap-anywhere" actions={links} />}
     >
-      <ExternalAgentDetails agent={agent} actions={actions} credential={credential} access={access} />
+      <ExternalAgentDetails agent={agent} actions={actions} credential={credential} access={access} frameworkControl={frameworkControl} />
     </ConsolePage>
   );
 }

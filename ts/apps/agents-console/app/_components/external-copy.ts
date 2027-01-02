@@ -49,6 +49,7 @@ export const EXTERNAL_FIELD_COPY: Readonly<Record<ExternalField, string>> = {
   healthPath: 'Enter a path that starts with one / and has at most 256 bytes. A query, a fragment, a backslash and a dot segment are not permitted.',
   credential: 'Enter 1 to 4,096 letters, digits or signs, with no space. Do not add the word Bearer.',
   credentialChoice: 'Select what happens to the stored credential.',
+  framework: 'Enter a name of at most 64 characters, with no control character.',
 };
 
 export const EXTERNAL_FAILURE_COPY = {
@@ -61,12 +62,14 @@ export const EXTERNAL_FAILURE_COPY = {
   'credential-not-configured': 'The operator did not set up credentials for external agents. No change is saved.',
   'credential-sealing-failed': 'The agent host could not encrypt the credential. No change is saved. Try again. If it fails again, ask an operator.',
   'credential-changed': 'The stored credential changed during the request. No change is saved. Try again.',
+  'framework-not-supported': 'This agent host cannot store a framework. No change is saved.',
 } as const;
 
 /** The text of a refused value. */
 export function externalInvalidText(outcome: ExternalInvalid): string {
   if (outcome.field === null) return PRESENTATION_COPY['invalid-input'].title;
-  return outcome.empty === true ? EXTERNAL_CREDENTIAL_COPY.empty : EXTERNAL_FIELD_COPY[outcome.field];
+  if (outcome.empty === true) return outcome.field === 'framework' ? 'Select a framework or enter a name.' : EXTERNAL_CREDENTIAL_COPY.empty;
+  return EXTERNAL_FIELD_COPY[outcome.field];
 }
 
 /** The text of a failure. The caller gives the text for a lost answer, because it names what may have happened. */
@@ -172,3 +175,54 @@ export const EXTERNAL_CREDENTIAL_CHANGE_COPY: Readonly<Record<ExternalCredential
     done: 'The credential is removed.',
   },
 };
+
+/** The texts of the framework of an external agent (SMA-1054). */
+export const EXTERNAL_FRAMEWORK_COPY = {
+  note: 'The detected value is a hint from signals of the agent. It is not verified.',
+  declared: 'set by an admin',
+  detected: 'detected',
+  unknownWhy: {
+    'no-observation': 'The agent host has no detection result for this agent since its registration or its last change of the URL.',
+    'not-identified': 'The last detection report did not identify a framework.',
+  },
+  byHand: 'A user who can manage external agents can set the value by hand.',
+  noDetection: 'No detection result.',
+  noEvidence: 'The last report has no evidence.',
+  noHistory: 'No earlier value.',
+  set: 'Set framework',
+  replace: 'Change framework',
+  clear: 'Clear declared value',
+  select: 'Framework',
+  selectNone: 'Select a framework',
+  selectCustom: 'Custom name',
+  customLabel: 'Custom name',
+  customHint: 'At most 64 characters.',
+} as const;
+
+/** The dialog that confirms one change of the declared framework. */
+export const EXTERNAL_FRAMEWORK_CHANGE_COPY = {
+  set: {
+    title: 'Set the framework?',
+    body: 'The list and this page show your value in place of the detected value. The value is for display only.',
+    button: 'Set framework',
+    done: 'The framework is set.',
+  },
+  clear: {
+    title: 'Clear the declared value?',
+    body: 'The list and this page then show the detected value, or unknown when there is none.',
+    button: 'Clear declared value',
+    done: 'The declared value is cleared.',
+  },
+} as const;
+
+export type ExternalFrameworkChange = keyof typeof EXTERNAL_FRAMEWORK_CHANGE_COPY;
+
+export const EXTERNAL_CONFIDENCE_COPY = { low: 'Low', medium: 'Medium', high: 'High', 'not-known': 'Unknown' } as const;
+
+export const EXTERNAL_SIGNAL_COPY = {
+  probe: 'Answer of a fixed path of the agent',
+  card: 'A2A agent card',
+  'ag-ui-stream': 'AG-UI stream',
+  'user-agent': 'User-Agent of a model call',
+  'not-known': 'Unknown',
+} as const;

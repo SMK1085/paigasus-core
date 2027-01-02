@@ -41,8 +41,15 @@ export type SetExternalEnabledInput = { readonly agentPrn: string; readonly enab
 export type SetExternalCredentialInput = { readonly agentPrn: string; readonly version: string; readonly credential: string };
 export type ClearExternalCredentialInput = { readonly agentPrn: string; readonly version: string };
 
+/** The declared framework (SMA-1054). A clear is its own kind, so an empty name never clears. */
+export type SetExternalFrameworkInput = {
+  readonly agentPrn: string;
+  readonly version: string;
+  readonly change: { readonly kind: 'set'; readonly name: string } | { readonly kind: 'clear' };
+};
+
 /** `credentialChoice` is the field of the form that says what happens to a stored credential. */
-export type ExternalField = 'label' | 'description' | 'url' | 'entryPaths' | 'healthPath' | 'credential' | 'credentialChoice';
+export type ExternalField = 'label' | 'description' | 'url' | 'entryPaths' | 'healthPath' | 'credential' | 'credentialChoice' | 'framework';
 
 /** `unknown`: the answer was lost, so the write may have happened. */
 export type ExternalFailure = {
@@ -57,13 +64,15 @@ export type ExternalFailure = {
     | 'credential-not-configured'
     | 'credential-sealing-failed'
     | 'credential-changed'
+    /** The host has no SetDeclaredFramework. */
+    | 'framework-not-supported'
     | 'unknown'
     | 'other';
   readonly presentation: Presentation;
   readonly correlationId: string | null;
 };
 
-/** `empty`: the credential is refused because the field was empty. Only the browser sets it. */
+/** `empty`: the value is refused because the field was empty. Only the browser sets it. */
 export type ExternalInvalid = { readonly kind: 'invalid'; readonly field: ExternalField | null; readonly empty?: true };
 export type ExternalRefusal = ExternalInvalid | { readonly kind: 'relogin' } | ExternalFailure;
 /** `credentialMissing`: the write is done, but the host did not store the credential that it got. */

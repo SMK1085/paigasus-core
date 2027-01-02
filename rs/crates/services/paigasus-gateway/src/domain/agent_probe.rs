@@ -1,15 +1,35 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! The health probe of the external agents (SMA-1047): the probe work that the agent host gives, the
-//! results, and the port to the agent host.
+//! The probes of the external agents: the probe work that the agent host gives, the results, and the port
+//! to the agent host. The health probe is SMA-1047. The detection probe is SMA-1052.
 
 use std::fmt;
 use std::time::Duration;
 
 use async_trait::async_trait;
+use paigasus_gateway_core::framework::Classification;
 use uuid::Uuid;
 
 use crate::domain::agent_routes::{AgentSourceError, CredentialResult};
+
+/// What a probe looks for. Each kind has its own claims and its own worker.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProbeKind {
+    Health,
+    /// Which framework does the agent use?
+    Detection,
+}
+
+impl ProbeKind {
+    /// The value of the metric label `kind`.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Health => "health",
+            Self::Detection => "detection",
+        }
+    }
+}
 
 /// Why a probe did not reach an agent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,7 +63,7 @@ impl ProbeFailure {
     }
 }
 
-/// The result of one probe.
+/// The result of one health probe.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProbeResult {
     Reachable,
@@ -94,6 +114,12 @@ pub enum Observation {
     },
     /// What a real call showed about the credential.
     Credential(CredentialResult),
+    /// The result of one detection probe. The agent host replaces its stored result with it, so it must
+    /// come from all the signals of the agent.
+    Framework {
+        claim_id: String,
+        found: Classification,
+    },
 }
 
 /// One entry of a report to the agent host.
@@ -106,19 +132,81 @@ pub struct ObservationReport {
     pub observation: Observation,
 }
 
-/// The health probe of one agent.
+/// The end of one probe, for the worker.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProbeEnd {
+    /// The value of the metric label `result`.
+    pub result: &'static str,
+    /// For a log line. It holds no text of the agent.
+    pub code: &'static str,
+    /// `None` gives no report.
+    pub observation: Option<Observation>,
+}
+
+impl ProbeEnd {
+    /// A fault of the gateway. It says nothing about the agent.
+    pub const SKIPPED: Self = Self {
+        result: "skipped",
+        code: "gateway-not-ready",
+        observation: None,
+    };
+
+    /// The end of the health probe of `work`.
+    #[must_use]
+    pub fn health(work: &ProbeWork, result: ProbeResult) -> Self {
+        let (label, code, result) = match result {
+            ProbeResult::Reachable => ("reachable", "reachable", Ok(())),
+            ProbeResult::NotReachable(failure) => ("not_reachable", failure.code(), Err(failure)),
+            ProbeResult::GatewayNotReady => return Self::SKIPPED,
+        };
+        Self {
+            result: label,
+            code,
+            observation: Some(Observation::Health {
+                claim_id: work.claim_id.clone(),
+                result,
+            }),
+        }
+    }
+}
+
+/// The probe of one kind.
 #[async_trait]
 pub trait AgentProber: Send + Sync {
+    fn kind(&self) -> ProbeKind;
     /// The gateway can probe. While it is `false`, the worker makes no claim.
     fn ready(&self) -> bool;
-    async fn probe(&self, work: &ProbeWork) -> ProbeResult;
+    async fn probe(&self, work: &ProbeWork) -> ProbeEnd;
+}
+
+/// The end of one `GET` of the detection probe. It holds input of the agent, so it has no `Debug`.
+pub enum Fetched {
+    Answer {
+        status: u16,
+        /// Empty when the caller did not ask for it, when the status is not 2xx, or when the body is over
+        /// its limit.
+        body: Vec<u8>,
+    },
+    Failed(ProbeFailure),
+    /// A fault of the gateway.
+    GatewayNotReady,
+}
+
+/// The requests of the detection probe.
+#[async_trait]
+pub trait AgentFetcher: Send + Sync {
+    /// As [`AgentProber::ready`].
+    fn ready(&self) -> bool;
+    /// One `GET` of `path` at the origin of the URL of the agent, with no credential. It follows no
+    /// redirect. `read_body` is `false` when only the status counts.
+    async fn fetch(&self, work: &ProbeWork, path: &'static str, read_body: bool) -> Fetched;
 }
 
 /// The probe work and the reports of the agent host.
 #[async_trait]
 pub trait AgentObservations: Send + Sync {
-    /// Claim `max` probes at most.
-    async fn claim(&self, max: u32) -> Result<ClaimedWork, AgentSourceError>;
+    /// Claim `max` probes of one kind at most.
+    async fn claim(&self, kind: ProbeKind, max: u32) -> Result<ClaimedWork, AgentSourceError>;
     /// Send the entries in their order. The agent host applies them in this order.
     async fn report(&self, reports: &[ObservationReport]) -> Result<(), AgentSourceError>;
 }

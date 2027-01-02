@@ -12,6 +12,9 @@ import type { Auth, TransportOptions } from './transport';
 export {
   AgentCredentialResult,
   AgentEntryPath,
+  AgentFrameworkConfidence,
+  AgentFrameworkSignal,
+  AgentFrameworkSource,
   AgentReachability,
   AgentService,
   ApprovalDecisionKind,
@@ -32,6 +35,8 @@ export {
 } from '@paigasus/proto/agents';
 export type {
   Agent,
+  AgentFrameworkDetection,
+  AgentPastFramework,
   Approval,
   ContextPolicy,
   ExternalAgent,

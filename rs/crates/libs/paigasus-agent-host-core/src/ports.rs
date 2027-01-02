@@ -15,7 +15,7 @@ use uuid::Uuid;
 
 use crate::claim::{Claim, ClaimConfig};
 use crate::external_agent::{
-    ChangeAuthor, ChangeRecord, CredentialChange, CredentialReport, ExternalAgentFields, ExternalAgentPatch, ExternalAgentRecord, HealthReport, NewCredential, ProbeClaim, ProbeTiming,
+    ChangeAuthor, ChangeRecord, CredentialChange, CredentialReport, ExternalAgentFields, ExternalAgentPatch, ExternalAgentRecord, HealthReport, NewCredential, ProbeClaim, ProbeKind, ProbeTiming,
     ResealCandidate, ResealWrite, RouteChanges, RouteCursor, RouteSnapshot, RouteStamp, SealedBlob, StoredCredentialReport, WrittenAgent,
 };
 pub use crate::fault::FaultPoint;
@@ -352,12 +352,12 @@ pub trait ExternalAgentRegistry: Send + Sync {
     /// generation and no time of the agent. An unknown agent, no stored blob, and a stored generation
     /// or key id that is not the expected one are all [`RegistryError::AgentCredentialChanged`].
     async fn reseal_credential(&self, write: &ResealWrite, author: &ChangeAuthor) -> Result<(i64, RouteStamp), RegistryError>;
-    /// Claim at most `max` active agents of all organizations whose health probe is due, the oldest
-    /// due time first. A disabled agent is included. The probes of the answer have no order. The
-    /// claim sets the next due time. It never waits for another claim or for a write of an admin: it
-    /// leaves out an agent that one of them holds. An agent with a stored word that this binary does
-    /// not know is claimed, but the answer leaves it out.
-    async fn claim_health_probes(&self, max: u32, timing: ProbeTiming) -> Result<ProbeClaim, RegistryError>;
+    /// Claim at most `max` active agents of all organizations whose probe of this kind is due, the
+    /// oldest due time first. A disabled agent is included. The probes of the answer have no order. The
+    /// claim sets the next due time of this kind. It never waits for another claim or for a write of an
+    /// admin: it leaves out an agent that one of them holds. An agent with a stored word that this binary
+    /// does not know is claimed, but the answer leaves it out.
+    async fn claim_probes(&self, kind: ProbeKind, max: u32, timing: ProbeTiming) -> Result<ProbeClaim, RegistryError>;
     /// Store the result of a claimed health probe and end its claim. `false` means that the fence
     /// refused the report: a later claim or a new address took the sequence, the route generation
     /// changed, or no active external agent has the id. When only the generation changed, the agent
@@ -374,7 +374,11 @@ pub trait ExternalAgentRegistry: Send + Sync {
     /// generation changed, or no active external agent has the id. An old value that differs goes into
     /// the history. A report changes only the detection. It adds no change row and takes no change
     /// number (SMA-1050).
-    async fn report_framework(&self, report: &FrameworkReport) -> Result<bool, RegistryError>;
+    ///
+    /// A report with a claim is also ignored when a later claim or a new address took the sequence. When
+    /// it is stored, it ends the claim, and the next probe is due after `period`. When only the generation
+    /// changed, the probe is due again at once (SMA-1052).
+    async fn report_framework(&self, report: &FrameworkReport, period: Duration) -> Result<bool, RegistryError>;
 }
 
 /// Where the application layer hands each committed change of the routes, after its commit

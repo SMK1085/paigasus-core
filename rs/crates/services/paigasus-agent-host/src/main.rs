@@ -1064,6 +1064,7 @@ async fn boot(
                 registry.clone(),
                 Arc::clone(iam),
                 config.external_agents.probe_timing(),
+                Duration::from_secs(config.external_agents.detection_period_secs),
                 Arc::clone(&events),
             )))?;
             let admin = Arc::new(ExternalAgentAdmin::new(
