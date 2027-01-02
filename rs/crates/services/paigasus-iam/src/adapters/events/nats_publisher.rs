@@ -47,6 +47,7 @@ use paigasus_observability::names;
 use tokio::task::JoinHandle;
 
 use crate::adapters::events::cloud_event::{CloudEvent, render_id};
+use crate::application::dead_letters::dedup_window_divergence_warning;
 use crate::config::{PublisherConfig, RedactedUrl};
 
 /// The stream's subject filter. Every `EventType` wire string is `iam.`-prefixed
@@ -323,6 +324,11 @@ impl NatsEventPublisher {
         // caller (`main.rs`) calls it exactly once, immediately after `connect` succeeds.
         if cfg.max_age_secs == 0 {
             tracing::warn!(stream = %cfg.stream, "outbox.publisher.max_age_secs = 0 — the JetStream stream has no age limit and will grow until the broker's disk fills");
+        }
+        // SMA-488: the LIVE window, not `cfg.duplicate_window_secs` — an existing stream keeps its
+        // own (possibly wider) window, and that is the one JetStream deduplicates with.
+        if let Some(warning) = dedup_window_divergence_warning(info.config.duplicate_window.as_secs()) {
+            tracing::warn!(stream = %cfg.stream, "{warning}");
         }
         tracing::info!(
             stream = %cfg.stream,
