@@ -204,6 +204,10 @@ time = "0.3"
 # `tests/alert_signals_pg.rs` reads the alert rules YAML (SMA-910). The same pin as the
 # observability crate.
 serde_norway = "0.9.42"
+# `tests/gateway_route_feed_pg.rs` — the real route cache, route source and NATS subscriber of the
+# gateway (SMA-1175). `{ workspace = true }`, never `path`: Moon refuses the edge that it makes from a
+# `path` dev-dependency between two applications. `moon.yml` hand-declares the edge.
+paigasus-gateway = { workspace = true }
 
 [package.metadata.cargo-machete]
 # `sqlx` is never named in code. The line turns on sqlx's rustls TLS with the aws-lc-rs provider

@@ -27,7 +27,8 @@ runs is the `*_ci` task cases' job.
 - **service-info edit** → `paigasus-service-info-rs` + `paigasus-iam-rs` + `paigasus-gateway-rs`
   (SMA-524). One-directional w.r.t. `paigasus-proto`.
 - **redis lib edit** → `paigasus-redis-rs` + `paigasus-iam-rs` + `paigasus-gateway-rs` +
-  `gateway-console-ts` (SMA-726, SMA-677).
+  `gateway-console-ts` (SMA-726, SMA-677) + `paigasus-agent-host-rs` + `paigasus-egress-proxy-rs` (SMA-1175, through
+  the dev-dependency of the agent host on the gateway).
 - **gateway-core lib edit** → `paigasus-gateway-core-rs` + `paigasus-agent-host-rs` + `paigasus-gateway-rs` +
   `paigasus-iam-rs` + `gateway-console-ts` (SMA-749, SMA-793). Its task-level twin,
   `gateway-core->consumer-tasks`, asserts the thirteen tasks that edit selects under the `moon ci`

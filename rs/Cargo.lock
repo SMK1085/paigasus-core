@@ -3726,6 +3726,7 @@ dependencies = [
  "paigasus-agent-host-core",
  "paigasus-cloudevents",
  "paigasus-egress-core",
+ "paigasus-gateway",
  "paigasus-gateway-core",
  "paigasus-helikon",
  "paigasus-helikon-providers-anthropic",
