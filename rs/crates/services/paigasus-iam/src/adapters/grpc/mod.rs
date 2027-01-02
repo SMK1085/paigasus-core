@@ -23,6 +23,7 @@ pub mod service_info;
 pub mod tenancy;
 pub mod tls;
 pub mod tool_policies;
+pub mod usage_export;
 pub mod users;
 
 use tonic::transport::Server;
@@ -48,11 +49,13 @@ use paigasus_proto::paigasus::iam::v1::outbox_service_server::OutboxServiceServe
 use paigasus_proto::paigasus::iam::v1::service_account_service_server::ServiceAccountServiceServer;
 use paigasus_proto::paigasus::iam::v1::tenancy_service_server::TenancyServiceServer;
 use paigasus_proto::paigasus::iam::v1::tool_policy_service_server::ToolPolicyServiceServer;
+use paigasus_proto::paigasus::iam::v1::usage_export_service_server::UsageExportServiceServer;
 use paigasus_proto::paigasus::iam::v1::user_service_server::UserServiceServer;
 use service_accounts::ServiceAccountGrpc;
 use service_info::ServiceInfoGrpc;
 use tenancy::TenancyGrpc;
 use tool_policies::ToolPolicyGrpc;
+use usage_export::UsageExportGrpc;
 use users::UserGrpc;
 
 /// Build a health service with the overall server marked SERVING, plus its reporter.
@@ -118,7 +121,9 @@ pub async fn routes(state: AppState) -> tonic::service::Routes {
         .add_service(ToolPolicyServiceServer::new(ToolPolicyGrpc::new(state.clone())))
         // SMA-986: ALWAYS registered. Each RPC answers `capability-disabled("iam.models")` when
         // no recipient public key file is configured.
-        .add_service(ModelServiceServer::new(ModelGrpc::new(state.clone())));
+        .add_service(ModelServiceServer::new(ModelGrpc::new(state.clone())))
+        // SMA-1178: ALWAYS registered, as the `ModelService`, with the same capability.
+        .add_service(UsageExportServiceServer::new(UsageExportGrpc::new(state.clone())));
     // `AuditService` is WHOLLY within `iam.audit`, so it is not registered at all when the
     // capability is off — a client then gets `UNIMPLEMENTED`, exactly as it would from a build
     // predating the service.

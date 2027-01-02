@@ -4529,7 +4529,6 @@ class ListResealCandidatesRequest(betterproto2.Message):
     """
     True when the caller also reseals the usage export targets. When it is false and an export blob
     does not use the current key, the last page has one more row that is no credential.
-    Until the export targets exist, IAM ignores this field (SMA-1179).
     """
 
 
@@ -9023,8 +9022,6 @@ class ToolPolicyServiceStub(betterproto2_grpclib.ServiceStub):
 class UsageExportServiceStub(betterproto2_grpclib.ServiceStub):
     """
     The usage export target of an organization (SMA-1179).
-
-    IAM does not serve `UsageExportService` yet.
 
     An organization has at most one target. IAM stores it with its secret sealed to the gateway.
     No response carries the clear secret. Only `GetUsageExportRoute` and

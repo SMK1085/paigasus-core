@@ -101,6 +101,7 @@ use crate::application::teams::{TeamService, TeamServiceDeps};
 use crate::application::tenancy_nodes::TenancyNodes;
 use crate::application::tool_policies::grants::{GrantLimits, GrantRegenerator};
 use crate::application::tool_policies::{ToolPolicyLimits, ToolPolicyService, ToolPolicyServiceDeps};
+use crate::application::usage_export::{UsageExportDeps, UsageExportService};
 use crate::application::user_directory::{UserDirectoryDeps, UserDirectoryService};
 use crate::application::user_identities::{UserIdentityDeps, UserIdentityService};
 use crate::config::{ApiKeyCacheBackend, AuthnConfig, AuthzCacheBackend, IamConfig, JwksCacheBackend, ModelCredentialsConfig, ModelsConfig, RedactedUrl, ToolPoliciesConfig};
@@ -115,6 +116,8 @@ use paigasus_redis::RedisHandle;
 /// feature is on and the boot probe found a working compiler.
 pub type ToolPolicySvc = ToolPolicyService<KernelIdGenerator, SystemClock>;
 pub type ModelRegistrySvc = ModelRegistryService<KernelIdGenerator, SystemClock>;
+/// The usage export targets (SMA-1178).
+pub type UsageExportSvc = UsageExportService<KernelIdGenerator, SystemClock>;
 pub type OrgSvc = OrganizationService<PgOrganizationRepository, KernelIdGenerator, SystemClock>;
 pub type TeamSvc = TeamService<PgTeamRepository, KernelIdGenerator, SystemClock>;
 pub type ProjectSvc = ProjectService<PgProjectRepository, PgTeamRepository, KernelIdGenerator, SystemClock>;
@@ -317,6 +320,8 @@ pub struct AppState {
     /// The model registry use case (SMA-986). `Some` after `with_models`. The transports also
     /// check `capabilities.models`, which is on only when a recipient public key file is set.
     pub models: Option<Arc<ModelRegistrySvc>>,
+    /// The usage export targets (SMA-1178). `with_models` builds it with the sealer of `models`.
+    pub usage_exports: Option<Arc<UsageExportSvc>>,
     /// The tenancy node reads that `with_models` gives the model registry.
     tenancy_nodes: TenancyNodes,
     /// The outbox that `with_tool_policies` gives the tool policy service, so that a new live
@@ -429,6 +434,17 @@ impl AppState {
             Some(path) => Arc::new(FileSealer::new(path.clone())),
             None => Arc::new(UnconfiguredSealer),
         };
+        self.usage_exports = Some(Arc::new(UsageExportService::new(UsageExportDeps {
+            repo: Arc::new(PgUsageExportRepository::new(self.db.clone())),
+            scopes: self.tenancy_nodes.clone(),
+            authorize: self.authorize.clone(),
+            uow: Arc::new(SeaOrmUnitOfWork::new(self.db.clone())),
+            audit: self.audit_log.clone(),
+            outbox: self.tool_policy_outbox.clone(),
+            sealer: sealer.clone(),
+            ids: KernelIdGenerator,
+            clock: SystemClock,
+        })));
         self.models = Some(Arc::new(ModelRegistryService::new(ModelRegistryDeps {
             repo: Arc::new(PgModelRegistryRepository::new(self.db.clone())),
             usage_exports: Arc::new(PgUsageExportRepository::new(self.db.clone())),
@@ -1106,6 +1122,7 @@ impl AppState {
             capabilities: crate::service_info::Capabilities::from_config(cfg),
             tool_policies: None,
             models: None,
+            usage_exports: None,
             tenancy_nodes: tenancy_nodes.clone(),
             tool_policy_outbox,
             grant_regenerator,

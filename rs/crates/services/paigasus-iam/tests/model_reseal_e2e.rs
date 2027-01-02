@@ -17,8 +17,10 @@ use paigasus_iam_core::authz::model::root_prn;
 use paigasus_iam_core::model_registry::{CredentialRow, ModelRegistryRepository, OwnerScope};
 use paigasus_iam_core::{PrincipalId, UnitOfWork};
 use paigasus_kernel::Prn;
+use paigasus_model_seal::{UsageExportAad, open_usage_export, seal_usage_export};
 use paigasus_proto::paigasus::iam::v1 as pb;
 use paigasus_proto::paigasus::iam::v1::model_service_client::ModelServiceClient;
+use paigasus_proto::paigasus::iam::v1::usage_export_service_client::UsageExportServiceClient;
 use sea_orm::{ConnectionTrait, DbBackend, Statement};
 use support::model_reseal::{NEW_PK, NEW_SK, OLD_PK, OLD_SK, Sealed, new_key_id, old_key_id, ring};
 use tempfile::TempDir;
@@ -34,11 +36,14 @@ struct Env {
     key_path: PathBuf,
     state: AppState,
     client: ModelServiceClient<Channel>,
+    exports: UsageExportServiceClient<Channel>,
     server: JoinHandle<()>,
     admin: String,
     admin_id: PrincipalId,
     /// The API key of a service account with `model_credential_resealer` at Root, and no more.
     resealer: String,
+    /// The PRN of that service account.
+    account: String,
     org: Uuid,
     org_prn: String,
 }
@@ -82,11 +87,13 @@ async fn setup() -> Option<Env> {
         _dir: dir,
         key_path,
         state,
-        client: ModelServiceClient::new(channel),
+        client: ModelServiceClient::new(channel.clone()),
+        exports: UsageExportServiceClient::new(channel),
         server,
         admin,
         admin_id,
         resealer,
+        account,
         org: org.uuid(),
         org_prn: org.canonical(),
     })
@@ -356,4 +363,144 @@ async fn a_reseal_waits_for_an_open_replace_and_then_refuses() {
     let status = reseal.await.expect("the reseal task").expect_err("the reseal is refused");
     assert_eq!((status.code(), support::reason_of(&status).as_str()), (Code::Aborted, "model-credential-changed"), "{status:?}");
     assert_eq!(env.rows(env.org, OwnerScope::Org).await, [replaced], "the row of the replace stays");
+}
+
+// --- the usage export targets (SMA-1178) ----------------------------------------------------------
+
+impl Env {
+    /// Puts a target at `org_prn` with the secret `secret`.
+    async fn put_export(&self, org_prn: &str, secret: &str, state: pb::UsageExportState) {
+        let request = pb::PutUsageExportTargetRequest {
+            org_prn: org_prn.to_owned(),
+            settings: Some(pb::UsageExportSettings {
+                endpoint: "https://lf.example.com".to_owned(),
+                backend: Some(pb::usage_export_settings::Backend::Langfuse(pb::LangfuseExportSettings { public_key: "pk-lf-1".to_owned() })),
+            }),
+            state: state as i32,
+            secret: Some(pb::UsageExportSecret { value: secret.to_owned() }),
+        };
+        self.exports.clone().put_usage_export_target(authed(request, &self.admin)).await.expect("the put of a target");
+    }
+
+    /// Gives the reseal account the second role that the export calls need.
+    async fn grant_export_resealer(&self) {
+        let admin = self.admin_id.prn().clone();
+        self.state
+            .roles
+            .grant(&admin, &self.account, "usage_export_resealer", &root_prn().canonical())
+            .await
+            .expect("grant usage_export_resealer at Root");
+    }
+
+    async fn export_candidates(&self) -> Vec<pb::UsageExportRoute> {
+        let request = pb::ListUsageExportResealCandidatesRequest { cursor: String::new(), limit: 0 };
+        let page = self
+            .exports
+            .clone()
+            .list_usage_export_reseal_candidates(authed(request, &self.resealer))
+            .await
+            .expect("the export list")
+            .into_inner();
+        assert_eq!(page.next_cursor, "");
+        page.candidates
+    }
+
+    /// The export part of the run of the command: opens each candidate with the ring of both keys
+    /// and seals it to the new key.
+    async fn reseal_exports(&self) -> Vec<String> {
+        let mut opened = Vec::new();
+        for c in self.export_candidates().await {
+            let secret = open_export(&c, &c.sealed.as_ref().unwrap().blob, c.generation, &[OLD_SK, NEW_SK]).expect("the ring opens the blob");
+            let new_pk = paigasus_model_seal::RecipientPublicKey::from_bytes(NEW_PK);
+            let sealed = seal_usage_export(&new_pk, &export_aad(&c, c.generation + 1), &secret).expect("seal");
+            let request = pb::ResealUsageExportTargetRequest {
+                org_prn: c.org_prn.clone(),
+                target_id: c.target_id.clone(),
+                expected_generation: c.generation,
+                expected_key_id: old_key_id().to_vec().into(),
+                sealed_blob: sealed.into(),
+            };
+            let answer = self.exports.clone().reseal_usage_export_target(authed(request, &self.resealer)).await.expect("the reseal");
+            assert_eq!(answer.into_inner().generation, c.generation + 1);
+            opened.push(secret);
+        }
+        opened.sort_unstable();
+        opened
+    }
+
+    /// The stored targets as the gateway of the next start reads them: organization, blob and
+    /// generation.
+    async fn export_rows(&self) -> Vec<(Uuid, Vec<u8>, i64)> {
+        let sql = "SELECT org_id, sealed_secret, generation FROM usage_export_target ORDER BY org_id";
+        let rows = self.state.db.query_all_raw(Statement::from_string(DbBackend::Postgres, sql)).await.expect("the targets");
+        rows.iter()
+            .map(|r| (r.try_get("", "org_id").unwrap(), r.try_get("", "sealed_secret").unwrap(), r.try_get("", "generation").unwrap()))
+            .collect()
+    }
+}
+
+fn export_aad(c: &pb::UsageExportRoute, generation: i64) -> UsageExportAad<'_> {
+    let settings = c.settings.as_ref().expect("settings");
+    let Some(pb::usage_export_settings::Backend::Langfuse(langfuse)) = &settings.backend else {
+        panic!("a Langfuse target");
+    };
+    UsageExportAad {
+        org: Prn::parse(&c.org_prn).unwrap().resource_id(),
+        target_id: Uuid::parse_str(&c.target_id).unwrap(),
+        generation,
+        kind: "langfuse",
+        endpoint: &settings.endpoint,
+        public_ref: Some(&langfuse.public_key),
+    }
+}
+
+fn open_export(c: &pb::UsageExportRoute, blob: &[u8], generation: i64, keys: &[[u8; 32]]) -> Result<String, ()> {
+    open_usage_export(&ring(keys), &export_aad(c, generation), blob).map(|s| s.to_string()).map_err(|_| ())
+}
+
+#[tokio::test]
+async fn a_rotation_reseals_every_export_target() {
+    let Some(env) = setup().await else { return };
+    env.grant_export_resealer().await;
+    let org = |slug: &'static str| async {
+        let admin = env.admin_id.clone();
+        env.state.orgs.create(&admin, slug, slug).await.expect("organization").organization.id
+    };
+    let (disabled, archived) = (org("globex").await, org("initech").await);
+    env.put_export(&env.org_prn, "sk-lf-canary-1", pb::UsageExportState::Active).await;
+    env.put_export(&disabled.canonical(), "sk-lf-canary-2", pb::UsageExportState::Disabled).await;
+    env.put_export(&archived.canonical(), "sk-lf-canary-3", pb::UsageExportState::Active).await;
+    env.state.orgs.archive(archived.uuid(), &env.admin_id).await.expect("archive");
+    assert!(env.export_candidates().await.is_empty(), "each blob is sealed to the current key");
+
+    std::fs::write(&env.key_path, NEW_PK).unwrap();
+    let candidates = env.export_candidates().await;
+    assert_eq!(candidates.len(), 3);
+    assert_eq!(env.reseal_exports().await, ["sk-lf-canary-1", "sk-lf-canary-2", "sk-lf-canary-3"]);
+    assert!(env.export_candidates().await.is_empty(), "no candidate stays");
+
+    let rows = env.export_rows().await;
+    assert_eq!(rows.len(), 3);
+    for (org, blob, generation) in rows {
+        assert_eq!(generation, 2);
+        let old = candidates.iter().find(|c| Prn::parse(&c.org_prn).unwrap().resource_id() == org).expect("the candidate");
+        assert!(open_export(old, &blob, 2, &[NEW_SK]).is_ok(), "the new key opens the blob");
+        assert!(open_export(old, &blob, 2, &[OLD_SK]).is_err(), "the old key does not");
+    }
+}
+
+/// A list with no `reseals_usage_export` is the list of a command of an older release.
+#[tokio::test]
+async fn an_old_command_sees_the_marker_until_the_exports_are_done() {
+    let Some(env) = setup().await else { return };
+    env.grant_export_resealer().await;
+    env.put_export(&env.org_prn, "sk-lf-canary", pb::UsageExportState::Active).await;
+    assert!(env.list("", 0).await.candidates.is_empty(), "the current key: no marker");
+    std::fs::write(&env.key_path, NEW_PK).unwrap();
+    let page = env.list("", 0).await;
+    assert_eq!(page.candidates.len(), 1);
+    assert_eq!(page.candidates[0].credential_id, "usage-export-targets");
+    assert_eq!(page.candidates[0].sealed, None);
+    env.reseal_exports().await;
+    assert!(env.list("", 0).await.candidates.is_empty(), "no marker after the exports");
 }
