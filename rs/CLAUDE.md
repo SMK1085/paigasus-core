@@ -7,16 +7,19 @@ The root CLAUDE.md holds the repo-wide rules and the two gate-checked blocks. --
 ## Cargo, the lockfile and nextest
 
 - **The debug build is small by default (SMA-1182). Do not remove `[profile.dev]` and
-  `[profile.test]` from `rs/Cargo.toml`.** They set `debug = "line-tables-only"`,
-  `strip = "debuginfo"` and no incremental cache for test builds, the values of `ci.yml`.
-  Measured: the test builds of the agent host (two feature sets) and the gateway were 231 GB of
-  `rs/target` before and are 19 GB now. Each other set of profile values or features is a second
-  full set in `target/debug/build`, and cargo removes none. So do not set `CARGO_PROFILE_*` or
-  `RUSTFLAGS` for one command only. For a debugger, set
-  `CARGO_PROFILE_DEV_DEBUG=full CARGO_PROFILE_DEV_STRIP=none` (and the `TEST` forms), and run
-  `cargo clean` after it. NOT measured on macOS: there the target rustflag `-C strip=none` of
-  `rs/.cargo/config.toml` comes after the profile's strip flag.
-
+  `[profile.dev.build-override]` from `rs/Cargo.toml`, and do not add a `[profile.test]` with
+  other values.** `dev` sets `debug = "line-tables-only"`, `strip = "debuginfo"` and
+  `incremental = false`, the values of `ci.yml`. Measured: the test builds of the agent host (two
+  feature sets) and the gateway were 231 GB of `rs/target` before and are 19 GB now. Each other
+  set of profile values or features is a second full set in `target/debug/build`, and cargo
+  removes none. So do not set `CARGO_PROFILE_*`, `CARGO_INCREMENTAL` or `RUSTFLAGS` for one
+  command only. A value on `test` that differs from `dev` has the same effect: measured with
+  `incremental = false` on `test` only, `cargo build` and `cargo test` shared no workspace crate.
+  For a debugger, set `CARGO_PROFILE_DEV_DEBUG=full CARGO_PROFILE_DEV_STRIP=none` (and the `TEST`
+  forms), and run `cargo clean` after it. The build-override keeps the strip away from host units
+  (proc macros, build scripts), for the macOS hazard of SMA-767: measured on Linux with
+  `--target`, 93 of 113 host units had the strip flag without it and 0 of 119 with it. NOT
+  measured on macOS.
 - **Do not remove the macOS `-C strip=none` from `rs/.cargo/config.toml` until spec D6 holds
   (SMA-767).** rustc 1.95 strips a release Mach-O with `rust-objcopy`, and that leaves the string
   pool only 4-byte aligned when the indirect symbol count is odd. dyld on macOS 27 then rejects a
