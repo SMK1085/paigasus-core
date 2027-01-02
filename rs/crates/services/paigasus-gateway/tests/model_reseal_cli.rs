@@ -1360,16 +1360,20 @@ async fn an_iam_without_the_service_is_too_old() {
 }
 
 #[tokio::test]
-async fn an_export_row_with_no_backend_counts_as_failed() {
+async fn an_export_row_that_cannot_be_read_counts_as_failed() {
     let env = Env::new().await;
     env.script(vec![list(vec![])], vec![]);
-    let mut bad = export_row(1);
-    bad.settings.as_mut().expect("settings").backend = None;
-    env.script_exports(vec![export_list(vec![bad.clone()])], vec![]);
+    // One row with no backend, and one with no endpoint. The command can build no AAD for them.
+    let mut no_backend = export_row(1);
+    no_backend.settings.as_mut().expect("settings").backend = None;
+    let mut no_endpoint = export_row(2);
+    no_endpoint.settings.as_mut().expect("settings").endpoint = String::new();
+    env.script_exports(vec![export_list(vec![no_backend.clone(), no_endpoint.clone()])], vec![]);
     let out = env.reseal(&[]).await;
     assert_eq!((out.code, env.export_calls()), (Some(3), (2, 0)), "{}", out.stderr);
-    assert!(out.stdout.ends_with(&export_block(&summary(0, 0, 0, 1, "1"))), "{}", out.stdout);
-    assert_eq!(out.stderr, format!("cannot read the usage export target of {}\n", bad.org_prn));
+    assert!(out.stdout.ends_with(&export_block(&summary(0, 0, 0, 2, "2"))), "{}", out.stdout);
+    let line = |org: &str| format!("cannot read the usage export target of {org}\n");
+    assert_eq!(out.stderr, line(&no_backend.org_prn) + &line(&no_endpoint.org_prn));
 }
 
 #[tokio::test]
