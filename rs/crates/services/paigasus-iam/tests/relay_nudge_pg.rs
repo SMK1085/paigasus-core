@@ -34,9 +34,8 @@
 
 mod support;
 
-use std::collections::HashSet;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -49,6 +48,8 @@ use sea_orm::sqlx::postgres::PgListener;
 use sea_orm::{ActiveModelTrait, ConnectionTrait, DatabaseConnection, EntityTrait, Set};
 use tokio::sync::{Notify, oneshot};
 use uuid::Uuid;
+
+use support::selective_publisher::SelectivePublisher;
 
 // --- helpers -------------------------------------------------------------------------------
 
@@ -93,36 +94,6 @@ impl EventPublisher for CountingAlwaysFailingPublisher {
     async fn publish(&self, _ev: &DomainEvent) -> Result<(), PublishError> {
         self.count.fetch_add(1, Ordering::SeqCst);
         Err(Box::<dyn std::error::Error + Send + Sync>::from("always fails").into())
-    }
-}
-
-/// A publisher that fails by event id: [`PublishError::Permanent`] for the ids in `permanent`, a
-/// `Backend` error for the ids in `backend`. It records every other event as published (copied
-/// from `relay_pg.rs::SelectivePublisher`, with a `published()` accessor).
-#[derive(Default)]
-struct SelectivePublisher {
-    permanent: HashSet<Uuid>,
-    backend: HashSet<Uuid>,
-    published: Mutex<Vec<Uuid>>,
-}
-
-impl SelectivePublisher {
-    fn published(&self) -> Vec<Uuid> {
-        self.published.lock().unwrap().clone()
-    }
-}
-
-#[async_trait]
-impl EventPublisher for SelectivePublisher {
-    async fn publish(&self, ev: &DomainEvent) -> Result<(), PublishError> {
-        if self.permanent.contains(&ev.id) {
-            return Err(PublishError::Permanent(Box::new(std::io::Error::other("payload too large"))));
-        }
-        if self.backend.contains(&ev.id) {
-            return Err(PublishError::Backend(Box::new(std::io::Error::other("broker away"))));
-        }
-        self.published.lock().unwrap().push(ev.id);
-        Ok(())
     }
 }
 

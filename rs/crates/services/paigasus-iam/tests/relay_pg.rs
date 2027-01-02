@@ -21,8 +21,8 @@
 mod support;
 
 use std::collections::HashSet;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -32,6 +32,8 @@ use paigasus_iam::adapters::persistence::entities::event_outbox;
 use paigasus_iam_core::{DomainEvent, EventPublisher, EventType, PublishError};
 use sea_orm::{ActiveModelTrait, ConnectionTrait, DatabaseConnection, DbBackend, EntityTrait, IntoActiveModel, Set, Statement, TransactionTrait};
 use uuid::Uuid;
+
+use support::selective_publisher::SelectivePublisher;
 
 /// A publisher that always succeeds, counting how many events it has seen — the healthy-drain
 /// assertion target for scenario 1.
@@ -55,29 +57,6 @@ struct FailingPublisher;
 impl EventPublisher for FailingPublisher {
     async fn publish(&self, _ev: &DomainEvent) -> Result<(), PublishError> {
         Err(Box::<dyn std::error::Error + Send + Sync>::from("always fails").into())
-    }
-}
-
-/// A publisher that fails by event id: [`PublishError::Permanent`] for the ids in `permanent`, a
-/// `Backend` error for the ids in `backend`. It records every other event as published.
-#[derive(Default)]
-struct SelectivePublisher {
-    permanent: HashSet<Uuid>,
-    backend: HashSet<Uuid>,
-    published: Mutex<Vec<Uuid>>,
-}
-
-#[async_trait]
-impl EventPublisher for SelectivePublisher {
-    async fn publish(&self, ev: &DomainEvent) -> Result<(), PublishError> {
-        if self.permanent.contains(&ev.id) {
-            return Err(PublishError::Permanent(Box::new(std::io::Error::other("payload too large"))));
-        }
-        if self.backend.contains(&ev.id) {
-            return Err(PublishError::Backend(Box::new(std::io::Error::other("broker away"))));
-        }
-        self.published.lock().unwrap().push(ev.id);
-        Ok(())
     }
 }
 
