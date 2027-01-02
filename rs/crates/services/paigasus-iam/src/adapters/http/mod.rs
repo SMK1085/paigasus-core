@@ -72,7 +72,7 @@ use crate::adapters::persistence::PgModelRegistryRepository;
 use crate::adapters::persistence::{
     PgAgentPolicyRepository, PgApiKeyRepository, PgAuditLog, PgDeadLetters, PgEntitySliceLoader, PgExternalIdentityRepository, PgIdentityLinkStore, PgInvitationStore, PgMcpServerRepository,
     PgMembershipRepository, PgOrganizationRepository, PgOutbox, PgPlatformAccessGuard, PgPolicyStore, PgPrincipalRepository, PgProjectRepository, PgRecompileLock, PgRoleGrantStore,
-    PgServiceAccountRepository, PgSystemRoleReconciler, PgSystemRowRetirer, PgTeamRepository, PgToolGrants, PgToolPolicies, PgUserDirectory, SeaOrmUnitOfWork,
+    PgServiceAccountRepository, PgSystemRoleReconciler, PgSystemRowRetirer, PgTeamRepository, PgToolGrants, PgToolPolicies, PgUsageExportRepository, PgUserDirectory, SeaOrmUnitOfWork,
 };
 use crate::adapters::redis_role::RedisRole;
 use crate::application::agent_principals::{AgentPrincipalService, AgentPrincipalServiceDeps};
@@ -431,6 +431,7 @@ impl AppState {
         };
         self.models = Some(Arc::new(ModelRegistryService::new(ModelRegistryDeps {
             repo: Arc::new(PgModelRegistryRepository::new(self.db.clone())),
+            usage_exports: Arc::new(PgUsageExportRepository::new(self.db.clone())),
             scopes: self.tenancy_nodes.clone(),
             authorize: self.authorize.clone(),
             uow: Arc::new(SeaOrmUnitOfWork::new(self.db.clone())),

@@ -15,12 +15,16 @@
 
 mod events;
 pub mod input;
+pub mod reseal;
+pub mod routes;
 pub mod targets;
+#[cfg(test)]
+mod testing;
 
 use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
-use paigasus_iam_core::{AuditEntry, AuditLog, AuditOutcome, Clock, IdGenerator, Outbox, Transaction, UnitOfWork, UsageExportRepository};
+use paigasus_iam_core::{AuditEntry, AuditLog, AuditOutcome, Clock, IdGenerator, Outbox, TenancyNodeRef, Transaction, UnitOfWork, UsageExportRepository};
 use paigasus_kernel::Prn;
 use uuid::Uuid;
 
@@ -55,6 +59,14 @@ pub struct UsageExportService<I: IdGenerator, C: Clock> {
     sealer: Arc<dyn CredentialSealer>,
     ids: I,
     clock: C,
+}
+
+/// The organization id of an organization PRN. Another resource is `invalid-prn`.
+fn org_uuid(org: &Prn) -> Result<Uuid, TenancyError> {
+    match TenancyNodeRef::from_prn(org.clone())? {
+        TenancyNodeRef::Organization(id) => Ok(id.uuid()),
+        TenancyNodeRef::Team(_) | TenancyNodeRef::Project(_) => Err(TenancyError::InvalidPrn(org.canonical())),
+    }
 }
 
 impl<I: IdGenerator, C: Clock> UsageExportService<I, C> {

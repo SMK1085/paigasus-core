@@ -19,6 +19,7 @@ use paigasus_iam::application::error::TenancyError;
 use paigasus_iam::application::models::FileSealer;
 use paigasus_iam::application::tenancy_nodes::TenancyNodes;
 use paigasus_iam::application::usage_export::input::PutTarget;
+use paigasus_iam::application::usage_export::reseal::UsageExportResealInput;
 use paigasus_iam::application::usage_export::{UsageExportDeps, UsageExportService};
 use paigasus_iam_core::model_registry::RecordState;
 use paigasus_iam_core::{
@@ -26,6 +27,7 @@ use paigasus_iam_core::{
     UsageExportRow,
 };
 use paigasus_kernel::Prn;
+use paigasus_model_seal::{RecipientPublicKey, UsageExportAad, blob_key_id, seal_usage_export};
 use sea_orm::{ConnectionTrait, DatabaseConnection, DbBackend, DbErr, Statement};
 use sea_orm_migration::MigratorTrait;
 use tempfile::TempDir;
@@ -441,6 +443,34 @@ async fn scalar(db: &DatabaseConnection, sql: &str) -> i64 {
         .unwrap()
 }
 
+/// Waits until one session of this database waits for a lock.
+async fn wait_for_a_blocked_lock(db: &DatabaseConnection) {
+    let waiting = "SELECT count(*) AS n FROM pg_locks WHERE NOT granted AND database = (SELECT oid FROM pg_database WHERE datname = current_database())";
+    for _ in 0..200 {
+        if scalar(db, waiting).await > 0 {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    panic!("no session waits for a lock");
+}
+
+// RFC 7748 section 6.1 public key (Bob).
+const NEW_PK: [u8; 32] = [
+    0xde, 0x9e, 0xdb, 0x7d, 0x7b, 0x7d, 0xc1, 0xb4, 0xd3, 0x5b, 0x61, 0xc2, 0xec, 0xe4, 0x35, 0x37, 0x3f, 0x83, 0x43, 0xc8, 0x5b, 0x78, 0x67, 0x4d, 0xad, 0xfc, 0x7e, 0x14, 0x6f, 0x88, 0x2b, 0x4f,
+];
+
+fn aad_of(row: &UsageExportRow, generation: i64) -> UsageExportAad<'_> {
+    UsageExportAad {
+        org: row.org,
+        target_id: row.target_id,
+        generation,
+        kind: row.backend.kind(),
+        endpoint: &row.endpoint,
+        public_ref: row.backend.public_ref(),
+    }
+}
+
 #[tokio::test]
 async fn a_put_commits_row_audit_and_event_together() {
     let Some((_pg, db)) = support::start_migrated_postgres().await else { return };
@@ -498,14 +528,7 @@ async fn a_state_change_after_a_delete_needs_a_secret() {
 
     let blocked = svc.clone();
     let put = tokio::spawn(async move { blocked.put(&actor(), &org_prn(1), input(None, RecordState::Disabled)).await });
-    let waiting = "SELECT count(*) AS n FROM pg_locks WHERE NOT granted AND database = (SELECT oid FROM pg_database WHERE datname = current_database())";
-    for _ in 0..200 {
-        if scalar(&db, waiting).await > 0 {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(25)).await;
-    }
-    assert!(scalar(&db, waiting).await > 0, "the put must wait for the lock");
+    wait_for_a_blocked_lock(&db).await;
     tx.commit().await.unwrap();
 
     assert_eq!(put.await.unwrap(), Err(TenancyError::UsageExportSecretRequired));
@@ -522,4 +545,44 @@ async fn an_archive_during_a_put_gives_no_route() {
     let repo = PgUsageExportRepository::new(db.clone());
     assert!(repo.target(org(1)).await.unwrap().is_some(), "the target can be stored");
     assert_eq!(repo.live_target(org(1)).await.unwrap(), None);
+}
+
+/// A replace that commits between the list and the reseal wins: the reseal sees another
+/// generation under the lock and writes nothing.
+#[tokio::test]
+async fn a_replace_during_a_reseal_wins() {
+    let Some((_pg, db)) = support::start_migrated_postgres().await else { return };
+    seed_org(&db, 1).await;
+    let dir = TempDir::new().unwrap();
+    let svc = Arc::new(plain_service(&db, &dir));
+    let old = svc.put(&actor(), &org_prn(1), input(Some("sk-lf-old"), RecordState::Active)).await.unwrap();
+    // The new recipient key (RFC 7748 section 6.1, Bob).
+    let new_pk = RecipientPublicKey::from_bytes(NEW_PK);
+    std::fs::write(dir.path().join("model.pub"), NEW_PK).unwrap();
+    let reseal = UsageExportResealInput {
+        org: org_prn(1),
+        target_id: old.target_id,
+        expected_generation: old.generation,
+        expected_key_id: blob_key_id(&old.sealed).unwrap(),
+        sealed: seal_usage_export(&new_pk, &aad_of(&old, old.generation + 1), "sk-lf-old").unwrap(),
+    };
+
+    // A replace holds the lock and commits another generation.
+    let repo = PgUsageExportRepository::new(db.clone());
+    let tx = SeaOrmUnitOfWork::new(db.clone()).begin().await.unwrap();
+    repo.lock_org(&*tx, org(1)).await.unwrap();
+    let replaced = UsageExportRow {
+        generation: old.generation + 1,
+        sealed: blob(OTHER),
+        ..old.clone()
+    };
+    repo.upsert_in(&*tx, &replaced).await.unwrap();
+
+    let blocked = svc.clone();
+    let task = tokio::spawn(async move { blocked.reseal(&actor(), reseal).await });
+    wait_for_a_blocked_lock(&db).await;
+    tx.commit().await.unwrap();
+
+    assert_eq!(task.await.unwrap(), Err(TenancyError::UsageExportTargetChanged));
+    assert_eq!(repo.target(org(1)).await.unwrap().unwrap().sealed, blob(OTHER));
 }

@@ -557,7 +557,7 @@ async fn list_reseal_candidates(State(s): State<AppState>, Extension(ctx): Exten
     let svc = svc(&s)?;
     // An empty cursor is the first page, as on the wire.
     let cursor = q.cursor.as_deref().filter(|c| !c.is_empty()).map(|c| uuid_from_text(c, "cursor")).transpose()?;
-    let page = svc.list_reseal_candidates(&actor_prn(&ctx), cursor, q.limit.unwrap_or(0)).await?;
+    let page = svc.list_reseal_candidates(&actor_prn(&ctx), cursor, q.limit.unwrap_or(0), false).await?;
     Ok(Json(reseal_page_json(&reseal_page_to_pb(page))))
 }
 

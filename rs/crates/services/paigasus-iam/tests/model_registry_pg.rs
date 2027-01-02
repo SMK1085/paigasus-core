@@ -1253,6 +1253,7 @@ async fn a_put_and_a_delete_commit_the_row_the_audit_entry_and_the_event() {
     let gens = Generations::memory();
     let svc = ModelRegistryService::new(ModelRegistryDeps {
         repo: Arc::new(PgModelRegistryRepository::new(db.clone())),
+        usage_exports: Arc::new(paigasus_iam::adapters::persistence::PgUsageExportRepository::new(db.clone())),
         scopes: TenancyNodes {
             orgs: Arc::new(PgOrganizationRepository::new(db.clone(), gens.clone())),
             teams: Arc::new(PgTeamRepository::new(db.clone(), gens.clone())),

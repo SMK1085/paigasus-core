@@ -42,7 +42,7 @@ use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
 use paigasus_iam_core::model_registry::{ModelRegistryRepository, OwnerScope};
-use paigasus_iam_core::{Action, AuditEntry, AuditLog, AuditOutcome, Clock, IdGenerator, OrganizationId, Outbox, TenancyNodeRef, Transaction, UnitOfWork};
+use paigasus_iam_core::{Action, AuditEntry, AuditLog, AuditOutcome, Clock, IdGenerator, OrganizationId, Outbox, TenancyNodeRef, Transaction, UnitOfWork, UsageExportRepository};
 use paigasus_kernel::Prn;
 use uuid::Uuid;
 use zeroize::Zeroizing;
@@ -66,6 +66,8 @@ pub struct ModelLimits {
 /// The ports and values that [`ModelRegistryService::new`] takes.
 pub struct ModelRegistryDeps<I, C> {
     pub repo: Arc<dyn ModelRegistryRepository>,
+    /// The usage export targets, for the marker row of the reseal list (SMA-1178).
+    pub usage_exports: Arc<dyn UsageExportRepository>,
     /// The tenancy nodes, for the stored-PRN check of the owner scope.
     pub scopes: TenancyNodes,
     pub authorize: Authorize,
@@ -85,6 +87,7 @@ pub struct ModelRegistryDeps<I, C> {
 pub struct ModelRegistryService<I: IdGenerator, C: Clock> {
     uow: Arc<dyn UnitOfWork>,
     repo: Arc<dyn ModelRegistryRepository>,
+    usage_exports: Arc<dyn UsageExportRepository>,
     authorize: Authorize,
     audit: Arc<dyn AuditLog>,
     outbox: Arc<dyn Outbox>,
@@ -148,6 +151,7 @@ impl<I: IdGenerator, C: Clock> ModelRegistryService<I, C> {
         Self {
             uow: deps.uow,
             repo: deps.repo,
+            usage_exports: deps.usage_exports,
             authorize: deps.authorize,
             audit: deps.audit,
             outbox: deps.outbox,
