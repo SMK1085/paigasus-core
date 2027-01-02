@@ -218,10 +218,15 @@ pub enum NatsPublisherError {
     Disconnected,
 }
 
-/// Whether a retry of the same event can succeed.
+/// What a publish failure says about the event and about the broker. Every class except
+/// [`Self::Transient`] is permanent: a retry of the same event gives the same result.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PublishClass {
-    Permanent,
+    /// The event was refused on this side of the wire, so the broker's health is unknown.
+    NotSendable,
+    /// The broker answered with a PubAck that refuses this event, so the broker is healthy.
+    RefusedByBroker,
+    /// Everything else.
     Transient,
 }
 
@@ -230,16 +235,15 @@ enum PublishClass {
 /// An allowlist: a transient error that is classified as permanent parks a healthy event, while
 /// the opposite mistake costs only retries. So anything not listed here is transient.
 fn classify(err: &NatsPublisherError) -> PublishClass {
-    let permanent = match err {
-        NatsPublisherError::Serialize(_) => true,
+    match err {
+        NatsPublisherError::Serialize(_) => PublishClass::NotSendable,
         NatsPublisherError::Publish(e) => match e.kind() {
-            PublishErrorKind::MaxPayloadExceeded => true,
-            PublishErrorKind::Other => api_error_code(e) == Some(jetstream::ErrorCode::STREAM_MESSAGE_EXCEEDS_MAXIMUM),
-            _ => false,
+            PublishErrorKind::MaxPayloadExceeded => PublishClass::NotSendable,
+            PublishErrorKind::Other if api_error_code(e) == Some(jetstream::ErrorCode::STREAM_MESSAGE_EXCEEDS_MAXIMUM) => PublishClass::RefusedByBroker,
+            _ => PublishClass::Transient,
         },
-        _ => false,
-    };
-    if permanent { PublishClass::Permanent } else { PublishClass::Transient }
+        _ => PublishClass::Transient,
+    }
 }
 
 /// The JetStream API error code of a PubAck that refused the message, if `err` carries one.
@@ -495,11 +499,9 @@ impl NatsEventPublisher {
         }
         match &result {
             Ok(_) => self.breaker.on_success(),
-            // The client refused the event before the wire: no evidence about the broker.
-            Err(NatsPublisherError::Publish(e)) if e.kind() == PublishErrorKind::MaxPayloadExceeded => self.breaker.release_probe(),
             Err(e) => match classify(e) {
-                // The broker answered, so it is healthy.
-                PublishClass::Permanent => self.breaker.on_success(),
+                PublishClass::NotSendable => self.breaker.release_probe(),
+                PublishClass::RefusedByBroker => self.breaker.on_success(),
                 PublishClass::Transient => self.breaker.on_failure(),
             },
         }
@@ -599,7 +601,7 @@ fn verify_stream(name: &str, live: &jetstream::stream::Config, want_window: Dura
 impl EventPublisher for NatsEventPublisher {
     async fn publish(&self, ev: &DomainEvent) -> Result<(), PublishError> {
         self.publish_ack(ev).await.map(|_ack| ()).map_err(|e| match classify(&e) {
-            PublishClass::Permanent => PublishError::Permanent(Box::new(e)),
+            PublishClass::NotSendable | PublishClass::RefusedByBroker => PublishError::Permanent(Box::new(e)),
             PublishClass::Transient => PublishError::Backend(Box::new(e)),
         })
     }
@@ -796,11 +798,11 @@ mod tests {
     #[test]
     fn a_released_probe_is_admitted_again() {
         let open = || {
-            let b = Breaker::with_durations(Duration::from_millis(20));
+            let b = Breaker::with_durations(Duration::from_millis(200));
             for _ in 0..FAILURE_THRESHOLD {
                 b.on_failure();
             }
-            std::thread::sleep(Duration::from_millis(40));
+            std::thread::sleep(Duration::from_millis(250));
             b
         };
 
@@ -832,17 +834,17 @@ mod tests {
     #[test]
     fn serialize_is_permanent() {
         let source = serde_json::from_str::<u8>("not json").expect_err("invalid JSON");
-        assert_eq!(classify(&NatsPublisherError::Serialize(source)), PublishClass::Permanent);
+        assert_eq!(classify(&NatsPublisherError::Serialize(source)), PublishClass::NotSendable);
     }
 
     #[test]
     fn max_payload_exceeded_is_permanent() {
-        assert_eq!(classify_kind(PublishErrorKind::MaxPayloadExceeded), PublishClass::Permanent);
+        assert_eq!(classify_kind(PublishErrorKind::MaxPayloadExceeded), PublishClass::NotSendable);
     }
 
     #[test]
     fn puback_10054_is_permanent() {
-        assert_eq!(classify_with_source(PublishErrorKind::Other, api_error(10054)), PublishClass::Permanent);
+        assert_eq!(classify_with_source(PublishErrorKind::Other, api_error(10054)), PublishClass::RefusedByBroker);
     }
 
     #[test]

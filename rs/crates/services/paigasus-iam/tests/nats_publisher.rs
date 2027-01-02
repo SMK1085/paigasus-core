@@ -369,6 +369,46 @@ async fn an_event_above_the_stream_max_msg_size_is_permanent_and_does_not_open_t
     }
 }
 
+/// SMA-490: an open breaker admits one probe per window. When that probe is an event the client
+/// refuses before the wire, it must be given back, or oversized events at the head of the queue
+/// keep the breaker open against a healthy broker.
+#[tokio::test]
+async fn an_oversized_probe_of_an_open_breaker_is_given_back() {
+    const WINDOW: Duration = Duration::from_secs(1);
+    let Some((_node, url)) = start_nats().await else { return };
+    let c = cfg(&url);
+    let publisher = NatsEventPublisher::connect(&c).await.unwrap().with_breaker_durations_for_tests(WINDOW);
+
+    let js = jetstream::new(async_nats::connect(&url).await.unwrap());
+    js.delete_stream(&c.stream).await.unwrap();
+    for i in 0..3 {
+        let err = publisher.publish(&event(Uuid::from_u128(100 + i), EventType::PolicyPut)).await.expect_err("no stream");
+        let chain = describe_chain(&err);
+        assert!(chain.contains("no stream found"), "the broker must have refused it: {chain}");
+    }
+    let err = publisher.publish(&event(Uuid::from_u128(103), EventType::PolicyPut)).await.expect_err("open breaker");
+    let chain = describe_chain(&err);
+    assert!(chain.contains("connection is down"), "three failures must have opened the breaker: {chain}");
+
+    // A second connect creates the stream again.
+    NatsEventPublisher::connect(&c).await.expect("restore the stream");
+    tokio::time::sleep(WINDOW + Duration::from_millis(200)).await;
+
+    let probed_at = std::time::Instant::now();
+    let err = publisher
+        .publish(&event_with_payload_len(Uuid::from_u128(104), 2 * 1024 * 1024))
+        .await
+        .expect_err("an oversized event must fail");
+    assert!(matches!(err, PublishError::Permanent(_)), "{}", describe_chain(&err));
+
+    publisher
+        .publish(&event(Uuid::from_u128(105), EventType::PolicyPut))
+        .await
+        .expect("the probe must be available again at once");
+    // Past the window the breaker admits a new probe anyway, which would prove nothing.
+    assert!(probed_at.elapsed() < WINDOW, "took {:?}", probed_at.elapsed());
+}
+
 /// SMA-471 D3/§4.3.5: JetStream's dedup state must survive a broker restart, or D3's coverage
 /// claim is narrower than the docs say. If this fails, do NOT weaken the test — narrow the claim
 /// in the spec, the rustdoc and ADR-0016.
