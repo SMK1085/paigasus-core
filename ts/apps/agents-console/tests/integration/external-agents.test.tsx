@@ -1007,7 +1007,9 @@ describe('the framework of an external agent', () => {
     world(
       {},
       {
-        getExternalAgent: () => ({ agent: { agentPrn: PRN, orgPrn: organizationPrn(ORG), label: 'planner', url: 'https://a.example.com/', effectiveFramework: { framework: 'strands', source: 99 } } }),
+        getExternalAgent: () => ({
+          agent: { agentPrn: PRN, orgPrn: organizationPrn(ORG), label: 'planner', url: 'https://a.example.com/', effectiveFramework: { framework: 'strands', source: 99 as never } },
+        }),
       },
     );
     const html = text(card(await detail()));
