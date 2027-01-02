@@ -723,10 +723,16 @@ pub trait EntityGenBumper: Send + Sync {
 
 /// Errors an [`EventPublisher`] can report, source-preserving like [`RepositoryError`] — the
 /// core never assumes a specific transport.
+///
+/// A publisher returns [`PublishError::Permanent`] only for a failure it knows a retry cannot
+/// fix. Everything else, including anything it cannot classify, is [`PublishError::Backend`].
 #[derive(Debug, thiserror::Error)]
 pub enum PublishError {
     #[error("backend error")]
     Backend(#[from] Box<dyn std::error::Error + Send + Sync>),
+    /// The sink cannot accept THIS event as it is: a retry gives the same result.
+    #[error("permanent publish error")]
+    Permanent(#[source] Box<dyn std::error::Error + Send + Sync>),
 }
 
 /// Persistence port for invitations by email (SMA-930, spec sections 6, 7 and 8.2). The match
@@ -829,10 +835,23 @@ mod tests {
     // rather than `&dyn`.
     #[allow(dead_code)]
     fn transaction_and_savepoint_are_object_safe(_: Box<dyn Transaction>, _: Box<dyn Savepoint<'_>>) {}
+}
+
+#[cfg(test)]
+mod publish_error_tests {
+    use super::PublishError;
+    use std::error::Error;
 
     #[test]
-    fn publish_error_wraps_a_source_error() {
-        let e: PublishError = Box::<dyn std::error::Error + Send + Sync>::from("boom").into();
+    fn permanent_keeps_its_source() {
+        let e = PublishError::Permanent(Box::new(std::io::Error::other("too big")));
+        assert_eq!(e.source().unwrap().to_string(), "too big");
+        assert_eq!(e.to_string(), "permanent publish error");
+    }
+
+    #[test]
+    fn a_boxed_error_converts_to_backend() {
+        let e = PublishError::from(Box::new(std::io::Error::other("x")) as Box<dyn Error + Send + Sync>);
         assert!(matches!(e, PublishError::Backend(_)));
     }
 }
