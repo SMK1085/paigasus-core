@@ -13,7 +13,7 @@ Short path forms: `IAM/` is `rs/crates/services/paigasus-iam/src/`. `GW/` is
 
 Marks: **[Design]** is decided in the approved design. **[Call]** is a decision of this document, open
 for correction. **[Owner]** is a decision of the owner of 2027-01-02. A code fact without a mark was read
-in the source. No test, build or gate ran for this document.
+in the source. No test, build or gate ran for this document, except the server test of section 7.7.
 
 ## 1. Intent and why
 

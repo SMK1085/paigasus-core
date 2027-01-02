@@ -201,7 +201,7 @@ pub fn open_usage_export(ring: &KeyRing, aad: &UsageExportAad<'_>, blob: &[u8]) 
     00000008 0000000000000003
     00000008 6c616e6766757365
     00000017 68747470733a2f2f6c662e6578616d706c652e636f6d2f
-    00000006 70726f6a2d31
+    00000007 706b2d6c662d31
     ```
 
   - `a_usage_export_blob_opens_only_with_its_exact_context`: the secret comes back. A change of each of the six fields gives `AadMismatch`.
@@ -517,7 +517,8 @@ pub async fn list_reseal_candidates(&self, actor: &Prn, cursor: Option<Uuid>, li
 - [ ] **Step 3: Run** `PAIGASUS_REQUIRE_DOCKER=1 cargo nextest run -p paigasus-iam --locked -E 'binary(grpc_usage_export) or binary(model_reseal_e2e)'`. It does not compile.
 - [ ] **Step 4: Implement.** The clear secret moves out of the request into `Zeroizing<String>` with no clone. The test `production_probes_the_compiler_and_wires_tool_policies` already holds `.with_models(` in `main.rs`, so it stays as it is.
 - [ ] **Step 5: Run** the same command and the lib tests of `adapters::grpc`. All pass.
-- [ ] **Step 6: Commit** `feat(rs): serve the usage export targets over gRPC (SMA-1178)`
+- [ ] **Step 6: Remove the temporary sentences of the contract:** "IAM does not serve `UsageExportService` yet" in the header of `usage_export.proto`, and "Until the export targets exist, IAM ignores this field" at `reseals_usage_export` in `models.proto`. Run `moon run contracts:generate --force`.
+- [ ] **Step 7: Commit** `feat(rs): serve the usage export targets over gRPC (SMA-1178)`
 
 ### Task 13: The third store of the reseal command
 

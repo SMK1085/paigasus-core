@@ -332,8 +332,9 @@ On an organization scope, the gateway asks `ReadOwnUsage` first for a person who
 give no `ReadUsage`: `org_member`, `team_member`, `project_member`, `gateway_user`,
 `tool_policy_reader`, `agent_event_writer`, `agent_admin`, `agent_host`, `mcp_user`,
 `model_credential_resealer`, `external_agent_registrar`, `agent_gateway`, `agent_user`,
-`agent_credential_resealer` and `usage_export_resealer`. Each other caller gets the question `ReadUsage` first. On a team or a
-project scope, each caller gets the question `ReadUsage` first, because no own view exists there.
+`agent_credential_resealer` and `usage_export_resealer`. Each other caller gets the question
+`ReadUsage` first. On a team or a project scope, each caller gets the question `ReadUsage` first,
+because no own view exists there.
 
 A Usage page or a Spend page of the console sends two usage reads: the report and the filter lists.
 Each read asks its own questions. So one page load makes these records:
