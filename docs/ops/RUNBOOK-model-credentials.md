@@ -1367,23 +1367,30 @@ of these are true:
 4. No run of step 6 used `--no-agent-host`. The only exception: no agent host exists. Then the
    second block is `external agent credentials: not checked (--no-agent-host)`.
 5. The IAM key check directly before this step showed `<new key id>`.
-6. 300 s passed after the last time that you wrote down in step 6, **and after that**, on **each**
-   gateway replica, `gateway_agent_routes_behind{kind="reseal"}` is 0 and
-   `gateway_agent_routes_verified_age_seconds` is below 90. Then no gateway uses an old route from
-   its cache. The 300 s are for the vendor keys. The first gauge counts the organizations whose agent
-   credentials the gateway must still load again. That has no time limit (SMA-1175). The second gauge
-   shows that the first one is current. Only the 300 s apply in these cases:
-   - The gateway has `[agents]` off, or it is too old to have the first gauge.
+6. 300 s passed after the last time that you wrote down in step 6. **After that**, on **each** gateway
+   replica, these three values are true at the same time (SMA-1175):
+   - `gateway_agent_routes_behind{kind="reseal"}` is 0. It counts the organizations that wait only
+     for the new sealed credentials. This wait has no time limit.
+   - `gateway_agent_routes_behind{kind="route"}` is 0. An organization that also has a route change
+     counts here, and not in `reseal`. After a reset of the change numbers, each organization counts
+     here. Until its load is done, the gateway can still use the old sealed credential.
+   - `gateway_agent_routes_verified_age_seconds` is below 90. Else the two other values can be old.
+
+   Then no gateway uses an old route from its cache. Two cases are different:
+   - The gateway has `[agents]` off, or it is too old to have these gauges. Then only the 300 s apply.
    - The agent host has no change feed: `gateway_agent_route_pulls_total{result="unsupported"}`
-     increases.
+     increases. Then the three values do not apply. The 300 s count from the later one of two times:
+     the time of step 6, and the last good read of the change feed, for example before a rollback of
+     the agent host. `gateway_agent_routes_verified_age_seconds` is the time since that read.
 
 If one of them is not true, or if you are not sure, **stop** and keep the old key. The gateways work
 with the two keys. Then do this:
 
-- **Only condition 6 is not true:** wait until the 300 s are over and the first gauge is 0. With many
-  organizations, this can take longer than 300 s. If the gauge does not go to 0, the gateway log line
-  `the agent routes could not be loaded` has the organization and the cause. If the second gauge is
-  too high, see [`RUNBOOK-external-agents.md`, "The metrics of the route
+- **Only condition 6 is not true:** wait until all of it is true. With many organizations, this can take
+  longer than 300 s. If a `gateway_agent_routes_behind` value does not go to 0, look at the gateway
+  log. `the agent routes could not be loaded` has the organization and the cause. When the link to
+  the agent host fails, there is one line with the cause and no organization:
+  `the agent host refused a reload of agent routes: the reloads pause and try again`. If the verified age is too high, see [`RUNBOOK-external-agents.md`, "The metrics of the route
   cache"](RUNBOOK-external-agents.md#the-metrics-of-the-route-cache).
 - **Condition 1 is not true:** give the new private key to this gateway. Do ["Add a missing private
   key to a gateway"](#add-a-missing-private-key-to-a-gateway) for the new key. Do not run the command

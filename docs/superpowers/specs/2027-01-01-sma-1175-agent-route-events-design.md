@@ -586,8 +586,10 @@ A test against a deployed agent host is not part of this issue **[Call]**.
   place of the bullet about the 8 places and of the **Known limit (SMA-1106)**; the rollout order;
   the step after a restore and after a failover; what the event needs.
 - `docs/ops/RUNBOOK-model-credentials.md`, section 5: the check "300 s passed ... no gateway uses an
-  old route" becomes "300 s passed and `gateway_agent_routes_behind{kind="reseal"}` is 0 on each
-  gateway replica".
+  old route" becomes "300 s passed, and then on each gateway replica
+  `gateway_agent_routes_behind` is 0 for `kind="reseal"` and for `kind="route"`, and
+  `gateway_agent_routes_verified_age_seconds` is below 90". A frozen entry counts as `route`, also when
+  it waits for a reseal, and it serves its old blob until `frozen_at` + 300 s.
 - `docs/ops/RUNBOOK-nats.md` (the step for an existing `gateway-consumer`), `ops/nats/permissions.md`,
   `ops/nats/README.md`, `ops/nats/provision.sh`.
 - `docs/ops/RUNBOOK-observability.md`.
@@ -704,3 +706,7 @@ They take turns for that place; found by the next review: without turns, 3 orgs 
 stopped the reloads of each other hanging org, also after it worked again. Only the hanging entries
 that come before each healthy entry take turns; found by the review after that: above the ceiling of
 the polled mode, one hanging org that nobody uses held the turn and stopped each other hanging org.
+
+Implementation (Task 10, review): the removal of an old gateway key also waits for `kind="route"` at 0 and
+for a current read of the feed (13); found by the review: a route change or a reset moves an org that
+waits for a reseal to `route`, so `reseal` was 0 while the gateway still used the old blob.
