@@ -513,21 +513,24 @@ paragraph for this case in section 4.6, with the query and the SQL of this secti
 A rotation replaces the gateway key pair. Two databases hold blobs that are sealed to the old key:
 the database of IAM (the vendor keys and the secrets of the usage export targets) and the database of
 the agent host (the credentials of the external agents). The command `model-credentials reseal` opens
-each blob and seals the same value to the new key. The values do not change. Model calls and agent calls continue to work during the run.
+each blob and seals the same value to the new key. The values do not change. Model calls and agent
+calls continue to work during the run.
 
 > **WARNING: a lost private key does not come back.** Each vendor key, each usage export secret and
-> each agent credential that is still sealed to it is then lost. Do the 8 steps in their order. Do not skip a step. Never write
-> over a key file, and never use the name of an existing Secret entry again.
+> each agent credential that is still sealed to it is then lost. Do the 8 steps in their order. Do
+> not skip a step. Never write over a key file, and never use the name of an existing Secret entry
+> again.
 
 > **WARNING: a rotation is not a repair for a stolen private key.** A person with the old private
 > key and an old copy of a database can still read the values in it. This applies to the IAM
 > database and to the agent host database. In that case, the admins must also replace each vendor
-> key at the vendor and each credential at its external agent.
+> key at the vendor and each credential at its external agent. They must also revoke each usage
+> export secret in Langfuse, and set the target again with a new one.
 
-> **WARNING: an older gateway does not read the credentials of external agents.** Gateway 0.10.0,
-> 0.11.0 and 0.12.0 have the command, but they cover only the vendor keys. Their exit code 0 is no
-> proof for the agent credentials. A gateway later than 0.12.0 covers both databases.
-> "Before you start" shows how to find out which one you have.
+> **WARNING: an older gateway does not cover each blob.** Gateway 0.10.0, 0.11.0 and 0.12.0 have the
+> command, but they cover only the vendor keys. Their exit code 0 is no proof for the agent
+> credentials. A gateway up to 0.17.0 does not cover the usage export secrets. Its exit code 0 is no
+> proof for them. "Before you start" shows how to find out which one you have.
 
 **To stop.** You can stop before step 8 at any time. If you made an account of step 3, do step 7
 before you stop. No account of step 3 must stay. Always delete the token of the administrator with
@@ -1139,9 +1142,19 @@ failed: 0
 remaining: 3
 candidates at the start, for each old key id:
   <old key id>: 3
+usage export targets:
+dry run: nothing was written
+target key: <new key id>
+resealed: 0
+changed: 0
+gone: 0
+failed: 0
+remaining: 2
+candidates at the start, for each old key id:
+  <old key id>: 2
 ```
 
-The output has one block for each part. With `--no-agent-host`, the second block is only the line
+The output has one block for each part. **A missing block `usage export targets` means stop.** With `--no-agent-host`, the second block is only the line
 `external agent credentials: not checked (--no-agent-host)`.
 
 **The stop rule.** Compare the line `target key:` of each block with the `<new key id>` that you
