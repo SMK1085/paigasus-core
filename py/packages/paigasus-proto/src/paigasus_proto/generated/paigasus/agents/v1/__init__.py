@@ -1470,6 +1470,9 @@ class AgentFrameworkObservation(betterproto2.Message):
     The result of the framework detection (SMA-1050). The host refuses the whole entry when one value
     breaks its rule. Such an entry counts as ignored, and the stored result does not change. The other
     entries of the call, for example the health entries, are not affected.
+
+    Each report replaces the stored result. The host does not combine reports. So a gateway must send the
+    result of all the signals that it has for the agent, and not the result of one signal.
     """
 
     framework: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)

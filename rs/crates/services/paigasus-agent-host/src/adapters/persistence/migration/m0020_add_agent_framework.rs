@@ -18,7 +18,21 @@ use sea_orm_migration::prelude::*;
 pub struct Migration;
 
 /// The statements of `up`, in order. Each default is a constant, so Postgres rewrites no row.
-const UP: [&str; 2] = [
+const UP: [&str; 3] = [
+    // An old replica can still run. Its reports lock `agent_observation` and then read `agent_external`. Its
+    // reads lock the two in the other order. So no order of the two locks is safe. This block takes the two
+    // together, or none of them: it waits with no lock on the two tables. After 30 s, the boot fails.
+    "DO $$ BEGIN
+        FOR attempt IN 1..600 LOOP
+            BEGIN
+                LOCK TABLE agent_observation, agent_external IN ACCESS EXCLUSIVE MODE NOWAIT;
+                RETURN;
+            EXCEPTION WHEN lock_not_available THEN
+                PERFORM pg_sleep(0.05);
+            END;
+        END LOOP;
+        RAISE EXCEPTION 'm0020 did not get the locks on agent_observation and agent_external in 30 s';
+    END $$",
     "ALTER TABLE agent_external
         ADD COLUMN declared_framework text CONSTRAINT agent_external_declared_framework_length CHECK (char_length(declared_framework) BETWEEN 1 AND 64)",
     "ALTER TABLE agent_observation

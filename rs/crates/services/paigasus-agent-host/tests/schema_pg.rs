@@ -1928,7 +1928,6 @@ async fn m0020_keeps_each_agent_and_limits_the_framework_values() {
     assert_eq!(support::scalar_i64(&db, M0020_COLUMNS).await, 0);
     insert_observed_agent(&db, id(12), "ext").await;
     Migrator::up(&db, None).await.expect("up to m0020");
-    assert_eq!(support::scalar_i64(&db, M0020_COLUMNS).await, 8);
     let empty = "SELECT x.declared_framework IS NULL AND o.detected_framework IS NULL AND o.detected_first_at IS NULL AND o.detected_last_at IS NULL \
          AND o.detected_evidence = '[]' AND o.detected_history = '[]' AS v FROM agent_external x JOIN agent_observation o USING (org_id, agent_id)";
     assert!(support::scalar_bool(&db, empty).await, "no value");
@@ -1943,6 +1942,30 @@ async fn m0020_keeps_each_agent_and_limits_the_framework_values() {
         let err = db.execute_unprepared(sql).await.expect_err(sql);
         assert!(err.to_string().contains(check), "{sql}: {err}");
     }
+}
+
+/// An old replica can still run during the migration. A report holds `agent_observation` and then reads
+/// `agent_external`. The migration waits for it and causes no deadlock.
+#[tokio::test]
+async fn m0020_waits_for_a_report_of_an_old_replica() {
+    let Some((_node, _url, db)) = migrated_postgres().await else {
+        eprintln!("skipping schema test: Docker unavailable");
+        return;
+    };
+    Migrator::down(&db, Some(1)).await.expect("down of m0020");
+    insert_observed_agent(&db, id(12), "ext").await;
+    let report = db.begin().await.expect("begin");
+    report.execute_unprepared("SELECT 1 FROM agent_observation FOR UPDATE").await.expect("the lock of a report");
+    let up = tokio::spawn({
+        let db = db.clone();
+        async move { Migrator::up(&db, None).await }
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    assert!(!up.is_finished(), "the migration waits for the report");
+    report.execute_unprepared("SELECT 1 FROM agent_external").await.expect("the report reads the second table");
+    report.commit().await.expect("commit");
+    up.await.expect("the task").expect("up to m0020");
+    assert_eq!(support::scalar_i64(&db, M0020_COLUMNS).await, 8);
 }
 
 /// The README section about the rollback of m0020. The block removes the change rows that an older host

@@ -1312,6 +1312,8 @@ to `agent_observation` (SMA-1050). Each existing external agent has no value. Th
 The egress sidecar waits for this migration, because it is the last one. Do the upgrade in this order:
 
 1. Deploy the new agent host. Its boot applies the migration. Today's gateway and consoles work with it.
+   The migration waits at most 30 s for its two tables. If it does not get them, the boot fails and no
+   change was made. The next start tries the migration again.
 2. Deploy the new egress sidecar after the host, or together with it. A new sidecar next to an old
    host waits with no time limit.
 3. Replace ALL replicas before an admin declares a framework, and before you deploy a gateway that reports
