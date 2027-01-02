@@ -211,6 +211,21 @@ async fn distinct_ids_are_not_deduped() {
     assert_eq!(stream_info(&url).await.state.messages, 2);
 }
 
+/// SMA-488: a live stream window narrower than the `beyond_dedup_window` label's constant warns
+/// at connect. The stream is fresh, so its live window is the configured 400s.
+#[tokio::test]
+async fn a_narrow_live_duplicate_window_warns_at_connect() {
+    let Some((_node, url)) = start_nats().await else { return };
+    let (logs, _logs_guard) = paigasus_logging::test_support::capture_logs();
+    let config = PublisherConfig {
+        duplicate_window_secs: 400,
+        ..cfg(&url)
+    };
+    NatsEventPublisher::connect(&config).await.expect("connect");
+    let text = logs.text();
+    assert!(text.contains("beyond_dedup_window"), "{text}");
+}
+
 /// SMA-471 D7: an existing stream whose `duplicate_window` is smaller than configured must be
 /// REJECTED, not silently adopted — it is the field every safety claim depends on.
 #[tokio::test]
