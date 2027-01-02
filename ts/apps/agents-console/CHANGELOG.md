@@ -8,6 +8,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 A maintainer writes this file by hand. The version source is the `version` field of this app's
 `package.json`. release-plz does not process this app (SMA-688, spec D1).
 
+## [0.14.0] - 2027-01-02
+
+### Added
+
+- The framework of each external agent (SMA-1054, #865). The list has the column "Framework" with the value and its source:
+  "detected" with the confidence, or "set by an admin". An agent with no known framework shows `unknown`.
+- The card "Framework" on the page of an agent, with the detected value, its evidence and the earlier detected values. The
+  detected value is a hint from signals of the agent. It is not verified.
+- A person with the right `ManageExternalAgents` can set a framework by hand and can clear it. The value that a person set
+  is the shown value.
+
+### Upgrade notes
+
+- No setting must change. Update the agent host to 0.14.0 first. With an older agent host, each agent shows `unknown`, with no
+  card.
+- Only gateway 0.18.0 or later detects the framework.
+
 ## [0.13.0] - 2027-01-02
 
 ### Added

@@ -8,6 +8,45 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 A maintainer writes this file by hand. release-plz does not process this crate, because its Cargo
 manifest sets `publish = false` (SMA-658, spec § 3.1).
 
+## [0.18.0] - 2027-01-02
+
+### Added
+
+- The detection of the framework of the external agents (SMA-1052, #866). The gateway asks each agent that is due for a
+  fixed list of paths, and reports one result to the agent host. One detection sends at most 10 `GET` requests, one after
+  the other, with no credential. The gateway follows no redirect and calls no URL from an answer. The address rules of a
+  call apply. The result is for display only.
+- The setting `agents.probe.detection` (default `true`) (#866). `agents.probe.enabled = false` also stops the detection.
+- The gateway follows a change feed of the external agent routes (SMA-1175, #857). It asks the agent host each 30 s which
+  organizations changed, and loads only these again. With `[iam_events.nats]` and the NATS grant for
+  `agents.route.changed`, a change normally applies in about 1 s. See `docs/ops/RUNBOOK-external-agents.md`, "How a change
+  reaches the gateway".
+- Metrics `gateway_agent_route_events_total`, `gateway_agent_route_pulls_total`, `gateway_agent_routes_behind`,
+  `gateway_agent_routes_oldest_entry_age_seconds` and `gateway_agent_routes_verified_age_seconds` (#857).
+
+### Changed
+
+- `gateway_agent_probes_total`, `gateway_agent_probe_claims_total` and `gateway_agent_probe_duration_seconds` have the new
+  label `kind` (`health` or `detection`) (#866). `gateway_agent_observation_reports_total` has the new kind `framework`.
+
+### Upgrade notes
+
+- No setting must change, and there is no migration.
+- Update the agent host to 0.14.0 on all replicas first. With an older agent host, the gateway makes no detection, and it
+  loads the routes of each organization in memory again each 30 s, as before.
+- **Before the update, check that the identity of the gateway has the action `ReadAgentRoutes` at Root,** for example
+  through the role `agent_gateway`. With a binding at an organization only, each read of the change feed fails.
+- **With `[agents]` on, the detection starts with the update.** Each external agent that is not archived gets the requests,
+  also a disabled agent. That is normally 10 requests in a day for each agent, and up to about 270 for an agent whose
+  detection never completes. To prevent this, set `detection = false` in `[agents.probe]`.
+- Change each query, dashboard and alert of your own that reads one of the three probe metrics: sum over `kind`, or select
+  `kind="health"`.
+- The NATS event is optional. Its grants are in `docs/ops/RUNBOOK-nats.md`, section 12.
+- Before you remove an old private key after a key rotation, use the new step 8 of
+  `docs/ops/RUNBOOK-model-credentials.md`, section 5.
+- Before a rollback to 0.17.0, remove the key `agents.probe.detection` and the variable `GATEWAY_AGENTS__PROBE__DETECTION`.
+  Version 0.17.0 refuses them.
+
 ## [0.17.0] - 2027-01-02
 
 ### Added
