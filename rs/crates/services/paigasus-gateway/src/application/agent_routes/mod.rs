@@ -127,6 +127,15 @@ pub struct RouteNotice {
     pub route_seq: i64,
 }
 
+/// Who an event adapter tells of the route changes. The cache implements it.
+pub trait RouteEventTarget: Send + Sync {
+    /// An event. `true` when an entry must be loaded again because of it.
+    fn notice(&self, notice: &RouteNotice) -> bool;
+
+    /// Ask for a read of the change feed. It does not wait.
+    fn request_pull(&self);
+}
+
 /// The highest numbers that a notice gave for an entry.
 #[derive(Debug, Clone, Copy, Default)]
 struct Named {
@@ -674,14 +683,20 @@ impl AgentRouteCache {
 
     /// An event of the agent host. It never moves the cursor and it proves nothing about the other orgs. An event
     /// with a different epoch only asks for a pull.
-    pub fn notice(&self, notice: &RouteNotice) {
+    ///
+    /// `true` when the entry of the org must be loaded again.
+    pub fn notice(&self, notice: &RouteNotice) -> bool {
         let inner = &self.inner;
         let state = &mut *lock(&inner.state);
         if state.feed.cursor.as_ref().is_none_or(|c| c.epoch != notice.epoch) {
             inner.ask_pull(state);
-        } else if state.name(notice.org, notice.seq, notice.route_seq) {
+            return false;
+        }
+        let behind = state.name(notice.org, notice.seq, notice.route_seq);
+        if behind {
             inner.work.notify_one();
         }
+        behind
     }
 
     /// Ask for a read of the change feed. It does not wait. The pull starts at the earliest permitted time.
@@ -697,5 +712,15 @@ impl AgentRouteCache {
             () = self.inner.pull_task() => {}
             () = self.inner.reload_queue() => {}
         }
+    }
+}
+
+impl RouteEventTarget for AgentRouteCache {
+    fn notice(&self, notice: &RouteNotice) -> bool {
+        AgentRouteCache::notice(self, notice)
+    }
+
+    fn request_pull(&self) {
+        AgentRouteCache::request_pull(self);
     }
 }

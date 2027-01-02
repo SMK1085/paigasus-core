@@ -20,8 +20,9 @@ use async_nats::jetstream;
 use axum::http::StatusCode;
 use paigasus_gateway::adapters::history::HmacHistoryDigester;
 use paigasus_gateway::adapters::http::interception::ToolInterception;
-use paigasus_gateway::adapters::nats::{PolicyEvents, connect};
+use paigasus_gateway::adapters::nats::{PolicyEvents, connect, connect_iam_events};
 use paigasus_gateway::adapters::policy_source::file::FilePolicySource;
+use paigasus_gateway::application::agent_routes::{RouteEventTarget, RouteNotice};
 use paigasus_gateway::application::tool_policy::{CacheSettings, CedarDecider, Invalidate, PolicyCache, RequestToolPolicy};
 use paigasus_gateway::config::{ToolPolicyNatsConfig, ToolPolicySettings};
 use paigasus_gateway_core::{Limits as CoreLimits, OnUnavailable, TenantMode};
@@ -346,5 +347,70 @@ impl Invalidate for Both {
     fn invalidate_all(&self) {
         self.0.invalidate_all();
         self.1.invalidate_all();
+    }
+}
+
+/// Records what the route subscription gives to the route cache.
+#[derive(Default)]
+struct RouteRecording {
+    notices: std::sync::Mutex<Vec<RouteNotice>>,
+    pulls: AtomicUsize,
+}
+
+impl RouteEventTarget for RouteRecording {
+    fn notice(&self, notice: &RouteNotice) -> bool {
+        self.notices.lock().expect("notices").push(notice.clone());
+        true
+    }
+
+    fn request_pull(&self) {
+        self.pulls.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+/// SMA-1175: the event that the agent host publishes (`route_changed_event`) gives one notice.
+#[tokio::test]
+async fn a_route_changed_event_reaches_the_cache() {
+    let Some((_node, url)) = start_nats().await else { return };
+    let policy = Arc::new(Counting::default());
+    let routes = Arc::new(RouteRecording::default());
+    let (_policy_events, route_events) = connect_iam_events(&cfg(&url), policy.clone(), Some(routes.clone() as Arc<dyn RouteEventTarget>))
+        .await
+        .expect("connect");
+    let route_events = route_events.expect("a route subscription");
+    let client = route_events.client().clone();
+    let (_tx, rx) = watch::channel(());
+    tokio::spawn(route_events.run(rx));
+    // The connect asks for a pull. After it, the subscription is on the server.
+    wait_until("the connect asks for a pull", || routes.pulls.load(Ordering::SeqCst) >= 1).await;
+    client.flush().await.expect("flush");
+
+    let org = uuid::Uuid::from_u128(0x500);
+    let epoch = uuid::Uuid::from_u128(0xe);
+    let event = paigasus_cloudevents::CloudEvent::new_text_id(&format!("{epoch}:7"), "urn:paigasus:agents:routes", "agents.route.changed", jiff::Timestamp::now())
+        .expect("valid")
+        .with_data(serde_json::json!({"org_id": org, "epoch": epoch, "seq": 7, "route_seq": 0}));
+    let publisher = async_nats::connect(&url).await.expect("the publisher connects");
+    publisher.publish("agents.route.changed", event.to_bytes().into()).await.expect("publish");
+    publisher.flush().await.expect("flush");
+
+    wait_until("the notice arrives", || !routes.notices.lock().expect("notices").is_empty()).await;
+    assert_eq!(
+        *routes.notices.lock().expect("notices"),
+        [RouteNotice {
+            org,
+            epoch: epoch.to_string(),
+            seq: 7,
+            route_seq: 0,
+        }]
+    );
+    assert!(policy.get() <= 1, "only the connect clears the policy caches");
+}
+
+async fn wait_until(what: &str, done: impl Fn() -> bool) {
+    let deadline = tokio::time::Instant::now() + BUDGET;
+    while !done() {
+        assert!(tokio::time::Instant::now() < deadline, "{what}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
     }
 }

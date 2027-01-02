@@ -130,6 +130,10 @@ pub const GATEWAY_AGENT_ROUTES_VERIFIED_AGE_SECONDS: &str = "gateway_agent_route
 /// The agent route entries that wait for a reload (SMA-1175), set after each pull. `kind` = `route` | `polled` |
 /// `reseal`. Primed at 0 for all three.
 pub const GATEWAY_AGENT_ROUTES_BEHIND: &str = "gateway_agent_routes_behind";
+/// Route change events of the agent host that the gateway read (SMA-1175). `result` = `applied` (an org in the
+/// cache must be loaded again) | `ignored` (the cache needs nothing for it) | `invalid` (not a route change event; the
+/// gateway reads the change feed). No label carries an org. Primed at 0 for all three with the subscription.
+pub const GATEWAY_AGENT_ROUTE_EVENTS_TOTAL: &str = "gateway_agent_route_events_total";
 /// The largest time in seconds since the gateway knew that an agent route entry was current (SMA-1063, SMA-1175),
 /// set after each pull. The gateway serves an entry below 300 s only, but the age goes on in a longer outage. 0
 /// with no entry.
@@ -1204,6 +1208,7 @@ pub const ALL: &[&str] = &[
     GATEWAY_MODEL_ROUTE_LOOKUPS_TOTAL,
     GATEWAY_AGENT_ROUTE_LOADS_TOTAL,
     GATEWAY_AGENT_ROUTE_PULLS_TOTAL,
+    GATEWAY_AGENT_ROUTE_EVENTS_TOTAL,
     GATEWAY_AGENT_ROUTES_VERIFIED_AGE_SECONDS,
     GATEWAY_AGENT_ROUTES_BEHIND,
     GATEWAY_AGENT_ROUTES_OLDEST_ENTRY_AGE_SECONDS,
@@ -1530,6 +1535,7 @@ mod tests {
     fn the_gateway_agent_route_families_are_registered() {
         assert!(ALL.contains(&GATEWAY_AGENT_ROUTE_LOADS_TOTAL));
         assert!(ALL.contains(&GATEWAY_AGENT_ROUTE_PULLS_TOTAL));
+        assert!(ALL.contains(&GATEWAY_AGENT_ROUTE_EVENTS_TOTAL));
         assert!(ALL.contains(&GATEWAY_AGENT_ROUTES_VERIFIED_AGE_SECONDS));
         assert!(ALL.contains(&GATEWAY_AGENT_ROUTES_BEHIND));
         assert!(ALL.contains(&GATEWAY_AGENT_ROUTES_OLDEST_ENTRY_AGE_SECONDS));

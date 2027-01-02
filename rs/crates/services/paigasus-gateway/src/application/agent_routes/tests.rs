@@ -894,6 +894,23 @@ async fn the_shutdown_does_not_wait_for_a_pull_or_a_load() {
 // ---- The notice and the reload queue --------------------------------------------------------------
 
 #[tokio::test(start_paused = true)]
+async fn a_notice_tells_if_an_entry_must_be_loaded_again() {
+    let rig = rig_without_repair().await;
+    assert!(!rig.cache.notice(&rig.source.commit(ORG, &["bot"])), "no entry");
+    assert!(rig.has_bot(ORG).await);
+    let notice = rig.source.commit(ORG, &["bot"]);
+    let other = RouteNotice {
+        epoch: "other".to_owned(),
+        ..notice.clone()
+    };
+    assert!(!rig.cache.notice(&other), "another epoch");
+    assert!(rig.cache.notice(&notice), "a change of a route");
+    rig.until(3.0).await;
+    assert!(!rig.cache.notice(&notice), "the entry holds the change");
+    assert!(rig.cache.notice(&rig.source.reseal(ORG)), "a reseal");
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_notice_ends_the_stream_after_one_load() {
     let rig = rig_without_repair().await;
     let stream = rig.stream(ORG).await;
@@ -1530,7 +1547,9 @@ async fn a_changed_org_that_recovers_is_loaded_while_others_hang_for_good() {
             // No two have the same age, so each run has the same order. The ones that hang for good are the oldest.
             tokio::time::sleep(secs(0.002)).await;
         }
-        hanging_orgs().for_each(|org| rig.cache.notice(&rig.source.commit(org, &["bot"])));
+        hanging_orgs().for_each(|org| {
+            rig.cache.notice(&rig.source.commit(org, &["bot"]));
+        });
         rig.until(100.0).await;
         hanging_orgs().skip(for_good).for_each(|org| rig.source.set_routes(org, Mode::Up));
         let frozen = || hanging_orgs().skip(for_good).filter(|org| rig.frozen(*org)).count();

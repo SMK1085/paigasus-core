@@ -6,6 +6,8 @@ language: 'rust'
 
 dependsOn:
   - 'paigasus-proto-rs'
+  # SMA-1175: `{ workspace = true }` in Cargo.toml (`adapters::nats::route_events`), so this edge is hand-written.
+  - 'paigasus-cloudevents-rs'
   # SMA-677: { workspace = true } in Cargo.toml, so this edge is hand-written.
   - 'paigasus-redis-rs'
   # A `{ workspace = true }` Cargo dependency since SMA-635 (`domain::resolve_org` uses the kernel
@@ -35,6 +37,8 @@ dependsOn:
 # strict equality by repo:affected-smoke's A6.
 fileGroups:
   upstreams:
+    - '/rs/crates/libs/paigasus-cloudevents/src/**/*'
+    - '/rs/crates/libs/paigasus-cloudevents/Cargo.toml'
     - '/rs/crates/libs/paigasus-gateway-core/src/**/*'
     - '/rs/crates/libs/paigasus-gateway-core/Cargo.toml'
     # SMA-753: iam-core came in through gateway-core's `dependsOn` (a gateway-core dev-dependency, the

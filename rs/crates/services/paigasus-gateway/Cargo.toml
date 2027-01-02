@@ -24,6 +24,8 @@ test = true
 
 [dependencies]
 paigasus-logging = { path = "../../libs/paigasus-logging", version = "0.0.0" }
+# `adapters::nats::route_events` reads the route change events of the agent host (SMA-1175).
+paigasus-cloudevents = { workspace = true }
 # paigasus-observability — the shared `/metrics` + request-metrics-layer + metric-name-registry
 # lib (SMA-446 Unit 1); `metrics` is its facade crate, used directly at the IAM/upstream
 # instrumentation sites in `adapters::http::{auth,chat}`.
@@ -195,6 +197,8 @@ strum = { version = "0.28", features = ["derive"] }
 # Writes throwaway CA-bundle fixtures for `adapters::openai::client`'s trust-anchor tests
 # (SMA-558) — the same dev-dep paigasus-iam already carries for its own fixtures.
 tempfile = "3"
+# `tests/tool_policy_nats.rs` builds the route change event with its `time` (SMA-1175).
+jiff = { workspace = true }
 # Mints those fixtures' CA certificate at RUNTIME rather than committing a PEM blob, matching
 # the convention paigasus-iam records in tests/support/mod.rs ("no committed PEM/JWK fixtures").
 # Only the cert minter — deliberately NOT axum-server, since no gateway test starts a TLS

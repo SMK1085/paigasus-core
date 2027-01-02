@@ -41,14 +41,14 @@ use crate::adapters::iam::client::{build_channel, build_link_channel};
 use crate::adapters::judge::{JudgeBuildError, OpenAiJudge};
 use crate::adapters::mcp::McpClients;
 use crate::adapters::model_source::iam::IamModelRouteSource;
-use crate::adapters::nats::PolicyEvents;
+use crate::adapters::nats::{PolicyEvents, RouteEvents};
 use crate::adapters::policy_source::file::FilePolicySource;
 use crate::adapters::policy_source::iam::IamPolicySource;
 use crate::adapters::upstream::{ExtraCaError, build_extra_ca_client};
 use crate::adapters::usage_store::{PgUsageReader, PgUsageWriter, StoreHealth, StoreTaskTimes, UsageRetention, UsageStoreTask};
 use crate::application::agent_call::AgentCallRecorder;
 use crate::application::agent_credential::{AgentCredentialOpener, prime_agent_credential_metrics};
-use crate::application::agent_routes::{AgentRouteCache, AgentRouteSettings};
+use crate::application::agent_routes::{AgentRouteCache, AgentRouteSettings, RouteEventTarget};
 use crate::application::agent_run::{AgentProxy, AgentRunSettings, prime_agent_run_metrics};
 use crate::application::agent_screen::{AgentScreen, OptIns, ScreenSettings};
 use crate::application::decision_log::DecisionRecorder;
@@ -997,10 +997,22 @@ fn judge_build_error(e: JudgeBuildError) -> anyhow::Error {
 /// [`crate::adapters::nats::NatsError`] (a creds file that cannot be read or parsed, or options
 /// that the client refuses).
 pub async fn build_policy_events(config: &GatewayConfig, target: Arc<dyn Invalidate>) -> anyhow::Result<Option<PolicyEvents>> {
+    Ok(build_iam_events(config, target, None).await?.0)
+}
+
+/// [`build_policy_events`], and with `routes` also the subscription on the route change events on the
+/// same client (SMA-1175). `routes` is the route cache, which exists only with `[agents] enabled =
+/// true`. The caller spawns [`RouteEvents::run`] on the server `JoinSet` too.
+///
+/// # Errors
+///
+/// As [`build_policy_events`].
+pub async fn build_iam_events(config: &GatewayConfig, target: Arc<dyn Invalidate>, routes: Option<Arc<dyn RouteEventTarget>>) -> anyhow::Result<(Option<PolicyEvents>, Option<RouteEvents>)> {
     let Some(nats) = config.iam_events_nats() else {
-        return Ok(None);
+        return Ok((None, None));
     };
-    Ok(Some(crate::adapters::nats::connect(nats, target).await?))
+    let (policy, routes) = crate::adapters::nats::connect_iam_events(nats, target, routes).await?;
+    Ok((Some(policy), routes))
 }
 
 /// SMA-756: the MCP proxy, only with `[mcp] enabled = true`. The addresses of the gateway's own
@@ -1994,6 +2006,30 @@ mod tool_policy_tests {
     /// A port that nothing listens on.
     fn closed_port() -> u16 {
         std::net::TcpListener::bind("127.0.0.1:0").expect("bind").local_addr().expect("addr").port()
+    }
+
+    /// SMA-1175: the route subscription needs both the NATS table and a route cache, which exists only with
+    /// `[agents] enabled = true`.
+    #[tokio::test]
+    async fn the_route_subscription_needs_a_nats_table_and_a_route_cache() {
+        struct NoRoutes;
+        impl RouteEventTarget for NoRoutes {
+            fn notice(&self, _notice: &crate::application::agent_routes::RouteNotice) -> bool {
+                false
+            }
+            fn request_pull(&self) {}
+        }
+        let url = format!("nats://127.0.0.1:{}", closed_port());
+        let cache = Arc::new(crate::application::model_routes::FanOut(Vec::new())) as Arc<dyn Invalidate>;
+        let target = || Some(Arc::new(NoRoutes) as Arc<dyn RouteEventTarget>);
+        for (nats, routes, want) in [
+            (None, target(), (false, false)),
+            (Some(url.as_str()), None, (true, false)),
+            (Some(url.as_str()), target(), (true, true)),
+        ] {
+            let (policy, route_events) = build_iam_events(&tp_config(false, nats), Arc::clone(&cache), routes).await.expect("no error");
+            assert_eq!((policy.is_some(), route_events.is_some()), want, "nats table: {}", nats.is_some());
+        }
     }
 
     /// SMA-752 § 6.3.5, Task 18: the subscription exists only with a `[tool_policy.nats]` or
