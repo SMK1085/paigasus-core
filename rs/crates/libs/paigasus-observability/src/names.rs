@@ -121,8 +121,18 @@ pub const GATEWAY_MODEL_ROUTE_LOOKUPS_TOTAL: &str = "gateway_model_route_lookups
 /// Loads of the external agent routes of one org from the agent host (SMA-1063). `result` = `ok` | `unavailable` |
 /// `unresolved` | `unsupported` | `decode` | `timeout`. No label carries an org or an agent. Primed at 0 for all six.
 pub const GATEWAY_AGENT_ROUTE_LOADS_TOTAL: &str = "gateway_agent_route_loads_total";
-/// The age in seconds of the oldest agent route entry in the cache (SMA-1063), set after each refresh pass. The
-/// gateway serves an entry below 300 s only, but the age goes on in a longer outage. 0 with no entry.
+/// Reads of the change feed of the agent routes (SMA-1175). `result` = `ok` | `reset` | `stale` | `unavailable` |
+/// `unresolved` | `unsupported` | `decode` | `timeout`. Primed at 0 for all eight.
+pub const GATEWAY_AGENT_ROUTE_PULLS_TOTAL: &str = "gateway_agent_route_pulls_total";
+/// The age in seconds of the last complete read of the change feed (SMA-1175), set after each pull. Before the
+/// first good pull, the age counts from the start of the gateway.
+pub const GATEWAY_AGENT_ROUTES_VERIFIED_AGE_SECONDS: &str = "gateway_agent_routes_verified_age_seconds";
+/// The agent route entries that wait for a reload (SMA-1175), set after each pull. `kind` = `route` | `polled` |
+/// `reseal`. Primed at 0 for all three.
+pub const GATEWAY_AGENT_ROUTES_BEHIND: &str = "gateway_agent_routes_behind";
+/// The largest time in seconds since the gateway knew that an agent route entry was current (SMA-1063, SMA-1175),
+/// set after each pull. The gateway serves an entry below 300 s only, but the age goes on in a longer outage. 0
+/// with no entry.
 pub const GATEWAY_AGENT_ROUTES_OLDEST_ENTRY_AGE_SECONDS: &str = "gateway_agent_routes_oldest_entry_age_seconds";
 /// Calls to external agents that ended (SMA-1040). The metric also counts the calls that the gateway did not
 /// send, with `credential_unavailable` (SMA-1045) or `address`. `outcome` = `completed` |
@@ -1193,6 +1203,9 @@ pub const ALL: &[&str] = &[
     GATEWAY_MODEL_CREDENTIAL_TESTS_TOTAL,
     GATEWAY_MODEL_ROUTE_LOOKUPS_TOTAL,
     GATEWAY_AGENT_ROUTE_LOADS_TOTAL,
+    GATEWAY_AGENT_ROUTE_PULLS_TOTAL,
+    GATEWAY_AGENT_ROUTES_VERIFIED_AGE_SECONDS,
+    GATEWAY_AGENT_ROUTES_BEHIND,
     GATEWAY_AGENT_ROUTES_OLDEST_ENTRY_AGE_SECONDS,
     GATEWAY_AGENT_RUNS_TOTAL,
     GATEWAY_AGENT_RUN_DURATION_SECONDS,
@@ -1516,6 +1529,9 @@ mod tests {
     #[test]
     fn the_gateway_agent_route_families_are_registered() {
         assert!(ALL.contains(&GATEWAY_AGENT_ROUTE_LOADS_TOTAL));
+        assert!(ALL.contains(&GATEWAY_AGENT_ROUTE_PULLS_TOTAL));
+        assert!(ALL.contains(&GATEWAY_AGENT_ROUTES_VERIFIED_AGE_SECONDS));
+        assert!(ALL.contains(&GATEWAY_AGENT_ROUTES_BEHIND));
         assert!(ALL.contains(&GATEWAY_AGENT_ROUTES_OLDEST_ENTRY_AGE_SECONDS));
         assert!(ALL.contains(&GATEWAY_AGENT_STREAMS_OPEN));
         assert!(ALL.contains(&GATEWAY_AGENT_EVENTS_TOTAL));

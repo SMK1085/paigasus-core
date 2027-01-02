@@ -609,7 +609,19 @@ fn describe_gateway_metrics() {
     );
     describe_gauge!(
         names::GATEWAY_AGENT_ROUTES_OLDEST_ENTRY_AGE_SECONDS,
-        "Age in seconds of the oldest agent route entry in the cache, set after each refresh pass; the gateway serves an entry below 300 s (SMA-1063)."
+        "Largest time in seconds since the gateway knew that an agent route entry was current, set after each read of the change feed; the gateway serves an entry below 300 s (SMA-1063, SMA-1175)."
+    );
+    describe_counter!(
+        names::GATEWAY_AGENT_ROUTE_PULLS_TOTAL,
+        "Reads of the change feed of the agent routes, labeled by result (ok, reset, stale, unavailable, unresolved, unsupported, decode, timeout) (SMA-1175)."
+    );
+    describe_gauge!(
+        names::GATEWAY_AGENT_ROUTES_VERIFIED_AGE_SECONDS,
+        "Age in seconds of the last complete read of the change feed of the agent routes (SMA-1175)."
+    );
+    describe_gauge!(
+        names::GATEWAY_AGENT_ROUTES_BEHIND,
+        "Organizations in the agent route cache that wait for a reload, labeled by kind (route, polled, reseal) (SMA-1175)."
     );
     describe_counter!(
         names::GATEWAY_AGENT_RUNS_TOTAL,

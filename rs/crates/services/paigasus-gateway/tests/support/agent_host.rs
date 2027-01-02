@@ -233,6 +233,25 @@ impl FakeAgentHost {
         *self.fake.numbers.lock().unwrap() = (epoch.to_owned(), as_of_seq);
     }
 
+    /// Write a change as the registry does: `routes` replace the routes of `org`, and the change feed names the org
+    /// with the number 1. Call [`FakeAgentHost::number_routes`] with the number 0 before the first load.
+    pub fn commit(&self, org: Uuid, routes: Vec<pb::AgentRoute>, route_changed: bool) {
+        let epoch = self.fake.numbers.lock().unwrap().0.clone();
+        self.serve(routes);
+        self.number_routes(&epoch, 1);
+        self.serve_changes(pb::ListAgentRouteChangesResponse {
+            epoch,
+            next_seq: 1,
+            changes: vec![pb::AgentRouteOrgChange {
+                org_prn: format!("prn:pgs:iam:::organization/{org}"),
+                seq: 1,
+                route_seq: i64::from(route_changed),
+            }],
+            complete: true,
+            reset: false,
+        });
+    }
+
     /// Serve `ListAgentRouteChanges` with `answer`. Before this call, the fake does not have the RPC.
     pub fn serve_changes(&self, answer: pb::ListAgentRouteChangesResponse) {
         *self.fake.changes_answer.lock().unwrap() = Some(answer);
