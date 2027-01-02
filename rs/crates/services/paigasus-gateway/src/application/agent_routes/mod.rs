@@ -615,6 +615,7 @@ impl Inner {
         }
         let numbered = !epoch.is_empty() && !other_epoch;
         entry.epoch = epoch;
+        let moved_forward = as_of > entry.as_of;
         entry.as_of = as_of;
         entry.loaded_at = start.at;
         entry.reloading = None;
@@ -627,9 +628,11 @@ impl Inner {
         let routes_are_behind = other_epoch || across_reset || as_of < entry.named.route_seq;
         entry.frozen_at = routes_are_behind.then(|| entry.frozen_at.unwrap_or(start.at));
         // An answer that is still behind must not make a loop. After a reset there is no loop: the next load starts
-        // after it.
+        // after it. An answer that moved the entry forward makes no loop either: an event can name a second change
+        // while the load of the first one runs, and the next load gives that change.
         let behind = other_epoch || as_of < entry.named.seq;
-        entry.paused_until = (behind && !across_reset).then(|| Instant::now() + self.settings.failure_pause);
+        let no_progress = other_epoch || !moved_forward;
+        entry.paused_until = (behind && no_progress && !across_reset).then(|| Instant::now() + self.settings.failure_pause);
         entry.reloaded.send_replace(());
 
         if ask_pull {

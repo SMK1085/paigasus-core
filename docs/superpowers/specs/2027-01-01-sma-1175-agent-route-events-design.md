@@ -447,8 +447,10 @@ waits for the queue, so the queue must load its org before the orgs that nobody 
    the entry as frozen (`frozen_at` stays, or becomes the start time of the load), and ask for a
    pull. Stop.
 5. Else store the entry. When `as_of >= named.route_seq`, clear `frozen_at`. When `as_of < named.seq`,
-   the entry stays in its class, and the queue does not start it again sooner than `failure_pause`
-   after this answer.
+   the entry stays in its class. When this answer made no progress, so its `as_of` is not above the
+   `as_of` that the entry had before, the queue does not start the entry again sooner than `failure_pause`
+   after this answer. When it made progress, the entry has no pause: an event can name a second change
+   while the load of the first one runs, and the next load gives that change.
 
 After a failed reload, the entry has the same pause. When the link failed, the whole reload queue
 starts no load for `failure_pause`. The failures of the link are exactly: no connection, a name that
@@ -822,3 +824,7 @@ limit.
 Implementation (code review of the pull request): a link code is the failure of one org when a call was good
 after the last one of that org (8.1, 8.4, 9); found by the code review: one org that IAM refuses paused
 the whole queue again and again, and with some hundred orgs the others failed closed.
+
+Implementation (code review of the pull request): a good load that is still behind pauses its entry only when
+it made no progress (8.4 rule 5); found by the code review: a second change of an org during the reload of the
+first one applied about 5 s late, and each call of the org waited `load_timeout` in that time.

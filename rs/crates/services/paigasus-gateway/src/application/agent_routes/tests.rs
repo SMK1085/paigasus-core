@@ -1184,9 +1184,10 @@ async fn a_number_of_an_event_that_arrives_during_a_pull_stays() {
     assert_eq!((rig.source.pulls(), rig.cursor()), (2, Some(0)));
     rig.source.open();
     rig.until(32.0).await;
-    assert_eq!(rig.source.loads_of(ORG), 2);
+    // The first load moved forward from 0 to 1, so the next one started at once. It runs until 32.5 s.
+    assert_eq!(rig.source.loads_of(ORG), 3);
     assert!(rig.frozen(ORG), "the load does not hold the change");
-    rig.until(38.0).await;
+    rig.until(33.0).await;
     assert!(!rig.frozen(ORG) && !rig.has_bot(ORG).await);
 }
 
@@ -1328,15 +1329,21 @@ async fn a_reseal_notice_freezes_nothing() {
     assert_eq!(rig.source.loads_of(ORG), 2, "one reload");
 }
 
-/// An answer can be older than the change that an event named, for example with two changes in a short time. The
-/// queue waits 5 s, so it does not load the org in a loop.
+/// An answer can be older than the change that an event named. When its number is not above the number of the entry,
+/// the queue waits 5 s, so it does not load the org in a loop.
 #[tokio::test(start_paused = true)]
 async fn an_answer_that_is_still_behind_is_loaded_again_after_5_s() {
     let rig = rig_without_repair().await;
     rig.cache.org(ORG).await.expect("available");
     rig.source.set_answer_time(0.5);
     rig.until(10.0).await;
-    rig.cache.notice(&rig.source.commit(ORG, &["bot", "second"]));
+    // The event comes before the change is visible, so the snapshot of the reload has the number of the entry.
+    rig.cache.notice(&RouteNotice {
+        org: ORG,
+        epoch: EPOCH.to_owned(),
+        seq: 1,
+        route_seq: 1,
+    });
     rig.until(10.1).await;
     rig.cache.notice(&rig.source.commit(ORG, &[]));
     rig.until(15.4).await;
@@ -1345,6 +1352,24 @@ async fn an_answer_that_is_still_behind_is_loaded_again_after_5_s() {
     rig.until(16.1).await;
     assert!(!rig.has_bot(ORG).await);
     assert_eq!(rig.source.loads_of(ORG), 3);
+}
+
+/// The first reload moved forward, so the second change does not wait for the pause.
+#[tokio::test(start_paused = true)]
+async fn a_change_during_the_reload_of_another_one_is_loaded_with_no_pause() {
+    let rig = rig_without_repair().await;
+    rig.cache.org(ORG).await.expect("available");
+    rig.source.set_answer_time(1.0);
+    rig.until(10.0).await;
+    rig.cache.notice(&rig.source.commit(ORG, &["bot", "second"]));
+    rig.until(10.5).await;
+    rig.cache.notice(&rig.source.commit(ORG, &[]));
+    let lookup = Instant::now();
+    assert!(!rig.has_bot(ORG).await, "the routes of the second change");
+    assert!(between(lookup.elapsed(), 1.5, 1.5), "{:?}", lookup.elapsed());
+    assert!(!rig.frozen(ORG));
+    rig.until(29.0).await;
+    assert_eq!(rig.source.loads_of(ORG), 3, "one reload for each change");
 }
 
 #[tokio::test(start_paused = true)]
