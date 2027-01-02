@@ -233,8 +233,7 @@ fails a request. `gateway_usage_dropped_total` counts each lost record with its 
 
 - `queue_full`: the queue was full.
 - `refusal_shed`: a record of a refused request arrived when the queue was at least half full.
-- `system_shed`: a record of a judge call arrived when the queue was at least half full. This
-  version makes no judge record.
+- `system_shed`: a record of a judge call arrived when the queue was at least half full.
 - `rejected`: the backend refused the data of this record.
 - `backend_panic`: the backend code panicked while it wrote the batch of this record. The capture
   goes on with the next batch. The error `the usage backend panicked` appears at most one time in
@@ -2815,7 +2814,7 @@ when the process stops before the next good write.
 |---|---|---|
 | `queue_full` | The store did not take the records as fast as they arrived. | Read `gateway_usage_store_up`. If it is 0, do `GatewayUsageStoreDown`. If it is 1, the database is too slow: look at its load, disk and connections. |
 | `refusal_shed` | A record of a refused request arrived when the queue was at least half full. | The same as `queue_full`. |
-| `system_shed` | A record of a judge call arrived when the queue was at least half full. This version makes no judge record. | The same as `queue_full`. |
+| `system_shed` | A record of a judge call arrived when the queue was at least half full. Each request of a user got its answer, and its record is not affected. | The same as `queue_full`. The judge calls can also be the cause of the load, see "Judge calls" in [`RUNBOOK-gateway-usage.md`](./RUNBOOK-gateway-usage.md). |
 | `rejected` | The database refused the data of a record. | Read the warning of the gateway with the SQLSTATE. This is a defect of the gateway or a manual change of the tables. Report it. |
 | `backend_panic` | The store code panicked. | Report it. The capture goes on with the next batch. |
 | `worker_dead` | The task that writes the records ended. | Restart the gateway and report it. |
@@ -2823,7 +2822,7 @@ when the process stops before the next good write.
 | `shutdown` | The record was not written in the drain of a shutdown. | This alert does not count it. No action is necessary for a normal restart. |
 
 A lost record cannot be made again. The log line `chat completion metered` still has the tokens per
-organization.
+organization. It is not written for a judge call.
 
 ### `GatewayUsageStoreDown` — the usage store is down (warning)
 

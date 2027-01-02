@@ -14,6 +14,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::time::{Duration, UNIX_EPOCH};
 
+use paigasus_gateway_core::CallAttribution;
 use paigasus_iam_core::model_registry::{CallerScope, Prices};
 use paigasus_kernel::mint_uuid7;
 use paigasus_observability::RequestIds;
@@ -150,6 +151,25 @@ impl UsageDraft {
         record.team_id = record.team_id.or(selected.names.team_id);
         record.team_name = selected.names.team_name.clone();
         record.project_name = selected.names.project_name.clone();
+    }
+
+    /// The ids and labels of this request, for a system call that it causes (SMA-1173). Its
+    /// `parent_id` is the id of the record of this draft. Call it after [`UsageDraft::set_route`],
+    /// which finds the team of a project key. The principal does not go with it.
+    #[must_use]
+    pub fn attribution(&self) -> Option<CallAttribution> {
+        self.record.as_ref().map(|r| CallAttribution {
+            parent_id: Some(r.id),
+            org_id: r.org_id,
+            team_id: r.team_id,
+            project_id: r.project_id,
+            api_key_id: r.api_key_id,
+            request_id: r.request_id,
+            correlation_id: r.correlation_id,
+            team_name: r.team_name.clone(),
+            project_name: r.project_name.clone(),
+            key_prefix: r.key_prefix.clone(),
+        })
     }
 
     pub fn mark_sent(&mut self) {
@@ -473,8 +493,8 @@ mod tests {
         assert_eq!(sink.records().len(), 4);
     }
 
-    #[test]
-    fn the_prices_of_the_route_give_the_cost() {
+    /// A route of the model `fast` with all four prices.
+    fn selected() -> Selected {
         let price = |p| Some(parse_price(p).unwrap());
         let credential = Arc::new(RouteCredential {
             id: Uuid::from_u128(7),
@@ -503,13 +523,18 @@ mod tests {
             ask_stream_usage: false,
             created_at: Default::default(),
         };
-        let selected = Selected {
+        Selected {
             route: ResolvedRoute { model, credential },
             org: ORG_A,
             caller: CallerScope::Org,
             sealed: None,
             names: Default::default(),
-        };
+        }
+    }
+
+    #[test]
+    fn the_prices_of_the_route_give_the_cost() {
+        let selected = selected();
         let sink = Arc::new(MemorySink::default());
         let mut d = draft(&sink);
         d.set_route(&selected);
@@ -538,5 +563,48 @@ mod tests {
             entropy: Arc::new(OsEntropy),
         };
         drop(capture.draft(&caller(ORG_A_PRN), "responses", "m", false, 0, None));
+    }
+
+    /// SMA-1173: the attribution of a model call names its record, and the team that the route
+    /// found for a project key.
+    #[test]
+    fn the_attribution_names_the_record_and_its_team() {
+        let project = "prn:pgs:iam::0190a100-0000-7000-8000-0000000000a1:project/0190a1c3-0000-7000-8000-0000000000d4";
+        let (team, key) = (Uuid::from_u128(0x7ea), Uuid::from_u128(0x0190a1d4_0000_7000_8000_0000000000e5));
+        let ids = RequestIds {
+            request_id: Uuid::from_u128(11),
+            correlation_id: Uuid::from_u128(12),
+        };
+        let mut caller = caller(project);
+        caller.credential = Credential::ApiKey { key_id: key.to_string() };
+        caller.labels.key_prefix = Some("pgs_1a2b".to_owned());
+        let sink = Arc::new(MemorySink::default());
+        let mut draft = capture(&sink).draft(&caller, "responses", "fast", true, 0, Some(ids)).expect("an org scope");
+        let mut selected = selected();
+        selected.names = paigasus_iam_core::model_registry::ScopeNames {
+            team_id: Some(team),
+            team_name: Some("core".to_owned()),
+            project_name: Some("chat".to_owned()),
+        };
+        draft.set_route(&selected);
+        let call = draft.attribution().expect("the draft has its record");
+        drop(draft);
+        let record = sink.only();
+        assert_eq!(
+            call,
+            paigasus_gateway_core::CallAttribution {
+                parent_id: Some(record.id),
+                org_id: ORG_A,
+                team_id: Some(team),
+                project_id: record.project_id,
+                api_key_id: Some(key),
+                request_id: Some(ids.request_id),
+                correlation_id: Some(ids.correlation_id),
+                team_name: Some("core".to_owned()),
+                project_name: Some("chat".to_owned()),
+                key_prefix: Some("pgs_1a2b".to_owned()),
+            }
+        );
+        assert!(record.project_id.is_some());
     }
 }

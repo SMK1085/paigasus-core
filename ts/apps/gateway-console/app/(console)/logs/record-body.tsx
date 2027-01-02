@@ -75,7 +75,9 @@ export function RecordBody({ record }: { readonly record: RecordView }): ReactEl
           </p>
         ))}
       </Card>
-      <Card title="References" facts={record.references} />
+      <Card title="References" facts={record.references}>
+        {record.referenceNote === null ? null : <p className="text-muted-foreground mt-2 text-sm">{record.referenceNote}</p>}
+      </Card>
     </>
   );
 }

@@ -12,16 +12,19 @@ use tokio::time::Instant;
 use uuid::Uuid;
 
 use super::super::sql_error::sqlstate;
-use crate::domain::usage_read::{Losses, ReadRange, UsageScope, UsageView};
+use crate::domain::usage::UsageKind;
+use crate::domain::usage_read::{CallsFilter, Losses, ReadRange, UsageScope, UsageView, kinds};
 
 /// The newest names of the ids of one answer. An id is unique only inside its organization.
 const NAMES: &str = "SELECT kind, id, name FROM usage_label WHERE org_id = $1 AND ( \
     (kind = 'team' AND id = ANY($2)) OR (kind = 'project' AND id = ANY($3)) \
     OR (kind = 'service_account' AND id = ANY($4)) OR (kind = 'api_key' AND id = ANY($5)))";
 
-/// The records that the store lost. The table has no team, no project and no person.
+/// The records that the store lost. The table has no team, no project, no person and no kind.
+/// `system_shed` is a reason of judge records only, so a read with no system call leaves it out
+/// (SMA-1173). A judge record that is lost for another reason counts in each view.
 const LOSSES: &str = "SELECT least(coalesce(sum(records), 0), 9223372036854775807)::bigint AS records FROM usage_loss \
-    WHERE org_id = $1 AND sink = 'store' AND hour >= $2 AND hour < $3";
+    WHERE org_id = $1 AND sink = 'store' AND hour >= $2 AND hour < $3 AND ($4 OR reason <> 'system_shed')";
 
 /// The longest time of one statement that the answer can do without: a proof of a loss, or the
 /// check of the model filter.
@@ -191,7 +194,7 @@ pub(super) async fn names(connection: &mut PgConnection, deadline: Deadline, vie
 ///
 /// The proof comes first. A view with no proof does not read the losses, so its time does not
 /// depend on whether the organization lost records.
-pub(super) async fn losses(connection: &mut PgConnection, deadline: Deadline, view: &UsageView, range: ReadRange) -> Result<Losses, Error> {
+pub(super) async fn losses(connection: &mut PgConnection, deadline: Deadline, view: &UsageView, calls: CallsFilter, range: ReadRange) -> Result<Losses, Error> {
     let node: Option<([&str; 3], Uuid)> = match *view.scope() {
         UsageScope::Organization { .. } => None,
         UsageScope::Team { team, .. } => Some((TEAM_PROOFS, team)),
@@ -211,6 +214,7 @@ pub(super) async fn losses(connection: &mut PgConnection, deadline: Deadline, vi
         .bind(view.scope().org())
         .bind(range.since)
         .bind(range.until)
+        .bind(kinds(view, calls).contains(&UsageKind::Judge))
         .fetch_one(connection)
         .await?
         .try_get("records")?;

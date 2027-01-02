@@ -47,6 +47,11 @@ pub struct ExportCaller {
     pub principal_prn: String,
     pub org: Uuid,
     pub credential: CallerCredential,
+    /// The id of the API key, as IAM gives it. `None` for a signed-in person. The screen route
+    /// keeps it for the usage record of the judge (SMA-1173).
+    pub key_id: Option<String>,
+    /// The prefix of the API key. `None` for a signed-in person.
+    pub key_prefix: Option<String>,
 }
 
 /// The checked query of the route.

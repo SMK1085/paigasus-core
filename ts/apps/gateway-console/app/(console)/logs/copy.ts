@@ -24,6 +24,8 @@ export const LOGS_COPY = {
   partsLabel: 'Parts of the cost',
   you: 'You',
   userCall: 'User call',
+  /** The link of a user call to the list of its judge calls (SMA-1174). */
+  showJudgeCalls: 'Show the judge calls of this request',
 } as const;
 
 /** The notes below the cost of one record. */
@@ -33,6 +35,8 @@ export const RECORD_NOTES = {
   systemNoPrice: 'The operator pays for this call. It has no price here.',
   /** Below the card "Caller": a judge record takes these fields from the call that caused it. */
   systemCaller: 'The key, team and project are those of the call that the judge checked.',
+  /** Below the card "References" of a record with a parent. The parent is written at its end, and it can be lost. */
+  parent: 'The gateway writes the record of the parent call when that call ends. Before that, and after the gateway removes it, the link shows no request.',
   estimated: 'The gateway estimated the tokens. The server sent no usage numbers.',
   asked: 'The gateway asked for usage numbers. If the server refuses the option, turn it off in Models.',
 } as const;

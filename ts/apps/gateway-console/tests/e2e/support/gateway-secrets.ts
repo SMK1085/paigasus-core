@@ -7,7 +7,7 @@
 // why this file is the one entry of ALLOWED_EXCEPTIONS in tests/unit/e2e-read-only.test.ts.
 //
 // The key is a throwaway test key that each run makes. No key is in the repository.
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { makeKeyPair } from './model-routes';
@@ -22,6 +22,9 @@ export type GatewaySecrets = {
   readonly publicKey: Buffer;
   /** The same key as a file, for a real IAM (`model_credentials.recipient_public_key_file`). */
   readonly publicKeyFile: string;
+  /** The policy directory of a gateway with `tool_policy.source.kind = "file"` (SMA-1174). It holds an
+   * empty floor: with no floor file the policy is not available, and no judge call goes out. */
+  readonly policyDir: string;
   /** Replaces the credential with the API key that a real IAM issued (SMA-1159). */
   setServiceCredential(token: string): void;
   remove(): void;
@@ -37,7 +40,11 @@ export function writeGatewaySecrets(): GatewaySecrets {
   writeFileSync(serviceCredentialFile, GATEWAY_SERVICE_CREDENTIAL, { mode: 0o600 });
   const publicKeyFile = path.join(dir, 'model-key-1.pub');
   writeFileSync(publicKeyFile, publicKey, { mode: 0o600 });
+  const policyDir = path.join(dir, 'policies');
+  mkdirSync(policyDir);
+  writeFileSync(path.join(policyDir, 'floor.cedar'), '');
   return {
+    policyDir,
     modelKeyFile,
     serviceCredentialFile,
     publicKey,

@@ -6,6 +6,7 @@
 
 pub mod agui;
 mod anthropic;
+mod attribution;
 mod body;
 #[cfg(test)]
 mod debug_guard;
@@ -28,6 +29,7 @@ pub mod sse;
 mod turn;
 mod types;
 
+pub use attribution::CallAttribution;
 pub use body::{BodyCalls, parse_body};
 pub use decider::{AllowAll, DecideFuture, DecidedCall, DecisionContext, TokenCharger, ToolCallDecider};
 pub use interceptor::{Action, DeciderError, Interceptor, Metric, RuleClass, RuleHit};

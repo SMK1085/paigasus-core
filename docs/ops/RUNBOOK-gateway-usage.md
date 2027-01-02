@@ -141,6 +141,22 @@ the model, the outcome, "no price" or "estimated" has no index of its own. It re
 of the scope, and it can also pass 5 seconds when very many records match nothing. A shorter range
 helps in both cases.
 
+A test on 2027-01-02 measured the first page of the "System calls" list on PostgreSQL 16.15 (arm64)
+in Docker (1 GB of shared memory, default server settings) on the same machine. The data was
+3 000 000 records over 3 months. Each time is the median of 5 reads with a warm cache. The first
+read is in brackets.
+
+| Organization | Judge records | 30 days | 90 days |
+|---|---|---|---|
+| 150 000 records | 1 500 | 4 ms (25 ms) | 4 ms (5 ms) |
+| 150 000 records | none | 49 ms (39 ms) | 142 ms (157 ms) |
+| 1 500 000 records | 15 000 | 3 ms (23 ms) | 3 ms (4 ms) |
+| 1 500 000 records | none | 77 ms (205 ms) | 228 ms (600 ms) |
+
+The database reads records of the organization and drops those of the other kind. So the time grows
+when the organization has many records and few judge records. No case came near the limit of
+5 seconds, so there is no index for the kind.
+
 Time limits of one read:
 
 - A read waits at most 2 seconds for a connection. It then fails as not available.
@@ -161,6 +177,65 @@ Sessions of the reader on the server:
   after 3 lost probes. It also ends a connection whose data is not acknowledged in 15 seconds.
 - A session whose network path drops during a statement ends at the statement limit, and then as a
   session that stays in a transaction.
+
+## Judge calls
+
+The tool policy judge is a model that the gateway asks about some tool calls
+([`RUNBOOK-tool-policies.md`](./RUNBOOK-tool-policies.md) section 12). With usage on, the gateway
+writes one record for each judge request that left the gateway. The console and `UsageService` call
+these records "system calls". There is no key to turn them off, and they have the same retention as
+the other records.
+
+**Growth.** One judge call each second adds about 3.3 GB of records each month (1291 bytes for each
+record, see "Size"). The hourly sums add to this. The numbers in "Size" count records of both kinds
+together. The accepted store size did not count judge records. The judge runs only for an
+organization that turns it on.
+
+**No request, no record.** There is no record for a verdict from the judge cache, for a call with no
+message text, for arguments that are too large, when no request slot is free, when no time is left,
+for a connect failure, or for a call that ended before the request left.
+
+**The fields of a judge record:**
+
+- The organization, team, project, API key, request ID and correlation ID are those of the request
+  that caused the call. "Parent call" names the record of that request. In the console, the record of
+  that request has the link "Show the judge calls of this request".
+- There is no person. So a member who reads only their own calls sees no system call. See "Erase
+  one principal" for what this means for an erase.
+- The model is `judge.model`, with no control character. A name above 128 bytes is recorded cut to
+  128 bytes, between two characters. This is the limit of the model filter. The judge itself gets
+  the full name. The provider is `openai_compatible`.
+- There is no price and no cost. The price status is "no price", or "no tokens".
+- The result is `succeeded` for a verdict, and also for a block verdict. It is `gateway_error` for
+  an answer that is no verdict or a refusal. It is `upstream_error` for a time limit, a transport
+  failure or an HTTP status that is not 200. It is `cancelled` when the gateway stopped the call.
+- The record has no error code and no HTTP status. The metric
+  `gateway_tool_policy_judge_calls_total` has the reason.
+- The duration starts when the request leaves the gateway. The connect time is not in it. The
+  duration of a model call starts when the request arrives, so do not compare the two.
+- The tokens are those of the answer. When the vendor gave no numbers, they are an estimate, and the
+  record says so. An estimate is the prompt bytes / 4. It adds `max_output_tokens` only when an
+  answer arrived. A status that is not 200 gives no tokens.
+
+**A record can show tokens that nobody paid for in the token budget.** A failed judge call charges
+nothing, but its record has its tokens or their estimate.
+
+**Calls of the agent host.** A screen of the agent host has no model call. So the record has no
+"Parent call", no team and no project. It has the API key of the agent host.
+
+**"Request not found".** The link "Parent call" can give this page. The record of the request is
+written when the request ends, so it comes after the judge record. It can also be lost, or the
+retention can remove it before the judge record, at the end of a month.
+
+**Lost judge records.** A queue that is at least half full drops a judge record (`system_shed`).
+This loss does not make a note on a page that shows no system calls, and not in the own view.
+`usage_loss` has no kind. So a judge record that is lost for another reason, for example
+`queue_full` or `shutdown`, counts as a missing request on each page.
+
+**The first call after an idle time.** The judge client keeps an idle connection for 90 seconds. A
+judge server with a shorter idle limit can close it first, and then the next call can fail. Such a
+call has a record with the estimated prompt tokens. To prevent this, set the idle limit of the
+server above 90 seconds.
 
 ## Read usage
 
@@ -335,7 +410,8 @@ Limits of the list:
   report can count requests that the list does not have.
 - The list says when requests of the range are missing because the store was not available. The
   page of one request has no such note.
-- "System calls" shows an empty list: the gateway writes no records of the tool policy judge now.
+- "System calls" lists the calls of the tool policy judge (see "Judge calls"). No index holds the
+  kind of a record, so this list reads along the index of the scope.
 - The filters "Model", "Result", "No price" and "Estimated" have no index of their own. Each one
   reads along the index of the scope, so its time grows with the records of the range.
 
@@ -487,23 +563,61 @@ COMMIT;
 
 ### Erase one principal
 
-The order is important: the first statement reads the API keys of the principal before the rows go
-away.
+A principal is a person or a service account. A judge record holds no principal. The procedure finds
+the judge records of a principal in two ways:
+
+- by "Parent call": the model records of the principal. So it reads them before it deletes them.
+- by API key: the keys of a service account. This also finds the calls of the agent host, which have
+  no parent call, and the judge records whose parent call is not in the store.
+
+**Before you run it:**
+
+1. Stop the calls of the principal, and then wait some minutes. A judge record is written before the
+   record of the request that caused it. A judge record that arrives after the erase of its parent
+   call cannot be found again by "Parent call".
+2. For a service account, list its keys in IAM: `ServiceAccountService/ListApiKeys`, or
+   `GET /v1/service-accounts/{sa}/api-keys`. Read each page of the list. It holds revoked keys too.
+   Put the `id` of each key into `keys`, with commas: `'{<id>,<id>}'`. The records alone do not name
+   each key. A key that only screens calls of the agent host has no model record.
+3. For a person, keep `keys` as `'{}'`. A person has no API key.
+
+Give only keys of this principal. The procedure removes all records and sums of each key.
 
 ```sql
 \set org '00000000-0000-0000-0000-000000000000'
 \set principal 'prn:pgs:iam:::principal/00000000-0000-0000-0000-000000000000'
+\set keys '{}'
 BEGIN;
-DELETE FROM usage_label WHERE org_id = :'org' AND kind = 'api_key' AND id IN (
-    SELECT api_key_id::text FROM usage_record WHERE org_id = :'org' AND principal_prn = :'principal' AND api_key_id IS NOT NULL
+CREATE TEMPORARY TABLE erased_key ON COMMIT DROP AS
+    SELECT unnest(:'keys'::uuid[]) AS id
     UNION
-    SELECT api_key_id::text FROM usage_hourly WHERE org_id = :'org' AND principal_prn = :'principal' AND api_key_id IS NOT NULL
+    SELECT api_key_id FROM usage_record WHERE org_id = :'org' AND principal_prn = :'principal' AND api_key_id IS NOT NULL
+    UNION
+    SELECT api_key_id FROM usage_hourly WHERE org_id = :'org' AND principal_prn = :'principal' AND api_key_id IS NOT NULL;
+DELETE FROM usage_record WHERE org_id = :'org' AND kind = 'judge' AND (
+    parent_id IN (SELECT id FROM usage_record WHERE org_id = :'org' AND principal_prn = :'principal')
+    OR api_key_id IN (SELECT id FROM erased_key)
 );
+DELETE FROM usage_label  WHERE org_id = :'org' AND kind = 'api_key' AND id IN (SELECT id::text FROM erased_key);
 DELETE FROM usage_label  WHERE org_id = :'org' AND kind = 'service_account' AND id = :'principal';
 DELETE FROM usage_record WHERE org_id = :'org' AND principal_prn = :'principal';
-DELETE FROM usage_hourly WHERE org_id = :'org' AND principal_prn = :'principal';
+DELETE FROM usage_hourly WHERE org_id = :'org' AND (principal_prn = :'principal' OR api_key_id IN (SELECT id FROM erased_key));
 COMMIT;
 ```
+
+**What stays, and why:**
+
+- **A person who used an API key.** The key belongs to a service account, and no record names the
+  person. So the erase of a person does not remove these calls. To remove them, erase the service
+  account. This also removes the calls of each other user of its keys.
+- **Screens of the agent host.** Such a judge record holds the key of the agent host, and no person.
+  The erase of a person does not remove it.
+- **Hourly sums of the judge calls of a person.** A judge sum has no principal and, for a person, no
+  key. It adds the calls of all persons of the organization in that hour. So it cannot be split.
+- **A judge record of a person whose parent call is not in the store.** The parent can be lost, or
+  the retention removed its month one month earlier. This record holds no person and no key. It
+  holds the organization, the time, the request ID and the correlation ID. It goes away with its
+  month.
 
 `usage_loss` holds no principal, so there is nothing to erase there. `usage_loss_batch` holds only the
 ids of loss writes and their times. It holds no data of an organization or a principal.

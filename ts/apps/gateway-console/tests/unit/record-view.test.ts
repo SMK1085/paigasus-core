@@ -210,6 +210,49 @@ describe('recordView', () => {
     expect(fact(judge, 'references', 'Parent call')?.href).toBe(`/gateway/orgs/${ORG}/teams/${TEAM}/logs/${PARENT}`);
   });
 
+  // SMA-1174. A user call links to the list of its judge calls. The link holds the request ID and the
+  // UTC day of the record and the next day, and no person, key or token.
+  const REQUEST = '0190a1e8-0000-7000-8000-0000000000e8';
+  const at = (iso: string) => ({ seconds: BigInt(Date.parse(iso) / 1000), nanos: 0 }) as never;
+  const judgeLink = (of: RecordView) => fact(of, 'references', 'Judge calls');
+  const linked = (partial: Partial<UsageRecord>, scope: Parameters<typeof recordView>[1] = SCOPE, visibility = UsageVisibility.SCOPE) =>
+    judgeLink(recordView(answer({ kind: UsageKind.MODEL, requestId: REQUEST, occurredAt: at('2026-12-31T10:00:05Z'), ...partial }, visibility), scope, NO_EMAILS) as RecordView);
+
+  it.each([
+    [{ kind: 'organization', orgId: ORG }, `/gateway/orgs/${ORG}/logs`],
+    [{ kind: 'team', orgId: ORG, teamId: TEAM }, `/gateway/orgs/${ORG}/teams/${TEAM}/logs`],
+    [{ kind: 'project', orgId: ORG, projectId: TEAM }, `/gateway/orgs/${ORG}/projects/${TEAM}/logs`],
+  ] as const)('a user call links to its judge calls in the same scope (%o)', (scope, path) => {
+    const link = linked({}, scope);
+    expect(link?.value).toBe('Show the judge calls of this request');
+    expect(link?.href).toBe(`${path}?range=custom&from=2026-12-31&to=2027-01-01&calls=system&request=${REQUEST}`);
+  });
+
+  it.each([
+    ['2026-11-21T08:00:00Z', 'from=2026-11-21&to=2026-11-22'],
+    ['2026-12-31T23:59:59Z', 'from=2026-12-31&to=2027-01-01'],
+    ['2028-02-28T23:59:00Z', 'from=2028-02-28&to=2028-02-29'],
+  ])('the link holds the day of the record and the next day (%s)', (time, days) => {
+    expect(linked({ occurredAt: at(time) })?.href).toContain(days);
+  });
+
+  it('gives no link in the own view, for a judge record, or for a record with no request ID', () => {
+    expect(linked({}, SCOPE, UsageVisibility.OWN)).toBeUndefined();
+    expect(linked({ kind: UsageKind.JUDGE })).toBeUndefined();
+    expect(linked({ requestId: '' })).toBeUndefined();
+    expect(linked({ requestId: 'not-an-id' })).toBeUndefined();
+  });
+
+  // The record of the parent is written when its request ends, and it can be lost. So the link of a
+  // judge record can give "Request not found", and the page says why.
+  it('says why the link to a parent call can show no request', () => {
+    expect(view({ kind: UsageKind.JUDGE, parentId: PARENT }).referenceNote).toBe(
+      'The gateway writes the record of the parent call when that call ends. Before that, and after the gateway removes it, the link shows no request.',
+    );
+    expect(view({ kind: UsageKind.JUDGE, parentId: '' }).referenceNote).toBeNull();
+    expect(view({ kind: UsageKind.MODEL, parentId: '' }).referenceNote).toBeNull();
+  });
+
   it('shows "You" in the own view, and the email address or the PRN in the scope view', () => {
     const person = { principalPrn: PERSON, principalName: '', apiKeyId: '', keyPrefix: '' };
     expect(fact(view(person, UsageVisibility.OWN), 'caller', 'Caller')?.value).toBe('You');

@@ -1333,6 +1333,9 @@ The starter policies do not change in this release (SMA-855 A1).
 - A failed judge call charges nothing and counts no tokens. This includes a `shape` or `refused`
   failure after a 2xx answer, which used tokens at the provider. So
   `gateway_tool_policy_judge_tokens_total` can be lower than the bill of the provider.
+- With usage on, each judge request that left the gateway has a usage record. The record has the
+  tokens of a failed call too, also when nothing was charged. See "Judge calls" in
+  [`RUNBOOK-gateway-usage.md`](./RUNBOOK-gateway-usage.md).
 - The judge runs and charges in mode `log_only` too (spec Q9). That mode shows the tenant what
   enforcement does, and the judge is part of it.
 

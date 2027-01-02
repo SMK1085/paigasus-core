@@ -5,6 +5,7 @@
 
 pub mod judge;
 pub mod judge_cache;
+mod judge_usage;
 pub mod pipeline;
 
 pub use pipeline::DetectorPipeline;

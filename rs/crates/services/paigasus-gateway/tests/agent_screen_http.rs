@@ -24,6 +24,7 @@ use paigasus_gateway::application::tool_policy::{CacheSettings, PolicyCache};
 use paigasus_gateway::config::GatewayConfig;
 use paigasus_gateway::domain::limits::{BudgetPeriod, FailedCheck, LimitDecision, LimitPolicy, LimitStore, LimitStoreError, LimitTicket};
 use paigasus_gateway::domain::tool_policy::{PolicySource, PolicyText, SourceError, TenantPolicies, TenantSettings};
+use paigasus_gateway::domain::usage::UsageKind;
 use paigasus_gateway::runtime::{self, ToolPolicyRuntime};
 use paigasus_gateway::service_info::Capabilities;
 use paigasus_gateway_core::{OnUnavailable, TenantMode};
@@ -33,6 +34,7 @@ use serde_json::{Value, json};
 use support::MockOpenAi;
 use support::judge_mock::{JudgeMock, JudgeReply};
 use support::limits::{FixedClock, NOON, USAGE_BODY, at, rules};
+use support::usage::{MemorySink, capture};
 use tempfile::TempDir;
 use tonic::Status;
 use tower::ServiceExt;
@@ -66,6 +68,8 @@ struct FakeIam {
     asked: Mutex<Vec<(String, String, String)>>,
     /// The self-query fails with `Unavailable` (an IAM outage).
     down: bool,
+    /// The key id of `KEY`.
+    key_id: &'static str,
 }
 
 impl FakeIam {
@@ -75,6 +79,7 @@ impl FakeIam {
             grants: grants.iter().map(|(a, r)| ((*a).to_owned(), (*r).to_owned())).collect(),
             asked: Mutex::new(Vec::new()),
             down: false,
+            key_id: "kid",
         })
     }
 
@@ -85,6 +90,7 @@ impl FakeIam {
             grants: HashSet::new(),
             asked: Mutex::new(Vec::new()),
             down: true,
+            key_id: "kid",
         })
     }
 
@@ -110,12 +116,13 @@ impl Iam for FakeIam {
         Ok(IntrospectApiKeyResponse {
             principal_prn: AGENT.to_owned(),
             status: "active".to_owned(),
-            key_id: "kid".to_owned(),
+            key_id: self.key_id.to_owned(),
+            key_prefix: "pgs_host".to_owned(),
+            principal_name: "agent-host-account".to_owned(),
             expires_at: None,
             memberships: Vec::new(),
             role_grants: Vec::new(),
             scope_prn: self.scope.to_owned(),
-            ..Default::default()
         })
     }
 
@@ -169,6 +176,8 @@ struct Gw {
     opt_in: bool,
     detectors_on: bool,
     agent_screen: &'static str,
+    /// `Some`: usage is on, and the records go here.
+    usage: Option<Arc<MemorySink>>,
 }
 
 impl Gw {
@@ -181,6 +190,7 @@ impl Gw {
             opt_in: false,
             detectors_on: true,
             agent_screen: "",
+            usage: None,
         }
     }
 
@@ -243,7 +253,8 @@ impl Gw {
     fn boot(&self, dir: &TempDir, limits: Option<Arc<Limits>>) -> (ToolPolicyRuntime, Arc<AgentScreen>) {
         let cfg = self.config(dir);
         let env = HashMap::from([("JUDGE_API_KEY".to_owned(), JUDGE_KEY.to_owned()), ("ACME_DLP_SECRET".to_owned(), WEBHOOK_SECRET.to_owned())]);
-        let rt = runtime::build_tool_policy_with_env(&cfg, Arc::new(DecisionRecorder::tracing()), None, &env).expect("builds");
+        let usage = self.usage.as_ref().map(capture);
+        let rt = runtime::build_tool_policy_with_usage(&cfg, Arc::new(DecisionRecorder::tracing()), None, &env, usage).expect("builds");
         let screen = runtime::build_agent_screen(&cfg, &rt, limits);
         (rt, screen)
     }
@@ -536,6 +547,78 @@ async fn a_token_budget_refusal_is_a_judge_failure() {
         !counters.iter().any(|(name, _)| name == paigasus_observability::names::GATEWAY_LIMIT_REFUSALS_TOTAL),
         "a screen budget refusal is not a request refusal: {counters:?}"
     );
+}
+
+// --- the usage records of the judge (SMA-1173) ---------------------------------------------------
+
+/// The key id of the host, as IAM gives it: a UUID.
+const KEY_UUID: &str = "0190a1d4-0000-7000-8000-0000000000e5";
+
+/// The granted IAM whose key has the id `key_id`.
+fn host_with_key(key_id: &'static str) -> Arc<FakeIam> {
+    let mut iam = Arc::into_inner(FakeIam::granted()).expect("one owner");
+    iam.key_id = key_id;
+    Arc::new(iam)
+}
+
+#[tokio::test]
+async fn a_screen_gives_a_judge_record_with_the_key_of_the_host() {
+    let dir = policy_dir();
+    let mock = JudgeMock::spawn(|_, _| JudgeReply::verdict(false, "", 100));
+    let mut gw = Gw::new().judge(&mock, true);
+    let sink = Arc::new(MemorySink::default());
+    gw.usage = Some(Arc::clone(&sink));
+    let app = gw.app(&dir, host_with_key(KEY_UUID), None);
+    assert_eq!(screen(&app, &body("fetch", json!({"q": 1}))).await.status, StatusCode::OK);
+    let records = sink.records();
+    assert_eq!(records.len(), 1, "{records:?}");
+    let r = &records[0];
+    assert_eq!(
+        (r.kind, r.org_id, r.api_key_id, r.key_prefix.as_deref()),
+        (UsageKind::Judge, Uuid::parse_str(ORG_A).unwrap(), Some(Uuid::parse_str(KEY_UUID).unwrap()), Some("pgs_host"))
+    );
+    assert_eq!(
+        (r.parent_id, r.team_id, r.project_id, r.team_name.as_deref(), r.project_name.as_deref()),
+        (None, None, None, None, None)
+    );
+    // No person: not the principal of the body, and not the account of the key.
+    assert_eq!((r.principal_prn.as_deref(), r.principal_name.as_deref()), (None, None));
+    assert!(r.request_id.is_some() && r.correlation_id.is_some(), "the ids of the screen request");
+}
+
+#[tokio::test]
+async fn a_key_id_that_is_no_uuid_gives_a_record_without_a_key() {
+    let dir = policy_dir();
+    let mock = JudgeMock::spawn(|_, _| JudgeReply::verdict(false, "", 100));
+    let mut gw = Gw::new().judge(&mock, true);
+    let sink = Arc::new(MemorySink::default());
+    gw.usage = Some(Arc::clone(&sink));
+    let app = gw.app(&dir, FakeIam::granted(), None);
+    assert_eq!(screen(&app, &body("fetch", json!({"q": 1}))).await.status, StatusCode::OK);
+    let records = sink.records();
+    assert_eq!(records.len(), 1);
+    assert_eq!((records[0].api_key_id, records[0].key_prefix.as_deref()), (None, Some("pgs_host")));
+}
+
+#[tokio::test]
+async fn a_screen_with_no_judge_call_gives_no_record() {
+    let dir = policy_dir();
+    let mock = JudgeMock::spawn(|_, _| JudgeReply::verdict(false, "", 100));
+    let sink = Arc::new(MemorySink::default());
+    let budget_gone = Arc::new(Limits::new(rules(Some(1), Some(1), Some(10)), Arc::new(BudgetGone), Arc::new(FixedClock(at(NOON)))));
+    // The judge is off for the org, then the token budget is used up.
+    for (opt_in, limits) in [(false, None), (true, Some(budget_gone))] {
+        let mut gw = Gw::new().judge(&mock, opt_in);
+        gw.usage = Some(Arc::clone(&sink));
+        let app = gw.app(&dir, host_with_key(KEY_UUID), limits);
+        assert_eq!(screen(&app, &body("fetch", json!({"q": 1}))).await.status, StatusCode::OK);
+        assert!(mock.requests().is_empty() && sink.records().is_empty());
+    }
+    let mut gw = Gw::new().judge(&mock, true);
+    gw.usage = Some(Arc::clone(&sink));
+    let app = gw.app(&dir, host_with_key(KEY_UUID), None);
+    screen(&app, &body("fetch", json!({"q": 1}))).await;
+    assert_eq!((mock.requests().len(), sink.records().len()), (1, 1), "the control");
 }
 
 /// A store that counts its checks, with the budget always used up.

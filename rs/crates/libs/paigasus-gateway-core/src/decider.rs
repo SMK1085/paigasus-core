@@ -11,6 +11,7 @@ use std::time::Instant;
 
 use uuid::Uuid;
 
+use crate::attribution::CallAttribution;
 use crate::decision_log::DecisionDetail;
 use crate::interceptor::DeciderError;
 use crate::policy::PolicySnapshot;
@@ -56,6 +57,9 @@ pub struct DecisionContext {
     pub model_credential_id: Option<Uuid>,
     /// The generation of that credential (SMA-986).
     pub credential_generation: Option<i64>,
+    /// The ids and labels of this call for the record of a system call that it causes (SMA-1173).
+    /// `None` until the gateway sets it, and with usage off.
+    pub attribution: Option<Arc<CallAttribution>>,
 }
 
 impl DecisionContext {
@@ -74,6 +78,7 @@ impl DecisionContext {
             vendor_model: None,
             model_credential_id: None,
             credential_generation: None,
+            attribution: None,
         }
     }
 
@@ -114,6 +119,13 @@ impl DecisionContext {
         self.vendor_model = Some(vendor_model);
         self.model_credential_id = Some(credential_id);
         self.credential_generation = Some(generation);
+        self
+    }
+
+    /// Attach the attribution of the call (SMA-1173).
+    #[must_use]
+    pub fn with_attribution(mut self, attribution: Arc<CallAttribution>) -> Self {
+        self.attribution = Some(attribution);
         self
     }
 }

@@ -420,19 +420,25 @@ impl DetectorPipeline {
             },
         };
         let cut = (Instant::now() + stage.timeout).min(deadline);
+        // Each field is named here, with no `..`, so a new field of `DetectBatch` is a compile
+        // error and cannot be lost between the run and the judge (SMA-1173).
         let judge_batch = Arc::new(DetectBatch {
+            side: batch.side,
+            org: batch.org,
+            request_id: batch.request_id.clone(),
+            subjects: chosen.iter().map(|&i| batch.subjects[i].clone()).collect(),
+            seen_hosts: batch.seen_hosts.clone(),
             earlier: chosen.iter().map(|&i| findings[i].clone()).collect(),
             caller: batch.caller.clone(),
             deadline: cut,
+            // For the webhooks only.
+            webhook_bodies: None,
             messages: batch.messages.clone(),
             charger,
-            ..DetectBatch::new(
-                batch.side,
-                batch.org,
-                batch.request_id.clone(),
-                chosen.iter().map(|&i| batch.subjects[i].clone()).collect(),
-                batch.seen_hosts.clone(),
-            )
+            // For the pipeline only: the selection and the admission ran here.
+            judge_all: false,
+            judge_admission: None,
+            attribution: batch.attribution.clone(),
         });
         let d = stage.detector.as_ref();
         let side = batch.side;
@@ -1940,5 +1946,41 @@ mod tests {
             (1, 1, 0, 2),
             "three runs, two outcomes: the opted-out run counts nothing"
         );
+    }
+
+    fn an_attribution() -> Arc<paigasus_gateway_core::CallAttribution> {
+        Arc::new(paigasus_gateway_core::CallAttribution {
+            parent_id: Some(uuid::Uuid::from_u128(1)),
+            org_id: uuid::Uuid::from_u128(2),
+            team_id: None,
+            project_id: None,
+            api_key_id: None,
+            request_id: None,
+            correlation_id: None,
+            team_name: None,
+            project_name: None,
+            key_prefix: None,
+        })
+    }
+
+    /// SMA-1173: the judge stage builds a new batch. It keeps the attribution, and a webhook
+    /// gets none.
+    #[tokio::test]
+    async fn the_judge_batch_keeps_the_attribution_and_a_webhook_gets_none() {
+        let hook = RecordingDetector::new("hook_a", vec![]);
+        let judge = RecordingDetector::new("judge", vec![]);
+        let stage = stage(judge.clone(), 500, &["t"]);
+        let p = pipeline(built_ins(), vec![hook.clone()], Some(stage), Duration::from_millis(500));
+        let attribution = an_attribution();
+        let mut batch = opted(vec![call(0, "{}")], Some(uuid::Uuid::from_u128(2)), &["hook_a"]);
+        batch.attribution = Some(Arc::clone(&attribution));
+        batch.caller.judge = true;
+        p.run(batch, far()).await;
+        let judged = judge.batches();
+        assert_eq!(judged.len(), 1);
+        assert!(Arc::ptr_eq(judged[0].attribution.as_ref().expect("the attribution"), &attribution));
+        let screened = hook.batches();
+        assert_eq!(screened.len(), 1, "the webhook ran");
+        assert!(screened[0].attribution.is_none());
     }
 }

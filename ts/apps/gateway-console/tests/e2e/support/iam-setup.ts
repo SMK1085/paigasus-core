@@ -15,6 +15,9 @@ export const PEOPLE = {
   carol: { subject: 'carol', email: 'carol@example.test' },
   // A team administrator with no organization role (SMA-1164).
   dana: { subject: 'dana', email: 'dana@example.test' },
+  // Organization C, whose tool calls the judge checks (SMA-1174): its administrator and a member.
+  erin: { subject: 'erin', email: 'erin@example.test' },
+  frank: { subject: 'frank', email: 'frank@example.test' },
 } as const satisfies Record<string, FakeUser>;
 
 /** The models of organization A. USD per one million tokens; `null`: no price. */
@@ -25,17 +28,24 @@ export const MODELS = {
   serviceOnly: { name: 'service-account-model', price: '1' },
 } as const;
 
+/** The one model of organization C. It has a price, so only the judge record has none. */
+export const JUDGED_MODEL = { name: 'judged-model', price: '1' } as const;
+
 export type Person = { readonly prn: string; readonly token: string };
 
 export type Seed = {
   readonly orgA: { readonly id: string; readonly prn: string };
   readonly orgB: { readonly id: string; readonly prn: string };
+  /** The organization with the tool policy judge. Its records are only those of the judge rows. */
+  readonly orgC: { readonly id: string; readonly prn: string };
   readonly team: { readonly id: string; readonly prn: string };
   readonly platform: Person;
   readonly ada: Person;
   readonly bob: Person;
   readonly carol: Person;
   readonly dana: Person;
+  readonly erin: Person;
+  readonly frank: Person;
   /** The API key of a service account of organization A. */
   readonly serviceAccountToken: string;
   /** The API key of a service account of the team of organization A. */
@@ -82,6 +92,7 @@ export async function seedIam(httpUrl: string, idp: FakeIdp): Promise<Seed> {
   const platformOrg = await organization('paigasus-platform', 'Paigasus Platform');
   const orgA = await organization('acme', 'Acme Corp');
   const orgB = await organization('globex', 'Globex');
+  const orgC = await organization('initech', 'Initech');
   const madeTeam = await admin<{ prn: string }>('POST', `/v1/organizations/${orgA.id}/teams`, { slug: 'platform', name: 'Platform Team' });
   const team = { prn: madeTeam.prn, id: uuidOf(madeTeam.prn) };
 
@@ -98,6 +109,11 @@ export async function seedIam(httpUrl: string, idp: FakeIdp): Promise<Seed> {
   // The call of carol makes the one record of organization B (SMA-1164).
   await grant(carol.prn, 'gateway_user', orgB.prn);
   await grant(dana.prn, 'team_admin', team.prn);
+  const [erin, frank] = [await person(PEOPLE.erin), await person(PEOPLE.frank)];
+  await grant(erin.prn, 'org_admin', orgC.prn);
+  await admin('POST', '/v1/memberships', { principal_prn: frank.prn, node_prn: orgC.prn });
+  await grant(frank.prn, 'org_member', orgC.prn);
+  await grant(frank.prn, 'gateway_user', orgC.prn);
 
   const gatewayAccount = await serviceAccount(platformOrg.prn, 'paigasus-gateway');
   const gatewayToken = await gatewayAccount.token();
@@ -109,28 +125,35 @@ export async function seedIam(httpUrl: string, idp: FakeIdp): Promise<Seed> {
   await grant(teamBot.prn, 'gateway_user', team.prn);
   const teamAccountToken = await teamBot.token();
 
-  // One vendor key, with no base URL: the gateway then calls its `upstream.openai.base_url`.
-  const credential = await admin<{ id?: string; credential?: { id: string } }>('PUT', `/v1/organizations/${orgA.id}/model-credentials/openai-main`, {
-    provider: 'openai',
-    state: 'active',
-    secret: 'e2e-vendor-key-for-usage',
-  });
-  const credentialId = credential.credential?.id ?? credential.id;
-  if (credentialId === undefined) throw new Error('IAM returned no credential id');
-  for (const model of Object.values(MODELS)) {
-    const saved = await admin<{ model: { id: string } }>('PUT', `/v1/organizations/${orgA.id}/models/${model.name}`, {
+  /** One vendor key, with no base URL: the gateway then calls its `upstream.openai.base_url`. */
+  const vendorKey = async (orgId: string): Promise<string> => {
+    const credential = await admin<{ id?: string; credential?: { id: string } }>('PUT', `/v1/organizations/${orgId}/model-credentials/openai-main`, {
+      provider: 'openai',
+      state: 'active',
+      secret: 'e2e-vendor-key-for-usage',
+    });
+    const id = credential.credential?.id ?? credential.id;
+    if (id === undefined) throw new Error('IAM returned no credential id');
+    return id;
+  };
+  const model = (orgId: string, credentialId: string, of: { readonly name: string; readonly price: string | null }): Promise<{ model: { id: string } }> =>
+    admin('PUT', `/v1/organizations/${orgId}/models/${of.name}`, {
       credential_id: credentialId,
-      vendor_model: model.name,
+      vendor_model: of.name,
       state: 'active',
       max_output_tokens: 4_096,
       context_window_tokens: 128_000,
-      ...(model.price !== null && { prices: { input: model.price, output: model.price } }),
+      ...(of.price !== null && { prices: { input: of.price, output: of.price } }),
     });
+  const credentialId = await vendorKey(orgA.id);
+  for (const of of Object.values(MODELS)) {
+    const saved = await model(orgA.id, credentialId, of);
     // A key of a team can call a model of the organization only with a grant of the model to the team.
-    if (model === MODELS.serviceOnly) await admin('PUT', `/v1/models/${saved.model.id}/grants/teams/${team.id}`);
+    if (of === MODELS.serviceOnly) await admin('PUT', `/v1/models/${saved.model.id}/grants/teams/${team.id}`);
   }
+  await model(orgC.id, await vendorKey(orgC.id), JUDGED_MODEL);
 
-  return { orgA, orgB, team, platform, ada, bob, carol, dana, serviceAccountToken, teamAccountToken, gatewayToken };
+  return { orgA, orgB, orgC, team, platform, ada, bob, carol, dana, erin, frank, serviceAccountToken, teamAccountToken, gatewayToken };
 }
 
 export type AuditEntry = { readonly action: string; readonly resource_prn: string | null; readonly outcome: string };
