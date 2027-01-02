@@ -695,6 +695,15 @@ async fn a_decode_error_of_the_changes_call_does_not_move_the_cursor() {
             epoch: "epoch-2".to_owned(),
             ..good()
         }),
+        // A row above the head of its own answer, and a change of a route above the last change of its org.
+        Some(RouteChanges {
+            changes: vec![change(ORG, 10, 9)],
+            ..good()
+        }),
+        Some(RouteChanges {
+            changes: vec![change(ORG, 9, 10)],
+            ..good()
+        }),
         // A page that does not move must not hold the pull in a loop.
         Some(RouteChanges {
             next_seq: 1,
@@ -1108,6 +1117,99 @@ async fn a_notice_with_another_epoch_asks_for_a_pull_and_changes_nothing() {
     rig.until(5.0).await;
     assert!(!rig.frozen(ORG));
     assert_eq!((rig.source.loads(), rig.source.pulls(), rig.cursor()), (1, 2, Some(0)));
+}
+
+/// An event with the epoch of the cursor and a number that the agent host never gave.
+fn false_notice() -> RouteNotice {
+    RouteNotice {
+        org: ORG,
+        epoch: EPOCH.to_owned(),
+        seq: 1_000_000,
+        route_seq: 1_000_000,
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_number_that_the_feed_does_not_confirm_holds_an_org_only_until_the_next_pull() {
+    let rig = rig_without_repair().await;
+    let stream = rig.stream(ORG).await;
+    rig.until(10.0).await;
+    assert!(rig.cache.notice(&false_notice()));
+    rig.until(29.0).await;
+    assert!(rig.frozen(ORG), "a load does not reach the number");
+    // The pull is at 30 s, and the pause after the last load is 5 s.
+    rig.until(35.5).await;
+    assert!(!rig.frozen(ORG));
+    let loads = rig.source.loads();
+    rig.until(400.0).await;
+    assert!(rig.has_bot(ORG).await);
+    assert!(!stream.is_finished());
+    assert_eq!(rig.source.loads(), loads, "the number is gone");
+    // A real change with a lower number still applies.
+    rig.cache.notice(&rig.source.commit(ORG, &[]));
+    assert!(!rig.has_bot(ORG).await);
+}
+
+/// Only a load makes an entry current again. The entry can also be frozen for a different reason, here a reset.
+#[tokio::test(start_paused = true)]
+async fn a_dropped_number_does_not_make_an_entry_current_with_no_load() {
+    let rig = rig_without_repair().await;
+    assert!(rig.has_bot(ORG).await);
+    rig.source.set_routes(ORG, Mode::Hang);
+    lock(&rig.cache.inner.state).reset();
+    rig.source.change_silently(ORG, &[]);
+    rig.cache.notice(&false_notice());
+    rig.until(31.0).await;
+    assert_eq!(lock(&rig.cache.inner.state).entries[&ORG].named.seq, 0);
+    assert!(rig.frozen(ORG));
+    rig.source.set_routes(ORG, Mode::Up);
+    rig.until(45.0).await;
+    assert!(!rig.has_bot(ORG).await);
+}
+
+/// The pull read the head before the change, so its head proves nothing about the number of the event.
+#[tokio::test(start_paused = true)]
+async fn a_number_of_an_event_that_arrives_during_a_pull_stays() {
+    let rig = rig_without_repair().await;
+    assert!(rig.has_bot(ORG).await);
+    rig.source.set_answer_time(1.0);
+    rig.source.hold([ORG]);
+    // The pull reads the head 0 at 30 s, and its answer comes at 31 s. The snapshot of this load is from before the
+    // change.
+    rig.until(30.2).await;
+    rig.cache.notice(&rig.source.reseal(ORG));
+    rig.until(30.5).await;
+    rig.cache.notice(&rig.source.commit(ORG, &[]));
+    rig.until(31.5).await;
+    assert_eq!((rig.source.pulls(), rig.cursor()), (2, Some(0)));
+    rig.source.open();
+    rig.until(32.0).await;
+    assert_eq!(rig.source.loads_of(ORG), 2);
+    assert!(rig.frozen(ORG), "the load does not hold the change");
+    rig.until(38.0).await;
+    assert!(!rig.frozen(ORG) && !rig.has_bot(ORG).await);
+}
+
+/// A number that is too high does not hide the change that the feed shows.
+#[tokio::test(start_paused = true)]
+async fn the_change_of_the_feed_stays_when_a_higher_number_is_dropped() {
+    let rig = rig_without_repair().await;
+    assert!(rig.has_bot(ORG).await);
+    rig.source.hold([ORG]);
+    // The snapshot of this load is from before the change, and the event of the change is lost.
+    rig.until(28.5).await;
+    rig.cache.notice(&false_notice());
+    rig.until(29.0).await;
+    rig.source.commit(ORG, &[]);
+    rig.until(30.5).await;
+    let named = lock(&rig.cache.inner.state).entries[&ORG].named;
+    assert_eq!((named.seq, named.route_seq), (1, 1));
+    rig.source.open();
+    rig.until(30.6).await;
+    assert_eq!(rig.source.loads_of(ORG), 2);
+    assert!(rig.frozen(ORG), "the load does not hold the change");
+    rig.until(36.0).await;
+    assert!(!rig.frozen(ORG) && !rig.has_bot(ORG).await);
 }
 
 #[tokio::test(start_paused = true)]

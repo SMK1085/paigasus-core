@@ -309,7 +309,8 @@ rules below need one view of them.
 - `polled`: true while the last changes call gave `UNIMPLEMENTED` (section 10).
 - `resets`: a counter of the resets (8.2).
 - Each entry: `routes`, `epoch`, `as_of` (from the answer), `loaded_at` (before the call, as today),
-  `last_read`, `named` (the highest `seq` and `route_seq` that a notice gave for it), and
+  `last_read`, `named` (the highest `seq` and `route_seq` that a notice gave for it), the part of
+  `named` that the feed gave, the time at which an event last raised `named`, and
   `frozen_at`: nothing, or the time at which the gateway last knew that the entry was current.
 
 An entry is **covered** when its epoch is not empty and is the epoch of the cursor, and `polled` is
@@ -331,14 +332,18 @@ At the start of the gateway, then every `refresh` (30 s), and on a request (8.8)
    change during the call (a load can find a reset, 8.4 rule 3). Else drop the answer and start the
    pass again.
 4. Each good answer clears `polled` first. An answer with changes: apply a notice (8.3) for each row,
-   then set the cursor to `next_seq`.
+   then set the cursor to `next_seq`. An answer with a row whose `seq` is above `next_seq`, or whose
+   `route_seq` is above its `seq`, is not good: it is a failed call with the result `decode`.
 5. A reset answer to a request **with** a cursor: add 1 to `resets`. For each entry: set `frozen_at`
    to its `current_at` if it is not frozen, and clear `named`. Then set the cursor.
 6. A reset answer to a request **with no** cursor: set the cursor. No entry can be covered at that
    time (8.4, rule 2), so nothing else changes.
 7. After the last page: set `verified_at` to the start time of the pass. `polled` is already clear
    (rule 4): while it is set, no entry is covered, so the notices would do nothing and the cursor
-   would move over a change.
+   would move over a change. Then, for each entry with a `named` above the last `next_seq`: when an
+   event raised it before the start of the pass, set `named` to what the feed gave. A number that an
+   event raised during the pass stays, because its change can be newer than the head that the pass
+   read. This clears no `frozen_at`: the next load does that, by rule 5 of 8.4.
 8. A failed call: count it and write one log line. `UNIMPLEMENTED` sets `polled`. Change nothing else.
 9. Set the gauges.
 
@@ -356,7 +361,9 @@ Only for an org with a **covered** entry, and only with the epoch of the cursor:
 - Else: nothing.
 
 For an org with no entry, or an entry that is not covered: nothing. An event never moves the cursor
-and never sets `verified_at`. An event with a different epoch, or one that does not parse, asks for
+and never sets `verified_at`. Its number counts only until a complete pass that started after it does not
+confirm it (8.2, rule 7). So an event with a number that the agent host never gave, or that a restore took
+away, costs at most the time of a lost event (section 4) and one `failure_pause`. An event with a different epoch, or one that does not parse, asks for
 a pull and changes nothing else.
 
 ### 8.4 The loads
@@ -467,6 +474,10 @@ a number above `entry.as_of` and at or below the cursor is in `named`. Let a cha
   start, not the cursor of the end: a pull can move the cursor up while the load runs, and a lower
   number is then normal (a < n above). After the reset the cursor is the head of that answer, and
   each later load reads a head of at least that number, so the reset does not repeat.
+- A pass drops the number of an event (rule 7 of 8.2) only when it is above the head that the pass
+  read, and the event came before the pass. The commit of a real event is before the event, so its
+  number is not above that head. If it is, the head went back, or the next pass names the change: the
+  cursor is below it. What the feed gave stays in `named`.
 - An agent host with no numbers gives entries that are not covered. The 30 s poll of class 2 keeps
   them current, as today.
 
@@ -565,6 +576,7 @@ The gateway still makes at most 8 route calls at the same time, plus one changes
 | The database of the agent host is restored, and the head is now below the cursor | The next pull gets a reset answer, or the next load gives a number below the cursor of its start (8.4, rule 3). The first of the two is the reset. In the covered mode a repair read starts each 2 s, so normally a load is first. Each entry is frozen and loaded again through 4 places. With more than about 1200 / (answer time) orgs, the other streams end. A restart of the gateway, the simple way to do the same, ends each stream. |
 | A restore, and then more new changes than the restore lost, before the next pull and the next load | The head is above the cursor again, and the gateway sees no reset. So the runbook step of a restore sets a new epoch: `UPDATE agent_route_head SET epoch = gen_random_uuid()`. |
 | A failover to a database replica that lost commits, with no operator | As the two rows above, but nobody sets the epoch. When new changes pass the cursor before the next pull and the next load, the repair read is the only control: 2.8 hours at 5000 orgs. The runbook says: after such a failover, set a new epoch. |
+| An event has the right epoch and a number above the head, for example from before a restore | The entry is frozen, and no load reaches the number. The next complete pull drops it (8.2, rule 7), and the next load makes the entry current. |
 | One org cannot be loaded (a decode error) and it has a route change | Its entry is frozen and serves for the rest of its 300 s. Then it fails closed. The other orgs are not affected. |
 | Polled or frozen entries whose loads fail at once, and not because of the link | Known limit: the queue tries each such org again each 5 s, so 5000 such orgs give up to 1000 calls each second (calculated, not measured). |
 | The cache is full and drops an entry | As today. |
@@ -785,3 +797,8 @@ fact of 5.2 was no longer true. The owner was not asked.
 
 Implementation (review of the pull request): a pull that overtakes the first load of an org moves the upper
 limit by at most `load_timeout` (4); found by the automated review, with no change of the rules.
+
+Implementation (code review of the pull request): a complete pull drops the number of an older event that is
+above the head, and a row of the feed above the head of its answer is refused (8.1, 8.2, 8.3, 8.4, 9); found
+by the code review: one event with a number that the agent host never gave held an org closed with no time
+limit.

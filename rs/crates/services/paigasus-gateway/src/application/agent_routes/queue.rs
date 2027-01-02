@@ -14,7 +14,7 @@ use tokio::task::JoinSet;
 use tokio::time::Instant;
 use uuid::Uuid;
 
-use super::{Entry, Failure, Feed, Inner, lock};
+use super::{Entry, Failure, Feed, Inner, NoticeFrom, lock};
 use crate::domain::agent_routes::{RouteChanges, RouteCursor};
 
 /// How many reloads run at the same time.
@@ -95,6 +95,10 @@ fn check(cursor: Option<&RouteCursor>, answer: &RouteChanges) -> Result<(), Fail
     }
     if answer.next_seq < cursor.seq {
         return Err(Failure::new("decode", "next_seq is below the cursor"));
+    }
+    // No load reaches such a number, so its entry would stay frozen.
+    if answer.changes.iter().any(|c| c.seq > answer.next_seq || c.route_seq > c.seq) {
+        return Err(Failure::new("decode", "a change has a number above next_seq, or a route_seq above its seq"));
     }
     // Without this, a faulty agent host would hold the pull in a loop.
     if !answer.complete && answer.next_seq == cursor.seq {
@@ -211,7 +215,7 @@ impl Inner {
             *reset = true;
         }
         for change in &answer.changes {
-            work |= state.name(change.org, change.seq, change.route_seq);
+            work |= state.name(change.org, change.seq, change.route_seq, NoticeFrom::Feed);
         }
         if work {
             self.work.notify_one();
@@ -223,6 +227,7 @@ impl Inner {
         if !answer.complete {
             return Ok(Page::More);
         }
+        state.drop_unconfirmed(answer.next_seq, started);
         state.feed.verified_at = Some(started);
         Ok(Page::Last)
     }

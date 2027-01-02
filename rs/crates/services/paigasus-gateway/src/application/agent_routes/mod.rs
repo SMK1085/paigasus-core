@@ -146,6 +146,23 @@ struct Named {
     route_seq: i64,
 }
 
+impl Named {
+    /// `true` when a number is higher now.
+    fn raise(&mut self, seq: i64, route_seq: i64) -> bool {
+        let before = (self.seq, self.route_seq);
+        self.route_seq = self.route_seq.max(route_seq);
+        self.seq = self.seq.max(seq).max(route_seq);
+        before != (self.seq, self.route_seq)
+    }
+}
+
+/// Who gives a change notice.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NoticeFrom {
+    Feed,
+    Event,
+}
+
 struct Entry {
     routes: Arc<OrgAgentRoutes>,
     /// The epoch of the answer. Empty: the agent host has no change numbers.
@@ -155,7 +172,12 @@ struct Entry {
     /// The time before the call of the load.
     loaded_at: Instant,
     last_read: Instant,
+    /// From the feed and from the events.
     named: Named,
+    /// The part of `named` that the feed gave.
+    fed: Named,
+    /// When an event last raised `named`.
+    event_at: Option<Instant>,
     /// Set while the routes can be different from the registry: the time at which the gateway last knew that
     /// the entry was current.
     frozen_at: Option<Instant>,
@@ -179,12 +201,21 @@ impl Entry {
             loaded_at: started,
             last_read: started,
             named: Named::default(),
+            fed: Named::default(),
+            event_at: None,
             frozen_at: None,
             reloading: None,
             paused_until: None,
             failures: 0,
             reloaded: watch::Sender::new(()),
         }
+    }
+
+    /// The numbers of before do not compare with the next ones.
+    fn forget_numbers(&mut self) {
+        self.named = Named::default();
+        self.fed = Named::default();
+        self.event_at = None;
     }
 
     /// The next load will probably fail too, and a load that times out holds its place for its complete time. One
@@ -282,18 +313,39 @@ impl State {
         self.feed.resets += 1;
         for entry in self.entries.values_mut() {
             entry.frozen_at = Some(self.feed.current_at(entry));
-            entry.named = Named::default();
+            entry.forget_numbers();
+        }
+    }
+
+    /// The end of a complete pass that started at `started` and read the feed to the number `head`. An event can have
+    /// a number that the agent host never gave, or that a restore of its database took away. No load reaches such a
+    /// number, so the entry would stay frozen. The feed is the truth: an entry with a number above the head gets the
+    /// numbers of the feed back. An event that came after the start can be newer than the head, so its number stays.
+    ///
+    /// This clears no `frozen_at`: only a load proves that the entry is current, and a reset can have frozen it too.
+    fn drop_unconfirmed(&mut self, head: i64, started: Instant) {
+        for entry in self.entries.values_mut() {
+            if entry.named.seq > head && entry.event_at.is_some_and(|at| at < started) {
+                entry.named = entry.fed;
+                entry.event_at = None;
+            }
         }
     }
 
     /// A change notice for `org` with the epoch of the cursor: a row of the feed, or an event. `true` when the
     /// entry must be loaded again.
-    fn name(&mut self, org: Uuid, seq: i64, route_seq: i64) -> bool {
+    fn name(&mut self, org: Uuid, seq: i64, route_seq: i64, from: NoticeFrom) -> bool {
         let Some(entry) = self.entries.get_mut(&org).filter(|e| self.feed.covers(e)) else {
             return false;
         };
-        entry.named.route_seq = entry.named.route_seq.max(route_seq);
-        entry.named.seq = entry.named.seq.max(seq).max(route_seq);
+        let raised = entry.named.raise(seq, route_seq);
+        match from {
+            NoticeFrom::Feed => {
+                entry.fed.raise(seq, route_seq);
+            }
+            NoticeFrom::Event if raised => entry.event_at = Some(Instant::now()),
+            NoticeFrom::Event => {}
+        }
         if entry.as_of < entry.named.route_seq {
             entry.frozen_at = Some(self.feed.current_at(entry));
         }
@@ -561,7 +613,7 @@ impl Inner {
         entry.failures = 0;
         if !numbered {
             // The numbers of two epochs do not compare.
-            entry.named = Named::default();
+            entry.forget_numbers();
         }
         let routes_are_behind = other_epoch || across_reset || as_of < entry.named.route_seq;
         entry.frozen_at = routes_are_behind.then(|| entry.frozen_at.unwrap_or(start.at));
@@ -710,7 +762,7 @@ impl AgentRouteCache {
             inner.ask_pull(state);
             return false;
         }
-        let behind = state.name(notice.org, notice.seq, notice.route_seq);
+        let behind = state.name(notice.org, notice.seq, notice.route_seq, NoticeFrom::Event);
         if behind {
             inner.work.notify_one();
         }
