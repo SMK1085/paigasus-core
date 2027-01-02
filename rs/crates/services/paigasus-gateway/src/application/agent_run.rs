@@ -755,7 +755,7 @@ mod tests {
     use crate::application::agent_call::CallFacts;
     use crate::application::agent_routes::AgentRouteSettings;
     use crate::domain::agent_call::CredentialType;
-    use crate::domain::agent_routes::{AgentRouteSource, AgentSourceError, OrgAgentRoutes, SealedAgentCredential};
+    use crate::domain::agent_routes::{AgentRouteSource, AgentSourceError, OrgAgentRoutes, OrgRouteLoad, RouteChanges, RouteCursor, SealedAgentCredential};
     use crate::domain::decision_log::OsEntropy;
     use crate::domain::limits::SystemClock;
     use crate::domain::model_routes::SealedSecret;
@@ -823,7 +823,7 @@ mod tests {
 
     #[async_trait::async_trait]
     impl AgentRouteSource for Source {
-        async fn routes(&self, _: Uuid) -> Result<OrgAgentRoutes, AgentSourceError> {
+        async fn routes(&self, _: Uuid) -> Result<OrgRouteLoad, AgentSourceError> {
             let mut routes = OrgAgentRoutes::default();
             match &*self.0.lock().unwrap() {
                 Registry::Down => return Err(AgentSourceError::Unavailable("down".to_owned())),
@@ -834,7 +834,15 @@ mod tests {
                     routes.insert(AgentRoute::clone(route));
                 }
             };
-            Ok(routes)
+            Ok(OrgRouteLoad {
+                routes,
+                epoch: String::new(),
+                as_of_seq: 0,
+            })
+        }
+
+        async fn changes(&self, _: Option<&RouteCursor>) -> Result<RouteChanges, AgentSourceError> {
+            Err(AgentSourceError::Unsupported)
         }
     }
 

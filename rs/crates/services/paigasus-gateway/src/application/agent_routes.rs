@@ -182,8 +182,8 @@ impl Inner {
         let _permit = self.permits.acquire().await.ok()?;
         let started = Instant::now();
         let result = match tokio::time::timeout(self.settings.load_timeout, self.source.routes(org)).await {
-            Ok(Ok(routes)) => {
-                let routes = Arc::new(routes);
+            Ok(Ok(load)) => {
+                let routes = Arc::new(load.routes);
                 let mut entries = lock(&self.entries);
                 let last_read = entries.get(&org).map_or(started, |e| e.last_read);
                 let changed = entries.get(&org).is_some_and(|e| e.routes != routes);
@@ -387,7 +387,7 @@ mod tests {
     use metrics_util::debugging::DebuggingRecorder;
 
     use super::*;
-    use crate::domain::agent_routes::{AgentProtocol, EntryPath};
+    use crate::domain::agent_routes::{AgentProtocol, EntryPath, OrgRouteLoad, RouteChanges, RouteCursor};
     use crate::test_support::{counter as counter_value, gauge as gauge_value};
 
     const ORG: Uuid = Uuid::from_u128(0xa1);
@@ -428,7 +428,7 @@ mod tests {
 
     #[async_trait::async_trait]
     impl AgentRouteSource for FakeSource {
-        async fn routes(&self, _org: Uuid) -> Result<OrgAgentRoutes, AgentSourceError> {
+        async fn routes(&self, _org: Uuid) -> Result<OrgRouteLoad, AgentSourceError> {
             self.calls.fetch_add(1, Ordering::SeqCst);
             tokio::time::sleep(self.delay).await;
             let mode = self.mode.lock().unwrap().clone();
@@ -449,12 +449,20 @@ mod tests {
                             sealed_credential: None,
                         }));
                     }
-                    Ok(routes)
+                    Ok(OrgRouteLoad {
+                        routes,
+                        epoch: String::new(),
+                        as_of_seq: 0,
+                    })
                 }
                 Mode::Fail(e) => Err(e),
                 Mode::Hang => std::future::pending().await,
                 Mode::Panic => panic!("a test panic of the source"),
             }
+        }
+
+        async fn changes(&self, _: Option<&RouteCursor>) -> Result<RouteChanges, AgentSourceError> {
+            Err(AgentSourceError::Unsupported)
         }
     }
 
