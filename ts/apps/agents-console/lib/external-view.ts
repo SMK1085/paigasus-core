@@ -107,10 +107,10 @@ const SIGNALS: ReadonlyMap<AgentFrameworkSignal, FrameworkSignal> = new Map([
 
 function shownFrameworkOf(agent: ExternalAgent): ShownFramework | null {
   const effective = agent.effectiveFramework;
-  if (effective === undefined) return null;
+  if (effective === undefined || effective.source === AgentFrameworkSource.UNSPECIFIED) return null;
   if (effective.source === AgentFrameworkSource.DECLARED) return { kind: 'declared', name: effective.framework };
   if (effective.source === AgentFrameworkSource.NONE) return { kind: 'unknown', why: 'no-observation' };
-  if (effective.source !== AgentFrameworkSource.DETECTED) return null;
+  if (effective.source !== AgentFrameworkSource.DETECTED) return { kind: 'unmarked', name: effective.framework };
   if (effective.framework === UNKNOWN_FRAMEWORK) return { kind: 'unknown', why: 'not-identified' };
   const detection = agent.observation?.framework;
   return { kind: 'detected', name: effective.framework, confidence: detection === undefined ? null : confidenceOf(detection.confidence) };

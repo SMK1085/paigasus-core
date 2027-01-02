@@ -13,7 +13,7 @@ import { Untrusted } from './untrusted';
 /** The mark of the source of a value. An unknown value has none. */
 function sourceText(framework: ShownFramework): string | null {
   if (framework.kind === 'declared') return EXTERNAL_FRAMEWORK_COPY.declared;
-  if (framework.kind === 'unknown') return null;
+  if (framework.kind === 'unknown' || framework.kind === 'unmarked') return null;
   return framework.confidence === null ? EXTERNAL_FRAMEWORK_COPY.detected : `${EXTERNAL_FRAMEWORK_COPY.detected}, ${framework.confidence} confidence`;
 }
 
@@ -23,7 +23,7 @@ export function ExternalAgentFramework({ framework }: { readonly framework: Show
   return (
     <>
       <Untrusted>{frameworkName(framework.name)}</Untrusted>
-      <span className="text-muted-foreground block text-xs">{sourceText(framework)}</span>
+      {framework.kind === 'unmarked' ? null : <span className="text-muted-foreground block text-xs">{sourceText(framework)}</span>}
     </>
   );
 }

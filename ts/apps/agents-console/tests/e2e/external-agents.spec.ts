@@ -1135,6 +1135,8 @@ test('an admin sets the framework by hand, and clears it', async ({ page, harnes
   expect(requests(harness, 'SetDeclaredFramework')).toHaveLength(0);
 
   await frameworkDialog(page).getByLabel('Framework').selectOption('langgraph');
+  // The text about the old value goes away with the new selection.
+  await expect(frameworkDialog(page)).not.toContainText('Select a framework or enter a name.');
   await frameworkDialog(page).getByRole('button', { name: 'Set framework' }).click();
   await expect(toasts(page)).toContainText('The framework is set.');
   await expect(frameworkDialog(page)).toHaveCount(0);

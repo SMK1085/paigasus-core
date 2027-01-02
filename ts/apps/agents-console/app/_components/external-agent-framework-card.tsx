@@ -96,7 +96,7 @@ export function ExternalFrameworkCard({ framework, archived, control }: External
     <SectionCard title="Framework" data-testid="external-agent-framework" actions={control}>
       <div className="flex flex-col gap-4">
         <div className="flex flex-col gap-1 text-sm">
-          <div data-testid="external-framework-shown">
+          <div className="min-w-0 wrap-anywhere" data-testid="external-framework-shown">
             <ExternalAgentFramework framework={shown} />
           </div>
           {shown.kind === 'unknown' ? (

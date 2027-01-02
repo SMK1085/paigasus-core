@@ -308,7 +308,7 @@ export function createFakeExternalAgents(options: FakeExternalAgentsOptions): Fa
     observation: {
       ...agent.observation,
       ...(frameworks && agent.detection !== undefined ? { framework: detectionMessage(agent.detection) } : {}),
-      ...(frameworks ? { frameworkHistory: agent.history.map(pastMessage) } : {}),
+      ...(frameworks && agent.history.length > 0 ? { frameworkHistory: agent.history.map(pastMessage) } : {}),
     },
     ...(frameworks ? { declaredFramework: agent.declaredFramework, effectiveFramework: effectiveFramework(agent.declaredFramework, agent.detection) } : {}),
   });

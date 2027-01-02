@@ -56,6 +56,8 @@ export function ExternalAgentFrameworkControl(props: ExternalAgentFrameworkProps
   const [version, setVersion] = useState(props.version);
   const [selected, setSelected] = useState('');
   const [custom, setCustom] = useState('');
+  /** The user changed a value after the last submit, so the text about the old value is false. */
+  const [typed, setTyped] = useState(false);
   const name = (selected === CUSTOM ? custom : selected).trim();
   const { hydrated, pending, open, change, outcome, message, messageRef, begin, close, confirm, closed } = useExternalChange<ExternalFrameworkChange, ChangeExternalResult>({
     initial: 'set',
@@ -69,7 +71,12 @@ export function ExternalAgentFrameworkControl(props: ExternalAgentFrameworkProps
     focusAfter,
   });
   const sets = change === 'set';
-  const wrong = sets && outcome?.kind === 'invalid' && outcome.field === 'framework' ? externalInvalidText(outcome) : null;
+  const wrongValue = sets && outcome?.kind === 'invalid' && outcome.field === 'framework';
+  const wrong = wrongValue && !typed ? externalInvalidText(outcome) : null;
+  const submit = (): void => {
+    setTyped(false);
+    confirm();
+  };
   const copy = EXTERNAL_FRAMEWORK_CHANGE_COPY[change];
   const isCustom = selected === CUSTOM;
   const changes: readonly ExternalFrameworkChange[] = props.archived ? [] : ['set', ...(props.declared === '' ? [] : (['clear'] as const))];
@@ -93,6 +100,7 @@ export function ExternalAgentFrameworkControl(props: ExternalAgentFrameworkProps
               setVersion(props.version);
               setSelected(props.declared === '' || isKnown(props.declared) ? props.declared : CUSTOM);
               setCustom(isKnown(props.declared) ? '' : props.declared);
+              setTyped(false);
               begin(kind, event.currentTarget);
             }}
           >
@@ -117,11 +125,11 @@ export function ExternalAgentFrameworkControl(props: ExternalAgentFrameworkProps
           <div role="alert" className="text-sm">
             {/* A wrong value shows at the field, so here it is only for a screen reader. */}
             <div {...(wrong === null ? {} : { className: 'sr-only' })}>
-              <ExternalChangeOutcome outcome={outcome} returnTo={props.returnTo} />
+              <ExternalChangeOutcome outcome={wrongValue && typed ? null : outcome} returnTo={props.returnTo} />
             </div>
           </div>
         }
-        onConfirm={confirm}
+        onConfirm={submit}
         onCloseAutoFocus={closed}
       >
         <p className="text-sm wrap-anywhere">
@@ -133,7 +141,7 @@ export function ExternalAgentFrameworkControl(props: ExternalAgentFrameworkProps
             className="flex flex-col gap-3"
             onSubmit={(event) => {
               event.preventDefault();
-              confirm();
+              submit();
             }}
           >
             <Field label={EXTERNAL_FRAMEWORK_COPY.select} htmlFor={SELECT_ID} {...(wrong === null || isCustom ? {} : { error: wrong })}>
@@ -143,7 +151,9 @@ export function ExternalAgentFrameworkControl(props: ExternalAgentFrameworkProps
                 {...(pending ? { 'aria-disabled': true } : {})}
                 onChange={(event) => {
                   // With no change of the state, React sets the select back to the sent value.
-                  if (!pending) setSelected(event.currentTarget.value);
+                  if (pending) return;
+                  setSelected(event.currentTarget.value);
+                  setTyped(true);
                 }}
               >
                 <option value="">{EXTERNAL_FRAMEWORK_COPY.selectNone}</option>
@@ -165,6 +175,7 @@ export function ExternalAgentFrameworkControl(props: ExternalAgentFrameworkProps
                   aria-required="true"
                   onChange={(event) => {
                     setCustom(event.currentTarget.value);
+                    setTyped(true);
                   }}
                 />
               </Field>

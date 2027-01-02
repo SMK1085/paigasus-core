@@ -1002,4 +1002,17 @@ describe('the framework of an external agent', () => {
     expect(await undeclare('x')).toEqual(wrong);
     expect(methods()).toEqual([]);
   });
+
+  it('shows the name with no source mark for a source of a newer host', async () => {
+    world(
+      {},
+      {
+        getExternalAgent: () => ({ agent: { agentPrn: PRN, orgPrn: organizationPrn(ORG), label: 'planner', url: 'https://a.example.com/', effectiveFramework: { framework: 'strands', source: 99 } } }),
+      },
+    );
+    const html = text(card(await detail()));
+    expect(html).toContain('Strands');
+    expect(html).not.toContain('set by an admin');
+    expect(html).not.toContain('detected,');
+  });
 });

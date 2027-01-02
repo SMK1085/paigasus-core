@@ -32,6 +32,8 @@ export type FrameworkSignal = 'probe' | 'card' | 'ag-ui-stream' | 'user-agent' |
 /** The framework to show, with its source. */
 export type ShownFramework =
   | { readonly kind: 'declared'; readonly name: string }
+  /** A newer agent host gave a source that this console does not know. */
+  | { readonly kind: 'unmarked'; readonly name: string }
   | { readonly kind: 'detected'; readonly name: string; readonly confidence: FrameworkConfidence | null }
   /** `no-observation`: no report came. `not-identified`: the last report names no framework. */
   | { readonly kind: 'unknown'; readonly why: 'no-observation' | 'not-identified' };
