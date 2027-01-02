@@ -99,12 +99,18 @@ const AGENT_HOST_POSTGRES: Suite = Suite {
     },
 };
 
-/// A migrated database for this test and a pool on it. `None` when Docker is missing and the policy allows
-/// a skip.
+/// A migrated database for this test and a pool on it. In a nextest run it is on the server that the tests
+/// share. `None` when Docker is missing and the policy allows a skip.
 async fn migrated_postgres() -> Option<(TestPostgres, DatabaseConnection)> {
-    if let Some(shared) = AGENT_HOST_POSTGRES.connected().await {
-        return shared;
+    match AGENT_HOST_POSTGRES.connected().await {
+        Some(shared) => shared,
+        None => own_migrated_postgres().await,
     }
+}
+
+/// A container for this test only, with the migrations. Use it for a test that measures time. `None` as in
+/// [`migrated_postgres`].
+async fn own_migrated_postgres() -> Option<(TestPostgres, DatabaseConnection)> {
     let (node, url, db) = start_container("gateway_route_feed_pg", postgres_image, ConnectOptions::new).await?;
     Migrator::up(&db, None).await.expect("Migrator::up");
     Some((TestPostgres::own(node, url), db))
@@ -531,7 +537,7 @@ async fn a_credential_report_reaches_the_cache_and_does_not_end_the_stream() {
 
 #[tokio::test]
 async fn when_the_agent_host_stops_the_cache_fails_closed_and_recovers() {
-    let Some((_pg, db)) = migrated_postgres().await else { return };
+    let Some((_pg, db)) = own_migrated_postgres().await else { return };
     let keys = tempfile::tempdir().expect("a directory");
     let host = Host::start(&db, keys.path(), Arc::new(NoRouteEvents), any_port()).await;
     host.register().await;
