@@ -245,7 +245,7 @@ async fn load_row(db: &DatabaseConnection, id: Uuid) -> event_outbox::Model {
 }
 
 /// Runs one tick in `mode` against one row whose publish fails permanently, with a retry budget
-/// far from exhausted, and asserts that the row is parked.
+/// far from exhausted, and asserts that the row is parked and logged as such.
 async fn assert_a_permanent_failure_parks_on_the_first_tick(mode: TickMode) {
     let Some((_pg, db)) = support::start_migrated_postgres().await else { return };
     let id = Uuid::from_u128(1);
@@ -256,8 +256,11 @@ async fn assert_a_permanent_failure_parks_on_the_first_tick(mode: TickMode) {
         permanent: HashSet::from([id]),
         ..SelectivePublisher::default()
     };
+    let (logs, _logs_guard) = paigasus_logging::test_support::capture_logs();
     let report = relay.tick_with(&publisher, mode).await.expect("tick succeeds");
     assert_eq!((report.drained, report.failures, report.parked, report.parked_permanent), (1, 1, 1, 1));
+    let text = logs.text();
+    assert!(text.contains("outbox event parked at once (permanent publish error)"), "{text}");
 
     let row = load_row(&db, id).await;
     assert!(row.parked);

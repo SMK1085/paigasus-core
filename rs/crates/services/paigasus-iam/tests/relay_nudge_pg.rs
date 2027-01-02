@@ -15,7 +15,8 @@
 //!   retry budget (D13, AC6) — asserted BOTH at `tick_with` level and through the real `run` loop,
 //!   because only the latter pins which `TickMode` the notify path actually chooses;
 //! * one wakeup drains a backlog deeper than one batch (D9, AC4) and stops when nothing publishes
-//!   (D9, AC5);
+//!   (D9, AC5), while a batch of permanent failures does not stop it (SMA-490);
+//! * two relays on one database park and publish each row once (SMA-490);
 //! * `PgOutboxListener` survives an unreachable database (D7, AC8) and a killed backend (D15,
 //!   AC8);
 //! * `[outbox].wake_on_commit = false` gates the WRITER, not just the listener (D11, AC10);
@@ -33,8 +34,9 @@
 
 mod support;
 
-use std::sync::Arc;
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -91,6 +93,36 @@ impl EventPublisher for CountingAlwaysFailingPublisher {
     async fn publish(&self, _ev: &DomainEvent) -> Result<(), PublishError> {
         self.count.fetch_add(1, Ordering::SeqCst);
         Err(Box::<dyn std::error::Error + Send + Sync>::from("always fails").into())
+    }
+}
+
+/// A publisher that fails by event id: [`PublishError::Permanent`] for the ids in `permanent`, a
+/// `Backend` error for the ids in `backend`. It records every other event as published (copied
+/// from `relay_pg.rs::SelectivePublisher`, with a `published()` accessor).
+#[derive(Default)]
+struct SelectivePublisher {
+    permanent: HashSet<Uuid>,
+    backend: HashSet<Uuid>,
+    published: Mutex<Vec<Uuid>>,
+}
+
+impl SelectivePublisher {
+    fn published(&self) -> Vec<Uuid> {
+        self.published.lock().unwrap().clone()
+    }
+}
+
+#[async_trait]
+impl EventPublisher for SelectivePublisher {
+    async fn publish(&self, ev: &DomainEvent) -> Result<(), PublishError> {
+        if self.permanent.contains(&ev.id) {
+            return Err(PublishError::Permanent(Box::new(std::io::Error::other("payload too large"))));
+        }
+        if self.backend.contains(&ev.id) {
+            return Err(PublishError::Backend(Box::new(std::io::Error::other("broker away"))));
+        }
+        self.published.lock().unwrap().push(ev.id);
+        Ok(())
     }
 }
 
@@ -421,6 +453,168 @@ async fn a_totally_failing_publisher_stops_the_backlog_continuation() {
 
     let _ = tx.send(());
     tokio::time::timeout(Duration::from_secs(10), handle).await.expect("run exits").expect("no panic");
+}
+
+/// Seeds one row per id `1..=n` and returns the ids in the order the relay drains them.
+async fn seed_backlog(db: &DatabaseConnection, n: u128) -> Vec<Uuid> {
+    let ids: Vec<Uuid> = (1..=n).map(Uuid::from_u128).collect();
+    for id in &ids {
+        seed_row(db, *id, Utc::now()).await;
+    }
+    ids
+}
+
+/// Spawns `relay`'s run loop with exactly one wake permit. Send on the returned channel to stop it.
+fn run_with_one_nudge(relay: OutboxRelay, publisher: Arc<dyn EventPublisher>) -> (oneshot::Sender<()>, tokio::task::JoinHandle<()>) {
+    let wake = Arc::new(Notify::new());
+    wake.notify_one();
+    let (tx, rx) = oneshot::channel::<()>();
+    let handle = tokio::spawn(async move {
+        relay
+            .run(publisher, wake, async move {
+                let _ = rx.await;
+            })
+            .await;
+    });
+    (tx, handle)
+}
+
+/// SMA-490: rows that park for a permanent failure count as progress, so a full batch of them
+/// does not leave the never-attempted rows behind it waiting for the poll.
+#[tokio::test]
+async fn a_full_batch_of_poison_rows_does_not_stop_the_continuation() {
+    let Some((_pg, db)) = support::start_migrated_postgres().await else { return };
+    let ids = seed_backlog(&db, 4).await;
+    let (poison, healthy) = ids.split_at(2);
+
+    let relay = OutboxRelay::new(db.clone(), Duration::from_secs(600), 2, 60).with_wake_debounce(Duration::from_millis(1));
+    let publisher = Arc::new(SelectivePublisher {
+        permanent: poison.iter().copied().collect(),
+        ..SelectivePublisher::default()
+    });
+    let (tx, handle) = run_with_one_nudge(relay, publisher.clone());
+
+    wait_until(Duration::from_secs(30), || publisher.published().len() >= healthy.len()).await;
+    // Stopped before the rows are read: the fake records an event before its tick commits, and
+    // shutdown lets that tick finish (D10).
+    let _ = tx.send(());
+    tokio::time::timeout(Duration::from_secs(10), handle).await.expect("run exits").expect("no panic");
+
+    assert_eq!(publisher.published(), healthy, "a full batch of poison rows stopped the continuation");
+    for id in healthy {
+        assert!(row(&db, *id).await.published_at.is_some(), "healthy row {id} must be marked published");
+    }
+    for id in poison {
+        let poisoned = row(&db, *id).await;
+        assert!(poisoned.parked, "poison row {id} must be parked");
+        assert_eq!(poisoned.attempts, 1, "poison row {id} must park on its first attempt");
+    }
+}
+
+/// The other half of the rule above: a full batch of transient failures looks like an outage, so
+/// the rows behind it must stay unattempted.
+#[tokio::test]
+async fn a_full_batch_of_transient_failures_still_stops_the_continuation() {
+    let Some((_pg, db)) = support::start_migrated_postgres().await else { return };
+    let ids = seed_backlog(&db, 4).await;
+    let (failing, healthy) = ids.split_at(2);
+
+    let relay = OutboxRelay::new(db.clone(), Duration::from_secs(600), 2, 60).with_wake_debounce(Duration::from_millis(1));
+    let publisher = Arc::new(SelectivePublisher {
+        backend: failing.iter().copied().collect(),
+        ..SelectivePublisher::default()
+    });
+    let (tx, handle) = run_with_one_nudge(relay, publisher.clone());
+
+    // Positive half: the first batch is attempted and committed.
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while row(&db, failing[0]).await.attempts == 0 {
+        assert!(std::time::Instant::now() < deadline, "the nudge never started a tick");
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    // Negative half: nothing more may follow.
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let _ = tx.send(());
+    tokio::time::timeout(Duration::from_secs(10), handle).await.expect("run exits").expect("no panic");
+
+    assert!(publisher.published().is_empty(), "the continuation kept going after a full batch of transient failures");
+    for id in failing {
+        let failed = row(&db, *id).await;
+        assert_eq!((failed.attempts, failed.parked), (1, false), "transient row {id} must wait for the poll");
+    }
+    for id in healthy {
+        let untouched = row(&db, *id).await;
+        assert_eq!((untouched.attempts, untouched.published_at), (0, None), "row {id} must not be attempted");
+    }
+}
+
+/// With `max_attempts = 1` every transient failure parks its row. Those parks are not progress:
+/// counting them would let one outage dead-letter the whole never-attempted backlog.
+#[tokio::test]
+async fn max_attempts_of_one_does_not_let_an_outage_park_the_backlog() {
+    let Some((_pg, db)) = support::start_migrated_postgres().await else { return };
+    let ids = seed_backlog(&db, 4).await;
+
+    let relay = OutboxRelay::new(db.clone(), Duration::from_secs(600), 2, 1).with_wake_debounce(Duration::from_millis(1));
+    let publisher = Arc::new(CountingAlwaysFailingPublisher::default());
+    let (tx, handle) = run_with_one_nudge(relay, publisher.clone());
+
+    wait_until(Duration::from_secs(30), || publisher.count() >= 2).await;
+    // A fixed wait, as in `a_totally_failing_publisher_stops_the_backlog_continuation`.
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let _ = tx.send(());
+    tokio::time::timeout(Duration::from_secs(10), handle).await.expect("run exits").expect("no panic");
+
+    let mut state = Vec::new();
+    for id in &ids {
+        let r = row(&db, *id).await;
+        state.push((r.attempts, r.parked));
+    }
+    assert_eq!(state, [(1, true), (1, true), (0, false), (0, false)], "one nudge must attempt one batch only");
+}
+
+// --- Two relays on one database ---------------------------------------------------------------
+
+/// Two relays that tick at the same time park each poison row once and publish each healthy row
+/// once.
+#[tokio::test]
+async fn two_relays_park_and_publish_each_row_once() {
+    let Some((_pg, db)) = support::start_migrated_postgres().await else { return };
+    let ids = seed_backlog(&db, 10).await;
+    let (poison, healthy) = ids.split_at(4);
+
+    let first = OutboxRelay::new(db.clone(), Duration::from_secs(600), 2, 60);
+    let second = OutboxRelay::new(db.clone(), Duration::from_secs(600), 2, 60);
+    let publisher = SelectivePublisher {
+        permanent: poison.iter().copied().collect(),
+        ..SelectivePublisher::default()
+    };
+
+    let (mut drained, mut parked) = (0, 0);
+    loop {
+        let (a, b) = tokio::join!(first.tick_with(&publisher, TickMode::All), second.tick_with(&publisher, TickMode::All));
+        let (a, b) = (a.expect("first relay's tick"), b.expect("second relay's tick"));
+        if a.drained + b.drained == 0 {
+            break;
+        }
+        drained += a.drained + b.drained;
+        parked += a.parked + b.parked;
+        assert!(drained <= ids.len() as u64, "a row was drained twice");
+    }
+    // From the reports, not only from the rows: two relays that both park one row from the same
+    // `attempts = 0` read leave `attempts = 1` behind.
+    assert_eq!((drained, parked), (10, 4), "each row must be drained once and each poison row parked once");
+
+    for id in poison {
+        let poisoned = row(&db, *id).await;
+        assert_eq!((poisoned.attempts, poisoned.parked), (1, true), "poison row {id}");
+    }
+    for id in healthy {
+        assert!(row(&db, *id).await.published_at.is_some(), "healthy row {id} must be marked published");
+    }
+    let mut published = publisher.published();
+    published.sort_unstable();
+    assert_eq!(published, healthy, "each healthy event must reach the publisher exactly once");
 }
 
 // --- D7/D15: the listener's failure modes ----------------------------------------------------
