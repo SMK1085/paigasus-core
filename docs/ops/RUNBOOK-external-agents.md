@@ -271,7 +271,10 @@ gives each change a number. The gateway learns of a change in two ways:
 | A change with no number, for example SQL by hand | (organizations in memory) × 2 s: 2.8 hours at 5000 organizations. |
 
 - While the gateway cannot load a changed organization, it uses the old routes for new calls. So in the worst case, a
-  disabled agent stays callable for 300 s.
+  disabled agent stays callable for 300 s. In this time, each new call for that organization waits up to 3 s for the new
+  routes before it gets the old ones. After a reset
+  ([After a restore or a failover of the agent host database](#after-a-restore-or-a-failover-of-the-agent-host-database)),
+  this holds for each organization that still waits for its load.
 - The last row is the **repair read**: each 2 s, the gateway loads the organization with the oldest routes again. With
   few organizations in memory, this read can find a change before the change feed does. So a fast change is no proof
   that the event works.

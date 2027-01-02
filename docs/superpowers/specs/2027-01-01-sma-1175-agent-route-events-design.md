@@ -457,6 +457,11 @@ a number above `entry.as_of` and at or below the cursor is in `named`. Let a cha
 A lookup never starts a load for an org that has an entry. So an outage, and the time after it, give
 no load for each lookup.
 
+**The cost of the wait.** While a changed org cannot be loaded, each new agent call for it waits the full
+`load_timeout` (3 s), also in a pause in which no reload can start. Then it gets the old routes, at most
+until 300 s after the gateway last knew that they were current, and after that time the error. After a
+reset, this holds for each org whose reload still waits in the queue.
+
 ### 8.6 An open stream (`ended`)
 
 The loop of today stays. Its deadline is `current_at + max_stale`, and it reads the deadline again
