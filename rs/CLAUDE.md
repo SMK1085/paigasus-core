@@ -6,6 +6,17 @@ The root CLAUDE.md holds the repo-wide rules and the two gate-checked blocks. --
 
 ## Cargo, the lockfile and nextest
 
+- **The debug build is small by default (SMA-1182). Do not remove `[profile.dev]` and
+  `[profile.test]` from `rs/Cargo.toml`.** They set `debug = "line-tables-only"`,
+  `strip = "debuginfo"` and no incremental cache for test builds, the values of `ci.yml`.
+  Measured: the test builds of the agent host (two feature sets) and the gateway were 231 GB of
+  `rs/target` before and are 19 GB now. Each other set of profile values or features is a second
+  full set in `target/debug/build`, and cargo removes none. So do not set `CARGO_PROFILE_*` or
+  `RUSTFLAGS` for one command only. For a debugger, set
+  `CARGO_PROFILE_DEV_DEBUG=full CARGO_PROFILE_DEV_STRIP=none` (and the `TEST` forms), and run
+  `cargo clean` after it. NOT measured on macOS: there the target rustflag `-C strip=none` of
+  `rs/.cargo/config.toml` comes after the profile's strip flag.
+
 - **Do not remove the macOS `-C strip=none` from `rs/.cargo/config.toml` until spec D6 holds
   (SMA-767).** rustc 1.95 strips a release Mach-O with `rust-objcopy`, and that leaves the string
   pool only 4-byte aligned when the indirect symbol count is odd. dyld on macOS 27 then rejects a

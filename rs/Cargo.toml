@@ -361,6 +361,31 @@ async-nats = { version = "0.53", default-features = false, features = [
 # expects a signature back (SMA-493 D8). Version tracks what async-nats 0.53 resolves.
 nkeys = "0.6.0"
 
+# SMA-1182: the debug build is small by default, on each host and not only in CI.
+# With cargo 1.100, `target/debug/build/<crate>/<hash>/out/` holds each compiled unit of a crate,
+# the test executables included. The agent host has 103 test executables. With full debug
+# information each one was about 710 MB. Each other set of settings or features gives a second
+# full set, and cargo removes none. One worktree reached 293 GB in two days.
+# MEASURED (cargo 1.100.0, Linux, clean target, `cargo test --no-run --locked`, each step added to
+# the last: agent host with `test-model`, agent host without it, gateway):
+#   before: 95 GB, 167 GB, 231 GB (53 GB of that under `incremental`)
+#   now:    7.9 GB, 13 GB, 19 GB (nothing under `incremental`)
+# The values are those of `ci.yml` (SMA-444, SMA-756, SMA-777). A build with no variables and a
+# build with the profile variables of `ci.yml` give the same units (0 crates compiled again).
+# A panic message keeps its file and line. A backtrace keeps the function names and loses file
+# and line. For a debugger, set `CARGO_PROFILE_DEV_DEBUG=full CARGO_PROFILE_DEV_STRIP=none`
+# (and the two `TEST` forms for a test build). That is a second full set in `target`.
+# `test` inherits from `dev`.
+[profile.dev]
+debug = "line-tables-only"
+strip = "debuginfo"
+
+# The incremental cache of the test builds was 11 GB for each set of settings, more than the
+# build itself (5.9 GB): each test executable is a crate of its own. `cargo build` and
+# `cargo check` keep their incremental cache, for the edit cycle.
+[profile.test]
+incremental = false
+
 # SMA-1016: the property and split-point tests of paigasus-gateway-core are CPU-bound. With no
 # optimization the suite took 7.5 to 15 minutes in CI. MEASURED on the development Mac: the test
 # `openai_p1_and_p2_hold` went from 18.8 s to 4.5 s of CPU, and

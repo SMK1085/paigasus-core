@@ -33,7 +33,8 @@ jobs:
     # cedar-policy + its crypto/parser tree (SMA-444) balloons the debug `target/` past even
     # the reclaimed headroom below → `rustc-LLVM ERROR: ... No space left on device` mid-link
     # of the paigasus-iam test binaries. Trim debug info to line tables (panic line numbers are
-    # retained) for the CI build+test profiles only — local dev builds keep full debuginfo.
+    # retained). Since SMA-1182 `rs/Cargo.toml` sets the same values for each host, so the
+    # variables below only repeat the profile. They stay, because the cache key names them.
     #
     # CARGO_INCREMENTAL=0 (SMA-777): CI does not keep a session of edits, so the incremental
     # cache under target/debug/incremental/ only made the saved Rust cache entry larger, and
