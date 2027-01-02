@@ -221,7 +221,11 @@ impl ExternalAgentService for Fake {
     ) -> Result<Response<pb::ListExternalAgentCredentialsToResealResponse>, Status> {
         let authorization = authorization_of(&request);
         let cursor = request.into_inner().cursor;
-        self.reseal_list_calls.lock().unwrap().push(ResealListCall { cursor, authorization });
+        self.reseal_list_calls.lock().unwrap().push(ResealListCall {
+            cursor,
+            authorization,
+            reseals_usage_export: false,
+        });
         play(&self.reseal_lists).await
     }
 

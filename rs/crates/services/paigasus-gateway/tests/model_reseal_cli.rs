@@ -1303,7 +1303,7 @@ async fn a_run_reseals_the_export_targets() {
             export_block(&(summary(2, 0, 0, 0, "0") + &old_keys(2)))
         )
     );
-    let flags = env.iam.reseals_usage_export();
+    let flags: Vec<bool> = env.iam.reseal_list_calls().into_iter().map(|c| c.reseals_usage_export).collect();
     assert!(!flags.is_empty() && flags.iter().all(|f| *f), "{flags:?}");
 
     let authorizations = env.exports.list_calls().into_iter().map(|c| c.authorization);
@@ -1399,6 +1399,43 @@ async fn a_changed_and_a_removed_target_are_counted() {
     assert!(out.stdout.ends_with(&export_block(&(summary(0, 1, 1, 0, "0") + &old_keys(2)))), "{}", out.stdout);
 }
 
+#[tokio::test]
+async fn the_export_run_reads_each_page() {
+    let env = Env::new().await;
+    env.script(vec![list(vec![])], vec![]);
+    let cursor = Uuid::from_u128(1).to_string();
+    let first = pb::ListUsageExportResealCandidatesResponse {
+        recipient_key_id: key_id(NEW).as_bytes().to_vec().into(),
+        candidates: vec![export_row(1)],
+        next_cursor: cursor.clone(),
+    };
+    env.script_exports(
+        vec![Scripted::Answer(first), export_list(vec![export_row(2)]), export_list(vec![])],
+        vec![export_written(GENERATION + 1)],
+    );
+    let out = env.reseal(&[]).await;
+    assert_eq!((out.code, out.stderr.as_str()), (Some(0), ""), "{}", out.stdout);
+    assert!(out.stdout.ends_with(&export_block(&(summary(2, 0, 0, 0, "0") + &old_keys(2)))), "{}", out.stdout);
+    let cursors: Vec<String> = env.exports.list_calls().into_iter().map(|c| c.cursor).collect();
+    assert_eq!(cursors, ["", &cursor, ""]);
+}
+
+/// A bad cursor that is read as "the last page" hides the rows of the next pages.
+#[tokio::test]
+async fn an_export_cursor_that_cannot_be_read_stops_the_run() {
+    let env = Env::new().await;
+    env.script(vec![list(vec![])], vec![]);
+    let bad = pb::ListUsageExportResealCandidatesResponse {
+        recipient_key_id: key_id(NEW).as_bytes().to_vec().into(),
+        candidates: vec![],
+        next_cursor: "canary-cursor".to_owned(),
+    };
+    env.script_exports(vec![Scripted::Answer(bad), export_list(vec![])], vec![]);
+    let out = env.reseal(&[]).await;
+    assert_eq!((out.code, env.export_calls()), (Some(2), (1, 0)), "{}", out.stderr);
+    assert!(out.stderr.contains("cursor"), "{}", out.stderr);
+}
+
 /// The marker row of IAM (SMA-1178) is no credential. The code that reads a model row did not
 /// change, so this is also what a command of an older release does.
 #[tokio::test]
@@ -1426,15 +1463,23 @@ async fn no_output_has_a_secret_an_endpoint_or_a_token() {
     env.script(vec![list(vec![])], vec![]);
     let mut unopenable = export_row(2);
     unopenable.generation = GENERATION + 3;
+    // The row that does not open comes first: the stop at the second row must not hide it.
     // `Env::command` refuses each output with "canary": the secret, the endpoint and the message
     // of a status all have that word, and the tokens are on its list.
-    for (lists, writes) in [
-        (vec![export_list(vec![export_row(1), unopenable])], vec![export_written(GENERATION + 9)]),
+    for ((lists, writes), (unopened, stop)) in [
+        (vec![export_list(vec![unopenable, export_row(1)])], vec![export_written(GENERATION + 9)]),
         (vec![export_list(vec![export_row(1)])], vec![fail(Code::Internal, None)]),
-    ] {
+    ]
+    .into_iter()
+    .zip([(Some(org_prn(Uuid::from_u128(2))), "unexpected generation"), (None, "failed with Internal")])
+    {
         env.script_exports(lists, writes);
         let out = env.reseal(&[]).await;
         assert_eq!(out.code, Some(2), "{}", out.stderr);
         assert!(!out.stderr.contains(EXPORT_PUBLIC_KEY), "{}", out.stderr);
+        assert!(out.stderr.contains(stop), "{}", out.stderr);
+        if let Some(org) = unopened {
+            assert!(out.stderr.contains(&format!("cannot reseal the usage export target of {org}: ")), "{}", out.stderr);
+        }
     }
 }

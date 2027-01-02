@@ -73,6 +73,8 @@ pub struct ResealListCall {
     pub cursor: String,
     /// The `authorization` metadata of the request, if any.
     pub authorization: Option<String>,
+    /// `false` for the agent host: its request has no such field.
+    pub reseals_usage_export: bool,
 }
 
 /// One call that reached `ResealModelCredential`. It has no `Debug`, because the request shows the
@@ -139,8 +141,6 @@ struct State {
     credential_calls: Mutex<Vec<ListCredentialsCall>>,
     reseal_lists: Script<pb::ListResealCandidatesResponse>,
     reseal_list_calls: Mutex<Vec<ResealListCall>>,
-    /// The `reseals_usage_export` of each reseal list request, in order.
-    reseals_usage_export: Mutex<Vec<bool>>,
     reseals: Script<pb::ResealModelCredentialResponse>,
     reseal_calls: Mutex<Vec<ResealCall>>,
 }
@@ -164,8 +164,8 @@ impl ModelService for Fake {
         self.0.reseal_list_calls.lock().unwrap().push(ResealListCall {
             cursor: message.cursor,
             authorization,
+            reseals_usage_export: message.reseals_usage_export,
         });
-        self.0.reseals_usage_export.lock().unwrap().push(message.reseals_usage_export);
         play(&self.0.reseal_lists).await
     }
 
@@ -295,7 +295,6 @@ impl FakeModelIam {
             credential_calls: Mutex::default(),
             reseal_lists: Mutex::default(),
             reseal_list_calls: Mutex::default(),
-            reseals_usage_export: Mutex::default(),
             reseals: Mutex::default(),
             reseal_calls: Mutex::default(),
         });
@@ -362,10 +361,6 @@ impl FakeModelIam {
     }
 
     /// The `ListResealCandidates` calls so far, oldest first.
-    pub fn reseals_usage_export(&self) -> Vec<bool> {
-        self.state.reseals_usage_export.lock().unwrap().clone()
-    }
-
     pub fn reseal_list_calls(&self) -> Vec<ResealListCall> {
         self.state.reseal_list_calls.lock().unwrap().clone()
     }

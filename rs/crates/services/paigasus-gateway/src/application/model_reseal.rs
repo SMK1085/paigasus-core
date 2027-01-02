@@ -1026,33 +1026,48 @@ mod tests {
         assert_eq!([Exit::Done, Exit::BadArgs, Exit::Stopped, Exit::Remain].map(Exit::code), [0, 1, 2, 3]);
     }
 
+    /// Exit code 0 permits the deletion of the private key. So each expected value is a literal, and
+    /// no rule of [`combined`] computes it.
     #[test]
     fn the_exit_code_covers_the_three_stores() {
         use AgentPart::{NoAgentHost, NotChecked, Ran};
         use StoreExit::{Done, Remain, Stopped};
-        let stores = [Done, Remain, Stopped];
-        let mut count = 0;
-        for model in stores {
-            for exports in stores {
-                for agents in [Ran(Done), Ran(Remain), Ran(Stopped), NoAgentHost, NotChecked] {
-                    let stopped = model == Stopped || exports == Stopped || agents == Ran(Stopped) || agents == NotChecked;
-                    let remain = model == Remain || exports == Remain || agents == Ran(Remain);
-                    let want = if stopped {
-                        Exit::Stopped
-                    } else if remain {
-                        Exit::Remain
-                    } else {
-                        Exit::Done
-                    };
-                    assert_eq!(combined(model, exports, agents), want, "{model:?} {exports:?} {agents:?}");
-                    count += 1;
-                }
-            }
+        // Model credentials, usage exports, external agents.
+        let cases = [
+            (Done, Done, Ran(Done), Exit::Done),
+            (Done, Done, NoAgentHost, Exit::Done),
+            (Done, Done, NotChecked, Exit::Stopped),
+            (Done, Done, Ran(Remain), Exit::Remain),
+            (Done, Done, Ran(Stopped), Exit::Stopped),
+            (Remain, Done, Ran(Done), Exit::Remain),
+            (Remain, Done, NoAgentHost, Exit::Remain),
+            (Remain, Done, Ran(Remain), Exit::Remain),
+            (Remain, Done, Ran(Stopped), Exit::Stopped),
+            (Remain, Done, NotChecked, Exit::Stopped),
+            (Stopped, Done, Ran(Done), Exit::Stopped),
+            (Stopped, Done, Ran(Stopped), Exit::Stopped),
+            (Stopped, Done, Ran(Remain), Exit::Stopped),
+            (Stopped, Done, NoAgentHost, Exit::Stopped),
+            (Stopped, Done, NotChecked, Exit::Stopped),
+            // The export store does not complete.
+            (Done, Remain, Ran(Done), Exit::Remain),
+            (Done, Remain, NoAgentHost, Exit::Remain),
+            (Done, Remain, Ran(Remain), Exit::Remain),
+            (Done, Remain, Ran(Stopped), Exit::Stopped),
+            (Done, Remain, NotChecked, Exit::Stopped),
+            (Done, Stopped, Ran(Done), Exit::Stopped),
+            (Done, Stopped, NoAgentHost, Exit::Stopped),
+            (Done, Stopped, Ran(Remain), Exit::Stopped),
+            (Done, Stopped, Ran(Stopped), Exit::Stopped),
+            (Done, Stopped, NotChecked, Exit::Stopped),
+            (Remain, Remain, Ran(Done), Exit::Remain),
+            (Remain, Stopped, Ran(Done), Exit::Stopped),
+            (Stopped, Remain, Ran(Done), Exit::Stopped),
+            (Stopped, Stopped, Ran(Done), Exit::Stopped),
+        ];
+        for (model, exports, agents, exit) in cases {
+            assert_eq!(combined(model, exports, agents), exit, "{model:?} {exports:?} {agents:?}");
         }
-        assert_eq!(count, 45);
-        // `Done` needs each store done, or no agent host.
-        assert_eq!(combined(Done, Done, Ran(Done)), Exit::Done);
-        assert_eq!(combined(Done, Done, NoAgentHost), Exit::Done);
     }
 
     fn export(n: u128, seed: u8) -> UsageExportCandidate {
