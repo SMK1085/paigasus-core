@@ -56,10 +56,15 @@ const JUDGE_DELAY_MS = 30;
 
 /** A chat call with one judged tool call. */
 export type JudgedCall = {
-  /** The HTTP status, after the whole answer. */
-  readonly answer: Promise<number>;
+  /**
+   * The HTTP status, after the whole answer, or the error of the call. It never rejects: the row
+   * awaits it late, and a rejection before that has no handler.
+   */
+  readonly answer: Promise<number | Error>;
   /** Lets the fake vendor end its answer. The gateway writes the record of the call after that. */
   release(): void;
+  /** Releases and aborts the call. A row calls it in `finally`, so a failed row leaves no open call. */
+  end(): void;
 };
 
 export type JudgeGateway = {
@@ -280,7 +285,8 @@ async function startStack(): Promise<{ stack: UsageStack; close: () => Promise<v
       return {
         judgedCall(token) {
           upstream.setMode({ kind: 'stepped', first: TOOL_CALL_CHUNKS, rest: `${USAGE_CHUNK}${DONE}` });
-          const answer = (async () => {
+          const ended = new AbortController();
+          const status = async (): Promise<number> => {
             const response = await fetch(`${judged.url}/v1/chat/completions`, {
               method: 'POST',
               headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
@@ -292,12 +298,20 @@ async function startStack(): Promise<{ stack: UsageStack; close: () => Promise<v
               }),
               // The call stays open until release(), so its limit is the time budget of the row. The
               // budget is 0 when Playwright runs with no limit.
-              signal: AbortSignal.timeout(base.info().timeout || 600_000),
+              signal: AbortSignal.any([ended.signal, AbortSignal.timeout(base.info().timeout || 600_000)]),
             });
             await response.text();
             return response.status;
-          })();
-          return { answer, release: () => upstream.release() };
+          };
+          const answer = status().catch((error: unknown) => (error instanceof Error ? error : new Error(String(error))));
+          return {
+            answer,
+            release: () => upstream.release(),
+            end: () => {
+              upstream.release();
+              ended.abort();
+            },
+          };
         },
       };
     };

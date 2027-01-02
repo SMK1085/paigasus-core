@@ -54,20 +54,27 @@ test('R70: an administrator sees the judge call of a request (SMA-1174)', async 
 
   // The fake vendor holds the end of its answer. So the judge call has its record, and the request
   // that caused it does not: this is the state of a parent that is not there.
-  const call = judge.judgedCall(frank.token);
-  const [judged] = await waitForRecords(stack, erin.token, true, 1);
-  expect(await idsOf(stack, erin.token, false)).toEqual([]);
-  const judgeUrl = stack.url(`${logsPath(orgC.id)}/${judged ?? ''}`);
-  await page.goto(judgeUrl);
   const record = page.getByTestId('record-page');
   const references = page.getByRole('region', { name: 'References' });
   const parent = references.getByRole('link');
-  await expect(references.getByText(PARENT_NOTE)).toBeVisible();
-  await expect(parent).toHaveCount(1);
-  await parent.click();
-  await expect(page.locator('h1')).toHaveText(NOT_FOUND);
-  call.release();
-  expect(await call.answer).toBe(200);
+  const call = judge.judgedCall(frank.token);
+  let judged: string;
+  let judgeUrl: string;
+  // A failure before the release must not leave the call open.
+  try {
+    [judged = ''] = await waitForRecords(stack, erin.token, true, 1);
+    expect(await idsOf(stack, erin.token, false)).toEqual([]);
+    judgeUrl = stack.url(`${logsPath(orgC.id)}/${judged}`);
+    await page.goto(judgeUrl);
+    await expect(references.getByText(PARENT_NOTE)).toBeVisible();
+    await expect(parent).toHaveCount(1);
+    await parent.click();
+    await expect(page.locator('h1')).toHaveText(NOT_FOUND);
+    call.release();
+    expect(await call.answer).toBe(200);
+  } finally {
+    call.end();
+  }
   const [request] = await waitForRecords(stack, erin.token, false, 1);
 
   await page.goto(stack.url(`${logsPath(orgC.id)}?calls=system`));
@@ -78,7 +85,7 @@ test('R70: an administrator sees the judge call of a request (SMA-1174)', async 
   await expect(logRows(page)).toContainText('No price');
   // The fake judge waits before its answer, so the last column, "Duration", is above 0 ms.
   await expect(logRows(page).getByRole('cell').last()).toHaveText(/^([1-9]\d* ms|\d+\.\d s)$/);
-  await expect(firstRecord(page)).toHaveAttribute('href', `${logsPath(orgC.id)}/${judged ?? ''}`);
+  await expect(firstRecord(page)).toHaveAttribute('href', `${logsPath(orgC.id)}/${judged}`);
   await firstRecord(page).click();
 
   await expect(record).toContainText('Tool policy judge');
@@ -98,17 +105,21 @@ test('R70: an administrator sees the judge call of a request (SMA-1174)', async 
   // A second judged request. So the system calls hold two records, and the filter of the link must
   // leave one out.
   const second = judge.judgedCall(frank.token);
-  await waitForRecords(stack, erin.token, true, 2);
-  second.release();
-  expect(await second.answer).toBe(200);
-  await waitForRecords(stack, erin.token, false, 2);
+  try {
+    await waitForRecords(stack, erin.token, true, 2);
+    second.release();
+    expect(await second.answer).toBe(200);
+    await waitForRecords(stack, erin.token, false, 2);
+  } finally {
+    second.end();
+  }
 
   await references.getByRole('link', { name: JUDGE_LINK }).click();
   await page.waitForURL((url) => url.pathname === logsPath(orgC.id) && url.searchParams.get('calls') === 'system');
   // The link holds the range, the choice of calls and the request ID. No person and no key.
   expect([...new URL(page.url()).searchParams.keys()].sort()).toEqual(['calls', 'from', 'range', 'request', 'to']);
   await expect(logRows(page)).toHaveCount(1);
-  await expect(firstRecord(page)).toHaveAttribute('href', `${logsPath(orgC.id)}/${judged ?? ''}`);
+  await expect(firstRecord(page)).toHaveAttribute('href', `${logsPath(orgC.id)}/${judged}`);
   await page.goto(stack.url(`${logsPath(orgC.id)}?calls=system`));
   await expect(logRows(page)).toHaveCount(2);
   // With both kinds of call, a mark names each system call.
@@ -138,8 +149,12 @@ test('R71: a member does not see the judge call (SMA-1174)', async ({ page, stac
   const beforeUser = (await idsOf(stack, frank.token, false)).length;
   // The member makes the request whose tool call the judge checks.
   const call = judge.judgedCall(frank.token);
-  call.release();
-  expect(await call.answer).toBe(200);
+  try {
+    call.release();
+    expect(await call.answer).toBe(200);
+  } finally {
+    call.end();
+  }
   const [judged] = await waitForRecords(stack, erin.token, true, beforeSystem + 1);
   const [own] = await waitForRecords(stack, frank.token, false, beforeUser + 1);
 
