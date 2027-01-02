@@ -1248,9 +1248,17 @@ async fn a_lookup_of_a_too_old_polled_entry_waits_for_its_reload() {
     let lookups = futures::future::join_all((0..100).map(|_| rig.cache.org(ORG))).await;
     assert!(lookups.iter().all(Result::is_err));
     assert!(rig.source.loads() - loads <= 1, "the queue only");
+    // The next load is good. This lookup starts while that load runs, so the entry is still too old.
     rig.source.registry().routes = Mode::Up;
-    rig.until(340.0).await;
+    rig.source.set_answer_time(1.0);
+    let loads = rig.source.loads();
+    while rig.source.loads() == loads {
+        tokio::time::sleep(secs(0.1)).await;
+    }
+    let lookup = Instant::now();
     assert!(rig.has_bot(ORG).await);
+    assert!(between(lookup.elapsed(), 0.5, 1.0), "{:?}", lookup.elapsed());
+    assert_eq!(rig.source.loads(), loads + 1, "the lookup started no load");
 }
 
 #[tokio::test(start_paused = true)]
@@ -1306,6 +1314,117 @@ async fn when_the_feed_goes_away_each_entry_is_polled() {
     rig.until(300.0).await;
     assert_eq!(rig.source.loads(), loads, "the feed covers each entry again");
     assert!(streams.iter().all(|s| !s.is_finished()));
+}
+
+/// A rollback of the agent host. The entries are old, because only the repair read loaded them, but the feed proved
+/// them current 30 s ago.
+#[tokio::test(start_paused = true)]
+async fn when_the_feed_goes_away_the_old_entries_stay_usable() {
+    for (answer_time, routes) in [(1.0, Mode::Up), (0.05, Mode::Up), (0.0, Mode::Fail(AgentSourceError::Timeout))] {
+        let lost_for_good = matches!(routes, Mode::Fail(_));
+        let rig = rig().await;
+        // Each failed load is tried again each 5 s, so a small number is sufficient for the last case.
+        let count = if lost_for_good { 100 } else { 1000 };
+        let orgs = || (0..count).map(nth);
+        for org in orgs() {
+            rig.cache.org(org).await.expect("available");
+        }
+        // The last good pull is at 3000 s.
+        rig.until(3001.0).await;
+        rig.source.set_answer_time(answer_time);
+        rig.source.registry().routes = routes;
+        rig.source.registry().changes = Mode::Fail(AgentSourceError::Unsupported);
+        let times: &[f64] = if lost_for_good { &[3032.0, 3299.0] } else { &[3032.0, 3150.0, 3299.0, 3400.0] };
+        for time in times {
+            rig.until(*time).await;
+            assert!(lock(&rig.cache.inner.state).feed.polled);
+            let start = Instant::now();
+            let lookups = futures::future::join_all(orgs().map(|org| rig.cache.org(org))).await;
+            let refused = lookups.iter().filter(|l| l.is_err()).count();
+            assert_eq!((refused, start.elapsed()), (0, Duration::ZERO), "answer time {answer_time} at {time} s");
+        }
+        if lost_for_good {
+            // At most the last repair read is younger than the last good pull.
+            rig.until(3302.0).await;
+            let lookups = futures::future::join_all(orgs().map(|org| rig.cache.org(org))).await;
+            assert!(lookups.iter().all(Result::is_err), "300 s after the last proof");
+        }
+    }
+}
+
+/// Each load of 12 orgs times out. They must not hold the 4 places for good.
+async fn with_12_orgs_that_time_out(polled: bool) {
+    let hanging = || (1000..1012).map(nth);
+    let rig = if polled { rig_with_an_old_host().await } else { rig().await };
+    for org in hanging() {
+        rig.cache.org(org).await.expect("available");
+        rig.source.set_routes(org, Mode::Hang);
+    }
+    // The other orgs are younger, so the queue takes the 12 first.
+    rig.until(0.1).await;
+    let mut streams = rig.streams((0..100).map(nth)).await;
+    rig.source.set_answer_time(0.1);
+    rig.until(5.0).await;
+    if polled {
+        // A client of each of the 12 orgs tries again and again.
+        for org in hanging() {
+            let cache = Arc::clone(&rig.cache);
+            tokio::spawn(async move {
+                loop {
+                    let _ = cache.org(org).await;
+                    tokio::time::sleep(secs(0.1)).await;
+                }
+            });
+        }
+    } else {
+        for org in hanging().chain((0..100).map(nth)) {
+            rig.cache.notice(&rig.source.commit(org, &["bot"]));
+        }
+    }
+    rig.until(310.0).await;
+    let ended = streams.iter().filter(|s| s.is_finished()).count();
+    assert_eq!(ended, 0, "polled: {polled}");
+    if polled {
+        let fewest = (0..100).map(|i| rig.source.loads_of(nth(i))).min();
+        assert!(fewest >= Some(9), "a load each 30 s and at most some seconds: {fewest:?}");
+    }
+    rig.cache.notice(&rig.source.commit(nth(7), &[]));
+    let (_, end, at) = streams.remove(7).await.unwrap();
+    assert_eq!(end, RouteEnd::Changed);
+    // A place is free in 3 s at the latest.
+    let limit = if polled { 30.0 + 4.0 } else { 4.0 };
+    assert!(between(at, 310.0, 310.0 + limit), "polled: {polled}, {at:?}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn changed_orgs_that_time_out_do_not_stop_the_reloads_of_the_other_orgs() {
+    with_12_orgs_that_time_out(false).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn polled_orgs_that_time_out_do_not_stop_the_reloads_of_the_other_orgs() {
+    with_12_orgs_that_time_out(true).await;
+}
+
+/// With 1000 polled orgs and an answer time of 1 s, some org always waits. One timeout must not put an org behind
+/// them for good.
+#[tokio::test(start_paused = true)]
+async fn after_one_timeout_a_polled_org_gets_its_turn_again() {
+    let rig = rig_with_an_old_host().await;
+    for i in 0..1000 {
+        rig.cache.org(nth(i)).await.expect("available");
+    }
+    rig.source.set_answer_time(1.0);
+    rig.source.set_routes(nth(7), Mode::Fail(AgentSourceError::Timeout));
+    while rig.source.loads_of(nth(7)) < 2 {
+        tokio::time::sleep(secs(1.0)).await;
+    }
+    tokio::time::sleep(secs(1.0)).await;
+    rig.source.set_routes(nth(7), Mode::Up);
+    let failed = rig.started.elapsed().as_secs_f64();
+    rig.until(failed + 300.0).await;
+    assert!(rig.source.loads_of(nth(7)) >= 3, "one more load in one turn of the queue");
+    assert!(rig.has_bot(nth(7)).await);
 }
 
 // ---- The repair read ------------------------------------------------------------------------------

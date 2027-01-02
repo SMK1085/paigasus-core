@@ -154,6 +154,8 @@ struct Entry {
     reloading: Option<u64>,
     /// The reload queue does not start this entry before this time.
     paused_until: Option<Instant>,
+    /// The last load of this entry failed. The next good load clears it, not the end of the pause.
+    load_failed: bool,
     /// It tells the waiting lookups that a reload stored an answer. It closes when the cache drops the entry.
     reloaded: watch::Sender<()>,
 }
@@ -170,8 +172,16 @@ impl Entry {
             frozen_at: None,
             reloading: None,
             paused_until: None,
+            load_failed: false,
             reloaded: watch::Sender::new(()),
         }
+    }
+
+    /// Since when does this entry wait in the reload queue? After a failed load, only since the end of its pause. So
+    /// an org that always fails goes behind the others.
+    fn waits_since(&self) -> Instant {
+        let since = self.frozen_at.unwrap_or(self.loaded_at);
+        if self.load_failed { self.paused_until.unwrap_or(since) } else { since }
     }
 }
 
@@ -191,14 +201,19 @@ struct Feed {
 impl Feed {
     /// Does the feed name each change of `entry`?
     fn covers(&self, entry: &Entry) -> bool {
-        !self.polled && !entry.epoch.is_empty() && self.cursor.as_ref().is_some_and(|c| c.epoch == entry.epoch)
+        !self.polled && self.has_epoch_of(entry)
     }
 
-    /// The last time at which the gateway knew that `entry` was current.
+    fn has_epoch_of(&self, entry: &Entry) -> bool {
+        !entry.epoch.is_empty() && self.cursor.as_ref().is_some_and(|c| c.epoch == entry.epoch)
+    }
+
+    /// The last time at which the gateway knew that `entry` was current. In the polled mode, the last good read of the
+    /// feed still counts: it does not get newer, but what it proved stays true.
     fn current_at(&self, entry: &Entry) -> Instant {
         match (entry.frozen_at, self.verified_at) {
             (Some(frozen_at), _) => frozen_at,
-            (None, Some(verified_at)) if self.covers(entry) => verified_at.max(entry.loaded_at),
+            (None, Some(verified_at)) if self.has_epoch_of(entry) => verified_at.max(entry.loaded_at),
             _ => entry.loaded_at,
         }
     }
@@ -517,6 +532,7 @@ impl Inner {
         entry.as_of = as_of;
         entry.loaded_at = start.at;
         entry.reloading = None;
+        entry.load_failed = false;
         if !numbered {
             // The numbers of two epochs do not compare.
             entry.named = Named::default();

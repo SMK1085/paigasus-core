@@ -291,7 +291,9 @@ An entry is **covered** when its epoch is not empty and is the epoch of the curs
 false.
 
 `current_at(entry)` is `frozen_at` when it is set. Else it is the later one of `loaded_at` and
-`verified_at` for a covered entry, and `loaded_at` for an entry that is not covered.
+`verified_at` when the epoch of the entry is the epoch of the cursor, also while `polled` is true:
+`verified_at` does not move then, and what the last good pass proved stays true. For each other entry
+it is `loaded_at`.
 **An entry is usable while `now < current_at + max_stale` (300 s).**
 
 ### 8.2 The pull task (it replaces `run_refresh`)
@@ -344,9 +346,17 @@ next load from the first class that has an entry whose failure pause is over:
 | Class | Entries | Order |
 |---|---|---|
 | 1 | frozen | the oldest `frozen_at` first |
-| 2 | not covered, and `loaded_at` older than `refresh` | the entries with a waiting lookup or stream first, then the oldest `loaded_at` |
+| 2 | not covered, and `loaded_at` older than `refresh` | the entries with a waiting lookup or stream and no failed last load first, then the oldest `loaded_at` |
 | 3 | covered, with `as_of < named.seq` (a reseal) | any |
 | 4 | the repair read (8.7) | the oldest `loaded_at` first, at most one start each 2 s. After a failed load, the end of its pause counts in place of `loaded_at` |
+
+**An entry whose last load failed goes behind the others of its class**, until its next good load. The
+end of its last pause counts in place of its `frozen_at` or `loaded_at`. In class 1 and class 3 it goes
+behind all entries with no failed load. In class 2 it goes behind the entries with a waiter and behind
+those that are due since before the end of its pause, but not behind all others: with 1000 orgs and an
+answer time of 1 s, some entry is always due, and one timeout would then stop the loads of the org for
+good **[Measured]**. Without this rule, 12 orgs whose loads time out hold the 4 places, and no other org
+is loaded **[Measured]**.
 
 No task is started for an org that waits. The queue reads the state when a place is free.
 
@@ -428,8 +438,8 @@ a place is free and no entry of class 1 to 3 waits **[Call]**. The answer replac
 rules of 8.4. So each entry is read again after (entries in memory) × 2 s.
 
 The repair read also runs in an outage. While the link is refused, the pause of the queue (8.4) limits
-it to one call each 5 s. An org whose load fails goes behind the other entries (8.4), so some orgs that
-always fail do not take each repair read.
+it to one call each 5 s. When the calls time out, it is one call each 2 s. An org whose load fails goes
+behind the other entries (8.4), so some orgs that always fail do not take each repair read.
 
 The reason: the poll of today heals each difference in 30 s, whatever its cause. Without this read,
 an entry in use is never read again without a numbered change. A manual SQL change, a later
@@ -534,14 +544,14 @@ today and of SMA-1106 do.
 | 5000 orgs with one open stream each, answer time 1 s, no change, a new org each second from 301 s to 1000 s. No stream ends and no lookup is refused. The source counts at most 35 changes calls and at most 500 repair reads in the 1000 s, and the counts are the same with 500 orgs. | Criteria 1 and 4 |
 | A disable with a lost event, with 1 org and with 100 other orgs that change in the same pass: the stream ends and a new call stops inside the time of section 4. With the event: in `T_wait` + `T_load`. | Criterion 2 |
 | A disable of an org whose load fails: the old entry serves for 300 s from `frozen_at` and then fails closed. | Criterion 2, the upper limit |
-| An outage with 5000 orgs: lookups serve for 300 s and then get the 503. Streams end at 300 s to 303 s. The source counts no `routes` call for an org in memory, except the repair read: at most one each 5 s while the link is refused. Then the agent host is back: one pull, and a lookup of each org works with no `routes` call. | Criterion 3 |
+| An outage with 5000 orgs: lookups serve for 300 s and then get the 503. Streams end at 300 s to 303 s. The source counts no `routes` call for an org in memory, except the repair read: at most one each 5 s while the link is refused, and one each 2 s while the calls time out. Then the agent host is back: one pull, and a lookup of each org works with no `routes` call. | Criterion 3 |
 | A load that read before the first change of an org, with its answer after the pass that named the change: the next pass names it again and the org is loaded again. | 8.4 |
 | A load that runs across a reset is stored frozen and loaded again. After a reset, a lower number of a new load is accepted, and no org is loaded in a loop. | 8.4 |
 | A changes answer for a cursor that a load lowered is dropped. | 8.2 |
 | A reseal notice for 5000 orgs, answer time 1 s, 1500 s: no stream ends, no entry is frozen, a new org is not refused, and the pull runs every 30 s during the reloads. | 5.3, 8.4 |
 | A route notice for 5000 orgs, answer time 1 s: the pull runs every 30 s, a new org is not refused, about 1200 orgs are loaded in time, and the others fail closed at 300 s. | Section 4, first limit |
 | A reset with 5000 orgs: as the row above. | Section 9 |
-| The polled mode with 1000 and with 5000 orgs: the numbers of SMA-1106 for today's code, not worse. Then a good pull: nothing is frozen. | Section 10 |
+| The polled mode with 1000 and with 1500 orgs: the numbers of SMA-1106 for today's code, not worse. Then a good pull: nothing is frozen. | Section 10 |
 | The repair read finds a route that changed with no number. | G7 |
 | A reconnect and a slow-consumer event of the route subscription ask for one pull and load no org. A slow-consumer event of the policy subscription asks for no pull. | 8.9 |
 | Two writers get numbers in the order of their commits; a reader never sees a gap. Each write action gets a number; a reseal moves only `seq`. A writer that waits for the head row longer than the lock timeout fails. | 5.2, agent host, Postgres |
@@ -666,3 +676,9 @@ with 5 orgs that always fail.
 
 Implementation (Task 7): the repair read in an outage (8.7, 12) and the known limit of loads that fail
 at once (9) are written down; found by the implementation, with no change of the rules.
+
+Implementation (Task 7, review): the last good pass still counts for an entry while `polled` is set
+(8.1); found by the review: one `UNIMPLEMENTED` answer made 850 of 1000 old entries unusable at once.
+
+Implementation (Task 7, review): an entry whose last load failed goes behind the others of its class
+(8.4); found by the review: 12 orgs whose loads time out stopped all other reloads.

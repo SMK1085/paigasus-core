@@ -68,6 +68,7 @@ impl Drop for Reloading<'_> {
     fn drop(&mut self) {
         if let Some(entry) = lock(&self.inner.state).entries.get_mut(&self.org).filter(|e| e.reloading == Some(self.number)) {
             entry.reloading = None;
+            entry.load_failed = true;
             entry.paused_until = Some(Instant::now() + self.inner.settings.failure_pause);
         }
     }
@@ -293,14 +294,13 @@ impl Inner {
                 // Above the ceiling of the polled mode, the places go to the orgs with a waiting lookup or stream. Else
                 // orgs that nobody uses now take them, and more streams end than with the poll before SMA-1175.
                 let nobody_waits = class == Class::Polled && entry.reloaded.receiver_count() == 0;
-                let key = (class, nobody_waits, entry.frozen_at.unwrap_or(entry.loaded_at));
+                // A load that times out holds its place for its complete time, so some such orgs could hold all places.
+                let key = (class, entry.load_failed || nobody_waits, entry.waits_since());
                 if next.is_none_or(|(first, _)| key < first) {
                     next = Some((key, *org));
                 }
             } else {
-                // After a failure, the time of the pause counts. So some orgs that cannot be loaded do not take each
-                // repair read.
-                let key = entry.paused_until.map_or(entry.loaded_at, |until| until.max(entry.loaded_at));
+                let key = entry.waits_since();
                 if repair.is_none_or(|(first, _)| key < first) {
                     repair = Some((key, *org));
                 }
