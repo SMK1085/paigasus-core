@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.15.0](https://github.com/SMK1085/paigasus-core/compare/paigasus-proto-derive-v0.14.0...paigasus-proto-derive-v0.15.0) - 2027-01-02
+
+### Added
+
+- *(rs)* record each call to an external agent (SMA-1044) ([#848](https://github.com/SMK1085/paigasus-core/pull/848))
+- *(rs)* agent host gives probe work and stores observation reports (SMA-1047, part 1 of 2) ([#846](https://github.com/SMK1085/paigasus-core/pull/846))
+- *(rs)* UsageService in the gateway with authorization, listener and capability (SMA-1158) ([#840](https://github.com/SMK1085/paigasus-core/pull/840))
+
 ## [0.14.0](https://github.com/SMK1085/paigasus-core/compare/paigasus-proto-derive-v0.13.0...paigasus-proto-derive-v0.14.0) - 2027-01-01
 
 ### Added
