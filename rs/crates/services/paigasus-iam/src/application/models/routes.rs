@@ -261,6 +261,7 @@ mod tests {
         let authz = FakeAuthorizer::default();
         let svc = ModelRegistryService::new(ModelRegistryDeps {
             repo: Arc::new(InMemoryModelRegistry::default()),
+            usage_exports: Arc::new(crate::application::fakes::InMemoryUsageExports::new(&Default::default())),
             scopes: tenancy_nodes(&store),
             authorize: Authorize::new(Arc::new(authz.clone())),
             uow: Arc::new(FakeUnitOfWork::default()),

@@ -96,8 +96,9 @@ everything published to `iam.>`.
 > registry added a fourth, `iam.policy.mcp_servers.changed`. SMA-986 (bring your own key) added a
 > fifth, `iam.policy.models.changed`. IAM publishes it when a model, a vendor key or a model grant
 > changes. The gateway flushes its cached model routes on it. SMA-1179 added a sixth,
-> `iam.policy.usage_export.changed`, for the usage export target of an organization. IAM does not
-> publish it yet. They sit under `iam.>` and `iam.policy.>`. `subjects.env` does not change.
+> `iam.policy.usage_export.changed`, for the usage export target of an organization. IAM publishes it
+> when a target is set or removed (SMA-1178), and not at a reseal. They sit under `iam.>` and
+> `iam.policy.>`. `subjects.env` does not change.
 
 The intuitive way to enforce that would be a `subscribe.allow`
 naming just those event subjects. That does not work, for a structural reason: a JetStream pull

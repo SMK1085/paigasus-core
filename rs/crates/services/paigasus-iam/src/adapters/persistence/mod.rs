@@ -35,6 +35,7 @@ pub mod pg_system_row_retirer;
 pub mod pg_teams;
 pub mod pg_tool_grants;
 pub mod pg_tool_policies;
+pub mod pg_usage_export;
 pub mod pg_user_directory;
 pub mod uow;
 
@@ -69,6 +70,7 @@ pub use pg_system_row_retirer::PgSystemRowRetirer;
 pub use pg_teams::PgTeamRepository;
 pub use pg_tool_grants::PgToolGrants;
 pub use pg_tool_policies::PgToolPolicies;
+pub use pg_usage_export::PgUsageExportRepository;
 pub use pg_user_directory::PgUserDirectory;
 pub use uow::{SeaOrmSavepoint, SeaOrmTransaction, SeaOrmUnitOfWork};
 

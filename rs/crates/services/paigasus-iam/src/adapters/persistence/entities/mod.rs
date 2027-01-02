@@ -22,4 +22,5 @@ pub mod tool_catalog_entry;
 pub mod tool_policy_set_version;
 pub mod tool_policy_settings;
 pub mod tool_policy_state;
+pub mod usage_export_target;
 pub mod user;

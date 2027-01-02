@@ -23,6 +23,7 @@
 use std::collections::HashMap;
 use std::time::Instant;
 
+use paigasus_iam_core::authz::model::root_prn;
 use paigasus_iam_core::model_registry::{
     ApiSupport, CredentialRow, GrantRow, GrantedModelRow, Grantee, ModelProvider, ModelView, OwnerScope, Prices, RecordState, RouteCredential, RouteModel, RouteSet, SourceKind, WireApiSupport,
     api_support_from_wire, api_support_to_wire, effective_api_support, effective_ask_stream_usage,
@@ -89,7 +90,7 @@ fn prn_from_wire(text: &str, field: &'static str) -> Result<Prn, Status> {
     Prn::parse(text).map_err(|e| invalid(TenancyError::InvalidPrn(e.kind().to_owned())))
 }
 
-fn uuid_from_wire(text: &str, field: &'static str) -> Result<Uuid, Status> {
+pub(super) fn uuid_from_wire(text: &str, field: &'static str) -> Result<Uuid, Status> {
     if text.is_empty() {
         return Err(invalid(TenancyError::MissingRequiredField(field)));
     }
@@ -336,23 +337,44 @@ pub(crate) fn stored_credential_to_pb(stored: StoredRouteCredential) -> pb::GetR
     }
 }
 
+/// The `credential_id` of the marker row (SMA-1178). It is not a credential id on purpose: a
+/// command that does not know the export store cannot read the row, and so reports no success.
+const USAGE_EXPORT_MARKER_ID: &str = "usage-export-targets";
+
+/// The marker row of the reseal list: at least one usage export blob uses an old key. The caller
+/// needs only `ResealModelCredentials`, so the row has no organization, target id, count or blob.
+fn usage_export_marker() -> pb::ResealCandidate {
+    pb::ResealCandidate {
+        credential_id: USAGE_EXPORT_MARKER_ID.to_owned(),
+        scope_prn: root_prn().canonical(),
+        provider: pb::ModelProvider::Unspecified as i32,
+        base_url: None,
+        generation: 0,
+        sealed: None,
+    }
+}
+
 /// The answer of `ListResealCandidates`. A candidate has the fields of the AAD and the sealed blob.
-/// It has no name and no hint.
+/// It has no name and no hint. The marker row comes after the real rows and changes no cursor.
 pub(crate) fn reseal_page_to_pb(page: ResealPage) -> pb::ListResealCandidatesResponse {
+    let mut candidates: Vec<pb::ResealCandidate> = page
+        .candidates
+        .into_iter()
+        .map(|c| pb::ResealCandidate {
+            credential_id: c.id.to_string(),
+            scope_prn: owner_prn(c.org, c.owner),
+            provider: provider_to_pb(c.provider),
+            base_url: c.base_url,
+            generation: c.generation,
+            sealed: c.sealed.map(|blob| pb::SealedSource { blob: blob.into() }),
+        })
+        .collect();
+    if page.usage_export_left {
+        candidates.push(usage_export_marker());
+    }
     pb::ListResealCandidatesResponse {
         recipient_key_id: page.recipient_key_id.as_bytes().to_vec().into(),
-        candidates: page
-            .candidates
-            .into_iter()
-            .map(|c| pb::ResealCandidate {
-                credential_id: c.id.to_string(),
-                scope_prn: owner_prn(c.org, c.owner),
-                provider: provider_to_pb(c.provider),
-                base_url: c.base_url,
-                generation: c.generation,
-                sealed: c.sealed.map(|blob| pb::SealedSource { blob: blob.into() }),
-            })
-            .collect(),
+        candidates,
         next_cursor: page.next_cursor.map(|id| id.to_string()).unwrap_or_default(),
     }
 }
@@ -662,7 +684,7 @@ impl ModelService for ModelGrpc {
                 "" => None,
                 text => Some(uuid_from_wire(text, "cursor")?),
             };
-            let page = svc.list_reseal_candidates(&actor, cursor, req.limit).await.map_err(invalid)?;
+            let page = svc.list_reseal_candidates(&actor, cursor, req.limit, req.reseals_usage_export).await.map_err(invalid)?;
             Ok(Response::new(reseal_page_to_pb(page)))
         }
         .await;
@@ -969,6 +991,7 @@ mod tests {
             recipient_key_id: KeyId::from_bytes([0xff; 8]),
             next_cursor: candidates.last().map(|c| c.id),
             candidates,
+            usage_export_left: false,
         });
         assert_eq!(page.candidates.len(), 100);
         let size = page.encoded_len();
@@ -976,6 +999,30 @@ mod tests {
         assert!(size < 4_194_304, "{size} bytes");
         // A fixture that is too small proves nothing.
         assert!(size > 100 * (8249 + MAX_URL_BYTES), "the worst case is only {size} bytes");
+    }
+
+    /// SMA-1178: the marker row tells an old command that an export blob uses an old key. It has no
+    /// organization, target id, count or blob.
+    #[test]
+    fn the_marker_row_names_nothing() {
+        let page = |usage_export_left| ResealPage {
+            recipient_key_id: KeyId::from_bytes([7; 8]),
+            candidates: Vec::new(),
+            next_cursor: None,
+            usage_export_left,
+        };
+        assert!(reseal_page_to_pb(page(false)).candidates.is_empty());
+        let answer = reseal_page_to_pb(page(true));
+        assert_eq!(answer.next_cursor, "");
+        let want = pb::ResealCandidate {
+            credential_id: "usage-export-targets".to_owned(),
+            scope_prn: paigasus_iam_core::authz::model::root_prn().canonical(),
+            provider: pb::ModelProvider::Unspecified as i32,
+            base_url: None,
+            generation: 0,
+            sealed: None,
+        };
+        assert_eq!(answer.candidates, vec![want]);
     }
 
     /// A fixed answer of a project scope. The gateway tests decode the checked-in bytes of it.

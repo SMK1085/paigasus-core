@@ -3,10 +3,10 @@
 //! The pure part of `paigasus-gateway model-credentials reseal` (SMA-994 § 5.5, SMA-1045 § 8.1): the
 //! arguments, the run loop, the summary and the exit codes. It reads no stream and no configuration.
 //!
-//! Two stores hold credentials that are sealed to the key of the gateway: IAM has the model
-//! credentials, and the agent host has the credentials of the external agents. Each store is behind
-//! the port [`ResealStore`], and the loop [`reseal`] runs one time for each store. [`combined`] makes
-//! one exit code from the two results.
+//! Three stores hold secrets that are sealed to the key of the gateway: IAM has the model
+//! credentials and the usage export targets (SMA-1178), and the agent host has the credentials of
+//! the external agents. Each store is behind the port [`ResealStore`], and the loop [`reseal`] runs
+//! one time for each store. [`combined`] makes one exit code from the three results.
 //!
 //! The operator removes the old private key when the command exits with 0. So [`Exit::Done`] needs
 //! a last list of the store that is empty. In a dry run, exit 0 comes from the first and only list.
@@ -20,7 +20,10 @@ use std::path::PathBuf;
 
 use async_trait::async_trait;
 use paigasus_iam_core::model_registry::ModelProvider;
-use paigasus_model_seal::{AgentCredentialAad, CredentialAad, KeyId, KeyRing, OpenError, RecipientPublicKey, ScopeRef, SealError, blob_key_id, open_agent_credential, seal_agent_credential};
+use paigasus_model_seal::{
+    AgentCredentialAad, CredentialAad, KeyId, KeyRing, OpenError, RecipientPublicKey, ScopeRef, SealError, UsageExportAad, blob_key_id, open_agent_credential, open_usage_export,
+    seal_agent_credential, seal_usage_export,
+};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
@@ -30,8 +33,8 @@ pub const USAGE: &str = "usage: paigasus-gateway model-credentials reseal --to-k
 /// The exit codes of the command (SMA-994 § 5.5, SMA-1045 § 8.1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Exit {
-    /// The last list of IAM was empty. The last list of the agent host was empty too, or the operator
-    /// said that no agent host exists.
+    /// The last list of each store of IAM was empty. The last list of the agent host was empty too,
+    /// or the operator said that no agent host exists.
     Done = 0,
     /// Bad arguments or settings, or the ring does not have the target key.
     BadArgs = 1,
@@ -72,17 +75,25 @@ pub enum AgentPart {
 }
 
 /// The exit code of the command. It is [`Exit::Done`] only when no store can still need the old key.
-/// The two parts have the same priorities. The first rule that is true for one part or for both gives
+/// The three parts have the same priorities. The first rule that is true for one part or more gives
 /// the code:
 ///
 /// 1. A run stopped early, or nobody checked the agent host: [`Exit::Stopped`].
 /// 2. Credentials remain: [`Exit::Remain`].
 #[must_use]
-pub fn combined(model: StoreExit, agents: AgentPart) -> Exit {
-    match (model, agents) {
-        (StoreExit::Stopped, _) | (_, AgentPart::Ran(StoreExit::Stopped) | AgentPart::NotChecked) => Exit::Stopped,
-        (StoreExit::Remain, _) | (_, AgentPart::Ran(StoreExit::Remain)) => Exit::Remain,
-        (StoreExit::Done, AgentPart::Ran(StoreExit::Done) | AgentPart::NoAgentHost) => Exit::Done,
+pub fn combined(model: StoreExit, usage_exports: StoreExit, agents: AgentPart) -> Exit {
+    let iam = [model, usage_exports];
+    let agent = match agents {
+        AgentPart::Ran(exit) => exit,
+        AgentPart::NoAgentHost => StoreExit::Done,
+        AgentPart::NotChecked => StoreExit::Stopped,
+    };
+    if iam.contains(&StoreExit::Stopped) || agent == StoreExit::Stopped {
+        Exit::Stopped
+    } else if iam.contains(&StoreExit::Remain) || agent == StoreExit::Remain {
+        Exit::Remain
+    } else {
+        Exit::Done
     }
 }
 
@@ -214,6 +225,12 @@ pub struct StoreText {
 pub const MODEL_STORE: StoreText = StoreText {
     service: "IAM",
     heading: "model credentials",
+};
+
+/// The words of the usage export targets of IAM.
+pub const USAGE_EXPORT_STORE: StoreText = StoreText {
+    service: "IAM",
+    heading: "usage export targets",
 };
 
 /// The words of the agent host.
@@ -373,6 +390,72 @@ impl ResealRow for AgentCandidate {
 #[must_use]
 pub fn agent_row_name(agent_prn: &str) -> String {
     format!("the credential of the external agent {}", agent_prn.escape_debug())
+}
+
+/// The secret of a usage export target that is sealed to another key than the key of IAM.
+pub struct UsageExportCandidate {
+    pub org_prn: String,
+    pub org: Uuid,
+    pub target_id: Uuid,
+    /// As received: the blob is bound to this text.
+    pub endpoint: String,
+    pub kind: &'static str,
+    pub public_ref: Option<String>,
+    pub generation: i64,
+    pub blob: Vec<u8>,
+}
+
+/// Hides the blob and the endpoint.
+impl fmt::Debug for UsageExportCandidate {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("UsageExportCandidate")
+            .field("org_prn", &self.org_prn)
+            .field("target_id", &self.target_id)
+            .field("kind", &self.kind)
+            .field("generation", &self.generation)
+            .finish_non_exhaustive()
+    }
+}
+
+impl UsageExportCandidate {
+    fn aad(&self, generation: i64) -> UsageExportAad<'_> {
+        UsageExportAad {
+            org: self.org,
+            target_id: self.target_id,
+            generation,
+            kind: self.kind,
+            endpoint: &self.endpoint,
+            public_ref: self.public_ref.as_deref(),
+        }
+    }
+}
+
+impl ResealRow for UsageExportCandidate {
+    fn name(&self) -> String {
+        usage_export_row_name(&self.org_prn)
+    }
+
+    fn blob(&self) -> &[u8] {
+        &self.blob
+    }
+
+    fn generation(&self) -> i64 {
+        self.generation
+    }
+
+    fn open_as(&self, ring: &KeyRing, generation: i64, blob: &[u8]) -> Result<Zeroizing<String>, OpenError> {
+        open_usage_export(ring, &self.aad(generation), blob)
+    }
+
+    fn seal(&self, target: &RecipientPublicKey, generation: i64, secret: &str) -> Result<Vec<u8>, SealError> {
+        seal_usage_export(target, &self.aad(generation), secret)
+    }
+}
+
+/// The name of a usage export target in a message. The text can come from IAM as it is.
+#[must_use]
+pub fn usage_export_row_name(org_prn: &str) -> String {
+    format!("the usage export target of {}", org_prn.escape_debug())
 }
 
 /// The name of a row that the adapter could not read. Escaped.
@@ -595,7 +678,7 @@ fn prepare<R: ResealRow>(ring: &KeyRing, target: &RecipientPublicKey, dry_run: b
 mod tests {
     use std::sync::Mutex;
 
-    use paigasus_model_seal::{RecipientPublicKey, open, open_agent_credential, seal};
+    use paigasus_model_seal::{RecipientPublicKey, open, open_agent_credential, open_usage_export, seal, seal_usage_export};
     use zeroize::Zeroizing;
 
     use super::*;
@@ -943,31 +1026,114 @@ mod tests {
         assert_eq!([Exit::Done, Exit::BadArgs, Exit::Stopped, Exit::Remain].map(Exit::code), [0, 1, 2, 3]);
     }
 
+    /// Exit code 0 permits the deletion of the private key. So each expected value is a literal, and
+    /// no rule of [`combined`] computes it.
     #[test]
-    fn combined_gives_0_only_when_both_stores_are_complete() {
+    fn the_exit_code_covers_the_three_stores() {
         use AgentPart::{NoAgentHost, NotChecked, Ran};
         use StoreExit::{Done, Remain, Stopped};
+        // Model credentials, usage exports, external agents.
         let cases = [
-            (Done, Ran(Done), Exit::Done),
-            (Done, NoAgentHost, Exit::Done),
-            (Done, NotChecked, Exit::Stopped),
-            (Done, Ran(Remain), Exit::Remain),
-            (Done, Ran(Stopped), Exit::Stopped),
-            (Remain, Ran(Done), Exit::Remain),
-            (Remain, NoAgentHost, Exit::Remain),
-            (Remain, Ran(Remain), Exit::Remain),
-            (Remain, Ran(Stopped), Exit::Stopped),
-            (Remain, NotChecked, Exit::Stopped),
-            (Stopped, Ran(Done), Exit::Stopped),
-            (Stopped, Ran(Stopped), Exit::Stopped),
-            (Stopped, Ran(Remain), Exit::Stopped),
-            (Stopped, NoAgentHost, Exit::Stopped),
-            (Stopped, NotChecked, Exit::Stopped),
+            (Done, Done, Ran(Done), Exit::Done),
+            (Done, Done, NoAgentHost, Exit::Done),
+            (Done, Done, NotChecked, Exit::Stopped),
+            (Done, Done, Ran(Remain), Exit::Remain),
+            (Done, Done, Ran(Stopped), Exit::Stopped),
+            (Remain, Done, Ran(Done), Exit::Remain),
+            (Remain, Done, NoAgentHost, Exit::Remain),
+            (Remain, Done, Ran(Remain), Exit::Remain),
+            (Remain, Done, Ran(Stopped), Exit::Stopped),
+            (Remain, Done, NotChecked, Exit::Stopped),
+            (Stopped, Done, Ran(Done), Exit::Stopped),
+            (Stopped, Done, Ran(Stopped), Exit::Stopped),
+            (Stopped, Done, Ran(Remain), Exit::Stopped),
+            (Stopped, Done, NoAgentHost, Exit::Stopped),
+            (Stopped, Done, NotChecked, Exit::Stopped),
+            // The export store does not complete.
+            (Done, Remain, Ran(Done), Exit::Remain),
+            (Done, Remain, NoAgentHost, Exit::Remain),
+            (Done, Remain, Ran(Remain), Exit::Remain),
+            (Done, Remain, Ran(Stopped), Exit::Stopped),
+            (Done, Remain, NotChecked, Exit::Stopped),
+            (Done, Stopped, Ran(Done), Exit::Stopped),
+            (Done, Stopped, NoAgentHost, Exit::Stopped),
+            (Done, Stopped, Ran(Remain), Exit::Stopped),
+            (Done, Stopped, Ran(Stopped), Exit::Stopped),
+            (Done, Stopped, NotChecked, Exit::Stopped),
+            (Remain, Remain, Ran(Done), Exit::Remain),
+            (Remain, Stopped, Ran(Done), Exit::Stopped),
+            (Stopped, Remain, Ran(Done), Exit::Stopped),
+            (Stopped, Stopped, Ran(Done), Exit::Stopped),
         ];
-        for (model, agents, exit) in cases {
-            let text = format!("{model:?} {agents:?}");
-            assert_eq!(combined(model, agents), exit, "{text}");
+        for (model, exports, agents, exit) in cases {
+            assert_eq!(combined(model, exports, agents), exit, "{model:?} {exports:?} {agents:?}");
         }
+    }
+
+    fn export(n: u128, seed: u8) -> UsageExportCandidate {
+        let mut c = UsageExportCandidate {
+            org_prn: format!("prn:pgs:iam:::organization/{}", Uuid::from_u128(n)),
+            org: Uuid::from_u128(n),
+            target_id: Uuid::from_u128(n + 1000),
+            endpoint: URL.to_owned(),
+            kind: "langfuse",
+            public_ref: Some("pk-lf-1".to_owned()),
+            generation: 4,
+            blob: Vec::new(),
+        };
+        c.blob = seal_usage_export(&pk_of(seed), &export_aad(&c, 4), &secret_of(n)).expect("a seal");
+        c
+    }
+
+    fn export_aad(c: &UsageExportCandidate, generation: i64) -> UsageExportAad<'_> {
+        UsageExportAad {
+            org: c.org,
+            target_id: c.target_id,
+            generation,
+            kind: "langfuse",
+            endpoint: &c.endpoint,
+            public_ref: Some("pk-lf-1"),
+        }
+    }
+
+    impl TestRow for UsageExportCandidate {
+        const TEXT: StoreText = USAGE_EXPORT_STORE;
+
+        fn id(&self) -> Uuid {
+            self.org
+        }
+
+        fn copy(&self) -> Self {
+            Self {
+                org_prn: self.org_prn.clone(),
+                org: self.org,
+                target_id: self.target_id,
+                endpoint: self.endpoint.clone(),
+                kind: self.kind,
+                public_ref: self.public_ref.clone(),
+                generation: self.generation,
+                blob: self.blob.clone(),
+            }
+        }
+
+        fn write(&mut self, blob: Vec<u8>) {
+            self.blob = blob;
+            self.generation += 1;
+        }
+    }
+
+    #[tokio::test]
+    async fn an_export_row_is_resealed_and_checked() {
+        let iam = Fake::new(vec![export(1, 1), export(2, 3)]);
+        let (summary, exit, err) = run(&iam, false).await;
+        assert_eq!((counts(&summary), exit, err.as_str()), ((2, 0, 0, 0, Some(0)), StoreExit::Done, ""));
+        let row = iam.row(1);
+        assert_eq!(row.generation, 5);
+        let opened = open_usage_export(&ring_of(&[2]), &export_aad(&row, 5), &row.blob).expect("opens with the new key only");
+        assert_eq!(opened.as_str(), secret_of(1));
+        assert_eq!(row.name(), format!("the usage export target of {}", row.org_prn));
+        let debug = format!("{row:?}");
+        assert!(!debug.contains("canary") && !debug.contains("blob"), "{debug}");
     }
 
     const BASE: [&str; 4] = ["--to-key-id", "0123456789abcdef", "--iam-credential-file", "-"];

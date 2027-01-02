@@ -300,6 +300,7 @@ mod tests {
         let uow = FakeUnitOfWork::default();
         let svc = ModelRegistryService::new(ModelRegistryDeps {
             repo: wrap(InMemoryModelRegistry::default()),
+            usage_exports: Arc::new(crate::application::fakes::InMemoryUsageExports::new(&Default::default())),
             scopes: tenancy_nodes(&store),
             authorize: Authorize::new(Arc::new(authz.clone())),
             uow: Arc::new(uow.clone()),

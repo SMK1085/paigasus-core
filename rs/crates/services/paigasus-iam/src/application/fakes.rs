@@ -27,7 +27,7 @@ use paigasus_iam_core::{
     MembershipListQuery, MembershipRecord, MembershipRepository, Mutated, NodeStatus, NodeView, Organization, OrganizationId, OrganizationRepository, Outbox, PolicyDocument, PolicyGenBumper,
     PolicyStore, PreconditionKind, Principal, PrincipalId, PrincipalKind, PrincipalRepository, PrincipalStatus, Project, ProjectId, ProjectRepository, PutOutcome, RepositoryError, RoleGrant,
     RoleGrantFilter, RoleGrantQuery, RoleGrantStore, Savepoint, SecretHasher, ServiceAccount, ServiceAccountRecord, ServiceAccountRepository, Slug, Stamp, Team, TeamId, TeamRepository,
-    TenancyNodeRef, Transaction, UnitOfWork, User,
+    TenancyNodeRef, Transaction, UnitOfWork, UsageExportRepository, UsageExportRow, User,
 };
 use paigasus_iam_core::{ApiKeySortField, ListQuery, NodeSortField, ServiceAccountSortField, Sort, SortDirection};
 use paigasus_iam_core::{
@@ -4152,5 +4152,116 @@ pub struct FailingGrantsHook(pub fn() -> paigasus_iam_core::tool_grant::GrantHoo
 impl paigasus_iam_core::tool_grant::ToolGrantsHook for FailingGrantsHook {
     async fn on_project_created(&self, _tx: &dyn Transaction, _org: Uuid, _team: Uuid, _actor: &Prn, _corr: Uuid) -> Result<(), paigasus_iam_core::tool_grant::GrantHookError> {
         Err((self.0)())
+    }
+}
+
+/// In-memory `UsageExportRepository` fake (SMA-1178). `live_target` reads the status of the
+/// organization from the shared [`TenancyStore`].
+#[derive(Clone)]
+pub struct InMemoryUsageExports {
+    rows: Arc<Mutex<Vec<UsageExportRow>>>,
+    calls: Arc<Mutex<Vec<&'static str>>>,
+    store: TenancyStore,
+}
+
+impl InMemoryUsageExports {
+    pub fn new(store: &TenancyStore) -> Self {
+        Self {
+            rows: Arc::default(),
+            calls: Arc::default(),
+            store: store.clone(),
+        }
+    }
+
+    /// The names of the calls, in order.
+    pub fn calls(&self) -> Vec<&'static str> {
+        self.calls.lock().unwrap().clone()
+    }
+
+    pub fn clear_calls(&self) {
+        self.calls.lock().unwrap().clear();
+    }
+
+    /// Stores a row with no use case.
+    pub fn seed(&self, row: UsageExportRow) {
+        let mut rows = self.rows.lock().unwrap();
+        rows.retain(|r| r.org != row.org);
+        rows.push(row);
+    }
+
+    fn call(&self, name: &'static str) {
+        self.calls.lock().unwrap().push(name);
+    }
+
+    fn row(&self, org: Uuid) -> Option<UsageExportRow> {
+        self.rows.lock().unwrap().iter().find(|r| r.org == org).cloned()
+    }
+
+    fn other_header(&self, header: &[u8; 9], cursor: Option<Uuid>) -> Vec<UsageExportRow> {
+        let mut rows: Vec<UsageExportRow> = self
+            .rows
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|r| !r.sealed.starts_with(header) && cursor.is_none_or(|c| r.org > c))
+            .cloned()
+            .collect();
+        rows.sort_by_key(|r| r.org);
+        rows
+    }
+}
+
+#[async_trait]
+impl UsageExportRepository for InMemoryUsageExports {
+    async fn target(&self, org: Uuid) -> Result<Option<UsageExportRow>, RepositoryError> {
+        self.call("target");
+        Ok(self.row(org))
+    }
+
+    async fn live_target(&self, org: Uuid) -> Result<Option<UsageExportRow>, RepositoryError> {
+        self.call("live_target");
+        let live = self.store.orgs.lock().unwrap().get(&org).is_some_and(|o| o.status != NodeStatus::Archived);
+        Ok(self.row(org).filter(|r| live && r.state == RecordState::Active))
+    }
+
+    async fn lock_org(&self, _tx: &dyn Transaction, _org: Uuid) -> Result<(), RepositoryError> {
+        self.call("lock_org");
+        Ok(())
+    }
+
+    async fn target_in(&self, _tx: &dyn Transaction, org: Uuid) -> Result<Option<UsageExportRow>, RepositoryError> {
+        self.call("target_in");
+        Ok(self.row(org))
+    }
+
+    async fn upsert_in(&self, _tx: &dyn Transaction, row: &UsageExportRow) -> Result<(), RepositoryError> {
+        self.call("upsert_in");
+        let old = self.row(row.org);
+        self.seed(UsageExportRow {
+            created_at: old.as_ref().map_or(row.created_at, |o| o.created_at),
+            created_by: old.map_or_else(|| row.created_by.clone(), |o| o.created_by),
+            ..row.clone()
+        });
+        Ok(())
+    }
+
+    async fn delete_in(&self, _tx: &dyn Transaction, org: Uuid) -> Result<bool, RepositoryError> {
+        self.call("delete_in");
+        let mut rows = self.rows.lock().unwrap();
+        let before = rows.len();
+        rows.retain(|r| r.org != org);
+        Ok(rows.len() < before)
+    }
+
+    async fn reseal_candidates(&self, header: &[u8; 9], cursor: Option<Uuid>, limit: u32) -> Result<Vec<UsageExportRow>, RepositoryError> {
+        self.call("reseal_candidates");
+        let mut rows = self.other_header(header, cursor);
+        rows.truncate(limit as usize);
+        Ok(rows)
+    }
+
+    async fn has_reseal_candidate(&self, header: &[u8; 9]) -> Result<bool, RepositoryError> {
+        self.call("has_reseal_candidate");
+        Ok(!self.other_header(header, None).is_empty())
     }
 }

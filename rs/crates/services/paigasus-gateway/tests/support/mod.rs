@@ -25,6 +25,7 @@ pub mod model_iam;
 pub mod tcp_freeze;
 pub mod tcp_gate;
 pub mod usage;
+pub mod usage_export_iam;
 pub mod usage_pg;
 pub mod usage_seed;
 pub mod usage_service;

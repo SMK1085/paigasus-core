@@ -9,7 +9,7 @@
 use std::path::PathBuf;
 
 use async_trait::async_trait;
-use paigasus_model_seal::{CredentialAad, KeyFileError, KeyId, RecipientPublicKey, seal};
+use paigasus_model_seal::{CredentialAad, KeyFileError, KeyId, RecipientPublicKey, UsageExportAad, seal, seal_usage_export};
 
 /// A seal that failed. It holds no data. The service answers `internal` for both.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -28,6 +28,9 @@ pub enum SealerError {
 pub trait CredentialSealer: Send + Sync {
     async fn seal(&self, aad: &CredentialAad<'_>, secret: &str) -> Result<Vec<u8>, SealerError>;
 
+    /// Seals the secret of a usage export target, bound to the AAD of its row (SMA-1178).
+    async fn seal_usage_export(&self, aad: &UsageExportAad<'_>, secret: &str) -> Result<Vec<u8>, SealerError>;
+
     /// The id of the current recipient key: the key that a seal uses now (SMA-994).
     async fn recipient_key_id(&self) -> Result<KeyId, SealerError>;
 }
@@ -42,6 +45,11 @@ pub struct UnconfiguredSealer;
 impl CredentialSealer for UnconfiguredSealer {
     async fn seal(&self, _aad: &CredentialAad<'_>, _secret: &str) -> Result<Vec<u8>, SealerError> {
         tracing::error!("model_credentials.recipient_public_key_file is not set, so IAM cannot seal a vendor key");
+        Err(SealerError::KeyFile)
+    }
+
+    async fn seal_usage_export(&self, _aad: &UsageExportAad<'_>, _secret: &str) -> Result<Vec<u8>, SealerError> {
+        tracing::error!("model_credentials.recipient_public_key_file is not set, so IAM cannot seal the secret of a usage export target");
         Err(SealerError::KeyFile)
     }
 
@@ -93,6 +101,14 @@ impl CredentialSealer for FileSealer {
         })
     }
 
+    async fn seal_usage_export(&self, aad: &UsageExportAad<'_>, secret: &str) -> Result<Vec<u8>, SealerError> {
+        let pk = self.read_key().await?;
+        seal_usage_export(&pk, aad, secret).map_err(|_| {
+            tracing::error!(key_id = %pk.id().to_hex(), "the seal of the secret of a usage export target failed");
+            SealerError::Seal
+        })
+    }
+
     async fn recipient_key_id(&self) -> Result<KeyId, SealerError> {
         Ok(self.read_key().await?.id())
     }
@@ -101,7 +117,7 @@ impl CredentialSealer for FileSealer {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use paigasus_model_seal::{ScopeRef, blob_key_id};
+    use paigasus_model_seal::{KeyRing, ScopeRef, blob_key_id, open_usage_export};
     use uuid::Uuid;
 
     // RFC 7748 section 6.1 public keys (Alice and Bob).
@@ -147,6 +163,30 @@ mod tests {
         let second = sealer.seal(&aad(), "sk-one").await.unwrap();
         assert_eq!(blob_key_id(&first), Some(RecipientPublicKey::from_bytes(PK1).id()));
         assert_eq!(blob_key_id(&second), Some(RecipientPublicKey::from_bytes(PK2).id()));
+    }
+
+    #[tokio::test]
+    async fn an_export_secret_is_sealed_to_the_current_key() {
+        // The private key of `PK1` (RFC 7748 section 6.1, Alice).
+        const SK1: [u8; 32] = hex32("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("model.pub");
+        std::fs::write(&path, PK1).unwrap();
+        let blob = FileSealer::new(path).seal_usage_export(&export_aad(), "sk-lf-export").await.unwrap();
+        let ring = KeyRing::new(vec![zeroize::Zeroizing::new(SK1)]).unwrap();
+        assert_eq!(open_usage_export(&ring, &export_aad(), &blob).unwrap().as_str(), "sk-lf-export");
+        assert_eq!(UnconfiguredSealer.seal_usage_export(&export_aad(), "sk-lf-export").await, Err(SealerError::KeyFile));
+    }
+
+    fn export_aad() -> UsageExportAad<'static> {
+        UsageExportAad {
+            org: Uuid::from_u128(1),
+            target_id: Uuid::from_u128(2),
+            generation: 1,
+            kind: "langfuse",
+            endpoint: "https://lf.example.com/",
+            public_ref: Some("pk-lf-1"),
+        }
     }
 
     #[tokio::test]

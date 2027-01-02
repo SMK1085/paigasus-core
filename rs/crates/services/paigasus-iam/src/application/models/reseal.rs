@@ -46,6 +46,10 @@ pub struct ResealPage {
     pub candidates: Vec<CredentialRow>,
     /// The id of the last candidate. `None` when there is no next page.
     pub next_cursor: Option<Uuid>,
+    /// `true` only on the last page, for a caller that does not reseal the usage export targets,
+    /// when at least one export blob does not use the current key (SMA-1178). The transport then
+    /// adds the marker row.
+    pub usage_export_left: bool,
 }
 
 /// `Debug` shows the ids only. The rows hold secret hints and base URLs of all organizations.
@@ -55,6 +59,7 @@ impl fmt::Debug for ResealPage {
             .field("recipient_key_id", &self.recipient_key_id)
             .field("candidates", &self.candidates.iter().map(|c| c.id).collect::<Vec<_>>())
             .field("next_cursor", &self.next_cursor)
+            .field("usage_export_left", &self.usage_export_left)
             .finish()
     }
 }
@@ -86,15 +91,20 @@ impl fmt::Debug for ResealInput {
     }
 }
 
-/// The new blob has the version 1, the id of the current key and the size of a sealed secret.
-fn validate_blob(blob: &[u8], current: KeyId) -> Result<(), TenancyError> {
+/// `true` when the blob has the version 1, the id of the current key and the size of a sealed
+/// secret. The reseal of the usage export targets uses it too.
+pub(crate) fn is_sealed_secret_blob(blob: &[u8], current: KeyId) -> bool {
     // A blob of `BLOB_OVERHEAD` bytes holds an empty secret, and IAM never stores one.
     let size_ok = blob.len() > BLOB_OVERHEAD && blob.len() <= MAX_SECRET_BYTES + BLOB_OVERHEAD;
     // `blob_key_id` also refuses another version.
-    if !size_ok || blob_key_id(blob) != Some(current) {
-        return Err(TenancyError::ModelFieldInvalid { field: "sealed_blob" });
-    }
-    Ok(())
+    size_ok && blob_key_id(blob) == Some(current)
+}
+
+/// The first 9 bytes of each blob of the key `current`: the version and the key id.
+pub(crate) fn blob_header(current: KeyId) -> [u8; 9] {
+    let mut header = [BLOB_VERSION; 9];
+    header[1..].copy_from_slice(current.as_bytes());
+    header
 }
 
 impl<I: IdGenerator, C: Clock> ModelRegistryService<I, C> {
@@ -103,21 +113,24 @@ impl<I: IdGenerator, C: Clock> ModelRegistryService<I, C> {
     /// and blobs with a bad header. A limit of 0 is [`DEFAULT_RESEAL_PAGE`], and the most is
     /// [`MAX_RESEAL_PAGE`]. Authorized as `ResealModelCredentials` at Root. It writes no audit
     /// entry.
-    pub async fn list_reseal_candidates(&self, actor: &Prn, cursor: Option<Uuid>, limit: u32) -> Result<ResealPage, TenancyError> {
+    pub async fn list_reseal_candidates(&self, actor: &Prn, cursor: Option<Uuid>, limit: u32, reseals_usage_export: bool) -> Result<ResealPage, TenancyError> {
         self.authorize.check(actor, Action::ResealModelCredentials, &root_prn()).await?;
         let recipient_key_id = self.recipient_key_id().await?;
-        let mut header = [BLOB_VERSION; 9];
-        header[1..].copy_from_slice(recipient_key_id.as_bytes());
+        let header = blob_header(recipient_key_id);
         let limit = if limit == 0 { DEFAULT_RESEAL_PAGE } else { limit.min(MAX_RESEAL_PAGE) };
         // One row more than the page shows if there is a next page.
         let mut candidates = self.repo.reseal_candidates(&header, cursor, limit + 1).await?;
         let has_next = candidates.len() > limit as usize;
         candidates.truncate(limit as usize);
         let next_cursor = if has_next { candidates.last().map(|c| c.id) } else { None };
+        // SMA-1178: a command that does not know the export store must not report success while
+        // an export blob uses an old key. The marker is on the last page only.
+        let usage_export_left = next_cursor.is_none() && !reseals_usage_export && self.usage_exports.has_reseal_candidate(&header).await?;
         Ok(ResealPage {
             recipient_key_id,
             candidates,
             next_cursor,
+            usage_export_left,
         })
     }
 
@@ -132,7 +145,9 @@ impl<I: IdGenerator, C: Clock> ModelRegistryService<I, C> {
         self.authorize.check(actor, Action::ResealModelCredentials, &root_prn()).await?;
         let (org, owner) = scope_of(&input.scope)?;
         let new_key_id = self.recipient_key_id().await?;
-        validate_blob(&input.sealed, new_key_id)?;
+        if !is_sealed_secret_blob(&input.sealed, new_key_id) {
+            return Err(TenancyError::ModelFieldInvalid { field: "sealed_blob" });
+        }
 
         let corr = self.ids.new_correlation_id();
         let tx = self.uow.begin().await?;
@@ -191,7 +206,9 @@ mod tests {
     use super::*;
     use crate::application::authorize::Authorize;
     use crate::application::error::TenancyError;
-    use crate::application::fakes::{FakeAuditLog, FakeAuthorizer, FakeOutbox, FakeUnitOfWork, FixedClock, InMemoryModelRegistry, SeqIds, TenancyStore, seed_org, seed_team, tenancy_nodes};
+    use crate::application::fakes::{
+        FakeAuditLog, FakeAuthorizer, FakeOutbox, FakeUnitOfWork, FixedClock, InMemoryModelRegistry, InMemoryUsageExports, SeqIds, TenancyStore, seed_org, seed_team, tenancy_nodes,
+    };
     use crate::application::models::credentials::MAX_SECRET_BYTES;
     use crate::application::models::{BaseUrlChange, FileSealer, ModelLimits, ModelRegistryDeps, ModelRegistryService, SecretInput};
 
@@ -225,6 +242,7 @@ mod tests {
         svc: ModelRegistryService<SeqIds, FixedClock>,
         store: TenancyStore,
         repo: InMemoryModelRegistry,
+        exports: InMemoryUsageExports,
         authz: FakeAuthorizer,
         audit: FakeAuditLog,
         outbox: FakeOutbox,
@@ -257,6 +275,7 @@ mod tests {
         let key_path = dir.path().join("model.pub");
         std::fs::write(&key_path, key(OLD_PK)).unwrap();
         let repo = InMemoryModelRegistry::default();
+        let exports = InMemoryUsageExports::new(&store);
         let authz = FakeAuthorizer::default();
         let audit = FakeAuditLog::default();
         let outbox = FakeOutbox::default();
@@ -264,6 +283,7 @@ mod tests {
         let clock = FixedClock::default();
         let svc = ModelRegistryService::new(ModelRegistryDeps {
             repo: Arc::new(repo.clone()),
+            usage_exports: Arc::new(exports.clone()),
             scopes: tenancy_nodes(&store),
             authorize: Authorize::new(Arc::new(authz.clone())),
             uow: Arc::new(uow.clone()),
@@ -286,6 +306,7 @@ mod tests {
             svc,
             store,
             repo,
+            exports,
             authz,
             audit,
             outbox,
@@ -370,7 +391,7 @@ mod tests {
         }
 
         async fn list(&self, cursor: Option<Uuid>, limit: u32) -> Result<ResealPage, TenancyError> {
-            self.svc.list_reseal_candidates(&self.operator, cursor, limit).await
+            self.svc.list_reseal_candidates(&self.operator, cursor, limit, false).await
         }
 
         async fn reseal(&self, input: ResealInput) -> Result<i64, TenancyError> {
@@ -676,6 +697,66 @@ mod tests {
         assert_eq!(blob_key_id(h.stored(&row).await.sealed.as_deref().unwrap()), Some(pk(NEW_PK).id()));
     }
 
+    /// Stores an export row whose blob uses `id`.
+    fn seed_export(h: &H, id: KeyId) {
+        h.exports.seed(paigasus_iam_core::UsageExportRow {
+            org: h.org.uuid(),
+            target_id: Uuid::from_u128(1),
+            endpoint: "https://lf.example.com/".to_owned(),
+            backend: paigasus_iam_core::ExportBackend::Langfuse { public_key: "pk-lf-1".to_owned() },
+            state: RecordState::Disabled,
+            sealed: blob_of(id, 80),
+            secret_hint: None,
+            generation: 1,
+            created_at: at(0),
+            updated_at: at(0),
+            created_by: "a".to_owned(),
+            updated_by: "a".to_owned(),
+        });
+    }
+
+    /// The marker flag of each page, with pages of 50.
+    async fn markers(h: &H, reseals_usage_export: bool) -> Vec<bool> {
+        let mut out = Vec::new();
+        let mut cursor = None;
+        loop {
+            let page = h.svc.list_reseal_candidates(&h.operator, cursor, 50, reseals_usage_export).await.unwrap();
+            out.push(page.usage_export_left);
+            match page.next_cursor {
+                Some(next) => cursor = Some(next),
+                None => return out,
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn the_marker_is_only_on_the_last_page() {
+        for (rows, want) in [(0, vec![true]), (50, vec![true]), (51, vec![false, true]), (100, vec![false, true])] {
+            let h = harness();
+            for n in 1..=rows {
+                h.seed_blob(n, blob_of(pk(NEW_PK).id(), 80)).await;
+            }
+            seed_export(&h, pk(NEW_PK).id());
+            assert_eq!(markers(&h, false).await, want, "{rows} model rows");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_caller_that_reseals_exports_gets_no_marker() {
+        let h = harness();
+        seed_export(&h, pk(NEW_PK).id());
+        assert_eq!(markers(&h, true).await, [false]);
+        assert_eq!(markers(&h, false).await, [true]);
+    }
+
+    #[tokio::test]
+    async fn no_old_export_blob_gives_no_marker() {
+        let h = harness();
+        assert_eq!(markers(&h, false).await, [false], "no target");
+        seed_export(&h, pk(OLD_PK).id());
+        assert_eq!(markers(&h, false).await, [false], "a target of the current key");
+    }
+
     #[test]
     fn debug_of_an_input_shows_the_length_of_the_blob_only() {
         let input = ResealInput {
@@ -713,6 +794,7 @@ mod tests {
             recipient_key_id: pk(OLD_PK).id(),
             candidates: vec![row],
             next_cursor: Some(Uuid::from_u128(9)),
+            usage_export_left: false,
         };
         let text = format!("{page:?}");
         for shown in [pk(OLD_PK).id().to_hex(), Uuid::from_u128(7).to_string(), Uuid::from_u128(9).to_string()] {

@@ -73,6 +73,8 @@ pub struct ResealListCall {
     pub cursor: String,
     /// The `authorization` metadata of the request, if any.
     pub authorization: Option<String>,
+    /// `false` for the agent host: its request has no such field.
+    pub reseals_usage_export: bool,
 }
 
 /// One call that reached `ResealModelCredential`. It has no `Debug`, because the request shows the
@@ -158,9 +160,11 @@ impl ModelService for Fake {
 
     async fn list_reseal_candidates(&self, request: Request<pb::ListResealCandidatesRequest>) -> Result<Response<pb::ListResealCandidatesResponse>, Status> {
         let authorization = request.metadata().get("authorization").and_then(|v| v.to_str().ok()).map(str::to_owned);
+        let message = request.into_inner();
         self.0.reseal_list_calls.lock().unwrap().push(ResealListCall {
-            cursor: request.into_inner().cursor,
+            cursor: message.cursor,
             authorization,
+            reseals_usage_export: message.reseals_usage_export,
         });
         play(&self.0.reseal_lists).await
     }
