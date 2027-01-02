@@ -314,6 +314,11 @@ that the changed files select (`repo:observability-drift` for the runbook and th
   (`config.rs`, the runbook, the rules comment) state it in that form and stop promising "about
   5 minutes". It must be settled before the chart allows more than one replica; SMA-491 changes
   the tick transaction and is the place for it.
+- One row parked for a permanent failure is enough to continue a full batch, even when every
+  other row of it failed transiently. With `max_attempts = 1`, an outage, and a poison row in
+  each full batch, the run therefore keeps parking healthy rows. One published row per batch
+  has the same effect today, so this widens an existing case; `max_attempts = 1` is not a
+  setting for production.
 - With more than one replica, each has its own cached `max_payload`. One replica with an old
   value can park a row that another could publish. Replay recovers it (step 2 above).
 - With more than one replica, two relays can run a continuation at the same time. `SKIP LOCKED`
