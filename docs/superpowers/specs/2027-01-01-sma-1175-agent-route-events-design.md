@@ -346,17 +346,26 @@ next load from the first class that has an entry whose failure pause is over:
 | Class | Entries | Order |
 |---|---|---|
 | 1 | frozen | the oldest `frozen_at` first |
-| 2 | not covered, and `loaded_at` older than `refresh` | the entries with a waiting lookup or stream and no failed last load first, then the oldest `loaded_at` |
+| 2 | not covered, and `loaded_at` older than `refresh` | the entries with a waiting lookup or stream first, then the oldest `loaded_at` |
 | 3 | covered, with `as_of < named.seq` (a reseal) | any |
 | 4 | the repair read (8.7) | the oldest `loaded_at` first, at most one start each 2 s. After a failed load, the end of its pause counts in place of `loaded_at` |
 
-**An entry whose last load failed goes behind the others of its class**, until its next good load. The
-end of its last pause counts in place of its `frozen_at` or `loaded_at`. In class 1 and class 3 it goes
-behind all entries with no failed load. In class 2 it goes behind the entries with a waiter and behind
-those that are due since before the end of its pause, but not behind all others: with 1000 orgs and an
-answer time of 1 s, some entry is always due, and one timeout would then stop the loads of the org for
-good **[Measured]**. Without this rule, 12 orgs whose loads time out hold the 4 places, and no other org
-is loaded **[Measured]**.
+**Hanging entries hold at most one of the 4 places.** An entry is hanging when its last two loads in a
+row failed, and neither was a failure of the link. A failure of the link does not count and does not
+reset the count: it says nothing about the org. A good load resets it. While a load of a hanging entry
+runs, the queue skips every other hanging entry. A failure does not change the order of the table for
+the classes 1 to 3. Without the limit, 12 orgs whose loads time out hold all 4 places.
+
+Measured on the paused clock, in the polled mode, with an answer time of 1 s **[Measured]**:
+
+- 3000 orgs, each with a client that tries again after 1 s, and one timeout of one org: in the next
+  4000 s that org gets 6 loads, and each other org gets 5 or 6.
+- 12 hanging orgs with clients, and healthy orgs with one stream each, 1000 s: 35 of 800 and 235 of 1000
+  streams end. This is the cost of the rule near the ceiling: the hanging orgs take one of four places.
+  Without the limit, all streams end.
+- The link refused for 20 s: with 800 orgs no stream ends. With 1000 orgs no stream ends from the second
+  turn of the queue on. In the first turn (the first 300 s after all orgs were loaded at the same time),
+  8 streams end, with and without this rule: the queue has no time to spare there.
 
 No task is started for an org that waits. The queue reads the state when a place is free.
 
@@ -680,5 +689,5 @@ at once (9) are written down; found by the implementation, with no change of the
 Implementation (Task 7, review): the last good pass still counts for an entry while `polled` is set
 (8.1); found by the review: one `UNIMPLEMENTED` answer made 850 of 1000 old entries unusable at once.
 
-Implementation (Task 7, review): an entry whose last load failed goes behind the others of its class
-(8.4); found by the review: 12 orgs whose loads time out stopped all other reloads.
+Implementation (Task 7, review): the entries whose last two loads failed together hold at most one place
+of the reload queue (8.4); found by the review: 12 orgs whose loads time out stopped all other reloads.

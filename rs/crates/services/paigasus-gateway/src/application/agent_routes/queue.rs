@@ -62,13 +62,16 @@ struct Reloading<'a> {
     inner: &'a Inner,
     org: Uuid,
     number: u64,
+    link_failed: bool,
 }
 
 impl Drop for Reloading<'_> {
     fn drop(&mut self) {
         if let Some(entry) = lock(&self.inner.state).entries.get_mut(&self.org).filter(|e| e.reloading == Some(self.number)) {
             entry.reloading = None;
-            entry.load_failed = true;
+            if !self.link_failed {
+                entry.failures = entry.failures.saturating_add(1);
+            }
             entry.paused_until = Some(Instant::now() + self.inner.settings.failure_pause);
         }
     }
@@ -279,10 +282,12 @@ impl Inner {
         if let Some(until) = state.queue_paused_until.filter(|until| now < *until) {
             return Next::Wait(until);
         }
+        // All hanging orgs together hold one place, so they cannot stop the loads of the others.
+        let a_hanging_one_runs = state.entries.values().any(|e| e.hangs() && e.reloading.is_some());
         let mut next = None;
         let mut repair = None;
         let mut ready_at: Option<Instant> = None;
-        for (org, entry) in state.entries.iter().filter(|(_, e)| e.reloading.is_none()) {
+        for (org, entry) in state.entries.iter().filter(|(_, e)| e.reloading.is_none() && !(a_hanging_one_runs && e.hangs())) {
             let class = Class::of(&state.feed, entry, self.settings.refresh);
             let waits_until = match class {
                 None if !state.feed.covers(entry) => Some(entry.loaded_at + self.settings.refresh),
@@ -294,13 +299,14 @@ impl Inner {
                 // Above the ceiling of the polled mode, the places go to the orgs with a waiting lookup or stream. Else
                 // orgs that nobody uses now take them, and more streams end than with the poll before SMA-1175.
                 let nobody_waits = class == Class::Polled && entry.reloaded.receiver_count() == 0;
-                // A load that times out holds its place for its complete time, so some such orgs could hold all places.
-                let key = (class, entry.load_failed || nobody_waits, entry.waits_since());
+                let key = (class, nobody_waits, entry.frozen_at.unwrap_or(entry.loaded_at));
                 if next.is_none_or(|(first, _)| key < first) {
                     next = Some((key, *org));
                 }
             } else {
-                let key = entry.waits_since();
+                // After a failure, the end of the pause counts. So some orgs that cannot be loaded do not take each
+                // repair read.
+                let key = entry.paused_until.map_or(entry.loaded_at, |until| until.max(entry.loaded_at));
                 if repair.is_none_or(|(first, _)| key < first) {
                     repair = Some((key, *org));
                 }
@@ -323,7 +329,12 @@ impl Inner {
     }
 
     async fn reload(self: Arc<Self>, org: Uuid, number: u64) {
-        let _reloading = Reloading { inner: &self, org, number };
+        let mut reloading = Reloading {
+            inner: &self,
+            org,
+            number,
+            link_failed: false,
+        };
         let start = lock(&self.state).start_load();
         match self.fetch(org).await {
             Ok(load) => {
@@ -334,7 +345,10 @@ impl Inner {
                     self.store(&mut state, org, &Arc::new(load.routes), load.epoch, load.as_of_seq, start);
                 }
             }
-            Err(failure) if failure.link => self.pause_queue(&failure),
+            Err(failure) if failure.link => {
+                reloading.link_failed = true;
+                self.pause_queue(&failure);
+            }
             Err(failure) => self.log_failed_load(org, &failure),
         }
     }

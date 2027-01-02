@@ -1352,11 +1352,47 @@ async fn when_the_feed_goes_away_the_old_entries_stay_usable() {
     }
 }
 
-/// Each load of 12 orgs times out. They must not hold the 4 places for good.
-async fn with_12_orgs_that_time_out(polled: bool) {
-    let hanging = || (1000..1012).map(nth);
-    let rig = if polled { rig_with_an_old_host().await } else { rig().await };
-    for org in hanging() {
+// ---- Orgs whose loads fail ------------------------------------------------------------------------
+
+/// A client that tries again 1 s after each answer.
+fn client(rig: &Rig, org: Uuid) {
+    let cache = Arc::clone(&rig.cache);
+    tokio::spawn(async move {
+        loop {
+            let _ = cache.org(org).await;
+            tokio::time::sleep(secs(1.0)).await;
+        }
+    });
+}
+
+/// 12 orgs whose loads time out.
+fn hanging_orgs() -> impl Iterator<Item = Uuid> {
+    (1_000_000..1_000_012).map(nth)
+}
+
+/// Polled orgs, a stream on each of `orgs`, and the hanging ones before them in the queue. The answer time is 1 s.
+async fn polled_orgs(orgs: usize, hanging: bool) -> (Rig, Vec<Streams>) {
+    let rig = rig_with_an_old_host().await;
+    if hanging {
+        for org in hanging_orgs() {
+            rig.cache.org(org).await.expect("available");
+            rig.source.set_routes(org, Mode::Hang);
+        }
+        rig.until(0.1).await;
+    }
+    let streams = rig.streams((0..orgs).map(nth)).await;
+    rig.source.set_answer_time(1.0);
+    (rig, streams)
+}
+
+fn ended(streams: &[Streams]) -> usize {
+    streams.iter().filter(|s| s.is_finished()).count()
+}
+
+#[tokio::test(start_paused = true)]
+async fn changed_orgs_that_time_out_do_not_stop_the_reloads_of_the_other_orgs() {
+    let rig = rig().await;
+    for org in hanging_orgs() {
         rig.cache.org(org).await.expect("available");
         rig.source.set_routes(org, Mode::Hang);
     }
@@ -1365,66 +1401,155 @@ async fn with_12_orgs_that_time_out(polled: bool) {
     let mut streams = rig.streams((0..100).map(nth)).await;
     rig.source.set_answer_time(0.1);
     rig.until(5.0).await;
-    if polled {
-        // A client of each of the 12 orgs tries again and again.
-        for org in hanging() {
-            let cache = Arc::clone(&rig.cache);
-            tokio::spawn(async move {
-                loop {
-                    let _ = cache.org(org).await;
-                    tokio::time::sleep(secs(0.1)).await;
-                }
-            });
-        }
-    } else {
-        for org in hanging().chain((0..100).map(nth)) {
-            rig.cache.notice(&rig.source.commit(org, &["bot"]));
-        }
+    for org in hanging_orgs().chain((0..100).map(nth)) {
+        rig.cache.notice(&rig.source.commit(org, &["bot"]));
     }
-    rig.until(310.0).await;
-    let ended = streams.iter().filter(|s| s.is_finished()).count();
-    assert_eq!(ended, 0, "polled: {polled}");
-    if polled {
-        let fewest = (0..100).map(|i| rig.source.loads_of(nth(i))).min();
-        assert!(fewest >= Some(9), "a load each 30 s and at most some seconds: {fewest:?}");
-    }
+    rig.until(290.0).await;
+    assert_eq!(ended(&streams), 0);
+    assert!((0..100).all(|i| !rig.frozen(nth(i))));
     rig.cache.notice(&rig.source.commit(nth(7), &[]));
     let (_, end, at) = streams.remove(7).await.unwrap();
     assert_eq!(end, RouteEnd::Changed);
-    // A place is free in 3 s at the latest.
-    let limit = if polled { 30.0 + 4.0 } else { 4.0 };
-    assert!(between(at, 310.0, 310.0 + limit), "polled: {polled}, {at:?}");
-}
-
-#[tokio::test(start_paused = true)]
-async fn changed_orgs_that_time_out_do_not_stop_the_reloads_of_the_other_orgs() {
-    with_12_orgs_that_time_out(false).await;
+    assert!(between(at, 290.1, 290.1), "three places are free: {at:?}");
+    rig.until(310.0).await;
+    assert_eq!(ended(&streams), 0);
 }
 
 #[tokio::test(start_paused = true)]
 async fn polled_orgs_that_time_out_do_not_stop_the_reloads_of_the_other_orgs() {
-    with_12_orgs_that_time_out(true).await;
+    for lookups in [true, false] {
+        let (rig, mut streams) = polled_orgs(100, true).await;
+        if lookups {
+            hanging_orgs().for_each(|org| client(&rig, org));
+        }
+        rig.until(1000.0).await;
+        assert_eq!(ended(&streams), 0, "lookups: {lookups}");
+        rig.source.commit(nth(7), &[]);
+        let (_, end, at) = streams.remove(7).await.unwrap();
+        assert_eq!(end, RouteEnd::Changed);
+        // 100 orgs, 3 places and 1 s: a turn of the queue takes some more than 30 s.
+        assert!(between(at, 1000.0, 1040.0), "lookups: {lookups}, {at:?}");
+    }
 }
 
-/// With 1000 polled orgs and an answer time of 1 s, some org always waits. One timeout must not put an org behind
-/// them for good.
+/// One timeout says nothing about the next load. Near the ceiling, the org has no time for a second turn of the queue.
 #[tokio::test(start_paused = true)]
-async fn after_one_timeout_a_polled_org_gets_its_turn_again() {
+async fn after_one_timeout_near_the_ceiling_an_org_is_loaded_again_at_once() {
+    for orgs in [1000, 800] {
+        let (rig, mut streams) = polled_orgs(orgs, false).await;
+        // The youngest entry has its first turn at the latest time.
+        rig.until(0.1).await;
+        rig.source.set_answer_time(0.0);
+        streams.push(rig.stream(ORG).await);
+        rig.source.set_answer_time(1.0);
+        rig.source.set_routes(ORG, Mode::Hang);
+        let refused = Arc::new(AtomicUsize::new(0));
+        tokio::spawn({
+            let (cache, refused) = (Arc::clone(&rig.cache), Arc::clone(&refused));
+            async move {
+                loop {
+                    if cache.org(ORG).await.is_err() {
+                        refused.fetch_add(1, Ordering::SeqCst);
+                    }
+                    tokio::time::sleep(secs(10.0)).await;
+                }
+            }
+        });
+        let load_number = async |n: usize| {
+            while rig.source.loads_of(ORG) < n {
+                tokio::time::sleep(secs(0.1)).await;
+            }
+            rig.started.elapsed().as_secs_f64()
+        };
+        let hangs = load_number(2).await;
+        rig.source.set_routes(ORG, Mode::Up);
+        let next = load_number(3).await;
+        // 3 s until the timeout, and a pause of 5 s.
+        let wait = next - (hangs + 8.0);
+        rig.until(1000.0).await;
+        let result = (ended(&streams), refused.load(Ordering::SeqCst));
+        assert!(result == (0, 0) && wait <= 10.1, "{orgs} orgs: (ended, refused) {result:?}, next load {wait} s after the pause");
+    }
+}
+
+/// The limit starts after two failures in a row. A failure of the link does not count, and it does not reset the count.
+#[tokio::test(start_paused = true)]
+async fn two_failures_that_are_not_of_the_link_limit_the_orgs_to_one_place() {
+    for link_failure_between in [false, true] {
+        let rig = rig_without_repair().await;
+        for i in 0..4 {
+            rig.cache.org(nth(i)).await.expect("available");
+        }
+        let started = async |time: f64| {
+            rig.until(time).await;
+            rig.source.loads() - 4
+        };
+        rig.source.set(Mode::Hang);
+        for i in 0..4 {
+            rig.cache.notice(&rig.source.commit(nth(i), &["bot"]));
+        }
+        // A load hangs for 3 s, and the pause is 5 s.
+        assert_eq!(started(1.0).await, 4);
+        let mut second = 8.5;
+        if link_failure_between {
+            rig.source.set(down());
+            assert_eq!(started(8.5).await, 8);
+            rig.source.set(Mode::Hang);
+            second = 13.5;
+        }
+        let before = rig.source.loads() - 4;
+        assert_eq!(started(second).await - before, 4, "one failure is no limit, link failure: {link_failure_between}");
+        assert_eq!(started(second + 8.0).await - before, 5, "after two failures, one at a time, link failure: {link_failure_between}");
+    }
+}
+
+/// The failures of the link are no failures of the orgs that the queue tried.
+#[tokio::test(start_paused = true)]
+async fn a_short_link_failure_near_the_ceiling_ends_no_stream() {
+    for orgs in [1000, 800] {
+        let (rig, streams) = polled_orgs(orgs, false).await;
+        rig.until(500.0).await;
+        rig.source.registry().routes = down();
+        rig.until(520.0).await;
+        rig.source.registry().routes = Mode::Up;
+        rig.until(1500.0).await;
+        assert_eq!(ended(&streams), 0, "{orgs} orgs");
+    }
+}
+
+/// 1500 s, to keep the test short. In 4000 s, each of the 3000 orgs gets 5 or 6 loads, and this org gets 6.
+#[tokio::test(start_paused = true)]
+async fn after_one_timeout_above_the_ceiling_an_org_is_loaded_like_the_others() {
     let rig = rig_with_an_old_host().await;
-    for i in 0..1000 {
+    // This org is the oldest, so its timeout comes first.
+    rig.cache.org(ORG).await.expect("available");
+    rig.source.set_routes(ORG, Mode::Hang);
+    rig.until(0.1).await;
+    for i in 0..3000 {
         rig.cache.org(nth(i)).await.expect("available");
     }
     rig.source.set_answer_time(1.0);
-    rig.source.set_routes(nth(7), Mode::Fail(AgentSourceError::Timeout));
-    while rig.source.loads_of(nth(7)) < 2 {
-        tokio::time::sleep(secs(1.0)).await;
+    client(&rig, ORG);
+    (0..3000).for_each(|i| client(&rig, nth(i)));
+    rig.until(31.0).await;
+    assert_eq!(rig.source.loads_of(ORG), 2);
+    rig.source.set_routes(ORG, Mode::Up);
+    rig.until(1531.0).await;
+    let org = rig.source.loads_of(ORG) - 2;
+    let others = (0..3000).map(|i| rig.source.loads_of(nth(i)) - 1).min().expect("an org");
+    assert!(org >= 1 && org >= others, "{org} loads, and each other org at least {others}");
+}
+
+/// The stated cost of the rule: the hanging orgs take one of the four places. With no limit for them, each stream ends.
+#[tokio::test(start_paused = true)]
+async fn orgs_that_time_out_near_the_ceiling_end_only_some_streams() {
+    // Measured: 35 and 235.
+    for (orgs, most) in [(800, 40), (1000, 245)] {
+        let (rig, streams) = polled_orgs(orgs, true).await;
+        hanging_orgs().for_each(|org| client(&rig, org));
+        rig.until(1000.0).await;
+        assert!(ended(&streams) <= most, "{orgs} orgs: {} streams ended", ended(&streams));
     }
-    tokio::time::sleep(secs(1.0)).await;
-    rig.source.set_routes(nth(7), Mode::Up);
-    let failed = rig.started.elapsed().as_secs_f64();
-    rig.until(failed + 300.0).await;
-    assert!(rig.source.loads_of(nth(7)) >= 3, "one more load in one turn of the queue");
-    assert!(rig.has_bot(nth(7)).await);
 }
 
 // ---- The repair read ------------------------------------------------------------------------------

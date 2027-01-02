@@ -154,8 +154,8 @@ struct Entry {
     reloading: Option<u64>,
     /// The reload queue does not start this entry before this time.
     paused_until: Option<Instant>,
-    /// The last load of this entry failed. The next good load clears it, not the end of the pause.
-    load_failed: bool,
+    /// How many loads in a row failed, without the failures of the link: those say nothing about the org.
+    failures: u32,
     /// It tells the waiting lookups that a reload stored an answer. It closes when the cache drops the entry.
     reloaded: watch::Sender<()>,
 }
@@ -172,16 +172,15 @@ impl Entry {
             frozen_at: None,
             reloading: None,
             paused_until: None,
-            load_failed: false,
+            failures: 0,
             reloaded: watch::Sender::new(()),
         }
     }
 
-    /// Since when does this entry wait in the reload queue? After a failed load, only since the end of its pause. So
-    /// an org that always fails goes behind the others.
-    fn waits_since(&self) -> Instant {
-        let since = self.frozen_at.unwrap_or(self.loaded_at);
-        if self.load_failed { self.paused_until.unwrap_or(since) } else { since }
+    /// The next load will probably fail too, and a load that times out holds its place for its complete time. One
+    /// failure is not sufficient: near the ceiling of the polled mode, the org needs its next load at once.
+    fn hangs(&self) -> bool {
+        self.failures >= 2
     }
 }
 
@@ -532,7 +531,7 @@ impl Inner {
         entry.as_of = as_of;
         entry.loaded_at = start.at;
         entry.reloading = None;
-        entry.load_failed = false;
+        entry.failures = 0;
         if !numbered {
             // The numbers of two epochs do not compare.
             entry.named = Named::default();
