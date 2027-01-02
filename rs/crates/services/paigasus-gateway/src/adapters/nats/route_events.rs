@@ -306,7 +306,7 @@ mod tests {
 
     /// The client runs on the current thread and never connects, so no event of a server arrives.
     #[tokio::test(start_paused = true)]
-    async fn a_connect_a_reconnect_and_a_new_subscription_ask_for_one_pull_and_mark_nothing() {
+    async fn a_new_subscription_asks_for_one_pull_and_marks_nothing() {
         let target = Arc::new(Recording::default());
         let cfg = crate::config::ToolPolicyNatsConfig {
             url: secrecy::SecretString::from("nats://127.0.0.1:1".to_owned()),

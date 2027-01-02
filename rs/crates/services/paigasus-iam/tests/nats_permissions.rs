@@ -465,9 +465,10 @@ async fn the_consumer_grant_covers_pulling_and_acking_from_the_provisioned_durab
 
 /// The control that makes D5's filter binding. The consumer's PULL path is narrowed by the
 /// PRE-PROVISIONED durable's `filter_subjects`, not by any subject permission — pull deliveries
-/// arrive on its inbox, never on `iam.*`. (Its one subject-level subscribe grant, the SMA-752 core
-/// subscription on `iam.policy.>`, is a separate path and does not narrow this one; it is the only
-/// subscribe grant outside the inbox.) So that narrowing is only binding while the consumer cannot run a CREATE verb
+/// arrive on its inbox, never on `iam.*`. (Its two subject-level subscribe grants, the SMA-752 core
+/// subscription on `iam.policy.>` and the SMA-1175 core subscription on `agents.route.changed`, are
+/// separate paths and do not narrow this one; they are the only subscribe grants outside the
+/// inbox.) So that narrowing is only binding while the consumer cannot run a CREATE verb
 /// against the stream. nats-server 2.10 lets CREATE **update** an existing consumer's
 /// `filter_subjects`, so a consumer that can CREATE can rewrite its own filter to `iam.>` and read
 /// the entire authorization change graph using nothing but the `MSG.NEXT` grant it already holds.
