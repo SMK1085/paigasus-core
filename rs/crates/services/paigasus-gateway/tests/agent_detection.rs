@@ -236,16 +236,16 @@ async fn an_answer_over_the_size_limit_gives_no_signal() {
 
 /// A short fault keeps the result that the agent host has.
 #[tokio::test]
-async fn an_agent_with_a_short_fault_gets_one_request_and_no_report() {
+async fn an_agent_with_a_short_fault_gives_no_report() {
     let agent = TestAgent::start(|_| status(503)).await;
     let good = agent_with(vec![]).await;
     let gateway = TestGateway::start(observed()).await;
     gateway.host.serve_probes(vec![detection_row(ORG, 1, &agent.url())]);
-    wait_until(|| !agent.seen().is_empty()).await;
+    wait_until(|| agent.seen().len() == 10).await;
     gateway.host.serve_probes(vec![detection_row(ORG, 2, &good.url())]);
     wait_until(|| !frameworks(&gateway).is_empty()).await;
     assert_eq!(frameworks(&gateway).iter().map(|r| r.0.clone()).collect::<Vec<_>>(), [agent_prn(ORG, 2)]);
-    assert_eq!(agent.seen().len(), 1);
+    assert_eq!(agent.seen().len(), 10);
 }
 
 /// Open detections take no place of a health probe and of a call.

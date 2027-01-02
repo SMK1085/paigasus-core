@@ -5,14 +5,14 @@
 //!
 //! The result is for display only. No value of it reaches a route, a grant, a limit or a request to IAM.
 //!
-//! **One run makes at most one request for each path of [`PATHS`]**, one after the other. The first request
-//! with no final answer ends the run. So an agent that is down gets one request. Only [`OK`] and [`VERSION`]
-//! cannot end it, because no rule reads them yet.
+//! **One run makes at most one request for each path of [`PATHS`]**, one after the other. A request with no
+//! answer ends the run. So an agent with no connection gets one request.
 //!
 //! **An unclear run gives no report.** The agent host replaces its stored result with each report. So a short
-//! fault of the agent must not replace a good result with `unknown`. A run that did not end gives a report
-//! only when a signal with a high confidence and a version came before the fault. Without the version, the
-//! report could remove a version that the agent host has.
+//! fault of the agent must not replace a good result with `unknown`, and it must not remove a stored version.
+//! After a fault, a run gives a report only for a signal with a high confidence, and only when it has a version
+//! or when each document had a final answer. No rule reads [`OK`] and [`VERSION`] yet, so a fault there does
+//! not count.
 
 use std::sync::Arc;
 
@@ -74,21 +74,26 @@ impl AgentProber for FrameworkProber {
         let mut got: Vec<(&str, u16, Vec<u8>)> = Vec::with_capacity(PATHS.len());
         let mut fault = None;
         for (path, read_body) in PATHS {
-            let unread = matches!(path, OK | VERSION);
+            let counts = !matches!(path, OK | VERSION);
             match self.fetcher.fetch(work, path, read_body).await {
-                Fetched::Answer { status, .. } if unread && is_temporary(status) => {}
-                Fetched::Failed(_) if unread => {}
-                Fetched::Answer { status, .. } if is_temporary(status) => fault = Some("temporary-status"),
+                Fetched::Answer { status, .. } if is_temporary(status) => {
+                    if counts {
+                        fault = fault.or(Some("temporary-status"));
+                    }
+                }
                 Fetched::Answer { status, body } => got.push((path, status, body)),
-                Fetched::Failed(failure) => fault = Some(failure.code()),
+                Fetched::Failed(failure) => {
+                    if counts {
+                        fault = fault.or(Some(failure.code()));
+                    }
+                    break;
+                }
                 Fetched::GatewayNotReady => return ProbeEnd::SKIPPED,
-            }
-            if fault.is_some() {
-                break;
             }
         }
         let found = classify_answers(&got);
-        let strong = found.detected.as_ref().is_some_and(|d| d.confidence == Confidence::High && d.version.is_some());
+        let each_document = PATHS.iter().filter(|(_, read_body)| *read_body).all(|(path, _)| got.iter().any(|(p, ..)| p == path));
+        let strong = found.detected.as_ref().is_some_and(|d| d.confidence == Confidence::High && (d.version.is_some() || each_document));
         if let Some(code) = fault
             && !strong
         {
@@ -255,14 +260,16 @@ mod tests {
         }
     }
 
-    /// A short fault gives no report, so the agent host keeps its result. It also ends the run.
+    /// A short fault gives no report, so the agent host keeps its result. No answer also ends the run.
     #[tokio::test]
-    async fn an_unclear_answer_ends_the_run_with_no_report() {
-        let faults = [408, 429, 500, 502, 503, 504, 521, 529].map(|status| Step::Status(status, "")).into_iter();
-        let faults = faults.chain([ProbeFailure::Connect, ProbeFailure::Timeout, ProbeFailure::AddressRefused].map(Step::Fail));
-        for fault in faults {
-            let (end, requests) = run([(HELIKON_MARKER, fault)]).await;
-            assert_eq!((end.result, end.observation, requests), ("incomplete", None, 1));
+    async fn a_fault_gives_no_report() {
+        for status in [408, 429, 500, 502, 503, 504, 521, 529] {
+            let (end, requests) = run([(HELIKON_MARKER, Step::Status(status, ""))]).await;
+            assert_eq!((end.result, end.code, end.observation, requests), ("incomplete", "temporary-status", None, 10), "{status}");
+        }
+        for failure in [ProbeFailure::Connect, ProbeFailure::Timeout, ProbeFailure::AddressRefused] {
+            let (end, requests) = run([(HELIKON_MARKER, Step::Fail(failure))]).await;
+            assert_eq!((end.result, end.code, end.observation, requests), ("incomplete", failure.code(), None, 1));
         }
         // The answers so far are also the answers of a different framework.
         let (end, requests) = run([(PING, Step::Status(200, "")), (OPENAPI, Step::Status(200, "{}")), (DOCS, Step::Fail(ProbeFailure::Timeout))]).await;
@@ -289,12 +296,25 @@ mod tests {
         assert_eq!((end.result, found(&end), requests), ("identified", Some((Framework::Helikon, Confidence::High)), 2));
     }
 
-    /// The agent host replaces its result, so a report with no version would remove the stored version.
+    /// A path that always has a fault does not hide a strong signal of a different path.
     #[tokio::test]
-    async fn a_strong_signal_with_no_version_before_a_fault_gives_no_report() {
-        let title = Step::Status(200, r#"{"info":{"title":"LangSmith Agent Server"}}"#);
-        let (end, requests) = run([(OPENAPI, title), (INFO, Step::Fail(ProbeFailure::Timeout))]).await;
-        assert_eq!((end.result, end.observation, requests), ("incomplete", None, 3));
+    async fn a_strong_signal_after_a_temporary_status_gives_a_report() {
+        let info = Step::Status(200, r#"{"langgraph_py_version":"1.0.5"}"#);
+        let (end, requests) = run([(HELIKON_MARKER, Step::Status(500, "")), (INFO, info)]).await;
+        assert_eq!((end.result, found(&end), requests), ("identified", Some((Framework::LangGraph, Confidence::High)), 10));
+    }
+
+    /// The agent host replaces its result, so a report with no version can remove the stored version. That is
+    /// correct only when each document had a final answer.
+    #[tokio::test]
+    async fn a_strong_signal_with_no_version_needs_each_document() {
+        const TITLE: Step = Step::Status(200, r#"{"info":{"title":"LangSmith Agent Server"}}"#);
+        for (fault, requests) in [(Step::Fail(ProbeFailure::Timeout), 3), (Step::Status(503, ""), 10)] {
+            let (end, got) = run([(OPENAPI, TITLE), (INFO, fault)]).await;
+            assert_eq!((end.result, end.observation, got), ("incomplete", None, requests));
+        }
+        let (end, requests) = run([(OPENAPI, TITLE), (INFO, Step::Status(401, "")), (DOCS, Step::Status(500, ""))]).await;
+        assert_eq!((end.result, found(&end), requests), ("identified", Some((Framework::LangGraph, Confidence::High)), 10));
     }
 
     #[tokio::test]

@@ -303,14 +303,14 @@ replica makes at most 4 detections at the same time. They take no place of a hea
 time in `external_agents.detection_period_secs` of the agent host (default 86400 s, plus or minus 10 %). So an
 agent normally gets 10 detection requests in a day.
 
-**A short fault does not change a good result.** A connection fault, a time limit, a refused address or the status
-408, 429 or 5xx (but not 501) ends the detection. The gateway then reports only a signal with a high confidence
-and a version that came before the fault. Without one it sends no report, the stored result stays, and the agent is
-due again after about one hour. An agent that is down gets one detection request in each hour. An agent that always
-fails at `/docs` gets up to about 220 detection requests in a day. A fault on `/ok` or `/version` changes nothing,
-because no rule reads these paths yet. Each other status is a final answer. So an
-agent that answers each path, and that matches no rule, gets the result "unknown" also when it had a different
-result before.
+**A short fault does not change a good result.** A connection fault, a time limit and a refused address end the
+detection. The status 408, 429 or 5xx (but not 501) is a fault too, and the detection goes on with the next path. After
+a fault, the gateway reports only a signal with a high confidence, and only when it has a version or when each
+document had a final answer. Else it sends no report, the stored result stays, and the agent is due again after
+about one hour. An agent with no connection gets one detection request in each hour. An agent whose detection never
+completes gets up to about 270 detection requests in a day. A fault on `/ok` or `/version` does not count, because
+no rule reads these paths yet. Each other status is a final answer. So an agent that answers each path, and that
+matches no rule, gets the result "unknown" also when it had a different result before.
 
 The report holds the identifier of each rule that matched, and a version or a fixed text. It holds no document
 of the agent. Each report replaces the stored result, so one report holds all signals of one detection.

@@ -19,8 +19,8 @@ answers to the classifier, and reports one result. The result is for display onl
 | No report after a claim | The agent is due again after about one hour. The spec says "when the claim ends". One hour limits the requests to an agent that has a fault. |
 | The fence | The route generation and the new `claim_id` of the report. |
 | The places | A second worker with 4 places. So a slow detection takes no place of a health probe. |
-| The order | The ten requests run one after the other. The first one with no final answer ends the run, but not on `/ok` and `/version`. |
-| A run with a fault | It gives a report only for a signal with a high confidence and a version. Else the stored result stays. |
+| The order | The ten requests run one after the other. The first one with no answer ends the run. A 5xx, 408 or 429 does not end it. |
+| A run with a fault | It gives a report only for a signal with a high confidence, and only with a version or when each document had a final answer. Else the stored result stays. |
 | The evidence | The rule id, and the version or the fixed text of the rule. |
 | `/ok` and `/version` | The spec names them, so the gateway asks them. No rule reads them yet, so it reads only the status. |
 | The setting | `agents.probe.detection`, default `true`. |
