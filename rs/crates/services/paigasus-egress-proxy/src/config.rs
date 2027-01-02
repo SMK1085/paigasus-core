@@ -159,8 +159,8 @@ const DEFAULTS: Defaults = Defaults {
 impl Config {
     fn figment() -> Figment {
         let figment = Figment::from(Serialized::defaults(DEFAULTS)).merge(Toml::file("egress-proxy.toml")).merge(Self::env());
-        // `Env` reads a hex id with only digits, or with the form of a float, as a number. So the
-        // plain text of the variable wins. Another text, for example a quoted id, stays with `Env`.
+        // `Env` reads a hex id with only digits as a number. So the plain text of the variable wins.
+        // Another text, for example a quoted id, stays with `Env`.
         match Env::var("EGRESS_PROXY_VAULT__PRIMARY_KEY_ID") {
             Some(id) if !id.is_empty() && id.bytes().all(|b| b.is_ascii_hexdigit()) => figment.merge(("vault.primary_key_id", id)),
             _ => figment,
@@ -308,7 +308,7 @@ mod tests {
     }
 
     /// figment reads an environment value such as `1160556158200987` as a number. A key id is a part
-    /// of a hash, so it can have only digits, or look like a float.
+    /// of a hash, so it can have only digits.
     #[test]
     fn a_key_id_that_looks_like_a_number_stays_text() {
         for id in ["1160556158200987", "0000556158200987", "1160556158200e87", "66687aadf862bd77"] {
