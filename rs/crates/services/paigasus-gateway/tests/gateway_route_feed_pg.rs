@@ -6,11 +6,15 @@
 //!
 //! The tests use the real clock, with short times in place of the ones of spec section 4.
 
-mod support;
+// The IAM stub of the agent host tests. The other modules of that directory need its `mod.rs`, which
+// names the binary of the agent host, so the few small helpers that this file needs are below.
+#[allow(dead_code, reason = "this test uses a part of the stub")]
+#[path = "../../paigasus-agent-host/tests/support/stub_iam.rs"]
+mod stub_iam;
 
 use std::net::SocketAddr;
 use std::path::Path;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -19,11 +23,12 @@ use futures::StreamExt;
 use paigasus_agent_host::adapters::agent_credential::FileSealer;
 use paigasus_agent_host::adapters::grpc::{AgentRouteGrpcSlot, ExternalAgentGrpcSlot};
 use paigasus_agent_host::adapters::nats::route_events::{NatsRouteEvents, NoRouteEvents, ROUTE_CHANGED_SUBJECT};
+use paigasus_agent_host::adapters::persistence::Migrator;
 use paigasus_agent_host::adapters::persistence::external_agents::PgExternalAgentRegistry;
 use paigasus_agent_host::application::external_agents::{AgentRoutes, ExternalAgentAdmin};
-use paigasus_agent_host_core::external_agent::{ProbeTiming, SealedBlob};
-use paigasus_agent_host_core::ids::AgentId;
-use paigasus_agent_host_core::ports::{ExternalAgentRegistry, RouteEventSink};
+use paigasus_agent_host_core::external_agent::{ChangeAuthor, ChangeCredential, ExternalAgentFields, ExternalAgentProtocol, ProbeTiming, SealedBlob};
+use paigasus_agent_host_core::ids::{AgentId, PrincipalId};
+use paigasus_agent_host_core::ports::{ExternalAgentRegistry, IdSource, RouteEventSink};
 use paigasus_gateway::adapters::agent_host::{AgentHostAddress, GrpcAgentRouteSource, LinkCredential, LookupRules};
 use paigasus_gateway::adapters::nats::connect_iam_events;
 use paigasus_gateway::application::agent_routes::{AgentRouteCache, AgentRouteSettings, RouteEnd, RouteEventTarget};
@@ -36,11 +41,10 @@ use paigasus_proto::paigasus::agents::v1 as pb;
 use paigasus_proto::paigasus::agents::v1::agent_route_service_server::AgentRouteServiceServer;
 use paigasus_proto::paigasus::agents::v1::external_agent_service_client::ExternalAgentServiceClient;
 use paigasus_proto::paigasus::agents::v1::external_agent_service_server::ExternalAgentServiceServer;
-use sea_orm::DatabaseConnection;
-use support::external::{external_fields, key_author};
-use support::inbox::migrated_postgres;
-use support::memory_registry::CountingIds;
-use support::stub_iam::{StubIam, TOKEN, org_prn};
+use paigasus_test_docker::postgres::{Suite, TestPostgres, postgres_image, start_container};
+use sea_orm::{ConnectOptions, DatabaseConnection};
+use sea_orm_migration::MigratorTrait;
+use stub_iam::{StubIam, TOKEN, org_prn};
 use tempfile::TempDir;
 use testcontainers_modules::nats::Nats;
 use tokio::net::TcpListener;
@@ -53,6 +57,8 @@ use uuid::Uuid;
 
 const ORG: Uuid = Uuid::from_u128(0x500);
 const LABEL: &str = "support";
+/// The address of the test agent. No test calls it.
+const URL: &str = "https://agent.example.com/run";
 const HOUR: Duration = Duration::from_secs(3600);
 const SECOND: Duration = Duration::from_secs(1);
 /// How long a test waits for a step that has no limit of its own.
@@ -81,6 +87,50 @@ fn settings() -> AgentRouteSettings {
 
 // ---- The agent host ----
 
+/// A server with the migrations of the agent host. It is not the server of `support/usage_pg.rs`, which has
+/// the migrations of the gateway.
+const AGENT_HOST_POSTGRES: Suite = Suite {
+    name: "route_feed",
+    migrate: |db| {
+        Box::pin(async move {
+            Migrator::up(db, None).await.expect("migrate the template database");
+        })
+    },
+};
+
+/// A migrated database for this test and a pool on it. `None` when Docker is missing and the policy allows
+/// a skip.
+async fn migrated_postgres() -> Option<(TestPostgres, DatabaseConnection)> {
+    if let Some(shared) = AGENT_HOST_POSTGRES.connected().await {
+        return shared;
+    }
+    let (node, url, db) = start_container("gateway_route_feed_pg", postgres_image, ConnectOptions::new).await?;
+    Migrator::up(&db, None).await.expect("Migrator::up");
+    Some((TestPostgres::own(node, url), db))
+}
+
+/// Increasing ids.
+#[derive(Default)]
+struct CountingIds(AtomicU64);
+
+impl IdSource for CountingIds {
+    fn new_uuid(&self) -> Uuid {
+        Uuid::from_u128(0x1000 + u128::from(self.0.fetch_add(1, Ordering::SeqCst)))
+    }
+}
+
+/// Bind `addr`. A restart uses the port of the first host again, and another process can hold it for a moment.
+async fn bind(addr: SocketAddr) -> TcpListener {
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        match TcpListener::bind(addr).await {
+            Ok(listener) => return listener,
+            Err(e) => assert!(e.kind() == std::io::ErrorKind::AddrInUse && Instant::now() < deadline, "bind {addr}: {e}"),
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
 /// The two gRPC services of the agent host on a loopback port.
 struct Host {
     addr: SocketAddr,
@@ -102,7 +152,7 @@ impl Host {
         let timing = ProbeTiming { period: HOUR, claim: HOUR };
         routes.install(Arc::new(AgentRoutes::new(registry, iam, timing))).expect("an empty slot");
 
-        let listener = TcpListener::bind(addr).await.expect("bind");
+        let listener = bind(addr).await;
         let addr = listener.local_addr().expect("the address");
         let (stop, stopped) = oneshot::channel::<()>();
         let server = tokio::spawn(async move {
@@ -133,7 +183,7 @@ impl Host {
         let request = pb::RegisterExternalAgentRequest {
             org_prn: org_prn(ORG),
             label: LABEL.to_owned(),
-            url: support::external::URL.to_owned(),
+            url: URL.to_owned(),
             protocol: pb::ExternalAgentProtocol::AgUi.into(),
             entry_paths: vec![pb::AgentEntryPath::Interactive.into()],
             ..Default::default()
@@ -264,7 +314,7 @@ async fn end_within(limit: Duration, stream: JoinHandle<(RouteEnd, Instant)>) ->
 
 #[tokio::test]
 async fn a_disable_reaches_the_cache_by_the_pull_alone() {
-    let Some((_pg, _url, db)) = migrated_postgres().await else { return };
+    let Some((_pg, db)) = migrated_postgres().await else { return };
     let keys = tempfile::tempdir().expect("a directory");
     let host = Host::start(&db, keys.path(), Arc::new(NoRouteEvents), any_port()).await;
     let agent = host.register().await;
@@ -297,7 +347,7 @@ async fn a_disable_reaches_the_cache_by_the_event() {
     let what = "a_disable_reaches_the_cache_by_the_event";
     let Some(nats) = paigasus_test_docker::start_or_skip(Nats::default(), what).await else { return };
     let url = format!("nats://127.0.0.1:{}", paigasus_test_docker::mapped_port(&nats, 4222, what).await);
-    let Some((_pg, _pg_url, db)) = migrated_postgres().await else { return };
+    let Some((_pg, db)) = migrated_postgres().await else { return };
     let (_stop, shutdown) = watch::channel(());
 
     let keys = tempfile::tempdir().expect("a directory");
@@ -343,22 +393,36 @@ fn sealed(key: [u8; 32], agent: &AgentId, generation: i64) -> Vec<u8> {
         org: agent.org(),
         agent_id: agent.uuid(),
         generation,
-        url: support::external::URL,
+        url: URL,
     };
     seal_agent_credential(&RecipientPublicKey::from_bytes(key), &aad, "value").expect("a seal")
 }
 
 #[tokio::test]
 async fn a_reseal_does_not_end_the_stream_and_the_cache_gets_the_new_blob() {
-    let Some((_pg, _url, db)) = migrated_postgres().await else { return };
+    let Some((_pg, db)) = migrated_postgres().await else { return };
     let keys = tempfile::tempdir().expect("a directory");
     let host = Host::start(&db, keys.path(), Arc::new(NoRouteEvents), any_port()).await;
     let agent = AgentId::new(ORG, Uuid::from_u128(1));
     let agent_prn = agent.as_prn().canonical();
     let old = sealed(OLD_KEY, &agent, 1);
+    let fields = ExternalAgentFields {
+        description: String::new(),
+        url: URL.to_owned(),
+        protocol: ExternalAgentProtocol::AgUi,
+        protocol_version: String::new(),
+        enabled: true,
+        entry_paths: Vec::new(),
+        allow_system_messages: false,
+        health_path: None,
+    };
+    let author = ChangeAuthor {
+        principal: PrincipalId::from_uuid(Uuid::from_u128(0x10)),
+        credential: ChangeCredential::ApiKey { key_id: "key-1".to_owned() },
+    };
     // The service seals only for the current key, so the old blob goes in through the registry.
     PgExternalAgentRegistry::new(db.clone())
-        .register(&agent, LABEL, &external_fields(), Some(&SealedBlob::new(old.clone())), 50, &key_author())
+        .register(&agent, LABEL, &fields, Some(&SealedBlob::new(old.clone())), 50, &author)
         .await
         .expect("register");
     let gateway = Gateway::new(&host, settings()).await;
@@ -403,7 +467,7 @@ async fn a_reseal_does_not_end_the_stream_and_the_cache_gets_the_new_blob() {
 
 #[tokio::test]
 async fn when_the_agent_host_stops_the_cache_fails_closed_and_recovers() {
-    let Some((_pg, _url, db)) = migrated_postgres().await else { return };
+    let Some((_pg, db)) = migrated_postgres().await else { return };
     let keys = tempfile::tempdir().expect("a directory");
     let host = Host::start(&db, keys.path(), Arc::new(NoRouteEvents), any_port()).await;
     host.register().await;

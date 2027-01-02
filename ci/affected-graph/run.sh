@@ -338,10 +338,8 @@ run_suite() {
   # paigasus-redis edit -> the lib + every service that opens Redis through it (SMA-726): IAM, and
   # the gateway's limit store (SMA-677), plus gateway-console-ts, whose playground project runs the
   # real gateway binary. One-directional: the lib has no in-tree dependency.
-  # SMA-1175: + the agent host, whose tests link the gateway library (`gateway_route_feed_pg`), and
-  # the egress proxy, whose tests link the agent host.
   run_case "redis->services" "rs/crates/libs/paigasus-redis/src/lib.rs" \
-    "paigasus-redis-rs,paigasus-iam-rs,paigasus-gateway-rs,paigasus-agent-host-rs,paigasus-egress-proxy-rs,gateway-console-ts"
+    "paigasus-redis-rs,paigasus-iam-rs,paigasus-gateway-rs,gateway-console-ts"
   # paigasus-gateway-core edit -> the lib + the gateway that drives it + the console e2e project
   # whose playground runs the real gateway binary (SMA-749). One-directional: the lib has no
   # in-tree dependency. Measured with /bin/bash on moon 2.5.3.
@@ -874,10 +872,8 @@ run_suite() {
   # ts:lint's own inputs do not reach a Rust file.
   # Strict equality: re-baseline deliberately when the set legitimately changes.
   # SMA-635: gateway-console-ts:test-e2e keys on the gateway's sources and upstreams (its playground project runs the real binary).
-  # SMA-1175: + build, lint and test of the agent host, which has a dev-dependency on the gateway, and of
-  # the egress proxy, which has one on the agent host.
   run_task_case_ci "gateway->sdk" "rs/crates/services/paigasus-gateway/src/adapters/http/chat.rs" \
-    "paigasus-gateway-rs:build,paigasus-gateway-rs:lint,paigasus-gateway-rs:test,paigasus-agent-host-rs:build,paigasus-agent-host-rs:lint,paigasus-agent-host-rs:test,paigasus-egress-proxy-rs:build,paigasus-egress-proxy-rs:lint,paigasus-egress-proxy-rs:test,paigasus-sdk-ts:test,gateway-console-ts:test-e2e"
+    "paigasus-gateway-rs:build,paigasus-gateway-rs:lint,paigasus-gateway-rs:test,paigasus-sdk-ts:test,gateway-console-ts:test-e2e"
   # Generic Cargo<->Moon parity: catches a MISSING case, which is how SMA-524's bug survived review.
   assert_cargo_moon_parity || SUITE_RC=1
   run_affected_query

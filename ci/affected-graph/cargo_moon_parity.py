@@ -626,8 +626,6 @@ ALLOW_OVER_APPROXIMATION = {
     ),
     # SMA-851: the gateway model tests of the agent host read the SMA-750 Anthropic fixtures of
     # `paigasus-gateway` (`tests/fixtures/`, not `src/`) with `include_str!`.
-    # SMA-1175: the agent host now also has a dev-dependency on that crate. The entry stays: the
-    # dependency covers only `src/` and `Cargo.toml`.
     ("paigasus-agent-host-rs", "rs/crates/services/paigasus-gateway"): (
         "the gateway model tests read the SMA-750 Anthropic fixtures with include_str!"
     ),

@@ -12,11 +12,6 @@ dependsOn:
   # SMA-793: the decision recorder uses the agent record, its subject and the argument digest.
   # `{ workspace = true }` in Cargo.toml, so this edge is hand-written.
   - 'paigasus-gateway-core-rs'
-  # SMA-1175: a dev-dependency (`tests/gateway_route_feed_pg.rs`). `{ workspace = true }` in Cargo.toml,
-  # so this edge is hand-written. The `build` scope is necessary: the layer rule refuses an application
-  # that depends on an application in the `development` scope (see the egress proxy).
-  - id: 'paigasus-gateway-rs'
-    scope: 'build'
   # SMA-996: the effective `api_support` of a listed model.
   # `{ workspace = true }` in Cargo.toml, so this edge is hand-written.
   - 'paigasus-iam-core-rs'
@@ -40,9 +35,6 @@ dependsOn:
 # `@group(upstreams)` in .moon/tasks/rust.yml. Asserted by repo:affected-smoke's A6.
 fileGroups:
   upstreams:
-    # SMA-1175: the dev-dependency on the gateway.
-    - '/rs/crates/services/paigasus-gateway/src/**/*'
-    - '/rs/crates/services/paigasus-gateway/Cargo.toml'
     - '/rs/crates/libs/paigasus-agent-host-core/src/**/*'
     - '/rs/crates/libs/paigasus-agent-host-core/Cargo.toml'
     - '/rs/crates/libs/paigasus-cloudevents/src/**/*'
@@ -69,9 +61,6 @@ fileGroups:
     - '/rs/crates/libs/paigasus-proto-derive/Cargo.toml'
     - '/rs/crates/libs/paigasus-proto/src/**/*'
     - '/rs/crates/libs/paigasus-proto/Cargo.toml'
-    # Transitive through the gateway.
-    - '/rs/crates/libs/paigasus-redis/src/**/*'
-    - '/rs/crates/libs/paigasus-redis/Cargo.toml'
     - '/rs/crates/libs/paigasus-service-info/src/**/*'
     - '/rs/crates/libs/paigasus-service-info/Cargo.toml'
     - '/rs/crates/libs/paigasus-telemetry/src/**/*'

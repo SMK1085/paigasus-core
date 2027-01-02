@@ -5,6 +5,12 @@ layer: 'application'
 language: 'rust'
 
 dependsOn:
+  # SMA-1175: `tests/gateway_route_feed_pg.rs` runs the real agent host services (a dev-dependency). The scope is
+  # `build` for the reason in `paigasus-egress-proxy/moon.yml`: the layer rule refuses an application that
+  # depends on an application in the `development` scope.
+  - id: 'paigasus-agent-host-rs'
+    scope: 'build'
+  - 'paigasus-agent-host-core-rs'
   - 'paigasus-proto-rs'
   # SMA-1175: `{ workspace = true }` in Cargo.toml (`adapters::nats::route_events`), so this edge is hand-written.
   - 'paigasus-cloudevents-rs'
@@ -37,6 +43,15 @@ dependsOn:
 # strict equality by repo:affected-smoke's A6.
 fileGroups:
   upstreams:
+    # SMA-1175: the dev-dependency on the agent host, and the part of its closure that is not below.
+    - '/rs/crates/services/paigasus-agent-host/src/**/*'
+    - '/rs/crates/services/paigasus-agent-host/Cargo.toml'
+    - '/rs/crates/libs/paigasus-agent-host-core/src/**/*'
+    - '/rs/crates/libs/paigasus-agent-host-core/Cargo.toml'
+    - '/rs/crates/libs/paigasus-egress-core/src/**/*'
+    - '/rs/crates/libs/paigasus-egress-core/Cargo.toml'
+    - '/rs/crates/libs/paigasus-telemetry/src/**/*'
+    - '/rs/crates/libs/paigasus-telemetry/Cargo.toml'
     - '/rs/crates/libs/paigasus-cloudevents/src/**/*'
     - '/rs/crates/libs/paigasus-cloudevents/Cargo.toml'
     - '/rs/crates/libs/paigasus-gateway-core/src/**/*'
@@ -89,6 +104,8 @@ tasks:
       # SMA-793: Clippy compiles the screen contract test, which embeds these fixtures with
       # `include_str!`.
       - '/rs/crates/services/paigasus-agent-host/tests/fixtures/agent_screen/**/*'
+      # SMA-1175: `tests/gateway_route_feed_pg.rs` includes this file with `#[path]`.
+      - '/rs/crates/services/paigasus-agent-host/tests/support/stub_iam.rs'
   test:
     deps: ['^:build']
     inputs:
@@ -107,6 +124,8 @@ tasks:
       - '/docs/spikes/sma-1065/fixtures/**/*'
       # SMA-793: the screen contract test reads the agent host's request and response fixtures.
       - '/rs/crates/services/paigasus-agent-host/tests/fixtures/agent_screen/**/*'
+      # SMA-1175: `tests/gateway_route_feed_pg.rs` includes this file with `#[path]`.
+      - '/rs/crates/services/paigasus-agent-host/tests/support/stub_iam.rs'
     # SMA-677 D22. This task now starts Redis containers. It shares one CI runner with the two
     # console e2e tasks, and SMA-718 showed that such overlap starves the browser, so it takes the
     # same mutex as paigasus-iam-rs:test.
@@ -125,6 +144,18 @@ tasks:
       - '@group(sources)'
       - 'Cargo.toml'
       - '@group(upstreams)'
+      # SMA-1175: these four crates are in `upstreams` only for the dev-dependencies of one integration test
+      # (`tests/gateway_route_feed_pg.rs`). The gateway binary does not link them. Without these lines an
+      # edit of the agent host selects this task, and through it `gateway-console-ts:test-e2e`. If the binary
+      # links one of them later, remove its two lines here and add it to the inputs of that console task.
+      - '!/rs/crates/services/paigasus-agent-host/src/**/*'
+      - '!/rs/crates/services/paigasus-agent-host/Cargo.toml'
+      - '!/rs/crates/libs/paigasus-agent-host-core/src/**/*'
+      - '!/rs/crates/libs/paigasus-agent-host-core/Cargo.toml'
+      - '!/rs/crates/libs/paigasus-egress-core/src/**/*'
+      - '!/rs/crates/libs/paigasus-egress-core/Cargo.toml'
+      - '!/rs/crates/libs/paigasus-telemetry/src/**/*'
+      - '!/rs/crates/libs/paigasus-telemetry/Cargo.toml'
       - '/rs/Cargo.lock'
       - '/rs/.cargo/config.toml'
     options:
