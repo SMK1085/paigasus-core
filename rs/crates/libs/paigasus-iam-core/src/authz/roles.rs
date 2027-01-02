@@ -112,7 +112,11 @@ pub const FORBID_ARCHIVED_WRITES_ID: &str = "forbid-archived-writes";
 /// `20`: SMA-1045 added `ResealAgentCredentials` (a non-restore write) and the `agent_credential_resealer` role.
 ///
 /// `21`: SMA-1121 added `ReadUsage` (administrators) and `ReadOwnUsage` (`org_member`).
-pub const STARTER_POLICY_REVISION: u32 = 21;
+///
+/// `22`: SMA-1179 added `ManageUsageExport` and `ResealUsageExportTargets` (non-restore writes),
+/// `ReadUsageExportRoutes`, and the `usage_export_resealer` role. `org_admin` holds
+/// `ManageUsageExport`. `tool_policy_reader` also holds `ReadUsageExportRoutes`.
+pub const STARTER_POLICY_REVISION: u32 = 22;
 
 /// Every `policy_id` [`starter_policies`] produces, in the order it produces them. A `const`
 /// so the reserved-namespace check in `PolicyStore::put_in` is a slice scan rather than nine
@@ -138,6 +142,7 @@ pub const STARTER_POLICY_IDS: &[&str] = &[
     "agent_gateway",
     "agent_user",
     "agent_credential_resealer",
+    "usage_export_resealer",
 ];
 
 /// Whether `id` is one of the code-owned starter policy ids. The public `PutPolicy` API
@@ -150,7 +155,7 @@ pub fn is_starter_policy_id(id: &str) -> bool {
 
 /// The pinned content hash guarding [`STARTER_POLICY_REVISION`] — see the test that reads it.
 #[cfg(test)]
-const EXPECTED_STARTER_CONTENT_HASH: &str = "0c7a6140d614ccada485d24fce1ce644ebdac25fbb255b82ea21c3cda60e4889";
+const EXPECTED_STARTER_CONTENT_HASH: &str = "00264a516ba7ee9b4a206e2dca008c2cdf3f153f0646e299812eeb2cc174bdf1";
 
 /// `platform_admin`'s role key — also its template's `policy_id` (see module docs).
 const PLATFORM_ADMIN_KEY: &str = "platform_admin";
@@ -211,6 +216,7 @@ const ORG_ADMIN_ACTIONS: &[Action] = &[
     Action::ReadModels,
     Action::ManageModelGrants,
     Action::ReadUsage,
+    Action::ManageUsageExport,
 ];
 
 /// `org_member`: org/team/project reads only (design §3.2), with the tool catalog and the models
@@ -318,12 +324,19 @@ const MODEL_CREDENTIAL_RESEALER_ACTIONS: &[Action] = &[Action::ResealModelCreden
 /// the vendor keys of all organizations (spec 8.2).
 const AGENT_CREDENTIAL_RESEALER_ACTIONS: &[Action] = &[Action::ResealAgentCredentials];
 
-/// `tool_policy_reader`: [ReadCompiledToolPolicies] and [ReadMcpServers], at Root, for the
-/// gateway's service identity (SMA-775). Of the Root roles, only this one and `platform_admin`
+/// `tool_policy_reader`: [ReadCompiledToolPolicies], [ReadMcpServers], [ReadModelRoutes] and
+/// [ReadUsageExportRoutes], at Root, for the gateway's service identity (SMA-775, SMA-1179). Of the Root roles, only this one and `platform_admin`
 /// hold [ReadCompiledToolPolicies]. [ReadMcpServers] lets `GetCompiledToolPolicies` fill the MCP
 /// server list for the gateway (the MCP gateway). `agent_host` reads compiled policies too, but
 /// does not hold [ReadMcpServers], because a URL path can name a private system.
-const TOOL_POLICY_READER_ACTIONS: &[Action] = &[Action::ReadCompiledToolPolicies, Action::ReadMcpServers, Action::ReadModelRoutes];
+const TOOL_POLICY_READER_ACTIONS: &[Action] = &[Action::ReadCompiledToolPolicies, Action::ReadMcpServers, Action::ReadModelRoutes, Action::ReadUsageExportRoutes];
+
+/// `usage_export_resealer`: only [ResealUsageExportTargets], at Root, for the operator's reseal
+/// command (SMA-1179). It is a separate role from `model_credential_resealer`, because an export
+/// secret is not a model credential. A holder can read the sealed blobs that do not use the current
+/// key. It can replace a blob when it knows the target id and the generation, so it can put another
+/// secret in place. It cannot change the endpoint.
+const USAGE_EXPORT_RESEALER_ACTIONS: &[Action] = &[Action::ResealUsageExportTargets];
 
 /// `agent_event_writer`: only [WriteInboxEvent], at an Organization (SMA-787 §6.1 — a dedicated
 /// role so `org_admin` and `gateway_user` never gain the right to write agent inbox events).
@@ -452,7 +465,7 @@ pub fn system_roles() -> Vec<Role> {
             key: "tool_policy_reader".to_string(),
             template_id: "tool_policy_reader".to_string(),
             scope_kinds: vec![NodeKind::Root],
-            description: "Read the compiled tool policies of every organization and the floor, and the MCP server registry of every organization (the gateway's service identity).".to_string(),
+            description: "Read the compiled tool policies of every organization and the floor, and the MCP server registry of every organization, and the usage export targets with their sealed secrets (the gateway's service identity).".to_string(),
             system: true,
         },
         Role {
@@ -516,6 +529,13 @@ pub fn system_roles() -> Vec<Role> {
             template_id: "agent_credential_resealer".to_string(),
             scope_kinds: vec![NodeKind::Root],
             description: "Seal the stored credentials of the external agents to a new gateway key (the operator's reseal command).".to_string(),
+            system: true,
+        },
+        Role {
+            key: "usage_export_resealer".to_string(),
+            template_id: "usage_export_resealer".to_string(),
+            scope_kinds: vec![NodeKind::Root],
+            description: "Seal the stored secrets of the usage export targets to a new gateway key (the operator's reseal command).".to_string(),
             system: true,
         },
     ]
@@ -597,6 +617,7 @@ fn template_source(key: &str) -> String {
         "agent_gateway" => AGENT_GATEWAY_ACTIONS,
         "agent_user" => AGENT_USER_ACTIONS,
         "agent_credential_resealer" => AGENT_CREDENTIAL_RESEALER_ACTIONS,
+        "usage_export_resealer" => USAGE_EXPORT_RESEALER_ACTIONS,
         other => panic!("template_source: unknown system role key {other:?}"),
     };
     format!("permit(principal == ?principal, action in [{}], resource in ?resource);", action_refs(actions))
@@ -1577,6 +1598,49 @@ mod tests {
                 resource: uni.org_o.prn().clone(),
                 expect: Effect::Deny,
             },
+            // -- SMA-1179: the usage export actions.
+            Case {
+                name: "org_admin allows ManageUsageExport on its org (SMA-1179)",
+                grants: vec![grant(1210, &uni.principal, "org_admin", GrantScope::Node(TenancyNodeRef::Organization(uni.org_o.clone())))],
+                action: Action::ManageUsageExport,
+                resource: uni.org_o.prn().clone(),
+                expect: Effect::Allow,
+            },
+            Case {
+                name: "org_admin denies ManageUsageExport on another org (SMA-1179)",
+                grants: vec![grant(1211, &uni.principal, "org_admin", GrantScope::Node(TenancyNodeRef::Organization(uni.org_o.clone())))],
+                action: Action::ManageUsageExport,
+                resource: uni.org_other.prn().clone(),
+                expect: Effect::Deny,
+            },
+            Case {
+                name: "forbid-archived-writes denies ManageUsageExport on an archived org even for its org_admin (SMA-1179)",
+                grants: vec![grant(1212, &uni.principal, "org_admin", GrantScope::Node(TenancyNodeRef::Organization(uni.archived_org.clone())))],
+                action: Action::ManageUsageExport,
+                resource: uni.archived_org.prn().clone(),
+                expect: Effect::Deny,
+            },
+            Case {
+                name: "forbid-archived-writes denies ManageUsageExport on an archived org even for platform_admin (SMA-1179)",
+                grants: vec![grant(1213, &uni.principal, "platform_admin", GrantScope::Root)],
+                action: Action::ManageUsageExport,
+                resource: uni.archived_org.prn().clone(),
+                expect: Effect::Deny,
+            },
+            Case {
+                name: "tool_policy_reader at Root allows ReadUsageExportRoutes at Root (SMA-1179)",
+                grants: vec![grant(1214, &uni.principal, "tool_policy_reader", GrantScope::Root)],
+                action: Action::ReadUsageExportRoutes,
+                resource: root_prn(),
+                expect: Effect::Allow,
+            },
+            Case {
+                name: "org_admin of an organization denies ReadUsageExportRoutes at Root (SMA-1179)",
+                grants: vec![grant(1215, &uni.principal, "org_admin", GrantScope::Node(TenancyNodeRef::Organization(uni.org_o.clone())))],
+                action: Action::ReadUsageExportRoutes,
+                resource: root_prn(),
+                expect: Effect::Deny,
+            },
             // -- SMA-1045: the reseal of the agent credentials and its Root role.
             Case {
                 name: "agent_credential_resealer at Root allows ResealAgentCredentials at Root (SMA-1045)",
@@ -2227,7 +2291,10 @@ mod tests {
     /// registry.
     #[test]
     fn tool_policy_reader_holds_read_mcp_servers_and_read_model_routes() {
-        assert_eq!(TOOL_POLICY_READER_ACTIONS, &[Action::ReadCompiledToolPolicies, Action::ReadMcpServers, Action::ReadModelRoutes]);
+        assert_eq!(
+            TOOL_POLICY_READER_ACTIONS,
+            &[Action::ReadCompiledToolPolicies, Action::ReadMcpServers, Action::ReadModelRoutes, Action::ReadUsageExportRoutes]
+        );
         assert!(template_source("tool_policy_reader").contains(r#"Pgs::Iam::Action::"ReadModelRoutes""#));
         assert!(!AGENT_HOST_ACTIONS.contains(&Action::ReadModelRoutes));
         assert!(template_source("tool_policy_reader").contains(r#"Pgs::Iam::Action::"ReadMcpServers""#));
@@ -2265,6 +2332,66 @@ mod tests {
             assert_eq!(holds, r.key == "agent_credential_resealer", "{}", r.key);
         }
         assert!(forbid_archived_writes_source().contains(r#"Pgs::Iam::Action::"ResealAgentCredentials""#));
+    }
+
+    /// SMA-1179: a holder can replace the secret of a usage export target. So the action is on this
+    /// Root-only role and on no other listed role.
+    #[test]
+    fn usage_export_resealer_is_root_only_and_holds_one_action() {
+        assert_eq!(role("usage_export_resealer").unwrap().scope_kinds, vec![NodeKind::Root]);
+        assert_eq!(USAGE_EXPORT_RESEALER_ACTIONS, &[Action::ResealUsageExportTargets]);
+        for r in system_roles() {
+            let holds = template_source(&r.key).contains(r#"Pgs::Iam::Action::"ResealUsageExportTargets""#);
+            assert_eq!(holds, r.key == "usage_export_resealer", "{}", r.key);
+        }
+    }
+
+    /// The three resealer roles are separate. Each one permits its own reseal action only.
+    #[test]
+    fn each_resealer_role_permits_only_its_own_action() {
+        let uni = universe();
+        let pairs = [
+            ("model_credential_resealer", Action::ResealModelCredentials),
+            ("agent_credential_resealer", Action::ResealAgentCredentials),
+            ("usage_export_resealer", Action::ResealUsageExportTargets),
+        ];
+        let mut allowed = 0;
+        for (i, (role_key, own)) in pairs.iter().enumerate() {
+            let grants = vec![grant(1200 + i as u128, &uni.principal, role_key, GrantScope::Root)];
+            let compiled = PolicyEngine::compile(&starter_policies(), &grants).expect("compile");
+            for (_, action) in pairs {
+                let req = AccessRequest {
+                    principal: uni.principal.clone(),
+                    action,
+                    resource: root_prn(),
+                    context: RequestContext::default(),
+                };
+                let decision = PolicyEngine::decide(&compiled.policy_set, &uni.slice, &req);
+                let expect = if action == *own { Effect::Allow } else { Effect::Deny };
+                assert_eq!(decision.effect, expect, "{role_key} {}", action.as_wire());
+                allowed += usize::from(decision.effect == Effect::Allow);
+            }
+        }
+        assert_eq!(allowed, 3);
+    }
+
+    #[test]
+    fn only_org_admin_manages_the_usage_export() {
+        for r in system_roles() {
+            if r.key == PLATFORM_ADMIN_KEY {
+                continue;
+            }
+            let holds = template_source(&r.key).contains(r#"Pgs::Iam::Action::"ManageUsageExport""#);
+            assert_eq!(holds, r.key == "org_admin", "{}", r.key);
+        }
+    }
+
+    #[test]
+    fn forbid_archived_writes_covers_the_usage_export_writes_and_not_the_read() {
+        let src = forbid_archived_writes_source();
+        assert!(src.contains(r#"Pgs::Iam::Action::"ManageUsageExport""#));
+        assert!(src.contains(r#"Pgs::Iam::Action::"ResealUsageExportTargets""#));
+        assert!(!src.contains(r#"Pgs::Iam::Action::"ReadUsageExportRoutes""#), "a read is not forbidden");
     }
 
     /// SMA-787: `agent_event_writer` is an Organization-only role. A team grant must not exist.

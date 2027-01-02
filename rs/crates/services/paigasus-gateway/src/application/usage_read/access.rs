@@ -103,6 +103,7 @@ const ROLES_WITH_NO_READ_USAGE: &[&str] = &[
     "agent_gateway",
     "agent_user",
     "agent_credential_resealer",
+    "usage_export_resealer",
 ];
 
 /// Whether the caller has role grants, and each one is of a role in [`ROLES_WITH_NO_READ_USAGE`].

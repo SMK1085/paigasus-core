@@ -42,7 +42,8 @@ namespace Pgs::Iam {
          ManageToolGrants, ReadToolGrants,
          ManageModels, ReadModels, ManageModelGrants, ReadModelRoutes,
          ResealModelCredentials, ResealAgentCredentials,
-         ReadUsage, ReadOwnUsage
+         ReadUsage, ReadOwnUsage,
+         ManageUsageExport, ReadUsageExportRoutes, ResealUsageExportTargets
     appliesTo { principal: [Principal], resource: [Root, Organization, Team, Project] };
 
   action GrantRole, RevokeRole, ListRoleGrants
