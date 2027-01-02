@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use paigasus_gateway::adapters::usage_store::{Migrator, PgUsageReader, StoreHealth};
-use paigasus_gateway::domain::usage::{UsageKind, UsageOutcome, UsageRecord, UsageSource};
+use paigasus_gateway::domain::usage::{UsageBackend as _, UsageKind, UsageLoss, UsageOutcome, UsageRecord, UsageSource};
 use paigasus_gateway::domain::usage_cost::CostStatus;
 use paigasus_gateway::domain::usage_read::{
     BreakdownOrder, BreakdownRow, Bucket, CallsFilter, Dimension, Facet, Facets, FacetsQuery, Losses, ReadFilter, ReadRange, RecordKey, RecordPage, RecordsQuery, ReportQuery, StoredRecord, Totals,
@@ -23,7 +23,7 @@ use support::tcp_gate::{GateMode, TcpGate};
 use support::usage_pg::{self, execute, scalar_i64, scalar_text};
 use support::usage_seed::{
     A, B, TEN, api_key, at, december, expected, lost, model, of_judge, of_key, org, person, project, range, record, seed_two_tenants, service_account, team, tenant, time, tokens, v7, with_model,
-    write,
+    write, writer,
 };
 use uuid::Uuid;
 
@@ -811,6 +811,54 @@ async fn losses_have_a_number_only_at_the_organization() {
         }
     );
     assert_eq!(losses(team_view(A, team(A, 1)), later).await, Losses { some_missing: false, records: None });
+}
+
+/// SMA-1173: `system_shed` is a loss of a judge record only. It does not count in a view that
+/// reads no system call, so a member does not read that requests are missing.
+#[tokio::test]
+async fn a_shed_judge_record_is_no_loss_of_a_user_view() {
+    let Some(((_pg, url, _db), reader)) = database().await else { return };
+    write(&url, &tenant(A)).await;
+    let loss = async |batch: u128, reason: &'static str, count: u64| {
+        let loss = UsageLoss {
+            org_id: org(A),
+            hour: time(TEN),
+            reason,
+            count,
+        };
+        writer(&url).write_losses(Uuid::from_u128(batch), &[loss]).await.expect("write the loss");
+    };
+    let losses = async |view: UsageView, choice: CallsFilter| {
+        let report = report(&reader, &view, &query(december(), calls(choice), &[])).await;
+        let records = RecordsQuery {
+            filter: calls(choice),
+            ..page_query(10, None)
+        };
+        let page = page(&reader, &view, &records).await;
+        assert_eq!(report.losses, page.losses, "{choice:?}");
+        report.losses
+    };
+    let some = |records: Option<u64>| Losses {
+        some_missing: true,
+        records: records.map(|n| i64::try_from(n).expect("small")),
+    };
+    let none = |records: Option<i64>| Losses { some_missing: false, records };
+
+    loss(0x5ed, "system_shed", 5).await;
+    assert_eq!(losses(org_view(A), CallsFilter::User).await, none(Some(0)));
+    assert_eq!(losses(team_view(A, team(A, 1)), CallsFilter::User).await, none(None));
+    for choice in [CallsFilter::User, CallsFilter::All, CallsFilter::System] {
+        assert_eq!(losses(own_view(A, 1), choice).await, none(None), "{choice:?}");
+    }
+    assert_eq!(losses(org_view(A), CallsFilter::System).await, some(Some(5)));
+    assert_eq!(losses(org_view(A), CallsFilter::All).await, some(Some(5)));
+
+    // The control: each other reason counts in each view, also when it lost judge records.
+    loss(0x9f, "queue_full", 3).await;
+    assert_eq!(losses(org_view(A), CallsFilter::User).await, some(Some(3)));
+    assert_eq!(losses(own_view(A, 1), CallsFilter::User).await, some(None));
+    assert_eq!(losses(org_view(A), CallsFilter::System).await, some(Some(8)));
+    assert_eq!(losses(org_view(A), CallsFilter::All).await, some(Some(8)));
 }
 
 /// A call that found no route, with the model name that the client sent.

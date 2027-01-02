@@ -85,6 +85,8 @@ tasks:
       # SMA-793: Clippy compiles the screen contract test, which embeds these fixtures with
       # `include_str!`.
       - '/rs/crates/services/paigasus-agent-host/tests/fixtures/agent_screen/**/*'
+      # SMA-1173: the erase test embeds the runbook with `include_str!`.
+      - '/docs/ops/RUNBOOK-gateway-usage.md'
   test:
     deps: ['^:build']
     inputs:
@@ -103,6 +105,8 @@ tasks:
       - '/docs/spikes/sma-1065/fixtures/**/*'
       # SMA-793: the screen contract test reads the agent host's request and response fixtures.
       - '/rs/crates/services/paigasus-agent-host/tests/fixtures/agent_screen/**/*'
+      # SMA-1173: a test runs the erase SQL of this runbook against the schema.
+      - '/docs/ops/RUNBOOK-gateway-usage.md'
     # SMA-677 D22. This task now starts Redis containers. It shares one CI runner with the two
     # console e2e tasks, and SMA-718 showed that such overlap starves the browser, so it takes the
     # same mutex as paigasus-iam-rs:test.

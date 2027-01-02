@@ -187,7 +187,7 @@ pub(super) async fn read_page(connection: &mut PgConnection, deadline: Deadline,
     });
     let names = names(connection, deadline, view, name_ids(&records)).await?;
     name_records(&mut records, &names);
-    let losses = losses(connection, deadline, view, query.range.rounded()).await?;
+    let losses = losses(connection, deadline, view, query.filter.calls, query.range.rounded()).await?;
     Ok(RecordPage {
         included_kinds: kinds(view, query.filter.calls),
         records,

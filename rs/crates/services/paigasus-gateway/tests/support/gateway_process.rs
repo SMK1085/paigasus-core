@@ -124,11 +124,16 @@ impl Gateway {
     }
 
     pub async fn chat(&self) -> StatusCode {
+        self.chat_with(r#"{"model":"chat","messages":[{"role":"user","content":"hi"}]}"#).await
+    }
+
+    /// A chat call of the API key with `body`.
+    pub async fn chat_with(&self, body: &'static str) -> StatusCode {
         self.http
             .post(format!("{}/v1/chat/completions", self.url))
             .header("authorization", "Bearer caller-key")
             .header("content-type", "application/json")
-            .body(r#"{"model":"chat","messages":[{"role":"user","content":"hi"}]}"#)
+            .body(body)
             .send()
             .await
             .expect("an answer")

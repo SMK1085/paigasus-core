@@ -8,15 +8,13 @@ use paigasus_kernel::Prn;
 use paigasus_proto::paigasus::gateway::v1 as pb;
 use uuid::Uuid;
 
-use crate::domain::usage::UsageOutcome;
+use crate::domain::usage::{MAX_MODEL_NAME, UsageOutcome};
 use crate::domain::usage_read::{
     BreakdownOrder, CallsFilter, DEFAULT_BREAKDOWN_LIMIT, DEFAULT_PAGE_SIZE, Dimension, FacetsQuery, MAX_BREAKDOWN_LIMIT, MAX_PAGE_SIZE, ReadFilter, ReadRange, RecordsQuery, ReportQuery, UsageScope,
 };
 
 /// The longest range of a read.
 const MAX_RANGE: TimeDelta = TimeDelta::days(366);
-/// The longest `filter.model_name`, in bytes.
-const MAX_MODEL_NAME: usize = 128;
 /// The longest `page_token`, in bytes.
 const MAX_PAGE_TOKEN: usize = 256;
 /// The seconds of a `google.protobuf.Timestamp`: the years 0001 to 9999.
@@ -204,6 +202,7 @@ mod tests {
     use prost_types::Timestamp;
 
     use super::*;
+    use crate::domain::usage::clean_judge_name;
 
     const ORG_PRN: &str = "prn:pgs:iam:::organization/0190a100-0000-7000-8000-0000000000a1";
     const PERSON: &str = "prn:pgs:iam:::principal/0190a100-0000-7000-8000-0000000000e5";
@@ -237,6 +236,26 @@ mod tests {
         let mut filter = pb::UsageFilter::default();
         change(&mut filter);
         pb::GetUsageReportRequest { filter: Some(filter), ..report() }
+    }
+
+    /// SMA-1173: the model facet can list the name of a judge record. The filter must accept it.
+    #[test]
+    fn a_recorded_judge_name_passes_the_model_filter() {
+        // One, two, three and four bytes for each character, and a cut inside a character.
+        let names = [
+            "m".repeat(300),
+            "é".repeat(300),
+            format!("a{}", "é".repeat(100)),
+            "€".repeat(100),
+            "🦀".repeat(100),
+            "gpt\n-4\0o".to_owned(),
+        ];
+        for name in names {
+            let recorded = clean_judge_name(&name);
+            let request = with_filter(|f| f.model_name = recorded.clone());
+            let read = filter(request.filter.as_ref()).unwrap_or_else(|_| panic!("{recorded:?} is refused"));
+            assert_eq!(read.model_name.as_deref(), Some(recorded.as_str()));
+        }
     }
 
     #[test]

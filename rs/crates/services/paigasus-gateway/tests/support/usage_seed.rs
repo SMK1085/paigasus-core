@@ -174,14 +174,26 @@ pub fn of_person(o: u128, n: u128, record: UsageRecord) -> UsageRecord {
     }
 }
 
-/// A call of the judge for the team and project `n`.
+/// A call of the judge for the team and project `n`, with the shape of the gateway (SMA-1173):
+/// no person, no model of IAM and no price.
 pub fn of_judge(o: u128, n: u128, record: UsageRecord) -> UsageRecord {
+    let name = format!("judge-{o:x}");
+    let prices = Prices::default();
+    let (cost_usd, cost_status) = cost_of(&record.tokens, &prices);
     UsageRecord {
         kind: UsageKind::Judge,
         team_id: Some(team(o, n)),
         project_id: Some(project(o, n)),
+        principal_prn: None,
         model_id: None,
-        model_name: format!("judge-{o:x}"),
+        model_credential_id: None,
+        vendor_model: Some(name.clone()),
+        model_name: name,
+        provider: Some("openai_compatible"),
+        http_status: None,
+        prices,
+        cost_usd,
+        cost_status,
         ..record
     }
 }
@@ -225,7 +237,7 @@ pub fn tenant(o: u128) -> Vec<UsageRecord> {
                 ..tokens(with_model(record(o, 5, at(5)), 2, "slow"), 5 * unit, Some("0.25"))
             },
         ),
-        of_judge(o, 1, tokens(record(o, 6, at(6)), 6 * unit, Some("1"))),
+        of_judge(o, 1, tokens(record(o, 6, at(6)), 6 * unit, None)),
         of_judge(o, 2, tokens(record(o, 7, at(7)), 7 * unit, None)),
     ]
 }

@@ -150,7 +150,7 @@ A filter that the console refuses makes the `ListUsageFacets` call only. A team 
 - A list of one page is not the full range: "Older" gives the next page. The link holds `pageToken` and, for a preset range, `at` (the end of the range). A link that the gateway or the console does not accept says "This page link is not valid any more."
 - The gateway removes single requests after the record retention (default: the current month and the 3 months before it). The page shows no date. It shows one general line when the range starts more than 31 days ago.
 - The list shows the loss note of the gateway. The record page has no loss note.
-- "System calls" shows an empty list, because the gateway writes no records of the tool policy judge now.
+- "System calls" lists the calls of the tool policy judge. A member sees none of them. `docs/ops/RUNBOOK-gateway-usage.md` § "Judge calls" says what a record holds.
 - `docs/ops/RUNBOOK-gateway-usage.md` § "The Logs pages" has the filters with no index and what to do when a query is too slow.
 
 ### Links from Usage and Spend

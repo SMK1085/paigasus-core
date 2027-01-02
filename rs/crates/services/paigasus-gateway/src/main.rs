@@ -206,7 +206,9 @@ async fn serve() -> anyhow::Result<()> {
     let decision_log = runtime::build_decision_log(&config, Arc::new(SystemClock), Arc::new(OsEntropy)).await?;
     // SMA-1044: the call records of the external agents. The lane never waits for its Redis or its NATS.
     let agent_calls = runtime::build_agent_calls(&config, Arc::new(SystemClock), Arc::new(OsEntropy)).await?;
-    let tool_policy_runtime = runtime::build_tool_policy(&config, decision_log.recorder, history.history)?;
+    // SMA-1173: with usage on, each request to the judge model gives one usage record.
+    let judge_usage = usage.as_ref().map(|u| Arc::clone(&u.capture));
+    let tool_policy_runtime = runtime::build_tool_policy_with_usage(&config, decision_log.recorder, history.history, &paigasus_gateway::config::ProcessEnv, judge_usage)?;
     let tool_interception = runtime::tool_interception(&config, &tool_policy_runtime);
     // SMA-793: the screen route of the agent host, over the same pipeline, cache and limits.
     let agent_screen = runtime::build_agent_screen(&config, &tool_policy_runtime, limits.limits.clone());
