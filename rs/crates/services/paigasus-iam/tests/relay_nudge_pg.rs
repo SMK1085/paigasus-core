@@ -582,7 +582,10 @@ async fn two_relays_park_and_publish_each_row_once() {
         held.gate.notify_one();
         report
     };
-    let (a, b) = tokio::join!(first.tick_with(&held, TickMode::All), second_while_first_is_held);
+    // Bounded as a whole: if the first tick ends before it publishes twice, the handshake above never completes.
+    let (a, b) = tokio::time::timeout(Duration::from_secs(30), async { tokio::join!(first.tick_with(&held, TickMode::All), second_while_first_is_held) })
+        .await
+        .expect("the first relay must enter `publish` twice while the second relay ticks");
     let a = a.expect("first relay's tick");
     assert_eq!((a.drained, b.drained), (2, 2), "each relay must drain a full batch");
 
