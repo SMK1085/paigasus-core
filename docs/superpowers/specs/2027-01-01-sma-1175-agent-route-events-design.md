@@ -163,6 +163,11 @@ credential, reseal) does this in its transaction, as its last statements before 
   The cost: each such report takes the head row lock. A gateway replica sends a report only for a
   value that is not the known one (SMA-1047 spec 7.4), so an agent whose answers change between 200
   and 401 or 403 gives one number for each change.
+  A report that waits for the head row: the lock timeout of step 1 is 5 s, and the time limit of
+  the gateway for the report call is 3 s by default (`agents.host.call_timeout_ms`). So the gateway
+  sees a timeout first. In each case the gateway counts the complete group of that call as `failed`
+  and drops it, with the health results in it (SMA-1047 spec 7.4). It sends a dropped credential
+  value again only after the holdback of 60 s, and only when another call gives it.
 - All writers of the registry lock the agent row first and the head row last. A credential report
   locks its observation row first and the head row last. So the head row is the last lock of each
   writer, and no writer waits for a lock while it holds the head row.

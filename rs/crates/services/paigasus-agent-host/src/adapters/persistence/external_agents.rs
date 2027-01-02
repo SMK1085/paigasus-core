@@ -8,9 +8,9 @@
 //! was before the wait.
 //!
 //! **The change number (SMA-1175 spec 5.2).** Each write that adds a change row locks the one row of
-//! `agent_route_head` as its last step, and keeps the lock until the commit. So the order of the
-//! numbers is the order of the commits, and a reader that sees a number sees each change before it.
-//! Each writer locks its `agent` row first and the head row last, so no deadlock occurs.
+//! `agent_route_head` as its last step, and keeps the lock until the commit. A credential report that
+//! changes the stored result does the same, with no change row. So the order of the numbers is the
+//! order of the commits, and a reader that sees a number sees each change before it.
 //!
 //! **A registration** takes an advisory lock of the org before it counts, so two registrations at
 //! the limit cannot both pass.
@@ -18,8 +18,15 @@
 //! **A claim of health probes** locks only rows of `agent_observation`, and it never waits for a
 //! row lock (SMA-1047). It reads the values of the agents in a new statement after the lock.
 //!
-//! **A report** locks only the row of `agent_observation`, and it waits for that lock. An admin write
-//! locks the `agent` row first and that row second. A report locks no second row, so no deadlock occurs.
+//! **A report** locks the row of `agent_observation`, and it waits for that lock. A health report locks
+//! nothing else. A credential report that changes the stored result then locks the head row.
+//!
+//! **The order of the locks.** An admin write: the `agent` row, then the row of `agent_observation`
+//! (only a registration, an archive, and a write that resets a result), then the head row. A report: the
+//! row of `agent_observation`, then the head row (only a credential report with a new result). A claim:
+//! rows of `agent_observation` with `SKIP LOCKED`, and never the head row. After the head row a writer
+//! locks only its row of `agent_route_org`, and each writer of that table holds the head row. So the
+//! head row is the last lock that a writer can wait for, and no deadlock occurs.
 
 use std::time::Duration;
 

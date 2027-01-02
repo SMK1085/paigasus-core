@@ -1371,8 +1371,10 @@ of these are true:
    replica, these three values are true at the same time (SMA-1175):
    - `gateway_agent_routes_behind{kind="reseal"}` is 0. It counts the organizations that wait only
      for the new sealed credentials. This wait has no time limit. An organization whose agent got a
-     new credential result of a call (SMA-1047) counts here too, so such a result can hold the
-     value above 0 for a short time. The condition does not change: wait for 0.
+     new credential result of a call (SMA-1047) counts here too, until the gateway loaded it again.
+     So an external agent whose credential result changes often can hold the value above 0 at a
+     sample. The cause is then an agent of a tenant, and not the reseal run. The condition does not
+     change: wait for 0.
    - `gateway_agent_routes_behind{kind="route"}` is 0. An organization that also has a route change
      counts here, and not in `reseal`. After a reset of the change numbers, each organization counts
      here. Until its load is done, the gateway can still use the old sealed credential.

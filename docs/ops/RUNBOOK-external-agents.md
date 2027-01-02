@@ -275,7 +275,11 @@ and it sends a different value at once. When it sent no value in that time, it c
 credential result of the agent. The gateway has this value from its last load of the routes of the organization. A
 report that changes the stored result gets a change number, as a write of the agent does, so each replica loads the
 organization again in the times of [How a change reaches the gateway](#how-a-change-reaches-the-gateway): about 1 s
-with the event, and a little more than 30 s without it. This load ends no stream, and no call waits for it. So
+with the event, and a little more than 30 s without it. This load ends no stream, and no call waits for it. Such a report
+waits in the agent host for the writes of other agents, each for a short time. When it waits longer than the time
+limit of the report call (`agents.host.call_timeout_ms`, 3 s by default), the gateway counts the complete group of
+that call as `failed` in `gateway_agent_observation_reports_total` and drops it, with the health results in it. It
+sends a dropped credential result again only after the 60 s, and only when another call gives it. So
 accepted, refused, accepted in 60 s gives three reports when the stored result is "not known", and two when it is
 "accepted". A call never waits for a report.
 
