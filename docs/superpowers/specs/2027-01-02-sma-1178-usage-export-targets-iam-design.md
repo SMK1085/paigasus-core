@@ -120,7 +120,7 @@ Migration `m0029_usage_export_target`, raw SQL with `SET LOCAL lock_timeout = '5
 | `target_id` | `uuid NOT NULL` | `UNIQUE`. New at each create **[Call]** |
 | `kind` | `text NOT NULL` | `IN ('langfuse')` |
 | `endpoint` | `text NOT NULL` | 1 to 2 048 bytes |
-| `project_ref` | `text NULL` | 1 to 200 bytes. `kind <> 'langfuse' OR project_ref IS NOT NULL` |
+| `public_ref` | `text NULL` | 1 to 200 bytes. `kind <> 'langfuse' OR public_ref IS NOT NULL`. For Langfuse, the public key |
 | `state` | `text NOT NULL` | `IN ('active', 'disabled')` |
 | `sealed_secret` | `bytea NOT NULL` | More than 57 bytes, the size of an empty sealed blob |
 | `secret_hint` | `text NULL` | At most 4 characters |
@@ -150,8 +150,8 @@ The gateway store has one more place: the CHECK of `usage_loss.sink` permits onl
 
 - HPKE `info`: `paigasus/usage-export/v1`.
 - AAD fields, in this order, each with its length as the two contexts today: the tag `usage-export`,
-  organization id, target id, generation, kind, endpoint, project reference.
-- An absent project reference is an empty field. IAM refuses an empty value for Langfuse.
+  organization id, target id, generation, kind, endpoint, public reference (for Langfuse, the public key).
+- An absent public reference is an empty field. IAM refuses an empty value for Langfuse.
 - The endpoint field is the stored text of section 7.7, byte for byte.
 - The blob layout does not change: version, key id, encapsulated key, ciphertext.
 - The seal library adds no dependency.
@@ -184,7 +184,7 @@ enum UsageExportState {
 
 | Message | Fields |
 |---|---|
-| `LangfuseExportSettings` | `string project_id = 1` |
+| `LangfuseExportSettings` | `string public_key = 1` |
 | `UsageExportSettings` | `string endpoint = 1`; `oneof backend { LangfuseExportSettings langfuse = 2; }` |
 | `UsageExportSecret` (redacted) | `string value = 1` |
 | `SealedUsageExportSecret` (redacted) | `bytes blob = 1` |
@@ -203,6 +203,9 @@ enum UsageExportState {
 | `ResealUsageExportTargetRequest` (redacted) | `string org_prn = 1`; `string target_id = 2`; `int64 expected_generation = 3`; `bytes expected_key_id = 4`; `bytes sealed_blob = 5` |
 | `ResealUsageExportTargetResponse` | `int64 generation = 1` |
 
+- **Comment on `LangfuseExportSettings.public_key`:** the public key is not a secret. The gateway sends
+  `Authorization: Basic base64(public_key:secret)`. The key selects the Langfuse project. A key for several
+  projects is not supported.
 - **A second kind** adds `OtlpExportSettings otlp = 3` to the `oneof`. `buf breaking` accepts this.
 - **Fail closed:** the gateway treats a route with an unset `backend` as "no usable target", and not as
   Langfuse. IAM refuses a Put with an unset `backend`. The console must not offer to save a target that
@@ -342,8 +345,8 @@ organization, read the row, check, seal, write, audit and event, commit. The loc
 | None | Yes | New row, new `target_id`, generation 1 |
 | None | No | Refused: `usage-export-secret-required` |
 | Exists | Yes | New blob and new hint, generation plus 1, same `target_id` |
-| Exists, same kind, endpoint and project | No | Only the state changes. Blob and generation stay |
-| Exists, other kind, endpoint or project | No | Refused: `usage-export-secret-required` |
+| Exists, same kind, endpoint and public key | No | Only the state changes. Blob and generation stay |
+| Exists, other kind, endpoint or public key | No | Refused: `usage-export-secret-required` |
 
 - A Put that changes nothing writes no row, no audit entry and no event **[Call]**.
 - **The comparison uses the stored form** of the endpoint (section 7.7). `https://a`, `https://a/` and
@@ -377,7 +380,7 @@ disabled, archived or unknown organization. So the gateway has one "no target" a
 | `org_prn` | A PRN of an organization. IAM finds the stored row and compares the PRN, as `TenancyNodes` does |
 | `settings.endpoint` | `validate_url` **[Design]**: `https` or `http`, host, no user info, no query, no fragment, at most 2 048 bytes. For Langfuse, the path must not end in `/api/public/otel` or `/v1/traces` |
 | `settings.backend` | Set |
-| `langfuse.project_id` | 1 to 200 bytes of visible ASCII, no space. The gateway puts it into a header |
+| `langfuse.public_key` | 1 to 200 bytes of visible ASCII, no space. The gateway puts it into a header |
 | `state` | `ACTIVE` or `DISABLED`. IAM has no default |
 | `secret.value` | 1 to 8 192 bytes of visible ASCII, no space. The gateway puts it into a header |
 
@@ -387,34 +390,40 @@ disabled, archived or unknown organization. So the gateway has one "no target" a
 - **The path rule** ignores a `/` at the end. The adapter adds the OTLP path, so an endpoint that already
   has it gives a doubled path. The refusal has a fixed text that says to remove the path. The rule of the
   models for `/v1` is the precedent (`IAM/application/models/credentials.rs`).
-- IAM does not check the prefix `sk-lf-`. The format belongs to Langfuse and can change.
+- IAM does not check the prefix `sk-lf-` or `pk-lf-`. The format belongs to Langfuse and can change.
 - `secret_hint` has the last four characters only when the secret has at least 8.
 - IAM does not resolve the host. The gateway enforces the address rules at the send **[Design]**.
   IAM accepts `http`, and the gateway refuses it without a `private_target`.
 
-**The credential form [Owner].** The Langfuse documentation shows `Authorization: Bearer <secret key>` with
-the header `langfuse-project-id` (read on 2027-01-02, as a summary of the page). It says that the OTLP
-endpoint needs an own server of at least v3.22.0. It does not say which own versions accept the Bearer
-form. This document stores one secret and one project id. A test with real servers must confirm it.
+**The credential form [Owner].** The gateway sends `Authorization: Basic base64(public_key:secret)`. The
+target stores the public key and the secret key. The public key is not a secret. The key selects the
+Langfuse project, so the target has no project id. The owner decided this on 2027-01-02.
 
-**The test, before PR 1 merges.** PR 1 pins the bytes of the AAD and the proto. A later result could change
-both again.
+A test agent measured these facts on 2027-01-02, on own servers in Docker:
 
-| Server | Who supplies it |
-|---|---|
-| Langfuse cloud | The owner **[Owner]**. The keys come only from environment variables that the owner sets |
-| Own server v3.22.0 | The builder, in Docker. Assumed: it runs locally with no account at Langfuse |
-| The latest own server | The same |
+| Server | `Bearer <secret>` + `langfuse-project-id` | `Basic public:secret` |
+|---|---|---|
+| v3.22.0, v3.23.0 | 401 | key accepted, ingestion fails with 500 |
+| v3.24.0 | 401 | 207, stored, trace visible in the project of the key |
+| v3.227.3 | 401 | 200, stored, trace visible in the project of the key |
+| v4.108.0 | 200 | 200, stored in the project of the key |
+| Langfuse cloud | not tested yet | not tested yet (waits for the keys of the owner; PR 1 does not merge before it) |
 
-- **No key goes into a file of the repository, a log or a report.** The result table has status codes only.
-- **Send** one OTLP/protobuf trace, with the three headers of the approved design.
-- **Pass:** the trace is visible in the correct project, and a wrong project id is refused. This must be true
-  for all three servers.
-- **Record** the status code for a wrong secret key and for a doubled path. Step 13 needs them for
-  `KEY_REFUSED` and `REJECTED`.
-- **If v3.22.0 fails and the latest server passes,** the runbook gets the lowest version that passes.
-- **If the form needs a public key too,** `LangfuseExportSettings`, the table and the AAD get a field. Then the
-  owner approves this section again.
+- No tested version reads the header `langfuse-project-id` for a project key. A wrong key gives 401. An
+  endpoint that already has the OTLP path gives 404.
+- The lowest supported own server is v3.24.0. The runbook of PR 2 says so.
+- A Langfuse key for several projects needs a project header. It is not supported. The settings page must
+  say "use a project API key".
+- **Before PR 1 merges,** Langfuse cloud must accept the Basic form. The keys come only from environment
+  variables that the owner sets. No key goes into a file of the repository, a log or a report.
+
+**Notes for step 13:**
+
+- The gateway keeps the header `x-langfuse-ingestion-version: 4`. It had no measured effect on own servers.
+- A 2xx status does not prove that the server stored the data. v3.24.0 answers 207 with errors in the body
+  for a span with no instrumentation scope name. Set a scope name, and read the body of a 207 answer.
+- Never log the response body. It holds the public key and the project id of the server.
+- A wrong key (401) is `KEY_REFUSED`. A doubled path (404) is `REJECTED`.
 
 ### 7.8 Refusals
 
@@ -428,7 +437,7 @@ both again.
 | No recipient key file in IAM | `capability-disabled`, metadata `capability = iam.models` (exists) | Unimplemented, as `ModelService` |
 | The key file cannot be read at a Put | As for a model credential (exists) | As `ModelService` |
 | Endpoint | `usage-export-endpoint-invalid` (102) | Invalid argument |
-| Backend, project id, state or secret | `usage-export-field-invalid` (103), metadata `field` | Invalid argument |
+| Backend, public key, state or secret | `usage-export-field-invalid` (103), metadata `field` | Invalid argument |
 | Secret missing | `usage-export-secret-required` (104) | Failed precondition |
 | Reseal: the blob has a bad form, or is for another recipient key | `usage-export-field-invalid` (103), `field = sealed_blob` | Invalid argument |
 | Reseal: another `expected_generation`, `expected_key_id` or `target_id` than the stored row | `usage-export-target-changed` (105) | Aborted |
@@ -450,8 +459,8 @@ One entry in the transaction of each write. The resource is the PRN of the organ
 
 | Action text | `detail` |
 |---|---|
-| `PutUsageExportTarget` | `target_id`, `kind`, `endpoint` as `scheme://host[:port]`, `project_ref`, `state`, `generation`, `created` (bool), `secret_replaced` (bool) |
-| `DeleteUsageExportTarget` | `target_id`, `kind`, `endpoint` in the same form, `project_ref`, `state`, `generation` |
+| `PutUsageExportTarget` | `target_id`, `kind`, `endpoint` as `scheme://host[:port]`, `public_ref`, `state`, `generation`, `created` (bool), `secret_replaced` (bool) |
+| `DeleteUsageExportTarget` | `target_id`, `kind`, `endpoint` in the same form, `public_ref`, `state`, `generation` |
 | `ResealUsageExportTarget` | `target_id`, `generation`, `old_key_id`, `new_key_id` |
 
 - No entry holds the secret, the hint or the blob. The path of the endpoint is not in the entry.
@@ -554,13 +563,13 @@ The form is section 4.7 of `RUNBOOK-model-credentials.md`. An older IAM does not
 2. Write down the affected organizations. This is the query:
 
    ```sql
-   SELECT org_id, kind, endpoint, project_ref, state FROM usage_export_target ORDER BY org_id;
+   SELECT org_id, kind, endpoint, public_ref, state FROM usage_export_target ORDER BY org_id;
    ```
 
 3. Drop the table, and delete the `seaql_migrations` row of `m0029_usage_export_target`, in one transaction.
 4. Start the old IAM.
 
-- **All targets are lost.** After the next upgrade, each administrator types the endpoint, the project id
+- **All targets are lost.** After the next upgrade, each administrator types the endpoint, the public key
   and the secret again. The secret is not in the query result, and nobody can recover it.
 - **Open events, only for an IAM from before PR 1.** That IAM does not know
   `iam.policy.usage_export.changed`. Its relay counts each try as a failure and then parks the row
@@ -659,10 +668,17 @@ Two pull requests **[Owner]**. Each one is green alone and harmless alone.
 
 | Decision | Section |
 |---|---|
-| One secret plus the project id, with a test on real servers before PR 1 merges | 7.7 |
+| One secret plus the project id, with a test on real servers before PR 1 merges. Replaced by the next row | 7.7 |
+| After the test: Basic authentication with a public key and the secret key. No project id in the target | 7.7 |
 | The target of an archived organization stays until restore | 7.13 |
 | Two pull requests, SMA-1179 and SMA-1178 | 9 |
 | A new action and a new role for the reseal. The owner refused `ResealModelCredentials`, because its name would mislead | 6.3, 7.5, 7.8, 7.11 |
+
+**Departure from the parent design**
+
+The parent design named the column `project_ref`, the header `langfuse-project-id` and a Bearer token. The
+test with own servers showed that this form does not work on v3. This document uses the column
+`public_ref`, no project header and Basic authentication.
 
 **Rejected or corrected**
 

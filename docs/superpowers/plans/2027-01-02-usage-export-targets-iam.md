@@ -87,7 +87,20 @@ Spec 7.7. Start this first: a bad result changes the bytes of Task 4 and the con
 
 **Environment, set by the owner:** `LANGFUSE_TEST_ENDPOINT`, `LANGFUSE_TEST_PROJECT_ID`, `LANGFUSE_TEST_SECRET_KEY`, and optionally `LANGFUSE_TEST_PUBLIC_KEY`. The script reads them. Never print them, pass them as an argument, or write them to a file. Turn off shell tracing. When one of the first three is absent, report "cloud test: waits for the owner", continue with the own servers and with Tasks 3 to 7, and report that PR 1 must not merge.
 
-- [ ] **Step 1: Write `SCRATCH/otlp_probe.py`.** Run it with `uv run --no-project --with opentelemetry-proto --with requests python SCRATCH/otlp_probe.py <case>`. It sends one `ExportTraceServiceRequest` as protobuf to `<endpoint>/api/public/otel/v1/traces`. The span name is `paigasus.test`, and the trace id is random. The headers are `Authorization: Bearer <secret>`, `langfuse-project-id`, `x-langfuse-ingestion-version: 4` and `Content-Type: application/x-protobuf`. It prints only the case, the trace id and the status code.
+**Result on 2027-01-02.** Steps 1 to 3 are done for the own servers. The cloud run is open. The owner
+decided the form: Basic authentication with a public key and the secret key, and no project id (spec 7.7).
+The text of the steps below describes the test of the old form.
+The cloud run needs `LANGFUSE_TEST_PUBLIC_KEY` and `LANGFUSE_TEST_SECRET_KEY` with the endpoint.
+
+| Server | `Bearer <secret>` + `langfuse-project-id` | `Basic public:secret` |
+|---|---|---|
+| v3.22.0, v3.23.0 | 401 | key accepted, ingestion fails with 500 |
+| v3.24.0 | 401 | 207, stored, trace visible in the project of the key |
+| v3.227.3 | 401 | 200, stored, trace visible in the project of the key |
+| v4.108.0 | 200 | 200, stored in the project of the key |
+| Langfuse cloud | not tested yet | not tested yet (waits for the keys of the owner; PR 1 does not merge before it) |
+
+- [x] **Step 1 (own servers): Write `SCRATCH/otlp_probe.py`.** Run it with `uv run --no-project --with opentelemetry-proto --with requests python SCRATCH/otlp_probe.py <case>`. It sends one `ExportTraceServiceRequest` as protobuf to `<endpoint>/api/public/otel/v1/traces`. The span name is `paigasus.test`, and the trace id is random. The headers are `Authorization: Bearer <secret>`, `langfuse-project-id`, `x-langfuse-ingestion-version: 4` and `Content-Type: application/x-protobuf`. It prints only the case, the trace id and the status code.
 
   | Case | Change | Expected |
   |---|---|---|
@@ -96,15 +109,15 @@ Spec 7.7. Start this first: a bad result changes the bytes of Task 4 and the con
   | `wrong-key` | the last character of the secret changed | not 2xx; record the code |
   | `doubled-path` | the endpoint already has `/api/public/otel/v1/traces` | not 2xx; record the code |
 
-- [ ] **Step 2: Start the two own servers in Docker,** v3.22.0 and the latest v3, each with the compose file of its own release tag and local keys that you make for the test. Assumed: a setup with no Langfuse account is possible through the `LANGFUSE_INIT_*` variables. Read the self-host documentation. If it is not possible, report it.
-- [ ] **Step 3: Run the four cases on each of the three servers.** Prove "visible" in the project page or with the public trace API. The API can need the public key. If you have neither for the cloud project, ask the owner to look for the trace id.
+- [x] **Step 2: Start the two own servers in Docker,** v3.22.0 and the latest v3, each with the compose file of its own release tag and local keys that you make for the test. Assumed: a setup with no Langfuse account is possible through the `LANGFUSE_INIT_*` variables. Read the self-host documentation. If it is not possible, report it.
+- [x] **Step 3 (own servers; the cloud run is open): Run the four cases on each of the three servers.** Prove "visible" in the project page or with the public trace API. The API can need the public key. If you have neither for the cloud project, ask the owner to look for the trace id.
 - [ ] **Step 4: Apply the rule.**
 
   | Result | What changes |
   |---|---|
   | `good` and `wrong-project` are as expected on all three | Nothing. Continue |
   | Only v3.22.0 fails | No code change. Find the lowest version that passes. Task 14 writes it into the runbook |
-  | The latest own server or the cloud needs a public key too | **Stop and report.** After the approval of the owner: `LangfuseExportSettings` gets `public_key = 2` (Task 3), `UsageExportAad` gets a last field for it (Task 4), the table gets a nullable column `public_ref` with a CHECK for Langfuse (Task 8), and Put treats a change of it as a change of the project (Tasks 9 and 10) |
+  | The latest own server or the cloud needs a public key too | **Stop and report.** After the approval of the owner: `LangfuseExportSettings` holds `public_key = 1` and no project id (Task 3), the last field of `UsageExportAad` is `public_ref` (Task 4), the table has a nullable column `public_ref` with a CHECK for Langfuse (Task 8), and Put treats a change of the public key as a change of the endpoint (Tasks 9 and 10). This row applied, also for the own v3 servers |
   | `wrong-project` gives 2xx | **Stop and report.** The project id does not protect against a wrong target |
 
 - [ ] **Step 5: Put the result table into spec 7.7:** server, version, case, status code. No key, project id, host of a person or trace id. Stop the containers that you started. Commit `docs(repo): record the Langfuse credential test (SMA-1179)`.
@@ -171,14 +184,14 @@ pub struct UsageExportAad<'a> {
     pub org: Uuid, pub target_id: Uuid, pub generation: i64,
     pub kind: &'a str,
     pub endpoint: &'a str,             // the stored text, byte for byte
-    pub project_ref: Option<&'a str>,  // None encodes as an empty field
+    pub public_ref: Option<&'a str>,   // the Langfuse public key; None encodes as an empty field
 }
 // SealContext::INFO = b"paigasus/usage-export/v1"
 pub fn seal_usage_export(pk: &RecipientPublicKey, aad: &UsageExportAad<'_>, secret: &str) -> Result<Vec<u8>, SealError>;
 pub fn open_usage_export(ring: &KeyRing, aad: &UsageExportAad<'_>, blob: &[u8]) -> Result<Zeroizing<String>, OpenError>;
 ```
 
-- [ ] **Step 1: Write the failing tests** in `seal_open.rs`, with `org()`, `target_id: cred()`, generation 3, `langfuse`, `https://lf.example.com/` and `proj-1`:
+- [ ] **Step 1: Write the failing tests** in `seal_open.rs`, with `org()`, `target_id: cred()`, generation 3, `langfuse`, `https://lf.example.com/` and `pk-lf-1`:
   - `the_usage_export_context_is_pinned`: the INFO bytes, and this AAD in hex:
 
     ```text
@@ -313,10 +326,10 @@ pub fn capability_disabled(capability: Capability) -> Status;
 
 ```rust
 // CORE/usage_export.rs. `state` uses the existing `model_registry::RecordState`.
-pub enum ExportBackend { Langfuse { project_id: String } }
+pub enum ExportBackend { Langfuse { public_key: String } }
 impl ExportBackend {
     pub fn kind(&self) -> &'static str;          // "langfuse"
-    pub fn project_ref(&self) -> Option<&str>;
+    pub fn public_ref(&self) -> Option<&str>;
 }
 pub struct UsageExportRow {                       // Debug hides `sealed` and `secret_hint`
     pub org: Uuid, pub target_id: Uuid, pub endpoint: String, pub backend: ExportBackend,
@@ -341,7 +354,7 @@ pub trait UsageExportRepository: Send + Sync {
 The columns and the CHECKs are those of spec 7.1. Each CHECK has a name `usage_export_target_<column>_check`. The lock is `pg_advisory_xact_lock(hashtextextended('usage_export:' || $1::text, 0))`.
 
 - [ ] **Step 1: Write the failing tests** in `usage_export_pg.rs`:
-  - `the_checks_refuse_bad_rows`: one row each for an unknown kind, an empty endpoint, an endpoint of 2049 bytes, a Langfuse row with no project, a project of 201 bytes, an unknown state, a blob of 57 bytes, a hint of 5 characters and generation 0. The control row passes.
+  - `the_checks_refuse_bad_rows`: one row each for an unknown kind, an empty endpoint, an endpoint of 2049 bytes, a Langfuse row with no `public_ref`, a `public_ref` of 201 bytes, an unknown state, a blob of 57 bytes, a hint of 5 characters and generation 0. The control row passes.
   - In `CORE/usage_export.rs`: `a_row_prints_no_blob_and_no_hint`, with a canary blob and hint in `format!("{:?}")`.
   - `one_target_for_each_organization`: a second insert fails, and an upsert changes the row.
   - `a_deleted_organization_row_removes_its_target`.
@@ -378,13 +391,13 @@ pub(crate) fn validate(input: PutTarget) -> Result<ValidTarget, TenancyError>;
 async fn seal_usage_export(&self, aad: &UsageExportAad<'_>, secret: &str) -> Result<Vec<u8>, SealerError>;
 ```
 
-The values of `field`: `backend`, `langfuse.project_id`, `state`, `secret`, `sealed_blob`. The fixed text for the path rule: "remove the OTLP path from the endpoint: the gateway adds it".
+The values of `field`: `backend`, `langfuse.public_key`, `state`, `secret`, `sealed_blob`. The fixed text for the path rule: "remove the OTLP path from the endpoint: the gateway adds it".
 
 - [ ] **Step 1: Write the failing tests** in `input.rs`:
   - `the_endpoint_has_one_stored_form`: `https://a`, `https://a/` and `https://A` all give `https://a/`.
   - `an_endpoint_with_the_otlp_path_is_refused`: `/api/public/otel`, `/api/public/otel/`, `/api/public/otel/v1/traces` and `/x/v1/traces` give the fixed text. `/langfuse` passes.
   - `each_url_rule_gives_the_export_error`: a query, a fragment, user info, `ftp`, no host and 2049 bytes give `UsageExportEndpointInvalid`, and never `McpServerUrlInvalid`.
-  - `the_fields_have_exact_limits`: project ids of 0, 1, 200 and 201 bytes; secrets of 0, 1, 8192 and 8193 bytes; a space, a control character and a letter with an accent in each.
+  - `the_fields_have_exact_limits`: public keys of 0, 1, 200 and 201 bytes; secrets of 0, 1, 8192 and 8193 bytes; a space, a control character and a letter with an accent in each.
   - `a_secret_with_a_newline_at_its_end_is_refused`: `"sk-lf-abc\n"` and `"sk-lf-abc\r\n"` give `field = secret` (Review Focus 1).
   - `an_absent_backend_or_state_is_refused`.
   - `an_unusual_address_keeps_one_form`: `https://[2001:db8::1]:3000/langfuse` and `https://bücher.example/lf`. The stored text passes `validate` again with no change. `audit_url` has no path and keeps the port (Review Focus 2).
@@ -424,7 +437,7 @@ The order of a write, the Put table, the audit `detail` and the event payload ar
 
 - [ ] **Step 1: Write the failing unit tests** in `targets.rs`, with the fakes:
   - `put_follows_its_table`: the five rows of the Put table, with generation, `target_id`, hint and blob.
-  - `another_spelling_of_the_endpoint_needs_no_secret`, and `another_project_or_path_needs_the_secret`.
+  - `another_spelling_of_the_endpoint_needs_no_secret`, and `another_public_key_or_path_needs_the_secret`.
   - `a_put_with_no_change_writes_nothing`: no upsert, audit entry or event.
   - `an_empty_delete_writes_nothing` and answers false.
   - `a_new_target_gets_a_new_id`: delete and create give another `target_id` and generation 1.
@@ -518,7 +531,7 @@ pub async fn list_reseal_candidates(&self, actor: &Prn, cursor: Option<Uuid>, li
 pub const USAGE_EXPORT_STORE: StoreText = StoreText { service: "IAM", heading: "usage export targets" };
 pub struct UsageExportCandidate {   // Debug hides the blob and the endpoint
     pub org_prn: String, pub org: Uuid, pub target_id: Uuid, pub endpoint: String,
-    pub kind: &'static str, pub project_ref: Option<String>, pub generation: i64, pub blob: Vec<u8>,
+    pub kind: &'static str, pub public_ref: Option<String>, pub generation: i64, pub blob: Vec<u8>,
 }
 impl ResealRow for UsageExportCandidate {}   // name(): "the usage export target of <org PRN>"
 pub fn combined(model: StoreExit, usage_exports: StoreExit, agents: AgentPart) -> Exit;  // the priorities of today
@@ -557,7 +570,7 @@ The order of the run and of the blocks: model credentials, external agent creden
   - Step 5: an export row that fails; the line `cannot read the model credential usage-export-targets`, which means "deploy the gateway of the same release"; the repair for an archived organization (restore, then Delete or Put, then archive).
   - Step 7: remove the two grants.
 - [ ] **Step 2: Add** the section "Roll back IAM over m0029" with the text and the two queries of spec 7.14, in the form of section 4.7. Add the five reasons to section 7.1.
-- [ ] **Step 3: Add** "Set an export target" to `RUNBOOK-gateway-usage.md`: who has the right; the calls with `buf curl --schema contracts`, where the request with the secret comes from stdin and never from an argument; the address rules; what leaves the platform; nothing is sent until the gateway supports it; the lowest Langfuse version of Task 2; a restore starts the export again; to make a key useless, revoke it in Langfuse; known limits (an old form can turn a target on again; no Delete without the key file).
+- [ ] **Step 3: Add** "Set an export target" to `RUNBOOK-gateway-usage.md`: who has the right; the calls with `buf curl --schema contracts`, where the request with the secret comes from stdin and never from an argument; the address rules; what leaves the platform; nothing is sent until the gateway supports it; the lowest Langfuse version of Task 2 (v3.24.0); "use a project API key"; a restore starts the export again; to make a key useless, revoke it in Langfuse; known limits (an old form can turn a target on again; no Delete without the key file).
 - [ ] **Step 4: Run** the query of Step 2 and the `buf curl` calls one time against a local IAM and Postgres. Run `cargo nextest run -p paigasus-observability --test drift --locked` and the gateway tests that read `RUNBOOK-gateway-usage.md` (`git grep -ln 'RUNBOOK-gateway-usage' rs/crates`). All pass.
 - [ ] **Step 5: Commit** `docs(repo): describe the usage export targets and their rotation (SMA-1178)`
 

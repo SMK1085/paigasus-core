@@ -731,6 +731,10 @@ permission check, the audit log, the sealing and the refresh path. A second secr
 gateway would need all of these again. It is a new table, and not a row in `model_credential`. A
 Langfuse key is not a vendor key: a model must not use it, and it must not show in the Models page.
 
+> **Amended on 2027-01-02.** A test with own Langfuse servers showed that the form here does not work on v3.
+> The column is `public_ref` (the Langfuse public key), not `project_ref`. The gateway does not send
+> `langfuse-project-id`. It sends Basic authentication (`public_key:secret`), not a Bearer token.
+
 **`usage_export_target`** (IAM), at most one row for each organization:
 
 | Column | Note |
@@ -851,6 +855,10 @@ An organization administrator types the endpoint. So it gets the rules of a mode
   - "Accepted" means that Langfuse took the data. The page says that the trace can need some minutes.
 
 #### 9.6 The adapter
+
+> **Amended on 2027-01-02.** A test with own Langfuse servers showed that the form here does not work on v3.
+> The column is `public_ref` (the Langfuse public key), not `project_ref`. The gateway does not send
+> `langfuse-project-id`. It sends Basic authentication (`public_key:secret`), not a Bearer token.
 
 - **Wire:** OTLP over HTTP/protobuf to `<endpoint>/api/public/otel/v1/traces`. Langfuse does not
   accept gRPC. The headers, from the Langfuse documentation: `Authorization: Bearer <secret key>`,
