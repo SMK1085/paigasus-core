@@ -8,8 +8,11 @@ use std::sync::Arc;
 
 use jiff::Timestamp;
 use paigasus_agent_host_core::external_agent::{
-    ChangeAction, ChangeCredential, ChangeRecord, ClaimedProbe, CredentialReport, CredentialResult, EntryPath, ExternalAgentFields, ExternalAgentPatch, ExternalAgentProtocol, ExternalAgentRecord,
-    HealthReport, HealthResult, OrgRouteChange, ProbeFailure, Reachability, ResealCandidate, ResealWrite, RouteCursor, SealedBlob, UrlChange,
+    ChangeAction, ChangeCredential, ChangeRecord, ClaimedProbe, CredentialReport, CredentialResult, EntryPath, ExternalAgentFields, ExternalAgentPatch, ExternalAgentProtocol, HealthReport,
+    HealthResult, OrgRouteChange, ProbeFailure, Reachability, ResealCandidate, ResealWrite, RouteCursor, RouteRecord, SealedBlob, UrlChange,
+};
+use paigasus_agent_host_core::framework::{
+    DetectedFramework, FrameworkConfidence, FrameworkDetection, FrameworkEvidence, FrameworkPeriod, FrameworkReport, FrameworkSignal, FrameworkSource, effective,
 };
 use paigasus_agent_host_core::ids::AgentId;
 use paigasus_proto::paigasus::agents::v1 as pb;
@@ -123,12 +126,83 @@ macro_rules! set_time {
     }};
 }
 
+/// 0 is UNSPECIFIED: no confidence.
+fn confidence_number(confidence: Option<FrameworkConfidence>) -> i32 {
+    match confidence {
+        None => pb::AgentFrameworkConfidence::Unspecified.into(),
+        Some(FrameworkConfidence::Low) => pb::AgentFrameworkConfidence::Low.into(),
+        Some(FrameworkConfidence::Medium) => pb::AgentFrameworkConfidence::Medium.into(),
+        Some(FrameworkConfidence::High) => pb::AgentFrameworkConfidence::High.into(),
+    }
+}
+
+/// The last detection result. `None` before the first report.
+fn detection_message(current: Option<FrameworkPeriod>, evidence: Vec<FrameworkEvidence>) -> Option<pb::AgentFrameworkDetection> {
+    let FrameworkPeriod { detected, first_at, last_at } = current?;
+    let item = |e: FrameworkEvidence| {
+        let signal = match e.signal {
+            FrameworkSignal::Probe => pb::AgentFrameworkSignal::Probe,
+            FrameworkSignal::Card => pb::AgentFrameworkSignal::Card,
+            FrameworkSignal::AgUiStream => pb::AgentFrameworkSignal::AgUiStream,
+            FrameworkSignal::UserAgent => pb::AgentFrameworkSignal::UserAgent,
+        };
+        let mut item = pb::AgentFrameworkEvidence {
+            signal: signal.into(),
+            rule_id: e.rule_id,
+            value: e.value,
+            observe_time: None,
+        };
+        set_time!(item.observe_time, last_at);
+        item
+    };
+    let mut message = pb::AgentFrameworkDetection {
+        framework: detected.framework,
+        version: detected.version.unwrap_or_default(),
+        confidence: confidence_number(detected.confidence),
+        evidence: evidence.into_iter().map(item).collect(),
+        first_time: None,
+        last_time: None,
+    };
+    set_time!(message.first_time, first_at);
+    set_time!(message.last_time, last_at);
+    Some(message)
+}
+
+fn past_framework_message(past: FrameworkPeriod) -> pb::AgentPastFramework {
+    let mut message = pb::AgentPastFramework {
+        framework: past.detected.framework,
+        version: past.detected.version.unwrap_or_default(),
+        confidence: confidence_number(past.detected.confidence),
+        first_time: None,
+        last_time: None,
+    };
+    set_time!(message.first_time, past.first_at);
+    set_time!(message.last_time, past.last_at);
+    message
+}
+
+fn effective_message(declared: Option<&str>, detection: &FrameworkDetection) -> pb::AgentEffectiveFramework {
+    let shown = effective(declared, detection);
+    let source = match shown.source {
+        FrameworkSource::None => pb::AgentFrameworkSource::None,
+        FrameworkSource::Detected => pb::AgentFrameworkSource::Detected,
+        FrameworkSource::Declared => pb::AgentFrameworkSource::Declared,
+    };
+    pb::AgentEffectiveFramework {
+        framework: shown.framework.to_owned(),
+        source: source.into(),
+        unknown_reason: shown.unknown_reason.to_owned(),
+    }
+}
+
 fn agent_message(view: ExternalAgentView) -> pb::ExternalAgent {
     let ExternalAgentView {
         record,
         address_redacted,
         credential_set,
     } = view;
+    let effective_framework = effective_message(record.declared_framework.as_deref(), &record.observation.framework);
+    let detection = record.observation.framework;
     let mut observation = pb::ExternalAgentObservation {
         reachability: match record.observation.reachability {
             Reachability::NotChecked => pb::AgentReachability::NotChecked.into(),
@@ -140,6 +214,8 @@ fn agent_message(view: ExternalAgentView) -> pb::ExternalAgent {
         last_success_time: None,
         credential_result: credential_result_number(record.observation.credential_result),
         credential_check_time: None,
+        framework: detection_message(detection.current, detection.evidence),
+        framework_history: detection.history.into_iter().map(past_framework_message).collect(),
     };
     if let Some(at) = record.observation.last_check_at {
         set_time!(observation.last_check_time, at);
@@ -170,6 +246,8 @@ fn agent_message(view: ExternalAgentView) -> pb::ExternalAgent {
         archive_time: None,
         observation: Some(observation),
         credential_set,
+        declared_framework: record.declared_framework.unwrap_or_default(),
+        effective_framework: Some(effective_framework),
     };
     set_time!(agent.create_time, record.created_at);
     set_time!(agent.update_time, record.updated_at);
@@ -203,6 +281,8 @@ fn change_message(change: ChangeRecord) -> pb::AgentChange {
         ChangeAction::SetCredential => pb::AgentChangeAction::SetCredential,
         ChangeAction::ClearCredential => pb::AgentChangeAction::ClearCredential,
         ChangeAction::ResealCredential => pb::AgentChangeAction::ResealCredential,
+        ChangeAction::SetDeclaredFramework => pb::AgentChangeAction::SetDeclaredFramework,
+        ChangeAction::ClearDeclaredFramework => pb::AgentChangeAction::ClearDeclaredFramework,
     };
     let mut message = pb::AgentChange {
         change_id: change.id.to_string(),
@@ -237,7 +317,7 @@ fn org_change_message(change: OrgRouteChange) -> pb::AgentRouteOrgChange {
     }
 }
 
-fn route_message(record: ExternalAgentRecord) -> pb::AgentRoute {
+fn route_message(record: RouteRecord) -> pb::AgentRoute {
     pb::AgentRoute {
         agent_prn: record.id.as_prn().canonical(),
         label: record.label,
@@ -253,7 +333,7 @@ fn route_message(record: ExternalAgentRecord) -> pb::AgentRoute {
             blob: blob.as_bytes().to_vec().into(),
             generation: record.credential_generation,
         }),
-        credential_result: credential_result_number(record.observation.credential_result),
+        credential_result: credential_result_number(record.credential_result),
     }
 }
 
@@ -332,12 +412,48 @@ fn credential_report_of(agent: Option<AgentId>, route_generation: i64, credentia
     })
 }
 
+/// `None` is an entry with an unknown number in an enum. The application service checks the text. The
+/// host sets the time of the evidence, so it ignores `observe_time`.
+fn framework_report_of(agent: Option<AgentId>, route_generation: i64, framework: &pb::AgentFrameworkObservation) -> Option<FrameworkReport> {
+    let confidence = match pb::AgentFrameworkConfidence::try_from(framework.confidence).ok()? {
+        pb::AgentFrameworkConfidence::Unspecified => None,
+        pb::AgentFrameworkConfidence::Low => Some(FrameworkConfidence::Low),
+        pb::AgentFrameworkConfidence::Medium => Some(FrameworkConfidence::Medium),
+        pb::AgentFrameworkConfidence::High => Some(FrameworkConfidence::High),
+    };
+    let item = |e: &pb::AgentFrameworkEvidence| {
+        let signal = match pb::AgentFrameworkSignal::try_from(e.signal).ok()? {
+            pb::AgentFrameworkSignal::Unspecified => return None,
+            pb::AgentFrameworkSignal::Probe => FrameworkSignal::Probe,
+            pb::AgentFrameworkSignal::Card => FrameworkSignal::Card,
+            pb::AgentFrameworkSignal::AgUiStream => FrameworkSignal::AgUiStream,
+            pb::AgentFrameworkSignal::UserAgent => FrameworkSignal::UserAgent,
+        };
+        Some(FrameworkEvidence {
+            signal,
+            rule_id: e.rule_id.clone(),
+            value: e.value.clone(),
+        })
+    };
+    Some(FrameworkReport {
+        agent: agent?,
+        route_generation,
+        detected: DetectedFramework {
+            framework: framework.framework.clone(),
+            version: (!framework.version.is_empty()).then(|| framework.version.clone()),
+            confidence,
+        },
+        evidence: framework.evidence.iter().map(item).collect::<Option<_>>()?,
+    })
+}
+
 /// One entry of a report. An entry that is not valid is not an error of the call.
 fn observation_of(report: &pb::AgentObservationReport) -> ObservationReport {
     let agent = AgentId::parse(&report.agent_prn).ok();
     match &report.observation {
         Some(Observation::Health(health)) => ObservationReport::Health(health_report_of(agent, report.route_generation, health)),
         Some(Observation::Credential(credential)) => ObservationReport::Credential(credential_report_of(agent, report.route_generation, credential)),
+        Some(Observation::Framework(framework)) => ObservationReport::Framework(framework_report_of(agent, report.route_generation, framework)),
         None => ObservationReport::Unknown,
     }
 }
@@ -464,6 +580,16 @@ impl ExternalAgentService for ExternalAgentGrpcSlot {
             let version = u64::try_from(m.version).map_err(|_| invalid("version"))?;
             let view = admin.clear_credential(&caller, key, version).await?;
             Ok(pb::ClearExternalAgentCredentialResponse { agent: Some(agent_message(view)) })
+        })
+        .await
+    }
+
+    async fn set_declared_framework(&self, request: Request<pb::SetDeclaredFrameworkRequest>) -> Result<Response<pb::SetDeclaredFrameworkResponse>, Status> {
+        self.call("SetDeclaredFramework", request, |admin, caller, m| async move {
+            let key = agent_key(&m.agent_prn)?;
+            let version = u64::try_from(m.version).map_err(|_| invalid("version"))?;
+            let view = admin.set_declared_framework(&caller, key, version, &m.framework).await?;
+            Ok(pb::SetDeclaredFrameworkResponse { agent: Some(agent_message(view)) })
         })
         .await
     }

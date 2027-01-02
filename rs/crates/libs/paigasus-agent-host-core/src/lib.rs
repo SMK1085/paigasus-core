@@ -12,6 +12,7 @@ pub mod deferral;
 pub mod error;
 pub mod external_agent;
 pub mod fault;
+pub mod framework;
 pub mod ids;
 pub mod inbox;
 pub mod jcs;

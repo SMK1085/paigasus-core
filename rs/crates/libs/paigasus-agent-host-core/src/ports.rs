@@ -19,6 +19,7 @@ use crate::external_agent::{
     ResealCandidate, ResealWrite, RouteChanges, RouteCursor, RouteSnapshot, RouteStamp, SealedBlob, StoredCredentialReport, WrittenAgent,
 };
 pub use crate::fault::FaultPoint;
+use crate::framework::FrameworkReport;
 use crate::ids::{AgentId, EventId, InboxId, PrincipalId, ThreadId, TimerId};
 use crate::inbox::{Inbox, NewInboxEvent};
 use crate::lease::{ClaimError, HeartbeatError, LeaseHandle};
@@ -289,8 +290,9 @@ pub trait AgentRegistry: Send + Sync {
 ///
 /// Every method sees external agents only. A hosted agent is [`RegistryError::NotFound`] or `None`.
 /// Each write that changes a value adds one row to the change record, in the transaction of the
-/// write. It also gives the write the next change number, and the answer has it as the `stamp`. A
-/// write that changes no value writes nothing and returns the stored agent with no stamp.
+/// write. Except for a declared framework, it also gives the write the next change number, and the
+/// answer has it as the `stamp`. A write that changes no value writes nothing and returns the stored
+/// agent with no stamp.
 ///
 /// A write that can change the credential checks in this order: archived, version, credential.
 #[async_trait]
@@ -309,7 +311,7 @@ pub trait ExternalAgentRegistry: Send + Sync {
     ///
     /// A new URL or a new health path resets the result of the health probe, ends an open claim and
     /// makes the agent due. A new URL, a new credential and the removal of a stored credential set the
-    /// credential result back to not known.
+    /// credential result back to not known. A new URL also clears the detected framework and its history.
     ///
     /// A new URL with a stored credential and [`CredentialChange::Keep`] is
     /// [`RegistryError::AgentCredentialDecisionRequired`]. A new credential with a wrong expected
@@ -322,6 +324,11 @@ pub trait ExternalAgentRegistry: Send + Sync {
     /// Remove the credential. With no stored credential it changes nothing. The
     /// credential result goes back to not known. The reachability stays.
     async fn clear_credential(&self, id: &AgentId, version: u64, author: &ChangeAuthor) -> Result<WrittenAgent, RegistryError>;
+    /// Set or clear (`None`) the framework that an admin declares. The stored value again changes
+    /// nothing. It counts the version and writes a change row. The value is no part of a route, so it
+    /// counts no route generation and takes no change number (SMA-1050). So the answer has no
+    /// [`RouteStamp`](crate::external_agent::RouteStamp).
+    async fn set_declared_framework(&self, id: &AgentId, version: u64, framework: Option<&str>, author: &ChangeAuthor) -> Result<ExternalAgentRecord, RegistryError>;
     /// Archive an agent and remove its credential. A second archive changes nothing.
     async fn archive(&self, id: &AgentId, author: &ChangeAuthor) -> Result<WrittenAgent, RegistryError>;
     /// List the change record of an agent, newest first. The caller of the port checks the agent.
@@ -363,6 +370,11 @@ pub trait ExternalAgentRegistry: Send + Sync {
     /// takes a change number for the routes of the organization, as a reseal does (SMA-1175 spec 5.2):
     /// the gateways read the result with the routes.
     async fn report_credential(&self, report: &CredentialReport) -> Result<StoredCredentialReport, RegistryError>;
+    /// Store a detected framework and its evidence. `false` means that the report is ignored: the route
+    /// generation changed, or no active external agent has the id. An old value that differs goes into
+    /// the history. A report changes only the detection. It adds no change row and takes no change
+    /// number (SMA-1050).
+    async fn report_framework(&self, report: &FrameworkReport) -> Result<bool, RegistryError>;
 }
 
 /// Where the application layer hands each committed change of the routes, after its commit

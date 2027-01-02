@@ -9,6 +9,7 @@ use std::time::Duration;
 use jiff::Timestamp;
 use uuid::Uuid;
 
+use crate::framework::FrameworkDetection;
 use crate::ids::{AgentId, PrincipalId};
 
 /// The protocol that an external agent serves at its URL.
@@ -368,6 +369,8 @@ pub struct Observation {
     pub credential_result: CredentialResult,
     /// The time of the call that gave `credential_result`. `None` when there is none.
     pub credential_checked_at: Option<Timestamp>,
+    /// The detected framework (SMA-1050). It is for display only.
+    pub framework: FrameworkDetection,
 }
 
 /// A stored external agent.
@@ -385,7 +388,23 @@ pub struct ExternalAgentRecord {
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
     pub archived_at: Option<Timestamp>,
+    /// The framework that an admin declared (SMA-1050). It is for display only.
+    pub declared_framework: Option<String>,
     pub observation: Observation,
+}
+
+/// An external agent as the gateway needs it for a route. It has no field for the health state or for
+/// a framework value, so no route answer can hold one (SMA-1038 spec 10.3).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RouteRecord {
+    pub id: AgentId,
+    pub label: String,
+    pub fields: ExternalAgentFields,
+    pub route_generation: u64,
+    /// The sealed credential. `None` when the agent has no credential.
+    pub credential_blob: Option<SealedBlob>,
+    pub credential_generation: i64,
+    pub credential_result: CredentialResult,
 }
 
 /// The answer of a write of an external agent.
@@ -428,7 +447,7 @@ pub struct RouteStamp {
 /// change with a number up to `as_of_seq`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RouteSnapshot {
-    pub routes: Vec<ExternalAgentRecord>,
+    pub routes: Vec<RouteRecord>,
     pub epoch: Uuid,
     pub as_of_seq: i64,
 }
@@ -491,11 +510,13 @@ pub enum ChangeAction {
     ClearCredential,
     /// The gateway operator sealed the same credential for a new key.
     ResealCredential,
+    SetDeclaredFramework,
+    ClearDeclaredFramework,
 }
 
 impl ChangeAction {
     /// Every action.
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 10] = [
         Self::Register,
         Self::Update,
         Self::Enable,
@@ -504,6 +525,8 @@ impl ChangeAction {
         Self::SetCredential,
         Self::ClearCredential,
         Self::ResealCredential,
+        Self::SetDeclaredFramework,
+        Self::ClearDeclaredFramework,
     ];
 
     /// The stored word.
@@ -518,6 +541,8 @@ impl ChangeAction {
             Self::SetCredential => "set_credential",
             Self::ClearCredential => "clear_credential",
             Self::ResealCredential => "reseal_credential",
+            Self::SetDeclaredFramework => "set_declared_framework",
+            Self::ClearDeclaredFramework => "clear_declared_framework",
         }
     }
 
@@ -675,7 +700,21 @@ mod tests {
     #[test]
     fn the_words_of_the_credential_actions() {
         let words = ChangeAction::ALL.map(ChangeAction::as_str);
-        assert_eq!(words, ["register", "update", "enable", "disable", "archive", "set_credential", "clear_credential", "reseal_credential"]);
+        assert_eq!(
+            words,
+            [
+                "register",
+                "update",
+                "enable",
+                "disable",
+                "archive",
+                "set_credential",
+                "clear_credential",
+                "reseal_credential",
+                "set_declared_framework",
+                "clear_declared_framework"
+            ]
+        );
     }
 
     /// SMA-1045. The blob is a part of several types that derive `Debug`.

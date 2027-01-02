@@ -894,6 +894,7 @@ The API needs `[iam]`. It also works on a host with `worker.enabled = false`.
 | `PUT /v1/external-agents/{agent}/enabled` | `SetExternalAgentEnabled` | Set `enabled`. With no `version` there is no version check. |
 | `PUT /v1/external-agents/{agent}/credential` | `SetExternalAgentCredential` | Set or replace the credential. The body is `{"version": <number>, "credential": "<value>"}`. |
 | `DELETE /v1/external-agents/{agent}/credential?version=<number>` | `ClearExternalAgentCredential` | Remove the credential. |
+| `PUT /v1/external-agents/{agent}/declared-framework` | `SetDeclaredFramework` | Declare the framework of the agent, or clear the value. The body is `{"version": <number>, "framework": "<value>"}`. |
 | `DELETE /v1/external-agents/{agent}` | `ArchiveExternalAgent` | Archive the agent. It keeps the row, frees the label and removes the credential. |
 | `GET /v1/external-agents/{agent}/changes` | `ListAgentChanges` | List the change record, newest first. |
 
@@ -917,7 +918,8 @@ curl -sS -X POST http://localhost:8086/v1/external-agents \
 the URL, the protocol, the protocol version, `enabled`, the entry paths, `allow_system_messages` or the
 credential. A reseal changes neither number.
 A change of the URL or of the health path clears the result of the last health probe. A change of
-the URL, a new credential and a removed credential set the credential result to not known. An archive
+the URL, a new credential and a removed credential set the credential result to not known. A change of
+the URL also clears the detected framework and its history. An archive
 stops the health probes of the agent. An archive keeps the credential result.
 
 **Rights.** A write needs the IAM action `ManageExternalAgents` on the organization. The role
@@ -934,6 +936,9 @@ the two full URLs. No row holds a path.
 Three actions are for the credential: `set_credential`, `clear_credential` and `reseal_credential`.
 Their rows have no changed fields. A registration or an update that also writes the credential stays one
 row, with `credential` in the changed fields. No row holds a value, a blob or a key id.
+
+Two actions are for the declared framework: `set_declared_framework` and `clear_declared_framework`.
+Their rows name the field and not the value.
 
 **Routes for the gateway.** The gRPC call `AgentRouteService.ListAgentRoutes` returns the enabled and
 active external agents of one organization. It has no REST route. It needs the IAM action
@@ -968,8 +973,8 @@ holds. The calls work over all organizations, and the scope of the API key is no
   claim. A caller that names only probe kinds that the host does not know gets no agent. When no
   report of a claim arrives, the agent is due again at the later of its due time and the end of the
   claim. So a `claim_secs` that is larger than the period then makes the real period longer.
-- `ReportAgentObservations` stores the results of the health probes, and what an agent did with its
-  credential at a real call. One call has at most 100 entries. A longer list is refused with
+- `ReportAgentObservations` stores the results of the health probes, what an agent did with its
+  credential at a real call, and the detected framework. One call has at most 100 entries. A longer list is refused with
   `invalid-agent-field` for the field `reports`, and the host stores none of them. The host stores the
   entries in their order.
 
@@ -981,6 +986,35 @@ is not an error.
 
 Nothing calls the two calls before a gateway that probes. Until then, `reachability` of each external
 agent stays `not_checked`.
+
+**The framework of an external agent.** The host stores two values (SMA-1050). The detected value comes from
+the reports of the gateway. The declared value comes from an admin with `ManageExternalAgents`. The answer
+also has the effective value: the declared value if there is one, else the detected value.
+
+- **The values are for display only.** An agent can forge each signal. So no value is in the route answer, in a
+  request to IAM, in a policy, in a grant or in a limit.
+- **The effective value** has a `source`: `declared`, `detected` or `none`. With no declared value and no
+  report, it is `unknown` with the reason `no-observation`. When the last report says `unknown`, the reason is
+  `not-identified`.
+- **The detected value** is `helikon`, `strands`, `langgraph`, `langchain` or `unknown`. It can have a version.
+  A known framework has a confidence (`low`, `medium` or `high`). The evidence is the list of the rules that
+  matched in the last report. The host sets the times.
+- **The history** holds the 10 values before the current one, newest first. A new framework or a new version
+  adds an entry. A new confidence adds none.
+- **The declared value** is one of the detected values or a custom name of at most 64 characters. Control
+  characters and a space at the start or at the end are refused with `invalid-agent-field` for the field
+  `framework`. An empty text clears the value. The stored value again changes nothing. A change increases
+  `version` and adds a change row. It does not change `route_generation`, and it gives no route change.
+- **A report** changes no number of the record and gives no route change. It counts only for the current
+  route generation of an active agent.
+- **The limits of a report.** The framework is one of the five values. The version has at most 64 characters of
+  `[A-Za-z0-9.+_-]`. A report has at most 32 evidence items. A rule id has 1 to 64 characters of `[a-z0-9._-]`,
+  and an evidence value has at most 128 printable ASCII characters. `unknown` has no version and no confidence.
+- **A report over a limit** is refused as a whole. It adds 1 to `ignored`, and the host logs the name of the
+  field and not the value. The stored detection stays. The health entries and the credential entries of the
+  same call are stored.
+
+No gateway sends a framework report yet. Until then, the effective value is the declared value or `unknown`.
 
 IAM must know the actions of this section first. An older IAM gives `InvalidAction`, and the API answers 503.
 
@@ -1051,17 +1085,55 @@ boot runs the migrations first. The migrator reads `agent_host_migrations` befor
 anything, and it stops with an error for each row that has no migration in the binary. So a
 rollback past a migration always needs a manual step.
 
+#### m0020: the framework of the external agents
+
+Migration `m0020_add_agent_framework` adds the column `declared_framework` to `agent_external` and seven
+columns `detected_*` to `agent_observation`. They hold the framework that an admin declared, and the last
+detection result with its evidence and its history. Each existing external agent has no value. The host and
+the egress-proxy sidecar of this release need the migration. An old binary that RESTARTS after m0020 does
+not start, because it does not know the migration.
+
+**Upgrade order.** Deploy the new agent host first. Its boot applies the migration. Deploy the new
+egress-proxy sidecar after the host, or together with it: the sidecar waits for m0020, because it is the
+last migration. From a version before 0.13.0, stop all old pods first: the same boot then also applies m0018,
+and an old pod can block the two together. Replace all replicas before an admin declares a framework. An old replica that still runs
+cannot list the changes of an agent with a declared value, and a change of the URL there does not clear the
+detection.
+
+**Rollback.** The old binary does not run `down`. Do these steps in this order:
+
+1. Stop every pod of the new version and the egress-proxy sidecar first.
+2. Run the block below. The block loses the declared frameworks and the detection results. After a new
+   upgrade, an admin must declare each framework again. The block also deletes the change rows with the
+   words `set_declared_framework` and `clear_declared_framework`, because an older host cannot read a list
+   that holds them. It keeps every agent and every other change row.
+
+The sidecar of the m0019 release waits for `m0019_create_agent_route_feed`, and it starts after step 2.
+
+```sql
+BEGIN;
+DELETE FROM agent_change WHERE action IN ('set_declared_framework', 'clear_declared_framework');
+ALTER TABLE agent_observation DROP COLUMN detected_framework, DROP COLUMN detected_version, DROP COLUMN detected_confidence, DROP COLUMN detected_first_at, DROP COLUMN detected_last_at, DROP COLUMN detected_evidence, DROP COLUMN detected_history;
+ALTER TABLE agent_external DROP COLUMN declared_framework;
+DELETE FROM agent_host_migrations WHERE version = 'm0020_add_agent_framework';
+COMMIT;
+```
+
+The test `the_manual_rollback_of_m0020_in_the_readme_works` in `tests/schema_pg.rs` runs this block.
+
 #### m0019: the change numbers of the external agent routes
 
 Migration `m0019_create_agent_route_feed` adds two tables. `agent_route_head` has one row with the last
 change number and the epoch of the numbers. `agent_route_org` has one row for each organization whose
 external agents changed after the migration. Each write that adds a row to `agent_change` takes the next
-number. The host and the egress-proxy sidecar of this release need the migration. An old binary that
+number, except a write of the declared framework. The host and the egress-proxy sidecar of this release need the migration. An old binary that
 RESTARTS after m0019 does not start, because it does not know the migration.
 
+If m0020 is applied, first run its block (`#### m0020`, above).
+
 **Upgrade order.** Deploy the new agent host first. Its boot applies the migration. Deploy the new
-egress-proxy sidecar after the host, or together with it: the sidecar waits for m0019, because it is the
-last migration. Replace all replicas. An old replica that still runs gives its writes no number.
+egress-proxy sidecar after the host, or together with it: the sidecar waits for the last migration
+(`#### m0020`, above). Replace all replicas. An old replica that still runs gives its writes no number.
 
 **Rollback.** The old binary does not run `down`. Do these steps in this order:
 
@@ -1089,7 +1161,8 @@ active external agent is due at once. An archived one is never due. The host and
 sidecar of this release need the migration. An old binary that RESTARTS after m0018 does not start,
 because it does not know the migration.
 
-If m0019 is applied, first run its block (`#### m0019`, above).
+If m0020 is applied, first run its block (`#### m0020`, above). Then, if m0019 is applied, run its
+block (`#### m0019`, above).
 
 **Rollback.** The old binary does not run `down`. Do these steps in this order:
 
@@ -1116,7 +1189,8 @@ credential. Each existing external agent has no credential and the generation 0.
 egress-proxy sidecar of this release need the migration. An old binary that RESTARTS after m0017
 does not start, because it does not know the migration.
 
-If m0019 is applied, first run its block (`#### m0019`, above). Then, if m0018 is applied, run its
+If m0020 is applied, first run its block (`#### m0020`, above). Then, if m0019 is applied, run its
+block (`#### m0019`, above). Then, if m0018 is applied, run its
 block (`#### m0018`, above).
 
 **Rollback.** The old binary does not run `down`. Do these steps in this order:
@@ -1158,7 +1232,8 @@ An old binary that still runs does not know the kind. It shows an external agent
 no model. So replace all replicas before you register the first external agent. An old binary that
 RESTARTS after m0016 does not start, because it does not know the migration.
 
-If m0019 is applied, first run its block (`#### m0019`, above). Then, if m0018 is applied, run its
+If m0020 is applied, first run its block (`#### m0020`, above). Then, if m0019 is applied, run its
+block (`#### m0019`, above). Then, if m0018 is applied, run its
 block (`#### m0018`, above). Then, if m0017 is applied, run its block (`#### m0017`, above).
 
 **Rollback.** The old binary does not run `down`. Do these steps in this order:
@@ -1198,7 +1273,8 @@ and the runbook: run m0015 before an agent definition lists a timer tool. Replac
 before an operator pauses a timer. The runbook `docs/ops/RUNBOOK-agent-host.md`, section "Upgrade
 order for migration m0015", gives the steps.
 
-If m0019 is applied, first run its block (`#### m0019`, above). Then, if m0018 is applied, run its
+If m0020 is applied, first run its block (`#### m0020`, above). Then, if m0019 is applied, run its
+block (`#### m0019`, above). Then, if m0018 is applied, run its
 block (`#### m0018`, above). Then, if m0017 is applied, run its block (`#### m0017`, above). Then, if
 m0016 is applied, run its block (`#### m0016`, above). Do not run the block of a migration that is not
 applied: it fails.
@@ -2524,7 +2600,7 @@ each replica reports the same value. A dashboard must use `max()`, not `sum()`. 
 1. Deploy IAM, and the gateway that maps the `APPROVAL` basis of a decision record. This IAM
    must return `authorized_party` (SMA-954). An older IAM returns none, and every approval is 403.
 2. Deploy the agent host with no `[approvals]` section. The boot runs all migrations.
-   The egress sidecar waits for the last one, `m0019_create_agent_route_feed`. Deploy the host first,
+   The egress sidecar waits for the last one, `m0020_add_agent_framework`. Deploy the host first,
    and the sidecar after it or together with it (see the runbook, "Upgrade order for migration
    m0014" and the five sections after it).
 3. Deploy the gateway-console confirmation page of the second release (PR 2). Set `grpc_addr` and

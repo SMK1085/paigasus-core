@@ -234,6 +234,15 @@ impl ExternalAgentAdmin {
         Ok(self.written("SetExternalAgentEnabled", caller, written))
     }
 
+    /// Declare the framework of an agent, or clear it with an empty text (SMA-1050). `version` is the
+    /// version that the caller read. The value is no part of a route, so there is no route event.
+    pub async fn set_declared_framework(&self, caller: &Caller, agent: ResourceKey, version: u64, framework: &str) -> Result<ExternalAgentView, AdminError> {
+        let id = self.writable(caller, agent).await?.id;
+        let framework = rules::checked_declared_framework(framework)?;
+        let record = self.registry.set_declared_framework(&id, version, framework, &author(caller)).await?;
+        Ok(self.written("SetDeclaredFramework", caller, WrittenAgent { record, stamp: None }))
+    }
+
     /// Archive an agent. It frees the label.
     pub async fn archive(&self, caller: &Caller, agent: ResourceKey) -> Result<ExternalAgentView, AdminError> {
         let id = self.writable(caller, agent).await?.id;
@@ -379,6 +388,7 @@ fn author(caller: &Caller) -> ChangeAuthor {
 mod tests {
     use jiff::Timestamp;
     use paigasus_agent_host_core::external_agent::{CredentialResult, ExternalAgentProtocol, Observation, Reachability, SealedBlob};
+    use paigasus_agent_host_core::framework::FrameworkDetection;
 
     use super::*;
 
@@ -407,6 +417,7 @@ mod tests {
                     created_at: Timestamp::UNIX_EPOCH,
                     updated_at: Timestamp::UNIX_EPOCH,
                     archived_at: None,
+                    declared_framework: None,
                     observation: Observation {
                         reachability: Reachability::NotChecked,
                         reason: String::new(),
@@ -414,6 +425,7 @@ mod tests {
                         last_success_at: None,
                         credential_result: CredentialResult::NotKnown,
                         credential_checked_at: None,
+                        framework: FrameworkDetection::default(),
                     },
                 };
                 let view = ExternalAgentView::new(record, access);

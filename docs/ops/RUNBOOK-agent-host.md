@@ -281,7 +281,7 @@ These families exist only when `[grpc_tls]` is set (SMA-1064). Each replica repo
 |---|---|---|---|
 | `agent_host_agent_routes_skipped_total` | counter | none | External agents that an answer of `ListAgentRoutes` left out. It counts one for each agent and each answer. The warning in the log names the agent and the cause. Cause 1: the row holds a word that this binary does not know. The usual reason is an old replica next to a newer release: replace the old replica. Cause 2: the agent has a credential, and the request did not set `accepts_sealed_credentials`. The gateway is then too old: it cannot send the credential, and it answers 404 for this agent. Deploy a gateway later than 0.12.0. |
 | `agent_host_agent_route_events_total` | counter | `result` (`published`, `dropped`, `off`) | SMA-1175. One for each committed write of an external agent that changed the registry, and one for each credential report of a gateway that changed the stored credential result. It is the hint on `agents.route.changed`. `published` means that the host handed the event to the NATS client, not that the server took it: a publish that the server refuses shows only as a server error in the log of the host (`the NATS server reported an error`), for example when the identity `agent-host-consumer` has no grant. `dropped` means that the queue of 1024 events was full or closed, or that the client refused the event. `off` means that the host has no `[nats]` section. A lost event is no fault of a write: the gateway finds the change at its next pull. |
-| `agent_host_agent_observation_reports_total` | counter | `kind` (`health`, `credential`), `result` (`applied`, `ignored`) | Report entries of the gateways. `ignored` means that the entry was late or not valid. The host does not count an entry that has no kind. |
+| `agent_host_agent_observation_reports_total` | counter | `kind` (`health`, `credential`, `framework`), `result` (`applied`, `ignored`) | Report entries of the gateways. `ignored` means that the entry was late or not valid. A framework entry over a limit also logs a warning with the name of the field (SMA-1050). The host does not count an entry that has no kind. |
 | `agent_host_agent_probe_lag_seconds` | gauge | none | The age of the oldest due health probe at the last claim that returned an agent. Each replica reports the lag of its own last claim, so a dashboard uses `max()`. The value stays when no gateway claims, and also when the claims return no agent. So an old value does not prove a current lag. The series of a replica does not exist before its first claim that returns an agent. |
 
 These two metrics need a gateway that probes. No gateway release does this yet. Until then, no
@@ -1224,7 +1224,7 @@ timers. Run the m0015 block before the m0014 block.
 
 Migration `m0016_create_external_agent` adds a column to `agent` and to `inbox`, and three tables for
 the external agents (SMA-1039). Each hosted agent and each inbox keeps its values. The egress sidecar
-of this release waits for the last migration, `m0019_create_agent_route_feed` (see the third section
+of this release waits for the last migration, `m0020_add_agent_framework` (see the fourth section
 after this one). Do
 the upgrade in this order:
 
@@ -1247,7 +1247,7 @@ external agents and their change record. Run the m0016 block before the m0015 bl
 
 Migration `m0017_add_agent_credential` adds the columns for the credential of an external agent to
 `agent_external` (SMA-1045). Each existing external agent has no credential. The egress sidecar waits
-for the last migration, `m0019_create_agent_route_feed` (see the second section after this one). Do the
+for the last migration, `m0020_add_agent_framework` (see the third section after this one). Do the
 upgrade in this order:
 
 1. Deploy the IAM that knows the action `ResealAgentCredentials` before the host. With an older IAM, only
@@ -1269,7 +1269,7 @@ block.
 
 Migration `m0018_add_agent_probe_work` adds five columns to `agent_observation` for the health probes
 and the credential result of an external agent (SMA-1047). The egress sidecar waits for the
-last migration, `m0019_create_agent_route_feed` (see the next section). Do the upgrade in this order:
+last migration, `m0020_add_agent_framework` (see the second section after this one). Do the upgrade in this order:
 
 1. Deploy the new agent host. Its boot applies the migration.
 2. Deploy the new egress sidecar after the host, or together with it.
@@ -1284,8 +1284,8 @@ before the m0017 block.
 
 Migration `m0019_create_agent_route_feed` adds the tables `agent_route_head` and `agent_route_org`
 (SMA-1175). They hold the change numbers of the external agents. A gateway reads them each 30 s to find
-the organizations that changed. The egress sidecar waits for this migration, because it is the last one.
-Do the upgrade in this order:
+the organizations that changed. The egress sidecar waits for the last migration, `m0020_add_agent_framework`
+(see the next section). Do the upgrade in this order:
 
 1. If the deployment uses the route change event, give the new NATS grants and credentials first. See
    [`RUNBOOK-nats.md` section 12](RUNBOOK-nats.md#12-the-route-change-event-of-the-external-agents-sma-1175).
@@ -1304,6 +1304,29 @@ later upgrade makes a new epoch. Each gateway then loads the routes of each orga
 
 **After a restore or a failover of the database,** set a new epoch. The step is in
 [`RUNBOOK-external-agents.md`](RUNBOOK-external-agents.md#after-a-restore-or-a-failover-of-the-agent-host-database).
+
+#### Upgrade order for migration m0020 (the framework of the external agents)
+
+Migration `m0020_add_agent_framework` adds the declared framework to `agent_external` and the detection result
+to `agent_observation` (SMA-1050). Each existing external agent has no value. The values are for display only.
+The egress sidecar waits for this migration, because it is the last one. Do the upgrade in this order:
+
+1. Deploy the new agent host. Its boot applies the migration. Today's gateway and consoles work with it.
+   The migration waits at most 30 s for its two tables. If it does not get them, the boot fails and no
+   change was made. The next start tries the migration again. **From a version before 0.13.0, stop all old
+   pods first** (the chart does, with the `Recreate` strategy). The same boot then also applies m0018, which
+   locks `agent_observation` before. An old pod that reads the external agents at that time blocks m0020
+   until the 30 s end.
+2. Deploy the new egress sidecar after the host, or together with it. A new sidecar next to an old
+   host waits with no time limit.
+3. Replace ALL replicas before an admin declares a framework, and before you deploy a gateway that reports
+   frameworks. An old replica cannot list the changes of an agent with a declared value
+   (`store-unavailable`). A change of the URL on an old replica does not clear the detection. An old
+   replica that restarts after m0020 does not start.
+
+**Rollback.** See the README of the agent host, section "Rollback", `#### m0020`. The block loses the declared
+frameworks and the detection results. An admin must declare each framework again. Run the m0020 block before
+the m0019 block.
 
 #### The credentials of external agents
 
@@ -1507,7 +1530,7 @@ credential to the old key after the command found nothing.
 1. Deploy IAM and the gateway first. An older IAM makes every Defer a Deny. This is safe. An older
    IAM also sends an empty `authorized_party` (SMA-954), so every approval is 403.
 2. Deploy the agent host with no `[approvals]` section. The boot runs all migrations.
-   The egress sidecar of the same release waits for the last migration, `m0019_create_agent_route_feed`. Deploy
+   The egress sidecar of the same release waits for the last migration, `m0020_add_agent_framework`. Deploy
    the sidecar and the host together. A new sidecar next to an old host waits with no time limit.
 3. Deploy the gateway-console confirmation page of the second release (PR 2). With the Helm chart,
    set `agentHost.grpcPort` and put `grpc_addr` with the same port in `configToml`. The chart then
@@ -1748,16 +1771,16 @@ organization in the agents console. It does not show that a user may read an inb
 
 #### Upgrade order for the operator API
 
-Do the upgrade in this order. Section 5, "Upgrade order for migration m0014" and the five sections after it, give the order for
+Do the upgrade in this order. Section 5, "Upgrade order for migration m0014" and the six sections after it, give the order for
 the migration and the sidecar. Follow it.
 
-1. Deploy the new agent host. Its boot applies m0014, m0015, m0016, m0017, m0018 and m0019. The new
+1. Deploy the new agent host. Its boot applies m0014, m0015, m0016, m0017, m0018, m0019 and m0020. The new
    capabilities appear on `/v1/service-info`.
 2. Deploy the new egress sidecar after the host, or together with it.
 3. Check the host after the upgrade. `GET /v1/service-info` must list `agents.operations`. The
    table `agent_host_migrations` must hold the rows `m0014_add_replay`, `m0015_add_timer_paused`,
-   `m0016_create_external_agent`, `m0017_add_agent_credential`, `m0018_add_agent_probe_work` and
-   `m0019_create_agent_route_feed`.
+   `m0016_create_external_agent`, `m0017_add_agent_credential`, `m0018_add_agent_probe_work`,
+   `m0019_create_agent_route_feed` and `m0020_add_agent_framework`.
    No pod may wait for them.
 4. Deploy the new agents console after the host. An older host has no `agents.operations`, and the
    console hides the inbox pages for it.
