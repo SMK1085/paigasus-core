@@ -16,7 +16,7 @@ use uuid::Uuid;
 use crate::claim::{Claim, ClaimConfig};
 use crate::external_agent::{
     ChangeAuthor, ChangeRecord, CredentialChange, CredentialReport, ExternalAgentFields, ExternalAgentPatch, ExternalAgentRecord, HealthReport, NewCredential, ProbeClaim, ProbeTiming,
-    ResealCandidate, ResealWrite, RouteChanges, RouteCursor, RouteSnapshot, RouteStamp, SealedBlob,
+    ResealCandidate, ResealWrite, RouteChanges, RouteCursor, RouteSnapshot, RouteStamp, SealedBlob, WrittenAgent,
 };
 pub use crate::fault::FaultPoint;
 use crate::ids::{AgentId, EventId, InboxId, PrincipalId, ThreadId, TimerId};
@@ -289,8 +289,8 @@ pub trait AgentRegistry: Send + Sync {
 ///
 /// Every method sees external agents only. A hosted agent is [`RegistryError::NotFound`] or `None`.
 /// Each write that changes a value adds one row to the change record, in the transaction of the
-/// write. It also gives the write the next change number, and the answer has it as the
-/// `route_stamp`. A write that changes no value writes nothing and returns the stored agent.
+/// write. It also gives the write the next change number, and the answer has it as the `stamp`. A
+/// write that changes no value writes nothing and returns the stored agent with no stamp.
 ///
 /// A write that can change the credential checks in this order: archived, version, credential.
 #[async_trait]
@@ -299,15 +299,7 @@ pub trait ExternalAgentRegistry: Send + Sync {
     /// external agents of the organization. At the limit the answer is
     /// [`RegistryError::ExternalAgentLimit`], also when two registrations run at the same time. A
     /// `credential` gets the generation 1.
-    async fn register(
-        &self,
-        id: &AgentId,
-        label: &str,
-        fields: &ExternalAgentFields,
-        credential: Option<&SealedBlob>,
-        max_active: u32,
-        author: &ChangeAuthor,
-    ) -> Result<ExternalAgentRecord, RegistryError>;
+    async fn register(&self, id: &AgentId, label: &str, fields: &ExternalAgentFields, credential: Option<&SealedBlob>, max_active: u32, author: &ChangeAuthor) -> Result<WrittenAgent, RegistryError>;
     /// Read an agent by id. It returns `None` when no external agent has the id.
     async fn get(&self, id: Uuid) -> Result<Option<ExternalAgentRecord>, RegistryError>;
     /// List the agents of an organization, in order of id.
@@ -322,16 +314,16 @@ pub trait ExternalAgentRegistry: Send + Sync {
     /// A new URL with a stored credential and [`CredentialChange::Keep`] is
     /// [`RegistryError::AgentCredentialDecisionRequired`]. A new credential with a wrong expected
     /// generation is [`RegistryError::AgentCredentialChanged`].
-    async fn update(&self, id: &AgentId, version: Option<u64>, patch: &ExternalAgentPatch, credential: &CredentialChange, author: &ChangeAuthor) -> Result<ExternalAgentRecord, RegistryError>;
+    async fn update(&self, id: &AgentId, version: Option<u64>, patch: &ExternalAgentPatch, credential: &CredentialChange, author: &ChangeAuthor) -> Result<WrittenAgent, RegistryError>;
     /// Store or replace the credential. A wrong expected generation is
     /// [`RegistryError::AgentCredentialChanged`]. The credential result goes back to not known. The
     /// reachability stays.
-    async fn set_credential(&self, id: &AgentId, version: u64, credential: &NewCredential, author: &ChangeAuthor) -> Result<ExternalAgentRecord, RegistryError>;
+    async fn set_credential(&self, id: &AgentId, version: u64, credential: &NewCredential, author: &ChangeAuthor) -> Result<WrittenAgent, RegistryError>;
     /// Remove the credential. With no stored credential it changes nothing. The
     /// credential result goes back to not known. The reachability stays.
-    async fn clear_credential(&self, id: &AgentId, version: u64, author: &ChangeAuthor) -> Result<ExternalAgentRecord, RegistryError>;
+    async fn clear_credential(&self, id: &AgentId, version: u64, author: &ChangeAuthor) -> Result<WrittenAgent, RegistryError>;
     /// Archive an agent and remove its credential. A second archive changes nothing.
-    async fn archive(&self, id: &AgentId, author: &ChangeAuthor) -> Result<ExternalAgentRecord, RegistryError>;
+    async fn archive(&self, id: &AgentId, author: &ChangeAuthor) -> Result<WrittenAgent, RegistryError>;
     /// List the change record of an agent, newest first. The caller of the port checks the agent.
     async fn changes(&self, id: &AgentId, page: PageRequest) -> Result<Page<ChangeRecord>, RegistryError>;
     /// The active and enabled agents of an organization, in order of the label, with the last change

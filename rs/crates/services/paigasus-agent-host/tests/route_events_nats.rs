@@ -19,6 +19,7 @@ use paigasus_agent_host::application::auth::{Caller, CallerKind};
 use paigasus_agent_host::application::external_agents::ExternalAgentAdmin;
 use paigasus_agent_host_core::external_agent::{ExternalAgentFields, ExternalAgentProtocol};
 use paigasus_agent_host_core::ids::PrincipalId;
+use paigasus_agent_host_core::ports::ExternalAgentRegistry;
 use support::inbox::migrated_postgres;
 use support::memory_registry::CountingIds;
 use support::stub_iam::StubIam;
@@ -44,8 +45,9 @@ async fn a_write_publishes_one_event_that_a_core_subscriber_reads() {
     let org = Uuid::from_u128(0x500);
     let (_stop, shutdown) = watch::channel(());
     let client = async_nats::connect(&url).await.expect("the publisher connects");
+    let registry = Arc::new(PgExternalAgentRegistry::new(db));
     let admin = ExternalAgentAdmin::new(
-        Arc::new(PgExternalAgentRegistry::new(db)),
+        registry.clone(),
         Arc::new(StubIam::api_key(Uuid::from_u128(0x10)).granting(org, &["ManageExternalAgents"])),
         Arc::new(CountingIds::default()),
         // The write has no credential, so the host reads no key file.
@@ -72,15 +74,15 @@ async fn a_write_publishes_one_event_that_a_core_subscriber_reads() {
         allow_system_messages: false,
         health_path: None,
     };
-    let made = admin.register(&caller, org, "support", fields, None).await.expect("the write");
-    let stamp = made.record.route_stamp.expect("a stamp");
+    admin.register(&caller, org, "support", fields, None).await.expect("the write");
+    let stored = registry.routes(org).await.expect("the number of the write");
 
     let message = tokio::time::timeout(Duration::from_secs(10), events.next())
         .await
         .expect("an event in 10 s")
         .expect("the subscription is open");
     let event = paigasus_cloudevents::parse(&message.payload).expect("a CloudEvent");
-    assert_eq!(event.id(), format!("{}:{}", stamp.epoch, stamp.seq));
+    assert_eq!(event.id(), format!("{}:{}", stored.epoch, stored.as_of_seq));
     assert_eq!(event.data().and_then(|data| data.get("org_id")), Some(&serde_json::json!(org)));
     assert!(tokio::time::timeout(Duration::from_millis(500), events.next()).await.is_err(), "one write, one event");
 

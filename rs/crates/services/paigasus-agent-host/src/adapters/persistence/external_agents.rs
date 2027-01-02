@@ -28,7 +28,7 @@ use jiff::Timestamp;
 use paigasus_agent_host_core::external_agent::{
     ChangeAction, ChangeAuthor, ChangeCredential, ChangeRecord, ClaimedProbe, CredentialChange, CredentialReport, CredentialResult, EntryPath, ExternalAgentFields, ExternalAgentPatch,
     ExternalAgentProtocol, ExternalAgentRecord, HealthReport, HealthResult, NewCredential, Observation, OrgRouteChange, ProbeClaim, ProbeTiming, Reachability, ResealCandidate, ResealWrite,
-    RouteChanges, RouteCursor, RouteSnapshot, RouteStamp, SealedBlob, UrlChange, UrlMark,
+    RouteChanges, RouteCursor, RouteSnapshot, RouteStamp, SealedBlob, UrlChange, UrlMark, WrittenAgent,
 };
 use paigasus_agent_host_core::ids::{AgentId, PrincipalId};
 use paigasus_agent_host_core::ports::ExternalAgentRegistry;
@@ -311,7 +311,6 @@ fn row_to_record(row: &QueryResult) -> Result<ExternalAgentRecord, RowError> {
             credential_result: word(row, "credential_result", CredentialResult::parse)?,
             credential_checked_at: opt_time(row.try_get("", "credential_checked_us").map_err(store)?)?,
         },
-        route_stamp: None,
     })
 }
 
@@ -434,14 +433,14 @@ async fn write_credential(tx: &DatabaseTransaction, id: &AgentId, blob: Option<&
 }
 
 /// Set or clear the credential of a locked agent: the numbers, the columns and the change row.
-async fn change_credential(tx: &DatabaseTransaction, id: &AgentId, blob: Option<&SealedBlob>, author: &ChangeAuthor) -> Result<ExternalAgentRecord, RegistryError> {
+async fn change_credential(tx: &DatabaseTransaction, id: &AgentId, blob: Option<&SealedBlob>, author: &ChangeAuthor) -> Result<WrittenAgent, RegistryError> {
     tx.execute_raw(stmt(BUMP_VERSION_SQL, vec![id.org().into(), id.uuid().into()])).await.map_err(store)?;
     write_credential(tx, id, blob, RouteStep::Count).await?;
     tx.execute_raw(stmt(RESET_CREDENTIAL_RESULT_SQL, vec![id.org().into(), id.uuid().into()])).await.map_err(store)?;
-    let mut record = read_locked(tx, id).await?;
+    let record = read_locked(tx, id).await?;
     let action = if blob.is_some() { ChangeAction::SetCredential } else { ChangeAction::ClearCredential };
-    record.route_stamp = Some(record_change(tx, id, record.version, action, &[], None, author).await?);
-    Ok(record)
+    let stamp = Some(record_change(tx, id, record.version, action, &[], None, author).await?);
+    Ok(WrittenAgent { record, stamp })
 }
 
 /// Add one row to the change record, in the transaction of the change, and take the next change
@@ -509,15 +508,7 @@ impl PgExternalAgentRegistry {
 
 #[async_trait]
 impl ExternalAgentRegistry for PgExternalAgentRegistry {
-    async fn register(
-        &self,
-        id: &AgentId,
-        label: &str,
-        fields: &ExternalAgentFields,
-        credential: Option<&SealedBlob>,
-        max_active: u32,
-        author: &ChangeAuthor,
-    ) -> Result<ExternalAgentRecord, RegistryError> {
+    async fn register(&self, id: &AgentId, label: &str, fields: &ExternalAgentFields, credential: Option<&SealedBlob>, max_active: u32, author: &ChangeAuthor) -> Result<WrittenAgent, RegistryError> {
         let (org, agent) = (id.org(), id.uuid());
         let tx = self.db.begin().await.map_err(store)?;
         tx.query_one_raw(stmt(REGISTER_LOCK_SQL, vec![REGISTER_LOCK_CLASS.into(), org.into()])).await.map_err(store)?;
@@ -552,15 +543,15 @@ impl ExternalAgentRegistry for PgExternalAgentRegistry {
         ];
         tx.execute_raw(stmt(INSERT_EXTERNAL_SQL, values)).await.map_err(store)?;
         tx.execute_raw(stmt(INSERT_OBSERVATION_SQL, vec![org.into(), agent.into()])).await.map_err(store)?;
-        let mut record = read_locked(&tx, id).await?;
+        let record = read_locked(&tx, id).await?;
         let url = UrlChange {
             old: None,
             new: url_mark(&fields.url),
         };
         let changed: &[_] = if credential.is_some() { &["credential"] } else { &[] };
-        record.route_stamp = Some(record_change(&tx, id, record.version, ChangeAction::Register, changed, Some(url), author).await?);
+        let stamp = Some(record_change(&tx, id, record.version, ChangeAction::Register, changed, Some(url), author).await?);
         tx.commit().await.map_err(store)?;
-        Ok(record)
+        Ok(WrittenAgent { record, stamp })
     }
 
     async fn get(&self, id: Uuid) -> Result<Option<ExternalAgentRecord>, RegistryError> {
@@ -575,7 +566,7 @@ impl ExternalAgentRegistry for PgExternalAgentRegistry {
         Ok(finish_page(items, size, |a| a.id.uuid()))
     }
 
-    async fn update(&self, id: &AgentId, version: Option<u64>, patch: &ExternalAgentPatch, credential: &CredentialChange, author: &ChangeAuthor) -> Result<ExternalAgentRecord, RegistryError> {
+    async fn update(&self, id: &AgentId, version: Option<u64>, patch: &ExternalAgentPatch, credential: &CredentialChange, author: &ChangeAuthor) -> Result<WrittenAgent, RegistryError> {
         let tx = self.db.begin().await.map_err(store)?;
         let current = lock_active(&tx, id, version).await?;
         let new = patch.clone().apply_to(&current.fields);
@@ -599,7 +590,7 @@ impl ExternalAgentRegistry for PgExternalAgentRegistry {
             changed.sort_unstable();
         }
         if changed.is_empty() {
-            return Ok(current);
+            return Ok(WrittenAgent { record: current, stamp: None });
         }
         let key = || vec![id.org().into(), id.uuid().into()];
         tx.execute_raw(stmt(BUMP_VERSION_SQL, key())).await.map_err(store)?;
@@ -630,50 +621,50 @@ impl ExternalAgentRegistry for PgExternalAgentRegistry {
         if url_changes || new_blob.is_some() {
             tx.execute_raw(stmt(RESET_CREDENTIAL_RESULT_SQL, key())).await.map_err(store)?;
         }
-        let mut record = read_locked(&tx, id).await?;
+        let record = read_locked(&tx, id).await?;
         let action = match (changed.as_slice(), new.enabled) {
             (["enabled"], true) => ChangeAction::Enable,
             (["enabled"], false) => ChangeAction::Disable,
             _ => ChangeAction::Update,
         };
-        record.route_stamp = Some(record_change(&tx, id, record.version, action, &changed, url, author).await?);
+        let stamp = Some(record_change(&tx, id, record.version, action, &changed, url, author).await?);
         tx.commit().await.map_err(store)?;
-        Ok(record)
+        Ok(WrittenAgent { record, stamp })
     }
 
-    async fn set_credential(&self, id: &AgentId, version: u64, credential: &NewCredential, author: &ChangeAuthor) -> Result<ExternalAgentRecord, RegistryError> {
+    async fn set_credential(&self, id: &AgentId, version: u64, credential: &NewCredential, author: &ChangeAuthor) -> Result<WrittenAgent, RegistryError> {
         let tx = self.db.begin().await.map_err(store)?;
         let current = lock_active(&tx, id, Some(version)).await?;
         check_generation(&current, credential)?;
-        let record = change_credential(&tx, id, Some(&credential.blob), author).await?;
+        let written = change_credential(&tx, id, Some(&credential.blob), author).await?;
         tx.commit().await.map_err(store)?;
-        Ok(record)
+        Ok(written)
     }
 
-    async fn clear_credential(&self, id: &AgentId, version: u64, author: &ChangeAuthor) -> Result<ExternalAgentRecord, RegistryError> {
+    async fn clear_credential(&self, id: &AgentId, version: u64, author: &ChangeAuthor) -> Result<WrittenAgent, RegistryError> {
         let tx = self.db.begin().await.map_err(store)?;
         let current = lock_active(&tx, id, Some(version)).await?;
         if current.credential_blob.is_none() {
-            return Ok(current);
+            return Ok(WrittenAgent { record: current, stamp: None });
         }
-        let record = change_credential(&tx, id, None, author).await?;
+        let written = change_credential(&tx, id, None, author).await?;
         tx.commit().await.map_err(store)?;
-        Ok(record)
+        Ok(written)
     }
 
-    async fn archive(&self, id: &AgentId, author: &ChangeAuthor) -> Result<ExternalAgentRecord, RegistryError> {
+    async fn archive(&self, id: &AgentId, author: &ChangeAuthor) -> Result<WrittenAgent, RegistryError> {
         let tx = self.db.begin().await.map_err(store)?;
         let current = lock(&tx, id).await?;
         if current.archived_at.is_some() {
-            return Ok(current);
+            return Ok(WrittenAgent { record: current, stamp: None });
         }
         tx.execute_raw(stmt(ARCHIVE_SQL, vec![id.org().into(), id.uuid().into()])).await.map_err(store)?;
         write_credential(&tx, id, None, RouteStep::Keep).await?;
         tx.execute_raw(stmt(STOP_PROBES_SQL, vec![id.org().into(), id.uuid().into()])).await.map_err(store)?;
-        let mut record = read_locked(&tx, id).await?;
-        record.route_stamp = Some(record_change(&tx, id, record.version, ChangeAction::Archive, &[], None, author).await?);
+        let record = read_locked(&tx, id).await?;
+        let stamp = Some(record_change(&tx, id, record.version, ChangeAction::Archive, &[], None, author).await?);
         tx.commit().await.map_err(store)?;
-        Ok(record)
+        Ok(WrittenAgent { record, stamp })
     }
 
     async fn changes(&self, id: &AgentId, page: PageRequest) -> Result<Page<ChangeRecord>, RegistryError> {

@@ -28,7 +28,7 @@ use std::sync::Arc;
 
 use paigasus_agent_host_core::external_agent::{
     ChangeAuthor, ChangeCredential, ChangeRecord, CredentialChange, ExternalAgentFields, ExternalAgentPatch, ExternalAgentRecord, NewCredential, ProbeTiming, ROUTE_CHANGES_PAGE, RouteChanges,
-    RouteCursor, RouteSnapshot, UrlMark,
+    RouteCursor, RouteSnapshot, UrlMark, WrittenAgent,
 };
 use paigasus_agent_host_core::ids::AgentId;
 use paigasus_agent_host_core::ports::{ExternalAgentRegistry, IdSource, RouteEventSink};
@@ -179,8 +179,8 @@ impl ExternalAgentAdmin {
             Some(secret) => Some(self.seal_for(&id, &fields.url, 0, secret).await?.blob),
             None => None,
         };
-        let record = self.registry.register(&id, label, &fields, sealed.as_ref(), self.max_per_org, &author(caller)).await?;
-        Ok(self.written("RegisterExternalAgent", caller, record))
+        let written = self.registry.register(&id, label, &fields, sealed.as_ref(), self.max_per_org, &author(caller)).await?;
+        Ok(self.written("RegisterExternalAgent", caller, written))
     }
 
     /// Read an agent.
@@ -210,7 +210,7 @@ impl ExternalAgentAdmin {
             return Err(AdminError::InvalidField("credential"));
         }
         let (registry, id, patch, author) = (&self.registry, &row.id.clone(), &patch, &author(caller));
-        let record = match credential {
+        let written = match credential {
             CredentialIntent::Nothing => registry.update(id, Some(version), patch, &CredentialChange::Keep, author).await?,
             CredentialIntent::Remove => registry.update(id, Some(version), patch, &CredentialChange::Remove, author).await?,
             CredentialIntent::Set(raw) => {
@@ -219,7 +219,7 @@ impl ExternalAgentAdmin {
                 self.write_sealed(row, version, patch.url.as_deref(), &secret, write).await?
             }
         };
-        Ok(self.written("UpdateExternalAgent", caller, record))
+        Ok(self.written("UpdateExternalAgent", caller, written))
     }
 
     /// Enable or disable an agent. With no `version` there is no version check, so a caller can
@@ -230,15 +230,15 @@ impl ExternalAgentAdmin {
             enabled: Some(enabled),
             ..Default::default()
         };
-        let record = self.registry.update(&id, version, &patch, &CredentialChange::Keep, &author(caller)).await?;
-        Ok(self.written("SetExternalAgentEnabled", caller, record))
+        let written = self.registry.update(&id, version, &patch, &CredentialChange::Keep, &author(caller)).await?;
+        Ok(self.written("SetExternalAgentEnabled", caller, written))
     }
 
     /// Archive an agent. It frees the label.
     pub async fn archive(&self, caller: &Caller, agent: ResourceKey) -> Result<ExternalAgentView, AdminError> {
         let id = self.writable(caller, agent).await?.id;
-        let record = self.registry.archive(&id, &author(caller)).await?;
-        Ok(self.written("ArchiveExternalAgent", caller, record))
+        let written = self.registry.archive(&id, &author(caller)).await?;
+        Ok(self.written("ArchiveExternalAgent", caller, written))
     }
 
     /// List the change record of an agent, newest first, with the next page token.
@@ -281,8 +281,8 @@ impl ExternalAgentAdmin {
 impl ExternalAgentAdmin {
     /// The end of each write: the event of its change, the info log and the answer. The log never
     /// holds the address or the credential. A write that changed nothing has no stamp and no event.
-    fn written(&self, action: &'static str, caller: &Caller, record: ExternalAgentRecord) -> ExternalAgentView {
-        if let Some(stamp) = &record.route_stamp {
+    fn written(&self, action: &'static str, caller: &Caller, WrittenAgent { record, stamp }: WrittenAgent) -> ExternalAgentView {
+        if let Some(stamp) = &stamp {
             self.events.route_changed(stamp);
         }
         tracing::info!(
@@ -413,7 +413,6 @@ mod tests {
                         credential_result: CredentialResult::NotKnown,
                         credential_checked_at: None,
                     },
-                    route_stamp: None,
                 };
                 let view = ExternalAgentView::new(record, access);
                 assert_eq!((view.credential_set, view.record.credential_blob), (blob.is_some(), None), "{access:?}");

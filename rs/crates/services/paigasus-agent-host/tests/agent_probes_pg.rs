@@ -495,7 +495,7 @@ async fn a_health_report_that_waits_for_a_new_credential_is_not_stored() {
     wait_for_lock_waits(&db, 2).await;
 
     holder.commit().await.expect("release");
-    assert_eq!(write.await.expect("the task").expect("the write").route_generation, 2);
+    assert_eq!(write.await.expect("the task").expect("the write").record.route_generation, 2);
     assert_eq!(late.await.expect("the task"), Ok(false));
     // Not checked, due now, and no open claim.
     assert_eq!(observation_state(&db, &id).await, "not_checked not_known false true false false 1");
@@ -551,7 +551,7 @@ async fn a_credential_report_with_an_old_generation_changes_nothing() {
         assert_eq!(observation(&db, &id).await, before, "{generation}");
     }
 
-    let archived = PgExternalAgentRegistry::new(db.clone()).archive(&id, &key_author()).await.expect("archive");
+    let archived = PgExternalAgentRegistry::new(db.clone()).archive(&id, &key_author()).await.expect("archive").record;
     assert_eq!(archived.route_generation, 1, "only the archive refuses the next report");
     assert!(!report_credential(&db, &id, 1, false).await);
     assert_eq!(observation(&db, &id).await, archived.observation);
@@ -565,7 +565,8 @@ async fn a_refused_report_that_waits_for_a_new_credential_is_ignored() {
     let made = PgExternalAgentRegistry::new(db.clone())
         .register(&id, "a", &external_fields(), Some(&blob(1)), 50, &key_author())
         .await
-        .expect("register");
+        .expect("register")
+        .record;
     assert_eq!((made.version, made.route_generation), (1, 1));
 
     let holder = db.begin().await.expect("begin");
@@ -593,7 +594,7 @@ async fn a_refused_report_that_waits_for_a_new_credential_is_ignored() {
     wait_for_lock_waits(&db, 2).await;
 
     holder.commit().await.expect("release");
-    assert_eq!(write.await.expect("the task").expect("the write").route_generation, 2);
+    assert_eq!(write.await.expect("the task").expect("the write").record.route_generation, 2);
     assert_eq!(late.await.expect("the task"), Ok(false));
     let after = observation(&db, &id).await;
     assert_eq!((after.credential_result, after.credential_checked_at), (CredentialResult::NotKnown, None));

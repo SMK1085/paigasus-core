@@ -386,8 +386,16 @@ pub struct ExternalAgentRecord {
     pub updated_at: Timestamp,
     pub archived_at: Option<Timestamp>,
     pub observation: Observation,
-    /// The change numbers of this write. `Some` only in the answer of a write that wrote a change row.
-    pub route_stamp: Option<RouteStamp>,
+}
+
+/// The answer of a write of an external agent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WrittenAgent {
+    /// The stored agent after the write.
+    pub record: ExternalAgentRecord,
+    /// The change numbers of this write. `None` when the write changed no value: then it wrote no
+    /// change row and took no number.
+    pub stamp: Option<RouteStamp>,
 }
 
 /// The most rows of one page of [`RouteChanges`].

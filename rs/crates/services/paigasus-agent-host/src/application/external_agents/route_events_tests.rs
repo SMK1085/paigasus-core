@@ -62,7 +62,7 @@ struct FakeRegistry {
 }
 
 impl FakeRegistry {
-    fn record(route_stamp: Option<RouteStamp>) -> ExternalAgentRecord {
+    fn record() -> ExternalAgentRecord {
         ExternalAgentRecord {
             id: AgentId::new(ORG, AGENT),
             label: "a".to_owned(),
@@ -82,7 +82,6 @@ impl FakeRegistry {
                 credential_result: CredentialResult::NotKnown,
                 credential_checked_at: None,
             },
-            route_stamp,
         }
     }
 
@@ -102,32 +101,35 @@ impl FakeRegistry {
         }))
     }
 
-    fn write(&self) -> Result<ExternalAgentRecord, RegistryError> {
-        Ok(Self::record(self.stamp()?))
+    fn write(&self) -> Result<WrittenAgent, RegistryError> {
+        Ok(WrittenAgent {
+            record: Self::record(),
+            stamp: self.stamp()?,
+        })
     }
 }
 
 #[async_trait]
 impl ExternalAgentRegistry for FakeRegistry {
-    async fn register(&self, _: &AgentId, _: &str, _: &ExternalAgentFields, _: Option<&SealedBlob>, _: u32, _: &ChangeAuthor) -> Result<ExternalAgentRecord, RegistryError> {
+    async fn register(&self, _: &AgentId, _: &str, _: &ExternalAgentFields, _: Option<&SealedBlob>, _: u32, _: &ChangeAuthor) -> Result<WrittenAgent, RegistryError> {
         self.write()
     }
     async fn get(&self, _: Uuid) -> Result<Option<ExternalAgentRecord>, RegistryError> {
-        Ok(Some(Self::record(None)))
+        Ok(Some(Self::record()))
     }
     async fn list(&self, _: Uuid, _: bool, _: PageRequest) -> Result<Page<ExternalAgentRecord>, RegistryError> {
         unimplemented!()
     }
-    async fn update(&self, _: &AgentId, _: Option<u64>, _: &ExternalAgentPatch, _: &CredentialChange, _: &ChangeAuthor) -> Result<ExternalAgentRecord, RegistryError> {
+    async fn update(&self, _: &AgentId, _: Option<u64>, _: &ExternalAgentPatch, _: &CredentialChange, _: &ChangeAuthor) -> Result<WrittenAgent, RegistryError> {
         self.write()
     }
-    async fn set_credential(&self, _: &AgentId, _: u64, _: &NewCredential, _: &ChangeAuthor) -> Result<ExternalAgentRecord, RegistryError> {
+    async fn set_credential(&self, _: &AgentId, _: u64, _: &NewCredential, _: &ChangeAuthor) -> Result<WrittenAgent, RegistryError> {
         self.write()
     }
-    async fn clear_credential(&self, _: &AgentId, _: u64, _: &ChangeAuthor) -> Result<ExternalAgentRecord, RegistryError> {
+    async fn clear_credential(&self, _: &AgentId, _: u64, _: &ChangeAuthor) -> Result<WrittenAgent, RegistryError> {
         self.write()
     }
-    async fn archive(&self, _: &AgentId, _: &ChangeAuthor) -> Result<ExternalAgentRecord, RegistryError> {
+    async fn archive(&self, _: &AgentId, _: &ChangeAuthor) -> Result<WrittenAgent, RegistryError> {
         self.write()
     }
     async fn changes(&self, _: &AgentId, _: PageRequest) -> Result<Page<ChangeRecord>, RegistryError> {

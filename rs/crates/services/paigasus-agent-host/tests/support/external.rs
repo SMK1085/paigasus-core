@@ -49,6 +49,7 @@ pub async fn register(db: &DatabaseConnection, id: &AgentId, label: &str) -> Ext
         .register(id, label, &external_fields(), None, 500, &key_author())
         .await
         .expect("register an external agent")
+        .record
 }
 
 /// The observation of an agent as one text: reachability, credential result, a check time is set, due
@@ -77,10 +78,4 @@ pub async fn wait_for_lock_waits(db: &DatabaseConnection, n: i64) {
         assert!(tokio::time::Instant::now() < deadline, "{waiting} sessions wait for a lock, not {n}");
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     }
-}
-
-/// The answer of a write as a later read gives it: only the write itself has the change numbers.
-#[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]
-pub fn as_stored(record: ExternalAgentRecord) -> ExternalAgentRecord {
-    ExternalAgentRecord { route_stamp: None, ..record }
 }

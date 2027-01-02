@@ -8,7 +8,7 @@
 
 use std::fmt;
 
-use paigasus_agent_host_core::external_agent::{ExternalAgentRecord, NewCredential, SealedBlob};
+use paigasus_agent_host_core::external_agent::{ExternalAgentRecord, NewCredential, SealedBlob, WrittenAgent};
 use paigasus_agent_host_core::ids::AgentId;
 use paigasus_agent_host_core::registry::RegistryError;
 use paigasus_model_seal::{AgentCredentialAad, blob_key_id};
@@ -77,8 +77,8 @@ impl ExternalAgentAdmin {
         let secret = ClearCredential::parse(raw)?;
         let (registry, id, author) = (&self.registry, &row.id.clone(), &author(caller));
         let write = |version, new: NewCredential| async move { registry.set_credential(id, version, &new, author).await };
-        let record = self.write_sealed(row, version, None, &secret, write).await?;
-        Ok(self.written("SetExternalAgentCredential", caller, record))
+        let written = self.write_sealed(row, version, None, &secret, write).await?;
+        Ok(self.written("SetExternalAgentCredential", caller, written))
     }
 
     /// Seals `secret` and calls `write` with the version for the write and the sealed credential.
@@ -94,9 +94,9 @@ impl ExternalAgentAdmin {
         new_url: Option<&str>,
         secret: &ClearCredential,
         write: impl Fn(u64, NewCredential) -> F,
-    ) -> Result<ExternalAgentRecord, AdminError>
+    ) -> Result<WrittenAgent, AdminError>
     where
-        F: Future<Output = Result<ExternalAgentRecord, RegistryError>>,
+        F: Future<Output = Result<WrittenAgent, RegistryError>>,
     {
         if row.archived_at.is_some() {
             return Err(AdminError::Archived);
@@ -124,8 +124,8 @@ impl ExternalAgentAdmin {
     /// nothing.
     pub async fn clear_credential(&self, caller: &Caller, agent: ResourceKey, version: u64) -> Result<ExternalAgentView, AdminError> {
         let id = self.writable(caller, agent).await?.id;
-        let record = self.registry.clear_credential(&id, version, &author(caller)).await?;
-        Ok(self.written("ClearExternalAgentCredential", caller, record))
+        let written = self.registry.clear_credential(&id, version, &author(caller)).await?;
+        Ok(self.written("ClearExternalAgentCredential", caller, written))
     }
 
     /// Seals for the generation after `stored_generation`, to the key that the file holds now. `url` is

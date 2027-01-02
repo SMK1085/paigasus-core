@@ -12,13 +12,13 @@ use paigasus_agent_host::adapters::persistence::external_agents::PgExternalAgent
 use paigasus_agent_host_core::context::{ContextPolicy, ContextPolicyPatch};
 use paigasus_agent_host_core::external_agent::{
     ChangeAction, ChangeAuthor, ChangeCredential, CredentialChange, CredentialReport, EntryPath, ExternalAgentPatch, ExternalAgentRecord, HealthReport, HealthResult, NewCredential, OrgRouteChange,
-    ProbeTiming, Reachability, ResealWrite, RouteChanges, RouteCursor, RouteStamp,
+    ProbeTiming, Reachability, ResealWrite, RouteChanges, RouteCursor, RouteStamp, WrittenAgent,
 };
 use paigasus_agent_host_core::ids::AgentId;
 use paigasus_agent_host_core::ports::{AgentRegistry, ExternalAgentRegistry};
 use paigasus_agent_host_core::registry::{AgentFields, AgentWrite, PageRequest, RegistryError};
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, Statement, TransactionTrait};
-use support::external::{URL, as_stored, blob, external_fields, key_author, observation_state, register, wait_for_lock_waits};
+use support::external::{URL, blob, external_fields, key_author, observation_state, register, wait_for_lock_waits};
 use support::inbox::{insert_agent, migrated_postgres, own_migrated_postgres};
 use uuid::Uuid;
 
@@ -57,11 +57,11 @@ async fn a_registration_stores_each_value_and_one_change() {
     fields.allow_system_messages = true;
     fields.health_path = Some("/healthz".to_owned());
     fields.enabled = false;
-    let made = registry.register(&agent(1), "Support", &fields, None, 50, &key_author()).await.expect("register");
+    let made = registry.register(&agent(1), "Support", &fields, None, 50, &key_author()).await.expect("register").record;
     assert_eq!((made.id.clone(), made.label.as_str(), made.fields.clone()), (agent(1), "Support", fields));
     assert_eq!((made.version, made.route_generation, made.archived_at), (1, 1, None));
     assert_eq!((made.observation.reachability, made.observation.reason.as_str()), (Reachability::NotChecked, ""));
-    assert_eq!(registry.get(u(1)).await, Ok(Some(as_stored(made))));
+    assert_eq!(registry.get(u(1)).await, Ok(Some(made)));
 
     let changes = registry.changes(&agent(1), page(10, None)).await.expect("changes").items;
     assert_eq!(changes.len(), 1);
@@ -78,7 +78,7 @@ async fn a_label_is_unique_with_no_regard_to_case_and_an_archive_frees_it() {
     let Some((_node, _url, db)) = migrated_postgres().await else { return };
     register(&db, &agent(1), "Support").await;
     let registry = PgExternalAgentRegistry::new(db.clone());
-    let again = async |id: &AgentId, label: &str| registry.register(id, label, &external_fields(), None, 50, &key_author()).await.map(|a| a.label);
+    let again = async |id: &AgentId, label: &str| registry.register(id, label, &external_fields(), None, 50, &key_author()).await.map(|a| a.record.label);
     assert_eq!(again(&agent(2), "sUPPORT").await, Err(RegistryError::NameTaken));
     assert_eq!(again(&agent(2), "Support").await, Err(RegistryError::NameTaken));
     assert!(again(&AgentId::new(u(0x600), u(3)), "support").await.is_ok(), "another org");
@@ -141,7 +141,7 @@ async fn an_update_counts_the_version_and_only_a_route_field_counts_the_generati
     ];
     for (n, (change, fields, generation)) in steps.into_iter().enumerate() {
         let version = n as u64 + 1;
-        let after = registry.update(&agent(1), Some(version), &change, &CredentialChange::Keep, &key_author()).await.expect("update");
+        let after = registry.update(&agent(1), Some(version), &change, &CredentialChange::Keep, &key_author()).await.expect("update").record;
         assert_eq!((after.version, after.route_generation), (version + 1, generation), "{fields:?}");
         let last = registry.changes(&agent(1), page(1, None)).await.expect("changes").items.remove(0);
         assert_eq!(
@@ -152,8 +152,9 @@ async fn an_update_counts_the_version_and_only_a_route_field_counts_the_generati
         let same = registry
             .update(&agent(1), Some(version + 1), &change, &CredentialChange::Keep, &key_author())
             .await
-            .expect("a second time");
-        assert_eq!(same, as_stored(after));
+            .expect("a second time")
+            .record;
+        assert_eq!(same, after);
         assert_eq!(registry.changes(&agent(1), page(100, None)).await.expect("changes").items.len(), n + 2);
     }
 }
@@ -169,12 +170,12 @@ async fn a_wrong_version_and_an_archived_agent_refuse_a_write() {
         Err(RegistryError::VersionMismatch { current: 1 })
     );
     // With no version there is no check.
-    assert_eq!(registry.update(&agent(1), None, &off, &CredentialChange::Keep, &key_author()).await.map(|a| a.version), Ok(2));
+    assert_eq!(registry.update(&agent(1), None, &off, &CredentialChange::Keep, &key_author()).await.map(|a| a.record.version), Ok(2));
 
-    let first = registry.archive(&agent(1), &key_author()).await.expect("archive");
+    let first = registry.archive(&agent(1), &key_author()).await.expect("archive").record;
     assert!(first.archived_at.is_some());
     assert_eq!((first.version, first.route_generation), (2, 2), "an archive does not count");
-    assert_eq!(registry.archive(&agent(1), &key_author()).await, Ok(as_stored(first)), "a second archive changes nothing");
+    assert_eq!(registry.archive(&agent(1), &key_author()).await, Ok(unchanged(first)), "a second archive changes nothing");
     assert_eq!(registry.update(&agent(1), None, &off, &CredentialChange::Keep, &key_author()).await, Err(RegistryError::Archived));
     let changes = registry.changes(&agent(1), page(10, None)).await.expect("changes").items;
     let actions: Vec<_> = changes.iter().map(|c| c.action).collect();
@@ -195,7 +196,8 @@ async fn a_change_of_the_url_has_a_mark_and_resets_the_observation() {
     let kept = registry
         .update(&agent(1), Some(1), &patch(|p| p.description = Some("x".to_owned())), &CredentialChange::Keep, &key_author())
         .await
-        .expect("update");
+        .expect("update")
+        .record;
     assert_eq!((kept.observation.reachability, kept.observation.reason.as_str()), (Reachability::NotReachable, "timeout"));
 
     let oidc = ChangeAuthor {
@@ -211,7 +213,8 @@ async fn a_change_of_the_url_has_a_mark_and_resets_the_observation() {
             &oidc,
         )
         .await
-        .expect("update");
+        .expect("update")
+        .record;
     assert_eq!(moved.observation.reachability, Reachability::NotChecked);
     assert_eq!(
         (moved.observation.reason.as_str(), moved.observation.last_check_at, moved.observation.last_success_at),
@@ -242,7 +245,8 @@ async fn a_change_of_only_the_health_path_resets_the_observation_and_keeps_the_g
     let changed = registry
         .update(&agent(1), Some(1), &patch(|p| p.health_path = Some(Some("/new".to_owned()))), &CredentialChange::Keep, &key_author())
         .await
-        .expect("update");
+        .expect("update")
+        .record;
     assert_eq!((changed.version, changed.route_generation), (2, made.route_generation));
     assert_eq!(changed.observation, made.observation, "as after the registration");
 }
@@ -387,7 +391,12 @@ fn new_credential(n: u8, expected_generation: i64) -> NewCredential {
 
 /// Register an agent with the blob `blob(1)`.
 async fn register_sealed(registry: &PgExternalAgentRegistry, id: &AgentId, label: &str) -> ExternalAgentRecord {
-    registry.register(id, label, &external_fields(), Some(&blob(1)), 500, &key_author()).await.expect("register")
+    registry.register(id, label, &external_fields(), Some(&blob(1)), 500, &key_author()).await.expect("register").record
+}
+
+/// The answer of a write that changed nothing: the stored agent and no stamp.
+fn unchanged(record: ExternalAgentRecord) -> WrittenAgent {
+    WrittenAgent { record, stamp: None }
 }
 
 /// The number of rows in the change record of an agent.
@@ -402,18 +411,18 @@ async fn a_credential_write_changes_the_numbers_of_the_spec() {
     let (id, by) = (agent(1), key_author());
     let made = register_sealed(&registry, &id, "a").await;
     assert_eq!((numbers(&made), made.credential_blob.as_ref()), ((1, 1, 1, true), Some(&blob(1))));
-    let set = registry.set_credential(&id, 1, &new_credential(2, 1), &by).await.expect("set");
+    let set = registry.set_credential(&id, 1, &new_credential(2, 1), &by).await.expect("set").record;
     assert_eq!((numbers(&set), set.credential_blob.as_ref()), ((2, 2, 2, true), Some(&blob(2))));
-    assert_eq!(registry.get(u(1)).await, Ok(Some(as_stored(set))), "the answer is the stored agent");
-    let clear = registry.clear_credential(&id, 2, &by).await.expect("clear");
+    assert_eq!(registry.get(u(1)).await, Ok(Some(set)), "the answer is the stored agent");
+    let clear = registry.clear_credential(&id, 2, &by).await.expect("clear").record;
     assert_eq!(numbers(&clear), (3, 3, 2, false));
-    let again = registry.set_credential(&id, 3, &new_credential(3, 2), &by).await.expect("set again");
+    let again = registry.set_credential(&id, 3, &new_credential(3, 2), &by).await.expect("set again").record;
     assert_eq!((numbers(&again), again.credential_blob.as_ref()), ((4, 4, 3, true), Some(&blob(3))));
-    let archived = registry.archive(&id, &by).await.expect("archive");
+    let archived = registry.archive(&id, &by).await.expect("archive").record;
     assert_eq!(numbers(&archived), (4, 4, 3, false));
-    assert_eq!(registry.get(u(1)).await, Ok(Some(as_stored(archived))));
+    assert_eq!(registry.get(u(1)).await, Ok(Some(archived)));
 
-    let plain = registry.register(&agent(2), "b", &external_fields(), None, 500, &by).await.expect("register");
+    let plain = registry.register(&agent(2), "b", &external_fields(), None, 500, &by).await.expect("register").record;
     assert_eq!(numbers(&plain), (1, 1, 0, false));
 }
 
@@ -427,7 +436,7 @@ async fn a_credential_write_changes_one_agent_only() {
     registry.set_credential(&agent(2), 1, &new_credential(2, 1), &key_author()).await.expect("set");
     registry.clear_credential(&agent(2), 2, &key_author()).await.expect("clear");
     registry.archive(&agent(2), &key_author()).await.expect("archive");
-    assert_eq!(registry.get(u(1)).await, Ok(Some(as_stored(other))));
+    assert_eq!(registry.get(u(1)).await, Ok(Some(other)));
 }
 
 #[tokio::test]
@@ -435,8 +444,8 @@ async fn a_clear_with_no_credential_changes_nothing() {
     let Some((_node, _url, db)) = migrated_postgres().await else { return };
     let made = register(&db, &agent(1), "a").await;
     let registry = PgExternalAgentRegistry::new(db);
-    assert_eq!(registry.clear_credential(&agent(1), 1, &key_author()).await, Ok(as_stored(made.clone())));
-    assert_eq!(registry.get(u(1)).await, Ok(Some(as_stored(made))));
+    assert_eq!(registry.clear_credential(&agent(1), 1, &key_author()).await, Ok(unchanged(made.clone())));
+    assert_eq!(registry.get(u(1)).await, Ok(Some(made)));
     assert_eq!(change_count(&registry, &agent(1)).await, 1);
 }
 
@@ -476,15 +485,15 @@ async fn a_url_change_needs_a_decision_when_a_credential_is_stored() {
         let before = if stored {
             register_sealed(&registry, &id, &format!("a{n}")).await
         } else {
-            registry.register(&id, &format!("a{n}"), &external_fields(), None, 500, &key_author()).await.expect("register")
+            registry.register(&id, &format!("a{n}"), &external_fields(), None, 500, &key_author()).await.expect("register").record
         };
         let case = format!("stored {stored}, {url}, {change:?}");
-        let answer = registry.update(&id, Some(1), &patch(|p| p.url = Some(url.to_owned())), &change, &key_author()).await;
+        let answer = registry.update(&id, Some(1), &patch(|p| p.url = Some(url.to_owned())), &change, &key_author()).await.map(|a| a.record);
         assert_eq!(answer.as_ref().map(numbers).map_err(Clone::clone), want, "{case}");
         let after = registry.get(id.uuid()).await.expect("get").expect("the agent");
         match answer {
             Ok(answer) => {
-                assert_eq!(after, as_stored(answer), "{case}");
+                assert_eq!(after, answer, "{case}");
                 assert_eq!(after.fields.url, url, "{case}");
                 let blob_after = match &change {
                     CredentialChange::Keep => before.credential_blob,
@@ -495,7 +504,7 @@ async fn a_url_change_needs_a_decision_when_a_credential_is_stored() {
                 assert_eq!(change_count(&registry, &id).await as u64, after.version, "{case}");
             }
             Err(_) => {
-                assert_eq!(after, as_stored(before), "{case}");
+                assert_eq!(after, before, "{case}");
                 assert_eq!(change_count(&registry, &id).await, 1, "{case}");
             }
         }
@@ -512,15 +521,15 @@ async fn set_and_clear_check_archived_then_version_then_generation() {
     assert_eq!(registry.set_credential(&id, 9, &new_credential(2, 9), &by).await, mismatch);
     assert_eq!(registry.clear_credential(&id, 9, &by).await, mismatch);
     assert_eq!(registry.set_credential(&id, 1, &new_credential(2, 9), &by).await, Err(RegistryError::AgentCredentialChanged));
-    assert_eq!(registry.get(u(1)).await, Ok(Some(as_stored(made))));
+    assert_eq!(registry.get(u(1)).await, Ok(Some(made)));
     assert_eq!(change_count(&registry, &id).await, 1);
 
-    let archived = registry.archive(&id, &by).await.expect("archive");
+    let archived = registry.archive(&id, &by).await.expect("archive").record;
     for version in [1, 9] {
         assert_eq!(registry.set_credential(&id, version, &new_credential(2, 9), &by).await, Err(RegistryError::Archived));
         assert_eq!(registry.clear_credential(&id, version, &by).await, Err(RegistryError::Archived));
     }
-    assert_eq!(registry.get(u(1)).await, Ok(Some(as_stored(archived))));
+    assert_eq!(registry.get(u(1)).await, Ok(Some(archived)));
     assert_eq!(change_count(&registry, &id).await, 2, "the registration and the archive");
 }
 
@@ -542,17 +551,17 @@ async fn an_update_with_a_credential_change_checks_archived_then_version() {
         let answer = registry.update(&id, Some(9), change, credential, &by).await;
         assert_eq!(answer, Err(RegistryError::VersionMismatch { current: 1 }), "{change:?}, {credential:?}");
     }
-    assert_eq!(registry.get(u(1)).await, Ok(Some(as_stored(made))));
+    assert_eq!(registry.get(u(1)).await, Ok(Some(made)));
     assert_eq!(change_count(&registry, &id).await, 1);
 
-    let archived = registry.archive(&id, &by).await.expect("archive");
+    let archived = registry.archive(&id, &by).await.expect("archive").record;
     for (change, credential) in &rows {
         for version in [1, 9] {
             let answer = registry.update(&id, Some(version), change, credential, &by).await;
             assert_eq!(answer, Err(RegistryError::Archived), "{version}, {change:?}, {credential:?}");
         }
     }
-    assert_eq!(registry.get(u(1)).await, Ok(Some(as_stored(archived))));
+    assert_eq!(registry.get(u(1)).await, Ok(Some(archived)));
     assert_eq!(change_count(&registry, &id).await, 2, "the registration and the archive");
 }
 
@@ -646,7 +655,7 @@ async fn a_disable_keeps_the_blob() {
     let registry = PgExternalAgentRegistry::new(db);
     let made = register_sealed(&registry, &agent(1), "a").await;
     for change in [patch(|p| p.enabled = Some(false)), patch(|p| p.description = Some("new".to_owned()))] {
-        let after = registry.update(&agent(1), None, &change, &CredentialChange::Keep, &key_author()).await.expect("update");
+        let after = registry.update(&agent(1), None, &change, &CredentialChange::Keep, &key_author()).await.expect("update").record;
         assert_eq!((&after.credential_blob, after.credential_generation), (&made.credential_blob, made.credential_generation));
     }
 }
@@ -661,9 +670,9 @@ async fn a_credential_change_keeps_the_last_health_result() {
         .expect("a probe");
     let before = registry.get(u(1)).await.expect("get").expect("the agent").observation;
     assert_eq!(before.reachability, Reachability::NotReachable);
-    let set = registry.set_credential(&agent(1), 1, &new_credential(2, 1), &key_author()).await.expect("set");
+    let set = registry.set_credential(&agent(1), 1, &new_credential(2, 1), &key_author()).await.expect("set").record;
     assert_eq!(set.observation, before);
-    let clear = registry.clear_credential(&agent(1), 2, &key_author()).await.expect("clear");
+    let clear = registry.clear_credential(&agent(1), 2, &key_author()).await.expect("clear").record;
     assert_eq!(clear.observation, before);
 }
 
@@ -827,14 +836,14 @@ fn agent_of(n: u128) -> AgentId {
     AgentId::new(u(n), u(n + 1))
 }
 
-async fn describe(registry: &PgExternalAgentRegistry, id: &AgentId, text: &str) -> Result<ExternalAgentRecord, RegistryError> {
+async fn describe(registry: &PgExternalAgentRegistry, id: &AgentId, text: &str) -> Result<WrittenAgent, RegistryError> {
     registry
         .update(id, None, &patch(|p| p.description = Some(text.to_owned())), &CredentialChange::Keep, &key_author())
         .await
 }
 
-fn stamp(record: &ExternalAgentRecord) -> RouteStamp {
-    record.route_stamp.expect("the write has a stamp")
+fn stamp(written: &WrittenAgent) -> RouteStamp {
+    written.stamp.expect("the write has a stamp")
 }
 
 #[tokio::test]
@@ -848,7 +857,7 @@ async fn each_write_action_moves_the_numbers_and_a_reseal_moves_only_seq() {
     let keep = CredentialChange::Keep;
     macro_rules! moves_both {
         ($what:literal, $write:expr) => {{
-            let record = $write.await.expect($what);
+            let written = $write.await.expect($what);
             seq += 1;
             let want = RouteStamp {
                 org: org(),
@@ -856,9 +865,9 @@ async fn each_write_action_moves_the_numbers_and_a_reseal_moves_only_seq() {
                 seq,
                 route_seq: seq,
             };
-            assert_eq!(record.route_stamp, Some(want), $what);
+            assert_eq!(written.stamp, Some(want), $what);
             assert_eq!(head(&db).await, (epoch, seq), $what);
-            record
+            written.record
         }};
     }
     moves_both!("register", registry.register(&id, "a", &external_fields(), None, 50, &by));
@@ -903,11 +912,10 @@ async fn each_write_action_moves_the_numbers_and_a_reseal_moves_only_seq() {
 
     moves_both!("clear the credential", registry.clear_credential(&id, set.version, &by));
     // A write that changes no value has no stamp.
-    assert_eq!(describe(&registry, &id, "new").await.expect("the same value").route_stamp, None);
+    assert_eq!(describe(&registry, &id, "new").await.expect("the same value").stamp, None);
     moves_both!("archive", registry.archive(&id, &by));
-    assert_eq!(registry.archive(&id, &by).await.expect("a second archive").route_stamp, None);
+    assert_eq!(registry.archive(&id, &by).await.expect("a second archive").stamp, None);
     assert_eq!(head(&db).await, (epoch, seq));
-    assert_eq!(registry.get(id.uuid()).await.expect("get").expect("the agent").route_stamp, None, "a read has no stamp");
 }
 
 /// An agent from before m0019 has no row in `agent_route_org`. The first number of its org can come
@@ -971,6 +979,7 @@ async fn a_writer_that_waits_for_the_head_row_fails_after_the_lock_timeout() {
     // The test measures time, so it has its own server.
     let Some((_node, _url, db)) = own_migrated_postgres().await else { return };
     let made = register(&db, &agent(1), "a").await;
+    let (_, before) = head(&db).await;
     let registry = PgExternalAgentRegistry::new(db.clone());
     let holder = db.begin().await.expect("begin");
     holder.execute_unprepared("SELECT seq FROM agent_route_head FOR UPDATE").await.expect("hold the head row");
@@ -985,7 +994,7 @@ async fn a_writer_that_waits_for_the_head_row_fails_after_the_lock_timeout() {
     let stored = registry.get(u(1)).await.expect("get").expect("the agent");
     assert_eq!((stored.version, &stored.fields), (made.version, &made.fields));
     assert_eq!(change_count(&registry, &agent(1)).await, 1);
-    assert_eq!(stamp(&describe(&registry, &agent(1), "new").await.expect("again")).seq, stamp(&made).seq + 1);
+    assert_eq!(stamp(&describe(&registry, &agent(1), "new").await.expect("again")).seq, before + 1);
 }
 
 #[tokio::test]
