@@ -18,8 +18,17 @@ The root CLAUDE.md holds the repo-wide rules and the two gate-checked blocks. --
   For a debugger, set `CARGO_PROFILE_DEV_DEBUG=full CARGO_PROFILE_DEV_STRIP=none` (and the `TEST`
   forms), and run `cargo clean` after it. The build-override keeps the strip away from host units
   (proc macros, build scripts), for the macOS hazard of SMA-767: measured on Linux with
-  `--target`, 93 of 113 host units had the strip flag without it and 0 of 119 with it. NOT
-  measured on macOS.
+  `--target`, 93 of 113 host units had the strip flag without it and 0 of 119 with it. Measured
+  on macOS 27.3.1 with `--target aarch64-apple-darwin`: 0 of 105.
+  **macOS.** `dev` also sets `split-debuginfo = "off"`. The macOS default is `unpacked`, which
+  keeps the object files of each executable. Measured (agent host tests with `test-model`, clean
+  target): 12.3 GiB with `unpacked`, 3.9 GiB of that in 3310 object files, and 8.4 GiB with
+  `off`. On Linux `off` is the default, and the line changes only the cargo hashes there. For a
+  debugger on macOS, also set `CARGO_PROFILE_DEV_SPLIT_DEBUGINFO=unpacked`.
+  The strip of the `dev` profile does NOT apply to target units on macOS: rustc gets
+  `-C strip=debuginfo` from the profile and then `-C strip=none` from the apple-darwin rustflag
+  (SMA-767, the next entry), and the last flag wins. That costs about 0.6 GiB of the 8.4 GiB. It
+  also means that no debug library or executable is stripped with `rust-objcopy` on macOS.
 - **Do not remove the macOS `-C strip=none` from `rs/.cargo/config.toml` until spec D6 holds
   (SMA-767).** rustc 1.95 strips a release Mach-O with `rust-objcopy`, and that leaves the string
   pool only 4-byte aligned when the indirect symbol count is odd. dyld on macOS 27 then rejects a

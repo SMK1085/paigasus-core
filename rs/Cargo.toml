@@ -382,11 +382,26 @@ nkeys = "0.6.0"
 # `cargo build` and `cargo test` share no workspace crate and keep each one twice. Cost: an edit
 # compiles the changed crate in full. `CARGO_INCREMENTAL=1` turns the cache on for one shell, and
 # gives a second set of workspace units.
+#
+# `split-debuginfo = "off"` is for macOS. There the default is `unpacked`: rustc keeps the object
+# files of each executable, because the debug information stays in them. On Linux `off` is the
+# default. MEASURED on Linux (aarch64, kernel and proto tests): the rustc calls are the same but
+# for the flag, and the target directory has the same size (465740 KB, 465724 KB). The cargo
+# hashes of the units change.
+# MEASURED (cargo 1.100.0, macOS 27.3.1 arm64, clean target, agent host tests with `test-model`):
+#   `unpacked`: 12.3 GiB, 3.9 GiB of that in 3310 object files. `off`: 8.4 GiB (Linux: 8.3 GB).
+# A backtrace is the same as on Linux: function names, no file and line. For a debugger on
+# macOS, also set `CARGO_PROFILE_DEV_SPLIT_DEBUGINFO=unpacked` (and the `TEST` form).
+# On macOS the strip of this profile does NOT apply to target units. rustc gets
+# `-C strip=debuginfo` from the profile and then `-C strip=none` from the apple-darwin rustflag of
+# `.cargo/config.toml` (SMA-767), and the last flag wins. Measured: a test executable keeps its
+# `N_OSO` and `N_FUN` symbol entries. The cost is about 0.6 GiB of the size above.
 # `test` inherits from `dev`.
 [profile.dev]
 debug = "line-tables-only"
 strip = "debuginfo"
 incremental = false
+split-debuginfo = "off"
 
 # Host units (proc macros, build scripts) are not stripped. On macOS the strip of a dylib with
 # `rust-objcopy` can give "mis-aligned LINKEDIT" (SMA-767), and the target rustflag
@@ -395,7 +410,8 @@ incremental = false
 # 93 of 113 host units had `-C strip=debuginfo` without this table, 0 of 119 with it. Target
 # units keep the strip (124 of 129). Exception: a proc-macro crate that is itself the package of
 # the command (`-p paigasus-proto-derive --target ...`) is built with the `dev` profile and is
-# stripped. NOT measured on macOS.
+# stripped. MEASURED on macOS 27.3.1 (`--target aarch64-apple-darwin`): 0 of 105 host units have
+# `-C strip=debuginfo`.
 [profile.dev.build-override]
 strip = "none"
 
