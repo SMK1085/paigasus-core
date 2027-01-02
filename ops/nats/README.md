@@ -84,14 +84,14 @@ fails until the filters of the durable equal the configured channel subjects.
 
 ## Widening an existing user's grant
 
-Adding a subject to `subjects.env` for a user that already exists is **not** what re-running
-`provision.sh` does. `add_user`'s `nsc add user` call fails against an existing user, the script's
-own guard swallows that failure ("user $name already exists"), and it then regenerates `.creds`
-from the **unchanged** local JWT — the grant is not widened, the run exits `0`, and nothing tells
-you it didn't work. Re-running `provision.sh` to pick up a `subjects.env` edit only works for a
-**brand-new** user; for an existing one it is a silent no-op.
+For a user that already exists, `add_user`'s `nsc add user` call fails, and the script's own guard
+swallows that failure ("user $name already exists"). A re-run of `provision.sh` then widens the
+grant only for a user that `provision.sh` calls with `edit`: `gateway-consumer` and
+`agent-host-consumer` (and some users of `provision-decisions.sh`). For each other user, for example
+`iam-publisher`, it regenerates `.creds` from the **unchanged** local JWT — the grant is not widened,
+the run exits `0`, and nothing tells you it didn't work.
 
-To actually widen a live user's permissions:
+To widen a live user's permissions by hand:
 
 ```bash
 nsc edit user --account PAIGASUS_IAM --name <user> --allow-pub '<subject>'
