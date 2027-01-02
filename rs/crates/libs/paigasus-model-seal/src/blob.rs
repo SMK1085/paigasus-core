@@ -4,7 +4,7 @@
 
 use zeroize::{Zeroize as _, Zeroizing};
 
-use crate::aad::{AgentCredentialAad, CredentialAad, SealContext};
+use crate::aad::{AgentCredentialAad, CredentialAad, SealContext, UsageExportAad};
 use crate::hpke::{self, ENC_LEN};
 use crate::keys::{KEY_ID_LEN, KeyId, KeyRing, RecipientPublicKey};
 
@@ -77,6 +77,16 @@ pub fn seal_agent_credential(pk: &RecipientPublicKey, aad: &AgentCredentialAad<'
 
 /// Opens an agent credential `blob` with the key of its key id. The secret is zeroized on drop.
 pub fn open_agent_credential(ring: &KeyRing, aad: &AgentCredentialAad<'_>, blob: &[u8]) -> Result<Zeroizing<String>, OpenError> {
+    open_with(ring, aad, blob)
+}
+
+/// Seals the secret of a usage export target to `pk`, bound to `aad`.
+pub fn seal_usage_export(pk: &RecipientPublicKey, aad: &UsageExportAad<'_>, secret: &str) -> Result<Vec<u8>, SealError> {
+    seal_with(pk, aad, secret)
+}
+
+/// Opens a usage export `blob` with the key of its key id. The secret is zeroized on drop.
+pub fn open_usage_export(ring: &KeyRing, aad: &UsageExportAad<'_>, blob: &[u8]) -> Result<Zeroizing<String>, OpenError> {
     open_with(ring, aad, blob)
 }
 
@@ -180,9 +190,18 @@ mod tests {
     /// Two contexts with the same AAD bytes and the two real `INFO` values.
     struct ModelInfo;
     struct AgentInfo;
+    struct ExportInfo;
 
     impl Sealed for ModelInfo {}
     impl Sealed for AgentInfo {}
+    impl Sealed for ExportInfo {}
+
+    impl SealContext for ExportInfo {
+        const INFO: &'static [u8] = <UsageExportAad<'static> as SealContext>::INFO;
+        fn encode(&self) -> Vec<u8> {
+            b"same".to_vec()
+        }
+    }
 
     impl SealContext for ModelInfo {
         const INFO: &'static [u8] = <CredentialAad<'static> as SealContext>::INFO;
@@ -210,6 +229,12 @@ mod tests {
         assert_eq!(open_with(&ring, &AgentInfo, &agent).expect("open").as_str(), "a");
         assert_eq!(open_with(&ring, &AgentInfo, &model).err(), Some(OpenError::AadMismatch));
         assert_eq!(open_with(&ring, &ModelInfo, &agent).err(), Some(OpenError::AadMismatch));
+        let export = seal_with(&pk, &ExportInfo, "e").expect("seal");
+        assert_eq!(open_with(&ring, &ExportInfo, &export).expect("open").as_str(), "e");
+        assert_eq!(open_with(&ring, &ExportInfo, &model).err(), Some(OpenError::AadMismatch));
+        assert_eq!(open_with(&ring, &ExportInfo, &agent).err(), Some(OpenError::AadMismatch));
+        assert_eq!(open_with(&ring, &ModelInfo, &export).err(), Some(OpenError::AadMismatch));
+        assert_eq!(open_with(&ring, &AgentInfo, &export).err(), Some(OpenError::AadMismatch));
     }
 
     #[test]

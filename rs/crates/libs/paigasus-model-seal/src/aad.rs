@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! The additional authenticated data (AAD) of a sealed credential, and the two seal contexts.
+//! The additional authenticated data (AAD) of a sealed credential, and the three seal contexts.
 //!
 //! The AAD of a model credential binds a blob to one credential row: its org, owner scope, id,
 //! generation, provider and base URL. The AAD of an agent credential binds a blob to its org,
-//! agent, generation and URL. A blob copied to another row, or kept across a secret replace, does
-//! not open.
+//! agent, generation and URL. The AAD of a usage export secret binds a blob to its org, target,
+//! generation, kind, endpoint and project. A blob copied to another row, or kept across a secret
+//! replace, does not open.
 
 use uuid::Uuid;
 
@@ -25,6 +26,9 @@ pub trait SealContext: sealed::Sealed {
 
 /// The first AAD field of an agent credential. It names the type.
 const AGENT_TAG: &[u8] = b"agent-credential";
+
+/// The first AAD field of a usage export secret. It names the type.
+const USAGE_EXPORT_TAG: &[u8] = b"usage-export";
 
 /// The owner scope of a credential, as the AAD encodes it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -113,6 +117,43 @@ impl SealContext for AgentCredentialAad<'_> {
         push_field(&mut out, self.agent_id.as_bytes());
         push_field(&mut out, &self.generation.to_be_bytes());
         push_field(&mut out, url);
+        out
+    }
+}
+
+/// The fields that the sealed secret of a usage export target is bound to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UsageExportAad<'a> {
+    pub org: Uuid,
+    pub target_id: Uuid,
+    pub generation: i64,
+    pub kind: &'a str,
+    /// The stored text, byte for byte.
+    pub endpoint: &'a str,
+    /// `None` encodes as an empty field, the same as `Some("")`.
+    pub project_ref: Option<&'a str>,
+}
+
+impl sealed::Sealed for UsageExportAad<'_> {}
+
+impl SealContext for UsageExportAad<'_> {
+    const INFO: &'static [u8] = b"paigasus/usage-export/v1";
+
+    /// For each field in the order tag (`usage-export`), org, target id, generation, kind,
+    /// endpoint, project reference: a `u32` big-endian length, then the bytes. A UUID is its 16
+    /// bytes. The generation is 8 bytes big-endian.
+    fn encode(&self) -> Vec<u8> {
+        let kind = self.kind.as_bytes();
+        let endpoint = self.endpoint.as_bytes();
+        let project_ref = self.project_ref.unwrap_or("").as_bytes();
+        let mut out = Vec::with_capacity(7 * 4 + USAGE_EXPORT_TAG.len() + 16 + 16 + 8 + kind.len() + endpoint.len() + project_ref.len());
+        push_field(&mut out, USAGE_EXPORT_TAG);
+        push_field(&mut out, self.org.as_bytes());
+        push_field(&mut out, self.target_id.as_bytes());
+        push_field(&mut out, &self.generation.to_be_bytes());
+        push_field(&mut out, kind);
+        push_field(&mut out, endpoint);
+        push_field(&mut out, project_ref);
         out
     }
 }

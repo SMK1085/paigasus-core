@@ -8,7 +8,7 @@ license.workspace = true
 rust-version.workspace = true
 authors.workspace = true
 publish = false
-description = "HPKE seal and open of model and agent credentials (SMA-986, SMA-1045)."
+description = "HPKE seal and open of model, agent and usage export credentials (SMA-986, SMA-1045, SMA-1179)."
 
 [dependencies]
 # SHA-256 of the recipient public key: the key id.

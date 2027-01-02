@@ -7,7 +7,7 @@ use std::path::PathBuf;
 
 use paigasus_model_seal::{
     AgentCredentialAad, BLOB_OVERHEAD, BLOB_VERSION, CredentialAad, KeyFileError, KeyRing, KeyRingError, KeyRingLoadError, OpenError, RecipientPublicKey, ScopeRef, SealContext, SealError,
-    blob_key_id, open, open_agent_credential, seal, seal_agent_credential,
+    UsageExportAad, blob_key_id, open, open_agent_credential, open_usage_export, seal, seal_agent_credential, seal_usage_export,
 };
 use uuid::Uuid;
 use zeroize::Zeroizing;
@@ -478,12 +478,95 @@ fn an_agent_blob_opens_only_with_its_exact_context() {
     }
 }
 
+fn export_aad() -> UsageExportAad<'static> {
+    UsageExportAad {
+        org: org(),
+        target_id: cred(),
+        generation: 3,
+        kind: "langfuse",
+        endpoint: "https://lf.example.com/",
+        project_ref: Some("proj-1"),
+    }
+}
+
 #[test]
-fn neither_type_opens_as_the_other() {
+fn a_usage_export_blob_opens_only_with_its_exact_context() {
+    let ring = ring(&[SK1]);
+    let blob = seal_usage_export(&pk1(), &export_aad(), SECRET).unwrap();
+    assert_eq!(open_usage_export(&ring, &export_aad(), &blob).unwrap().as_str(), SECRET);
+    assert_eq!(blob_key_id(&blob), Some(pk1().id()));
+    for (what, changed) in [
+        ("org", UsageExportAad { org: team(), ..export_aad() }),
+        ("target id", UsageExportAad { target_id: team(), ..export_aad() }),
+        ("generation", UsageExportAad { generation: 4, ..export_aad() }),
+        ("kind", UsageExportAad { kind: "otlp", ..export_aad() }),
+        (
+            "endpoint",
+            UsageExportAad {
+                endpoint: "https://lf.example.com",
+                ..export_aad()
+            },
+        ),
+        (
+            "project",
+            UsageExportAad {
+                project_ref: Some("proj-2"),
+                ..export_aad()
+            },
+        ),
+        ("no project", UsageExportAad { project_ref: None, ..export_aad() }),
+    ] {
+        assert!(matches!(open_usage_export(&ring, &changed, &blob), Err(OpenError::AadMismatch)), "{what}");
+    }
+}
+
+#[test]
+fn no_type_opens_as_another() {
+    let ring = ring(&[SK1]);
     let model = seal(&pk1(), &aad(), SECRET).unwrap();
     let agent = seal_agent_credential(&pk1(), &agent_aad(), SECRET).unwrap();
-    assert!(matches!(open_agent_credential(&ring(&[SK1]), &agent_aad(), &model), Err(OpenError::AadMismatch)));
-    assert!(matches!(open(&ring(&[SK1]), &aad(), &agent), Err(OpenError::AadMismatch)));
+    let export = seal_usage_export(&pk1(), &export_aad(), SECRET).unwrap();
+    let mismatch = |result: Result<Zeroizing<String>, OpenError>| matches!(result, Err(OpenError::AadMismatch));
+    assert!(mismatch(open_agent_credential(&ring, &agent_aad(), &model)), "model as agent");
+    assert!(mismatch(open_usage_export(&ring, &export_aad(), &model)), "model as usage export");
+    assert!(mismatch(open(&ring, &aad(), &agent)), "agent as model");
+    assert!(mismatch(open_usage_export(&ring, &export_aad(), &agent)), "agent as usage export");
+    assert!(mismatch(open(&ring, &aad(), &export)), "usage export as model");
+    assert!(mismatch(open_agent_credential(&ring, &agent_aad(), &export)), "usage export as agent");
+}
+
+#[test]
+fn the_usage_export_context_is_pinned() {
+    assert_eq!(<UsageExportAad<'_> as SealContext>::INFO, b"paigasus/usage-export/v1");
+    // Stored blobs depend on these bytes. A change here means that they do not open.
+    assert_eq!(
+        hex(&export_aad().encode()),
+        concat!(
+            "0000000c",
+            "75736167652d6578706f7274",
+            "00000010",
+            "01930000000070008000000000000001",
+            "00000010",
+            "01930000000070008000000000000003",
+            "00000008",
+            "0000000000000003",
+            "00000008",
+            "6c616e6766757365",
+            "00000017",
+            "68747470733a2f2f6c662e6578616d706c652e636f6d2f",
+            "00000006",
+            "70726f6a2d31",
+        )
+    );
+    // An absent project reference is an empty field.
+    let none = UsageExportAad { project_ref: None, ..export_aad() };
+    assert!(hex(&none.encode()).ends_with("636f6d2f00000000"));
+}
+
+#[test]
+fn a_stored_usage_export_blob_still_opens() {
+    let blob = unhex(include_str!("fixtures/usage-export-v1.hex").trim());
+    assert_eq!(open_usage_export(&ring(&[SK1]), &export_aad(), &blob).unwrap().as_str(), SECRET);
 }
 
 #[test]
