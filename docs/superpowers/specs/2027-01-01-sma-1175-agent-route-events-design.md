@@ -302,12 +302,15 @@ At the start of the gateway, then every `refresh` (30 s), and on a request (8.8)
 2. Call `changes(cursor)` with the timeout `load_timeout`. Repeat while `complete` is false.
 3. **Apply an answer only when the cursor is still the cursor of its request.** Else drop the answer
    and start the pass again.
-4. An answer with changes: apply a notice (8.3) for each row, then set the cursor to `next_seq`.
+4. Each good answer clears `polled` first. An answer with changes: apply a notice (8.3) for each row,
+   then set the cursor to `next_seq`.
 5. A reset answer to a request **with** a cursor: add 1 to `resets`. For each entry: set `frozen_at`
    to its `current_at` if it is not frozen, and clear `named`. Then set the cursor.
 6. A reset answer to a request **with no** cursor: set the cursor. No entry can be covered at that
    time (8.4, rule 2), so nothing else changes.
-7. After the last page: set `verified_at` to the start time of the pass, and clear `polled`.
+7. After the last page: set `verified_at` to the start time of the pass. `polled` is already clear
+   (rule 4): while it is set, no entry is covered, so the notices would do nothing and the cursor
+   would move over a change.
 8. A failed call: count it and write one log line. `UNIMPLEMENTED` sets `polled`. Change nothing else.
 9. Set the gauges.
 
@@ -341,11 +344,23 @@ next load from the first class that has an entry whose failure pause is over:
 | Class | Entries | Order |
 |---|---|---|
 | 1 | frozen | the oldest `frozen_at` first |
-| 2 | not covered, and `loaded_at` older than `refresh` | the oldest `loaded_at` first |
+| 2 | not covered, and `loaded_at` older than `refresh` | the entries with a waiting lookup or stream first, then the oldest `loaded_at` |
 | 3 | covered, with `as_of < named.seq` (a reseal) | any |
-| 4 | the repair read (8.7) | the oldest `loaded_at` first, at most one start each 2 s |
+| 4 | the repair read (8.7) | the oldest `loaded_at` first, at most one start each 2 s. After a failed load, the end of its pause counts in place of `loaded_at` |
 
 No task is started for an org that waits. The queue reads the state when a place is free.
+
+The order of class 2 **[Measured]** on the paused clock: answer time 1 s, a new org each second from
+301 s to 1000 s. Each cell is (new orgs refused of 700) / (streams ended):
+
+| Orgs with streams | The poll before this issue | Only the oldest `loaded_at` first | The order of the table |
+|---|---|---|---|
+| 1000 | 0 / 0 | 0 / 654 | 0 / 0 |
+| 1500 | 101 / 698 | 0 / 1500 | 0 / 412 |
+| 5000 | 700 / 5000 | not measured | 0 / 3912 |
+
+The reason: before this issue, a stream at its deadline started a load on one of 4 more places. Now it
+waits for the queue, so the queue must load its org before the orgs that nobody uses now.
 
 **The end of a good load**, under the lock, for the answer (`routes`, `epoch`, `as_of`):
 
@@ -412,6 +427,10 @@ Each 2 s, the reload queue loads the covered entry with the oldest `loaded_at` a
 a place is free and no entry of class 1 to 3 waits **[Call]**. The answer replaces the entry by the
 rules of 8.4. So each entry is read again after (entries in memory) × 2 s.
 
+The repair read also runs in an outage. While the link is refused, the pause of the queue (8.4) limits
+it to one call each 5 s. An org whose load fails goes behind the other entries (8.4), so some orgs that
+always fail do not take each repair read.
+
 The reason: the poll of today heals each difference in 30 s, whatever its cause. Without this read,
 an entry in use is never read again without a numbered change. A manual SQL change, a later
 migration that writes `agent_external`, or a fault in the number rule would then leave a disabled
@@ -462,6 +481,7 @@ The gateway still makes at most 8 route calls at the same time, plus one changes
 | A restore, and then more new changes than the restore lost, before the next pull | The head is above the cursor again, and the gateway sees no reset. So the runbook step of a restore sets a new epoch: `UPDATE agent_route_head SET epoch = gen_random_uuid()`. |
 | A failover to a database replica that lost commits, with no operator | As the two rows above, but nobody sets the epoch. When new changes pass the cursor before the next pull, the repair read is the only control: 2.8 hours at 5000 orgs. The runbook says: after such a failover, set a new epoch. |
 | One org cannot be loaded (a decode error) and it has a route change | Its entry is frozen and serves for the rest of its 300 s. Then it fails closed. The other orgs are not affected. |
+| Polled or frozen entries whose loads fail at once, and not because of the link | Known limit: the queue tries each such org again each 5 s, so 5000 such orgs give up to 1000 calls each second (calculated, not measured). |
 | The cache is full and drops an entry | As today. |
 
 ## 10. Version skew, rollout and rollback
@@ -514,7 +534,7 @@ today and of SMA-1106 do.
 | 5000 orgs with one open stream each, answer time 1 s, no change, a new org each second from 301 s to 1000 s. No stream ends and no lookup is refused. The source counts at most 35 changes calls and at most 500 repair reads in the 1000 s, and the counts are the same with 500 orgs. | Criteria 1 and 4 |
 | A disable with a lost event, with 1 org and with 100 other orgs that change in the same pass: the stream ends and a new call stops inside the time of section 4. With the event: in `T_wait` + `T_load`. | Criterion 2 |
 | A disable of an org whose load fails: the old entry serves for 300 s from `frozen_at` and then fails closed. | Criterion 2, the upper limit |
-| An outage with 5000 orgs: lookups serve for 300 s and then get the 503. Streams end at 300 s to 303 s. The source counts no `routes` call for an org in memory. Then the agent host is back: one pull, and a lookup of each org works with no `routes` call. | Criterion 3 |
+| An outage with 5000 orgs: lookups serve for 300 s and then get the 503. Streams end at 300 s to 303 s. The source counts no `routes` call for an org in memory, except the repair read: at most one each 5 s while the link is refused. Then the agent host is back: one pull, and a lookup of each org works with no `routes` call. | Criterion 3 |
 | A load that read before the first change of an org, with its answer after the pass that named the change: the next pass names it again and the org is loaded again. | 8.4 |
 | A load that runs across a reset is stored frozen and loaded again. After a reset, a lower number of a new load is accepted, and no org is loaded in a loop. | 8.4 |
 | A changes answer for a cursor that a load lowered is dropped. | 8.2 |
@@ -634,3 +654,15 @@ start (8.2).
 
 Implementation (Task 6): a pause of the whole reload queue after a link failure; found by the
 calculation of a mass change followed by an outage.
+
+Implementation (Task 7): `polled` is cleared before the notices of each good page (8.2); found in the
+review of the state machine: the first good pull after `UNIMPLEMENTED` lost a change.
+
+Implementation (Task 7): in class 2, the entries with a waiting lookup or stream go first (8.4); found
+by the measurement against the poll before this issue.
+
+Implementation (Task 7): a failed repair read goes behind the other entries (8.4, 8.7); found by a test
+with 5 orgs that always fail.
+
+Implementation (Task 7): the repair read in an outage (8.7, 12) and the known limit of loads that fail
+at once (9) are written down; found by the implementation, with no change of the rules.
