@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! The health probe work of the external agents on a real Postgres (SMA-1047).
+//! The probe work of the external agents on a real Postgres: health (SMA-1047) and detection (SMA-1052).
 //!
 //! The race tests use a table lock to stop a transaction at a known statement. They then wait until
 //! Postgres shows the lock wait, so no test relies on a fixed sleep.
@@ -9,11 +9,12 @@ mod support;
 
 use std::time::Duration;
 
-use paigasus_agent_host::adapters::persistence::external_agents::{PgExternalAgentRegistry, READ_CLAIMED_SQL};
+use paigasus_agent_host::adapters::persistence::external_agents::{HEALTH_CLAIM, PgExternalAgentRegistry};
 use paigasus_agent_host_core::external_agent::{
     ClaimedProbe, CredentialChange, CredentialReport, CredentialResult, ExternalAgentPatch, ExternalAgentProtocol, HealthReport, HealthResult, NewCredential, Observation, ProbeClaim, ProbeFailure,
-    ProbeTiming, Reachability, StoredCredentialReport,
+    ProbeKind, ProbeTiming, Reachability, StoredCredentialReport,
 };
+use paigasus_agent_host_core::framework::{DetectedFramework, FrameworkConfidence, FrameworkEvidence, FrameworkReport, FrameworkSignal};
 use paigasus_agent_host_core::ids::AgentId;
 use paigasus_agent_host_core::ports::ExternalAgentRegistry;
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, Statement, TransactionTrait};
@@ -39,7 +40,7 @@ fn timing(period: u64, claim: u64) -> ProbeTiming {
 
 /// A claim of 30 s with a period of 60 s.
 async fn claim(db: &DatabaseConnection, max: u32) -> ProbeClaim {
-    PgExternalAgentRegistry::new(db.clone()).claim_health_probes(max, timing(60, 30)).await.expect("claim")
+    PgExternalAgentRegistry::new(db.clone()).claim_probes(ProbeKind::Health, max, timing(60, 30)).await.expect("claim")
 }
 
 /// The claimed agents, in order of the id.
@@ -125,6 +126,7 @@ async fn a_claim_returns_the_values_of_the_agent() {
 
     let older = claim(&db, 1).await;
     let expected = ClaimedProbe {
+        kind: ProbeKind::Health,
         agent: second,
         url: URL.to_owned(),
         health_path: None,
@@ -169,7 +171,7 @@ async fn a_disabled_agent_is_claimed_and_an_archived_one_is_not() {
     // The read of the claimed rows runs alone, because the filter of the lock hides its filter.
     let keys = [vec![agent(1).org(), agent(2).org()].into(), vec![agent(1).uuid(), agent(2).uuid()].into()];
     let rows = db
-        .query_all_raw(Statement::from_sql_and_values(DatabaseBackend::Postgres, READ_CLAIMED_SQL, keys))
+        .query_all_raw(Statement::from_sql_and_values(DatabaseBackend::Postgres, HEALTH_CLAIM.read_claimed, keys))
         .await
         .expect("the statement runs");
     assert_eq!(rows.iter().map(|row| row.try_get::<Uuid>("", "id").expect("an agent id")).collect::<Vec<_>>(), [agent(1).uuid()]);
@@ -628,4 +630,179 @@ async fn a_report_changes_no_value_of_the_registry() {
     assert!(!report(&db, health(&id, 2, 1, HealthResult::Reachable)).await);
     assert_eq!(observation_state(&db, &id).await, "reachable refused true true false false 1");
     assert_eq!(values().await, before);
+}
+
+// SMA-1052: the detection probe.
+
+/// The period of the detection probe in the tests.
+const PERIOD: Duration = Duration::from_secs(1000);
+
+/// A claim of detection probes: 30 s, and 100 s to the next due time when no report comes.
+async fn claim_detection(db: &DatabaseConnection) -> Vec<(AgentId, i64)> {
+    let claim = PgExternalAgentRegistry::new(db.clone()).claim_probes(ProbeKind::Detection, 10, timing(100, 30)).await.expect("claim");
+    assert!(claim.probes.iter().all(|p| p.kind == ProbeKind::Detection), "{claim:?}");
+    claim.probes.into_iter().map(|p| (p.agent, p.claim_seq)).collect()
+}
+
+fn detection(agent: &AgentId, route_generation: i64, claim_seq: Option<i64>, version: &str) -> FrameworkReport {
+    FrameworkReport {
+        agent: agent.clone(),
+        route_generation,
+        claim_seq,
+        detected: DetectedFramework {
+            framework: "helikon".to_owned(),
+            version: Some(version.to_owned()),
+            confidence: Some(FrameworkConfidence::High),
+        },
+        evidence: vec![FrameworkEvidence {
+            signal: FrameworkSignal::Probe,
+            rule_id: "helikon.marker".to_owned(),
+            value: version.to_owned(),
+        }],
+    }
+}
+
+async fn report_detection(db: &DatabaseConnection, report: &FrameworkReport) -> bool {
+    PgExternalAgentRegistry::new(db.clone()).report_framework(report, PERIOD).await.expect("report")
+}
+
+/// The version of the stored detection.
+async fn detected(db: &DatabaseConnection, agent: &AgentId) -> Option<String> {
+    observation(db, agent).await.framework.current.and_then(|c| c.detected.version)
+}
+
+/// The schedule of the detection probe as one text: due now, due never, a claim is open, the claim
+/// sequence.
+async fn detection_state(db: &DatabaseConnection, agent: &AgentId) -> String {
+    let sql = format!(
+        "SELECT (detection_due_at <= now()) || ' ' || (detection_due_at = 'infinity') || ' ' || (detection_claim_expires_at IS NOT NULL) || ' ' || detection_claim_seq AS v \
+         FROM agent_observation WHERE agent_id = '{}'",
+        agent.uuid()
+    );
+    let row = db.query_one_raw(Statement::from_string(DatabaseBackend::Postgres, sql)).await.expect("query").expect("the observation");
+    row.try_get("", "v").expect("a text")
+}
+
+/// The two probe kinds have their own due time and their own claim. Two replicas do not get the same
+/// work.
+#[tokio::test]
+async fn a_new_agent_is_due_once_for_each_probe_kind() {
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    let id = agent(1);
+    register(&db, &id, "a").await;
+    assert_eq!(claim_detection(&db).await, [(id.clone(), 1)]);
+    assert_eq!(claim_detection(&db).await, [], "the second replica gets no work");
+    assert_eq!(observation_state(&db, &id).await, "not_checked not_known false true false false 0", "the health probe is still due");
+    assert_eq!(ids(&claim(&db, 10).await), [id.clone()]);
+    assert_eq!(detection_state(&db, &id).await, "false false true 1", "the claim of the health probe changes nothing here");
+}
+
+/// A stored report ends the claim, and the period counts from the report. With no report, the shorter
+/// time of the claim counts.
+#[tokio::test]
+async fn the_next_detection_is_due_after_the_period_only_with_a_stored_report() {
+    // The test measures time, so it has its own server.
+    let Some((_node, _url, db)) = own_migrated_postgres().await else { return };
+    let id = agent(1);
+    register(&db, &id, "a").await;
+    let in_range = async |t0: i64, secs: i64| {
+        let t1 = clock_us(&db).await;
+        let due = time_us(&db, &id, "detection_due_at").await;
+        assert!(due >= t0 + secs * 900_000 && due <= t1 + secs * 1_100_000, "{due} is not {secs} s after {t0} to {t1}");
+    };
+
+    let t0 = clock_us(&db).await;
+    assert_eq!(claim_detection(&db).await, [(id.clone(), 1)]);
+    in_range(t0, 100).await;
+    let t0 = clock_us(&db).await;
+    assert!(report_detection(&db, &detection(&id, 1, Some(1), "1.0")).await);
+    in_range(t0, 1000).await;
+    assert_eq!(detection_state(&db, &id).await, "false false false 1");
+    assert_eq!(detected(&db, &id).await.as_deref(), Some("1.0"));
+}
+
+/// A claim with no report: the stored result stays, and the agent is due again later.
+#[tokio::test]
+async fn a_claim_with_no_report_keeps_the_stored_detection() {
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    let id = agent(1);
+    register(&db, &id, "a").await;
+    claim_detection(&db).await;
+    assert!(report_detection(&db, &detection(&id, 1, Some(1), "1.0")).await);
+    for seq in [2, 3] {
+        set(&db, &id, "detection_due_at = now() - interval '1 second', detection_claim_expires_at = now() - interval '1 second'").await;
+        assert_eq!(claim_detection(&db).await, [(id.clone(), seq)]);
+        assert_eq!(detected(&db, &id).await.as_deref(), Some("1.0"), "{seq}");
+    }
+}
+
+/// A report with no claim is stored, and it does not change the schedule. A later claim refuses the
+/// report of an earlier one.
+#[tokio::test]
+async fn only_the_last_claim_of_a_detection_can_report() {
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    let id = agent(1);
+    register(&db, &id, "a").await;
+    assert!(report_detection(&db, &detection(&id, 1, None, "0.1")).await);
+    assert_eq!(detection_state(&db, &id).await, "true false false 0");
+
+    claim_detection(&db).await;
+    set(&db, &id, "detection_due_at = now() - interval '1 second', detection_claim_expires_at = now() - interval '1 second'").await;
+    claim_detection(&db).await;
+    for (generation, seq) in [(1, 1), (1, 3), (0, 1)] {
+        assert!(!report_detection(&db, &detection(&id, generation, Some(seq), "9.9")).await, "{generation} {seq}");
+        assert_eq!(detection_state(&db, &id).await, "false false true 2", "{generation} {seq}");
+    }
+    assert_eq!(detected(&db, &id).await.as_deref(), Some("0.1"));
+    assert!(report_detection(&db, &detection(&id, 1, Some(2), "1.0")).await);
+    assert_eq!(detected(&db, &id).await.as_deref(), Some("1.0"));
+}
+
+/// A new URL is due at once and ends the claim. Another change of the route makes the agent due when the
+/// late report comes. A new health path does not change the detection.
+#[tokio::test]
+async fn a_change_of_the_route_makes_a_new_detection_necessary() {
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    let id = agent(1);
+    register(&db, &id, "a").await;
+    let registry = PgExternalAgentRegistry::new(db.clone());
+    let change = async |patch: ExternalAgentPatch| {
+        registry
+            .update(&id, None, &patch, &CredentialChange::Keep, &key_author())
+            .await
+            .expect("update")
+            .record
+            .route_generation
+    };
+    claim_detection(&db).await;
+
+    change(ExternalAgentPatch {
+        health_path: Some(Some("/healthz".to_owned())),
+        ..Default::default()
+    })
+    .await;
+    assert_eq!(detection_state(&db, &id).await, "false false true 1", "a new health path");
+
+    let disabled = change(ExternalAgentPatch {
+        enabled: Some(false),
+        ..Default::default()
+    })
+    .await;
+    assert_eq!(disabled, 2);
+    assert!(!report_detection(&db, &detection(&id, 1, Some(1), "1.0")).await);
+    assert_eq!(detection_state(&db, &id).await, "true false false 1", "due again after the late report");
+
+    assert_eq!(claim_detection(&db).await, [(id.clone(), 2)], "a disabled agent is claimed");
+    let moved = change(ExternalAgentPatch {
+        url: Some("https://agent.example.com/other".to_owned()),
+        ..Default::default()
+    })
+    .await;
+    assert_eq!(detection_state(&db, &id).await, "true false false 3", "due at once after a new URL");
+    assert!(!report_detection(&db, &detection(&id, i64::try_from(moved).unwrap(), Some(2), "1.0")).await, "the old claim");
+    assert_eq!(detected(&db, &id).await, None);
+
+    registry.archive(&id, &key_author()).await.expect("archive");
+    assert_eq!(detection_state(&db, &id).await, "false true false 3");
+    assert_eq!(claim_detection(&db).await, []);
 }

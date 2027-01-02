@@ -74,7 +74,8 @@
 # [external_agents]
 # max_per_org = 50          # 1 to 500, the most active external agents of one organization
 # health_period_secs = 60   # 10 to 3600, from the claim of a health probe to the next due time
-# claim_secs = 60           # 10 to 3600, the length of a claim of a health probe
+# claim_secs = 60           # 10 to 3600, the length of a claim of a probe
+# detection_period_secs = 86400   # 3600 to 604800, from a stored framework detection to the next detection probe
 # The public key of the gateway (32 bytes), to seal the credential of an external agent.
 # recipient_public_key_file = "/etc/paigasus/model-credentials/public-key"
 

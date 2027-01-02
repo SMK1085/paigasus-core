@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! The probe worker of the external agents (SMA-1047, spec section 7.2): one task for each replica.
+//! The probe worker of the external agents (SMA-1047, spec section 7.2): one task for each replica and for
+//! each probe kind. So the slow detection probes (SMA-1052) never take a place of a health probe.
 //!
 //! It claims only as many rows as it has free probe places. So each claimed row starts its probe at once,
 //! and no replica holds work that it does not do. Each result goes to the report task when its probe ends.
@@ -14,7 +15,7 @@ use tokio::task::{JoinError, JoinSet};
 use tokio::time::Instant;
 
 use crate::application::agent_reports::ReportSender;
-use crate::domain::agent_probe::{AgentObservations, AgentProber, ClaimedWork, Observation, ObservationReport, ProbeResult, ProbeWork};
+use crate::domain::agent_probe::{AgentObservations, AgentProber, ClaimedWork, ObservationReport, ProbeEnd, ProbeKind, ProbeWork};
 use crate::domain::agent_routes::AgentSourceError;
 
 /// The rows of one claim at most.
@@ -41,6 +42,7 @@ pub struct ProbeWorkerSettings {
 pub struct ProbeWorker {
     source: Arc<dyn AgentObservations>,
     prober: Arc<dyn AgentProber>,
+    kind: ProbeKind,
     reports: ReportSender,
     settings: ProbeWorkerSettings,
     // Each flag gives one log line for a state, not one for each claim.
@@ -54,6 +56,7 @@ impl ProbeWorker {
     pub fn new(source: Arc<dyn AgentObservations>, prober: Arc<dyn AgentProber>, reports: ReportSender, settings: ProbeWorkerSettings) -> Self {
         Self {
             source,
+            kind: prober.kind(),
             prober,
             reports,
             settings,
@@ -72,7 +75,7 @@ impl ProbeWorker {
         let mut next = Instant::now() + self.settings.first_delay_max.mul_f64(rand::random::<f64>());
         loop {
             while let Some(done) = probes.try_join_next() {
-                ended(done);
+                ended(self.kind, done);
             }
             if self.reports.is_closed() {
                 return;
@@ -90,14 +93,14 @@ impl ProbeWorker {
                 let max = free.min(MAX_CLAIM);
                 let answer = tokio::select! {
                     _ = shutdown.changed() => return,
-                    answer = self.source.claim(u32::try_from(max).unwrap_or(u32::MAX)) => answer,
+                    answer = self.source.claim(self.kind, u32::try_from(max).unwrap_or(u32::MAX)) => answer,
                 };
                 (full, next) = self.start(max, started, answer, &mut probes);
                 continue;
             }
             tokio::select! {
                 _ = shutdown.changed() => return,
-                Some(done) = probes.join_next(), if !probes.is_empty() => ended(done),
+                Some(done) = probes.join_next(), if !probes.is_empty() => ended(self.kind, done),
                 () = tokio::time::sleep_until(next), if free > 0 => {}
             }
         }
@@ -107,7 +110,10 @@ impl ProbeWorker {
         if !self.not_ready {
             self.not_ready = true;
             pause("not_ready");
-            tracing::warn!("the gateway cannot probe the external agents: it did not resolve each server name that it must refuse yet");
+            tracing::warn!(
+                kind = self.kind.as_str(),
+                "the gateway cannot probe the external agents: it did not resolve each server name that it must refuse yet"
+            );
         }
     }
 
@@ -115,21 +121,23 @@ impl ProbeWorker {
     /// the next tick.
     fn start(&mut self, max: usize, started: Instant, answer: Result<ClaimedWork, AgentSourceError>, probes: &mut JoinSet<()>) -> (bool, Instant) {
         let next = started + self.settings.tick;
+        let kind = self.kind;
         let claimed = match answer {
             Ok(claimed) => claimed,
             Err(error) => {
-                claim("failed");
+                claim(kind, "failed");
                 if error != AgentSourceError::Unsupported {
                     // The text of the error holds a gRPC code or a config key: no address and no path.
-                    tracing::warn!(%error, "the claim of the agent probes failed");
+                    tracing::warn!(kind = kind.as_str(), %error, "the claim of the agent probes failed");
                     return (false, next);
                 }
                 if !self.unimplemented {
                     self.unimplemented = true;
                     pause("host_unimplemented");
                     tracing::warn!(
+                        kind = kind.as_str(),
                         pause_secs = self.settings.host_pause.as_secs(),
-                        "the agent host does not serve ClaimAgentProbes: it is older than this gateway. The gateway makes no health probe in the pause"
+                        "the agent host does not serve ClaimAgentProbes: it is older than this gateway. The gateway makes no probe in the pause"
                     );
                 }
                 return (false, started + self.settings.host_pause);
@@ -137,10 +145,11 @@ impl ProbeWorker {
         };
         self.unimplemented = false;
         let full = claimed.returned >= max;
-        claim(if full { "full" } else { "ok" });
+        claim(kind, if full { "full" } else { "ok" });
         if !self.warned_short_claim && claimed.claim <= self.settings.probe_limit.saturating_add(CLAIM_MARGIN) {
             self.warned_short_claim = true;
             tracing::warn!(
+                kind = kind.as_str(),
                 claim_secs = claimed.claim.as_secs(),
                 "the claim of the agent host is short: a second replica can claim an agent while the first probe runs"
             );
@@ -152,7 +161,7 @@ impl ProbeWorker {
             count += 1;
         }
         // The rows that the gateway cannot probe.
-        probed("skipped", claimed.returned.saturating_sub(count) as u64);
+        probed(kind, "skipped", claimed.returned.saturating_sub(count) as u64);
         // A full claim with no usable row waits for the tick. Else a defect of the host makes a loop with no pause.
         (full && usable, next)
     }
@@ -160,43 +169,39 @@ impl ProbeWorker {
 
 /// One probe and its report. The probe keeps its place until its report is in the queue.
 async fn probe_one(prober: Arc<dyn AgentProber>, reports: ReportSender, work: ProbeWork) {
-    let started = Instant::now();
-    let result = match prober.probe(&work).await {
-        ProbeResult::Reachable => Ok(()),
-        ProbeResult::NotReachable(failure) => Err(failure),
-        // A fault of the gateway is not a result about the agent.
-        ProbeResult::GatewayNotReady => {
-            probed("skipped", 1);
-            return;
-        }
-    };
-    metrics::histogram!(names::GATEWAY_AGENT_PROBE_DURATION_SECONDS).record(started.elapsed().as_secs_f64());
-    probed(if result.is_ok() { "reachable" } else { "not_reachable" }, 1);
-    tracing::debug!(agent = %work.agent_id, result = result.err().map_or("reachable", |failure| failure.code()), "agent probe ended");
+    let (kind, started) = (prober.kind(), Instant::now());
+    let end = prober.probe(&work).await;
+    probed(kind, end.result, 1);
+    // A fault of the gateway is not a probe of the agent.
+    if end != ProbeEnd::SKIPPED {
+        metrics::histogram!(names::GATEWAY_AGENT_PROBE_DURATION_SECONDS, "kind" => kind.as_str()).record(started.elapsed().as_secs_f64());
+        tracing::debug!(kind = kind.as_str(), agent = %work.agent_id, result = end.code, "agent probe ended");
+    }
+    let Some(observation) = end.observation else { return };
     reports
         .send(ObservationReport {
             org: work.org,
             agent_id: work.agent_id,
             generation: work.generation,
-            observation: Observation::Health { claim_id: work.claim_id, result },
+            observation,
         })
         .await;
 }
 
 /// A probe task ended. A panic frees the place too, and the line does not hold the text of the panic.
-fn ended(done: Result<(), JoinError>) {
+fn ended(kind: ProbeKind, done: Result<(), JoinError>) {
     if done.is_err_and(|error| error.is_panic()) {
-        probed("skipped", 1);
-        tracing::error!("a health probe of an external agent panicked");
+        probed(kind, "skipped", 1);
+        tracing::error!(kind = kind.as_str(), "a probe of an external agent panicked");
     }
 }
 
-fn probed(result: &'static str, count: u64) {
-    metrics::counter!(names::GATEWAY_AGENT_PROBES_TOTAL, "result" => result).increment(count);
+fn probed(kind: ProbeKind, result: &'static str, count: u64) {
+    metrics::counter!(names::GATEWAY_AGENT_PROBES_TOTAL, "kind" => kind.as_str(), "result" => result).increment(count);
 }
 
-fn claim(result: &'static str) {
-    metrics::counter!(names::GATEWAY_AGENT_PROBE_CLAIMS_TOTAL, "result" => result).increment(1);
+fn claim(kind: ProbeKind, result: &'static str) {
+    metrics::counter!(names::GATEWAY_AGENT_PROBE_CLAIMS_TOTAL, "kind" => kind.as_str(), "result" => result).increment(1);
 }
 
 /// Count the end of a task of the probe or of the reports that no shutdown asked for.
@@ -220,7 +225,7 @@ mod tests {
 
     use super::*;
     use crate::application::agent_reports::{ReportTimes, report_queue, run_reports};
-    use crate::domain::agent_probe::{ClaimedWork, ProbeFailure};
+    use crate::domain::agent_probe::{ClaimedWork, Observation, ProbeFailure, ProbeResult};
     use crate::test_support::{Claim, FakeObservations, ORG_A};
 
     /// What one probe of the fake does.
@@ -235,6 +240,7 @@ mod tests {
     type Script = Box<dyn Fn(&ProbeWork) -> Behave + Send + Sync>;
 
     struct FakeProber {
+        kind: ProbeKind,
         ready: AtomicBool,
         script: Script,
         released: Semaphore,
@@ -251,14 +257,18 @@ mod tests {
 
     #[async_trait::async_trait]
     impl AgentProber for FakeProber {
+        fn kind(&self) -> ProbeKind {
+            self.kind
+        }
+
         fn ready(&self) -> bool {
             self.ready.load(Ordering::SeqCst)
         }
 
-        async fn probe(&self, work: &ProbeWork) -> ProbeResult {
+        async fn probe(&self, work: &ProbeWork) -> ProbeEnd {
             self.open.fetch_add(1, Ordering::SeqCst);
             let _open = Open(Arc::clone(&self.open));
-            match (self.script)(work) {
+            let result = match (self.script)(work) {
                 Behave::Now(result) => result,
                 Behave::After(time, result) => {
                     tokio::time::sleep(time).await;
@@ -269,7 +279,8 @@ mod tests {
                     ProbeResult::Reachable
                 }
                 Behave::Panic => panic!("a probe panics"),
-            }
+            };
+            ProbeEnd::health(work, result)
         }
     }
 
@@ -305,10 +316,15 @@ mod tests {
     }
 
     impl Run {
-        /// The worker and the real report task. `prepare` runs before the first claim.
+        /// The health worker and the real report task. `prepare` runs before the first claim.
         fn start(settings: ProbeWorkerSettings, script: impl Fn(&ProbeWork) -> Behave + Send + Sync + 'static, prepare: impl FnOnce(&FakeObservations, &FakeProber)) -> Self {
+            Self::start_kind(ProbeKind::Health, settings, script, prepare)
+        }
+
+        fn start_kind(kind: ProbeKind, settings: ProbeWorkerSettings, script: impl Fn(&ProbeWork) -> Behave + Send + Sync + 'static, prepare: impl FnOnce(&FakeObservations, &FakeProber)) -> Self {
             let source = Arc::new(FakeObservations::default());
             let prober = Arc::new(FakeProber {
+                kind,
                 ready: AtomicBool::new(true),
                 script: Box::new(script),
                 released: Semaphore::new(0),
@@ -359,7 +375,7 @@ mod tests {
             if let DebugValue::Counter(n @ 1..) = value
                 && key.name().starts_with("gateway_agent_probe")
             {
-                let label = key.labels().next().map(|l| l.value().to_owned()).unwrap_or_default();
+                let label = key.labels().find(|l| l.key() != "kind").map(|l| l.value().to_owned()).unwrap_or_default();
                 out.insert((key.name().to_owned(), label), n);
             }
         }
@@ -639,5 +655,26 @@ mod tests {
         let delays: Vec<Duration> = runs.iter().map(|run| run.source.claims().first().expect("a claim").at - run.start).collect();
         // The delay is random, so the replicas do not all ask at the same moment.
         assert!(delays.iter().any(|delay| *delay != delays[0]), "{delays:?}");
+    }
+
+    /// SMA-1052: each worker claims only its own kind, and its metrics show the kind.
+    #[tokio::test(start_paused = true)]
+    async fn a_worker_claims_only_the_kind_of_its_prober() {
+        for kind in [ProbeKind::Health, ProbeKind::Detection] {
+            let recorder = DebuggingRecorder::new();
+            let snapshotter = recorder.snapshotter();
+            let _recorder = metrics::set_default_local_recorder(&recorder);
+            let run = Run::start_kind(kind, settings(4), reachable, |source, _| source.add_due([row(1)]));
+            run.until(5).await;
+            assert_eq!(run.source.claims().iter().map(|c| c.kind).collect::<Vec<_>>(), [kind]);
+            let kinds: std::collections::BTreeSet<_> = snapshotter
+                .snapshot()
+                .into_vec()
+                .into_iter()
+                .filter(|(key, _, _, value)| key.key().name().starts_with("gateway_agent_probe") && !matches!(value, DebugValue::Counter(0)))
+                .map(|(key, ..)| key.key().labels().find(|l| l.key() == "kind").expect("the label").value().to_owned())
+                .collect();
+            assert_eq!(kinds, [kind.as_str().to_owned()].into());
+        }
     }
 }

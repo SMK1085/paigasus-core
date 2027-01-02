@@ -41,10 +41,10 @@ change with each release. "Captured" means that the fixture comes from the SMA-1
 
 | Rule | Signal | Framework | Confidence | Fixture | Known limits |
 | -- | -- | -- | -- | -- | -- |
-| `helikon.marker` | `/.well-known/paigasus-helikon.json` has `framework: "helikon"` | helikon | high | synthetic | No release of Helikon sends it yet (SMA-1055). |
+| `helikon.marker` | `/.well-known/paigasus-helikon.json` has `framework: "helikon"` | helikon | high | synthetic | Helikon has it since `paigasus-helikon-core` 0.9.14 (SMA-1055). |
 | `helikon.openapi.title` | OpenAPI `info.title` is "Paigasus Helikon Agent Server" | helikon | high | synthetic | Only the runs server with the feature `openapi` has the document. A developer can change the title. |
-| `helikon.openapi.version-extension` | OpenAPI `info.x-paigasus-helikon-version` | helikon | high | synthetic | Not released yet (SMA-1055). |
-| `helikon.card.extension` | Card extension `https://paigasus.io/extensions/helikon/v1` | helikon | high | synthetic | Not released yet (SMA-1055). |
+| `helikon.openapi.version-extension` | OpenAPI `info.x-paigasus-helikon-version` | helikon | high | synthetic | Helikon has it since `paigasus-helikon-core` 0.9.14 (SMA-1055). |
+| `helikon.card.extension` | Card extension `https://paigasus.io/extensions/helikon/v1` | helikon | high | synthetic | Helikon has it since `paigasus-helikon-core` 0.9.14 (SMA-1055). |
 | `langgraph.openapi.title` | OpenAPI `info.title` is "LangSmith Agent Server" | langgraph | high | synthetic | Read in `langgraph-api` 0.20.7. A proxy can change it. |
 | `langgraph.info.py-version` | `/info` has `langgraph_py_version` | langgraph | high | synthetic | Read in `langgraph-api` 0.20.7. An authenticated server answers 401 to the probe. |
 | `strands.paths.ping-openapi-docs` | `/ping`, `/openapi.json`, `/docs` answer, `/health` gives 404 | strands | medium | captured | A FastAPI service with a `/ping` route looks the same. |
@@ -58,7 +58,7 @@ change with each release. "Captured" means that the fixture comes from the SMA-1
 | `strands.agui.error.pending-interrupts` | `RUN_ERROR` code `PENDING_INTERRUPTS` | strands | medium | captured | The code is not specific. |
 | `strands.agui.interrupt.approved-flag` | `RUN_FINISHED` with an interrupt for each tool call | strands | medium | captured | It suggests the approval format `approved-flag`. |
 | `langgraph.agui.interrupt.decisions-list` | One `CUSTOM on_interrupt` with `action_requests` and `review_configs` | langgraph | medium | captured | It suggests the approval format `decisions-list`. |
-| `helikon.user-agent` | Model call token `paigasus-helikon/<version>` | helikon | medium | synthetic | Helikon sends no such token yet (SMA-1055). |
+| `helikon.user-agent` | Model call token `paigasus-helikon/<version>` | helikon | medium | synthetic | Helikon has it since `paigasus-helikon-core` 0.9.14 (SMA-1055). |
 | `strands.user-agent` | Model call token `strands-agents/<version>` | strands | medium | captured | Only on the Anthropic format. |
 | `strands.user-agent.ts` | Model call token `strands-agents-ts-sdk` | strands | medium | synthetic | The token was not verified. |
 | `langchain.user-agent.anthropic` | Model call token `langchain-anthropic/<version>` | langchain | medium | captured | LangGraph sends the same token. |

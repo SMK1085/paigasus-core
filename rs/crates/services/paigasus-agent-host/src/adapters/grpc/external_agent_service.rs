@@ -9,7 +9,7 @@ use std::sync::Arc;
 use jiff::Timestamp;
 use paigasus_agent_host_core::external_agent::{
     ChangeAction, ChangeCredential, ChangeRecord, ClaimedProbe, CredentialReport, CredentialResult, EntryPath, ExternalAgentFields, ExternalAgentPatch, ExternalAgentProtocol, HealthReport,
-    HealthResult, OrgRouteChange, ProbeFailure, Reachability, ResealCandidate, ResealWrite, RouteCursor, RouteRecord, SealedBlob, UrlChange,
+    HealthResult, OrgRouteChange, ProbeFailure, ProbeKind, Reachability, ResealCandidate, ResealWrite, RouteCursor, RouteRecord, SealedBlob, UrlChange,
 };
 use paigasus_agent_host_core::framework::{
     DetectedFramework, FrameworkConfidence, FrameworkDetection, FrameworkEvidence, FrameworkPeriod, FrameworkReport, FrameworkSignal, FrameworkSource, effective,
@@ -349,17 +349,28 @@ fn candidate_message(candidate: ResealCandidate) -> pb::ExternalAgentCredentialT
     }
 }
 
-/// SMA-1047: may the host return health probes? An empty list means health only. A kind that this
-/// binary does not know is ignored.
-fn wants_health(kinds: &[i32]) -> bool {
-    kinds.is_empty() || kinds.contains(&pb::AgentProbeKind::Health.into())
+/// The probe kinds that the host may return. An empty list means health only (SMA-1047). A kind that
+/// this binary does not know is ignored. Health comes first, because it has the shorter period.
+fn kinds_of(kinds: &[i32]) -> Vec<ProbeKind> {
+    if kinds.is_empty() {
+        return vec![ProbeKind::Health];
+    }
+    [ProbeKind::Health, ProbeKind::Detection].into_iter().filter(|kind| kinds.contains(&kind_number(*kind))).collect()
+}
+
+fn kind_number(kind: ProbeKind) -> i32 {
+    match kind {
+        ProbeKind::Health => pb::AgentProbeKind::Health,
+        ProbeKind::Detection => pb::AgentProbeKind::Detection,
+    }
+    .into()
 }
 
 fn probe_message(probe: ClaimedProbe) -> pb::AgentProbe {
     pb::AgentProbe {
         agent_prn: probe.agent.as_prn().canonical(),
         org_prn: org_prn(probe.agent.org()),
-        kind: pb::AgentProbeKind::Health.into(),
+        kind: kind_number(probe.kind),
         url: probe.url,
         health_path: probe.health_path.unwrap_or_default(),
         protocol: protocol_number(probe.protocol),
@@ -383,8 +394,13 @@ fn failure_of(failure: i32, http_status: u32) -> Option<ProbeFailure> {
     }
 }
 
-/// `None` is an entry that is not valid. The first claim of an agent has the id 1. An agent with no
-/// claim has the stored sequence 0, so an id below 1 must not get to the store.
+/// The sequence of a claim. The first claim of an agent has the id 1. An agent with no claim has the
+/// stored sequence 0, so an id below 1 must not get to the store.
+fn claim_seq_of(claim_id: &str) -> Option<i64> {
+    claim_id.parse().ok().filter(|seq| *seq > 0)
+}
+
+/// `None` is an entry that is not valid.
 fn health_report_of(agent: Option<AgentId>, route_generation: i64, health: &pb::AgentHealthObservation) -> Option<HealthReport> {
     let result = if health.reachable {
         HealthResult::Reachable
@@ -394,7 +410,7 @@ fn health_report_of(agent: Option<AgentId>, route_generation: i64, health: &pb::
     Some(HealthReport {
         agent: agent?,
         route_generation,
-        claim_seq: health.claim_id.parse::<i64>().ok().filter(|seq| *seq > 0)?,
+        claim_seq: claim_seq_of(&health.claim_id)?,
         result,
     })
 }
@@ -412,7 +428,7 @@ fn credential_report_of(agent: Option<AgentId>, route_generation: i64, credentia
     })
 }
 
-/// `None` is an entry with an unknown number in an enum. The application service checks the text. The
+/// `None` is an entry with an unknown number in an enum, or with a claim that is not valid. The application service checks the text. The
 /// host sets the time of the evidence, so it ignores `observe_time`.
 fn framework_report_of(agent: Option<AgentId>, route_generation: i64, framework: &pb::AgentFrameworkObservation) -> Option<FrameworkReport> {
     let confidence = match pb::AgentFrameworkConfidence::try_from(framework.confidence).ok()? {
@@ -438,6 +454,7 @@ fn framework_report_of(agent: Option<AgentId>, route_generation: i64, framework:
     Some(FrameworkReport {
         agent: agent?,
         route_generation,
+        claim_seq: if framework.claim_id.is_empty() { None } else { Some(claim_seq_of(&framework.claim_id)?) },
         detected: DetectedFramework {
             framework: framework.framework.clone(),
             version: (!framework.version.is_empty()).then(|| framework.version.clone()),
@@ -654,7 +671,7 @@ impl AgentRouteService for AgentRouteGrpcSlot {
 
     async fn claim_agent_probes(&self, request: Request<pb::ClaimAgentProbesRequest>) -> Result<Response<pb::ClaimAgentProbesResponse>, Status> {
         self.call("ClaimAgentProbes", request, |routes, caller, m| async move {
-            let probes = routes.claim_probes(&caller, m.max, wants_health(&m.kinds)).await?;
+            let probes = routes.claim_probes(&caller, m.max, &kinds_of(&m.kinds)).await?;
             Ok(pb::ClaimAgentProbesResponse {
                 probes: probes.into_iter().map(probe_message).collect(),
                 claim_secs: routes.claim_secs(),

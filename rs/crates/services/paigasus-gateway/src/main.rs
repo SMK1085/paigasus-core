@@ -660,20 +660,23 @@ fn describe_gateway_metrics() {
     );
     describe_counter!(
         names::GATEWAY_AGENT_PROBES_TOTAL,
-        "Health probes of external agents that ended, labeled by result (reachable, not_reachable, skipped) (SMA-1047)."
+        "Probes of external agents that ended, labeled by kind (health, detection) and result (health: reachable, not_reachable, skipped; detection: identified, unknown, incomplete, skipped) (SMA-1047, SMA-1052)."
     );
     describe_counter!(
         names::GATEWAY_AGENT_PROBE_WORKER_PAUSES_TOTAL,
-        "Starts of a state with no health probe, labeled by reason (not_ready, host_unimplemented, task_ended) (SMA-1047)."
+        "Starts of a state in which a probe worker makes no claim, labeled by reason (not_ready, host_unimplemented, task_ended) (SMA-1047)."
     );
-    describe_histogram!(names::GATEWAY_AGENT_PROBE_DURATION_SECONDS, "Seconds of one health probe of an external agent (SMA-1047).");
+    describe_histogram!(
+        names::GATEWAY_AGENT_PROBE_DURATION_SECONDS,
+        "Seconds of one probe of an external agent, labeled by kind (health, detection) (SMA-1047, SMA-1052)."
+    );
     describe_counter!(
         names::GATEWAY_AGENT_PROBE_CLAIMS_TOTAL,
-        "Claims of probe work at the agent host, labeled by result (ok, full, failed) (SMA-1047)."
+        "Claims of probe work at the agent host, labeled by kind (health, detection) and result (ok, full, failed) (SMA-1047, SMA-1052)."
     );
     describe_counter!(
         names::GATEWAY_AGENT_OBSERVATION_REPORTS_TOTAL,
-        "Observations of external agents for the agent host, labeled by kind (health, credential) and result (sent, failed, held_back, dropped) (SMA-1047)."
+        "Observations of external agents for the agent host, labeled by kind (health, credential, framework) and result (sent, failed, held_back, dropped) (SMA-1047, SMA-1052)."
     );
     describe_counter!(
         names::GATEWAY_TOOL_HISTORY_STORE_ERRORS_TOTAL,

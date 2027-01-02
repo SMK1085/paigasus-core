@@ -226,9 +226,10 @@ changes the credential result: only a real call does.
 
 | Setting in `[agents.probe]` | Default | Effect |
 |---|---|---|
-| `enabled` | `true` | With `false`, the gateway makes no probe. It still reports the credential result of real calls. |
-| `max_parallel` | 16 | The most probes that are open at the same time. Range 1 to 64. |
-| `timeout_ms` | 5000 | The time limit of one probe. Range 500 to 30000. |
+| `enabled` | `true` | With `false`, the gateway makes no health probe and no [detection probe](#the-detection-of-the-framework). It still reports the credential result of real calls. |
+| `max_parallel` | 16 | The most health probes that are open at the same time. Range 1 to 64. |
+| `timeout_ms` | 5000 | The time limit of one health probe. Range 500 to 30000. |
+| `detection` | `true` | With `false`, the gateway makes no detection probe. The stored results stay. |
 
 Each replica has its own places. A replica claims only as many agents as it has free places, so each claimed
 probe starts at once. With the default values and agents that all end at the time limit, one replica completes
@@ -282,6 +283,47 @@ that call as `failed` in `gateway_agent_observation_reports_total` and drops it,
 sends a dropped credential result again only after the 60 s, and only when another call gives it. So
 accepted, refused, accepted in 60 s gives three reports when the stored result is "not known", and two when it is
 "accepted". A call never waits for a report.
+
+### The detection of the framework
+
+The gateway also finds out which framework an agent uses (SMA-1052). **The result is for display only.** It never
+changes a route, a grant, a limit or a request to IAM. A framework that an admin set stays the shown value.
+
+One detection sends at most 10 requests, one after the other. Each one is a `GET` with no credential, at the
+origin of the URL of the agent, under the same address rules as a call:
+
+- `/.well-known/paigasus-helikon.json`, `/openapi.json`, `/info`, `/.well-known/agent-card.json` and
+  `/.well-known/agent.json`. The gateway reads at most 256 KiB of each body. A larger body gives no signal.
+- `/ping`, `/health`, `/docs`, `/ok` and `/version`. The gateway reads only the status.
+
+Each request has a time limit of 5 s. The gateway follows no redirect, and it calls no URL from an answer. A
+replica makes at most 4 detections at the same time. They take no place of a health probe.
+
+**The agent host says when an agent is due.** That is after the registration, after a change of the URL, and one
+time in `external_agents.detection_period_secs` of the agent host (default 86400 s, plus or minus 10 %). So an
+agent normally gets 10 detection requests in a day.
+
+**A short fault does not change a good result.** A connection fault, a time limit, a refused address or the status
+408, 429, 502, 503 or 504 ends the detection. The gateway then reports only a signal with a high confidence
+that came before the fault. Without one it sends no report, the stored result stays, and the agent is due again
+after about one hour. An agent that is down gets one detection request in each hour. An agent that always fails at
+one of the last paths gets up to about 270 detection requests in a day. Each other status is a final answer. So an
+agent that answers each path, and that matches no rule, gets the result "unknown" also when it had a different
+result before.
+
+The report holds the identifier of each rule that matched, and a version or a fixed text. It holds no document
+of the agent. Each report replaces the stored result, so one report holds all signals of one detection.
+
+| Gateway | Agent host | Effect |
+|---|---|---|
+| with the detection | with the detection | The gateway detects and reports. |
+| with the detection | 0.13.0 and earlier, with the probe calls | The agent host gives no detection work. The health probe works as before. |
+| with the detection | with no probe calls | The gateway asks again after 300 s, as for the health probe. Calls work as before. |
+| 0.17.0 and earlier | with the detection | The gateway asks only for health probes. There is no detection. |
+
+Deploy the agent host first. Its migration `m0021` has a rollback in the README of the agent host. Before a rollback
+of the gateway to 0.17.0 or earlier, remove the key `agents.probe.detection` when it is set: an older gateway does not
+start with a key that it does not know.
 
 ### Metrics, faults and the rollout
 

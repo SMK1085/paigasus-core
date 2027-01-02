@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! The probe work of the gateway: claim the agents that are due for a health probe, and store what
-//! the gateway observed (SMA-1047 spec 5.3 and 5.4). The registry owns the fence of each report.
+//! The probe work of the gateway: claim the agents that are due for a health probe (SMA-1047) or for a
+//! detection probe (SMA-1052), and store what the gateway observed. The registry owns the fence of each report.
 //!
 //! **The right** is `ReportAgentObservations` at Root, for the two calls. See [`AgentRoutes`].
 
-use paigasus_agent_host_core::external_agent::{ClaimedProbe, CredentialReport, HealthReport};
+use std::time::Duration;
+
+use paigasus_agent_host_core::external_agent::{ClaimedProbe, CredentialReport, HealthReport, ProbeKind, ProbeTiming};
 use paigasus_agent_host_core::framework::FrameworkReport;
 use paigasus_observability::names;
 
@@ -17,6 +19,11 @@ use crate::application::auth::{Caller, REPORT_AGENT_OBSERVATIONS_ACTION, authori
 pub const MAX_CLAIM: u32 = 50;
 /// The most entries of one report.
 pub const MAX_REPORTS: usize = 100;
+
+/// The time from a claim of a detection probe to the next due time, before the jitter, when no report
+/// comes. The gateway sends no report when the agent did not give a full answer. So this time limits the
+/// requests to an agent that is not reachable. A stored report sets the longer `detection_period_secs`.
+const DETECTION_RETRY: Duration = Duration::from_secs(3600);
 
 /// One entry of a report. `None` is an entry that the transport cannot read.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -59,22 +66,32 @@ pub struct ReportCounts {
 }
 
 impl AgentRoutes {
-    /// Claim at most `max` agents of all organizations whose health probe is due, and never more than
-    /// [`MAX_CLAIM`].
-    ///
-    /// `health` is false when the caller names only other probe kinds. Then nothing is claimed.
-    pub async fn claim_probes(&self, caller: &Caller, max: u32, health: bool) -> Result<Vec<ClaimedProbe>, AdminError> {
+    /// Claim at most `max` probes of these kinds that are due, over all organizations, and never more
+    /// than [`MAX_CLAIM`]. The kinds are in order of their priority.
+    pub async fn claim_probes(&self, caller: &Caller, max: u32, kinds: &[ProbeKind]) -> Result<Vec<ClaimedProbe>, AdminError> {
         authorize_root(self.iam.as_ref(), caller, REPORT_AGENT_OBSERVATIONS_ACTION).await?;
-        let max = max.min(MAX_CLAIM);
-        if !health || max == 0 {
-            return Ok(Vec::new());
+        let max = max.min(MAX_CLAIM) as usize;
+        let mut probes = Vec::new();
+        for kind in kinds {
+            let free = max - probes.len();
+            if free == 0 {
+                break;
+            }
+            let timing = match kind {
+                ProbeKind::Health => self.timing,
+                ProbeKind::Detection => ProbeTiming {
+                    period: DETECTION_RETRY,
+                    claim: self.timing.claim,
+                },
+            };
+            let claim = self.registry.claim_probes(*kind, free as u32, timing).await?;
+            // A claim with no row has no age. The gauge then keeps its value.
+            if let (ProbeKind::Health, Some(age)) = (kind, claim.oldest_due_age) {
+                metrics::gauge!(names::AGENT_HOST_AGENT_PROBE_LAG_SECONDS).set(age.as_secs_f64());
+            }
+            probes.extend(claim.probes);
         }
-        let claim = self.registry.claim_health_probes(max, self.timing).await?;
-        // A claim with no row has no age. The gauge then keeps its value.
-        if let Some(age) = claim.oldest_due_age {
-            metrics::gauge!(names::AGENT_HOST_AGENT_PROBE_LAG_SECONDS).set(age.as_secs_f64());
-        }
-        Ok(claim.probes)
+        Ok(probes)
     }
 
     /// The length of a claim in full seconds.
@@ -130,6 +147,6 @@ impl AgentRoutes {
             tracing::warn!(%agent, field, "a framework report breaks a limit, so the host refuses it");
             return Ok(false);
         }
-        Ok(self.registry.report_framework(report).await?)
+        Ok(self.registry.report_framework(report, self.detection_period).await?)
     }
 }
