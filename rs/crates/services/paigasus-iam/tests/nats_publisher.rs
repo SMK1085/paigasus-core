@@ -211,17 +211,25 @@ async fn distinct_ids_are_not_deduped() {
     assert_eq!(stream_info(&url).await.state.messages, 2);
 }
 
-/// SMA-488: a live stream window narrower than the `beyond_dedup_window` label's constant warns
-/// at connect. The stream is fresh, so its live window is the configured 400s.
+/// SMA-488: the warning at connect reads the LIVE stream's window, not the config. The stream
+/// exists with a 24h window and the config keeps the 3600s default, which the
+/// `beyond_dedup_window` label's constant agrees with — so only the live value can warn.
 #[tokio::test]
-async fn a_narrow_live_duplicate_window_warns_at_connect() {
+async fn a_live_duplicate_window_wider_than_the_config_warns_at_connect() {
     let Some((_node, url)) = start_nats().await else { return };
+    let js = jetstream::new(async_nats::connect(&url).await.unwrap());
+    js.create_stream(jetstream::stream::Config {
+        name: "IAM_EVENTS".to_string(),
+        subjects: vec!["iam.>".to_string()],
+        storage: jetstream::stream::StorageType::File,
+        duplicate_window: Duration::from_secs(86_400),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+
     let (logs, _logs_guard) = paigasus_logging::test_support::capture_logs();
-    let config = PublisherConfig {
-        duplicate_window_secs: 400,
-        ..cfg(&url)
-    };
-    NatsEventPublisher::connect(&config).await.expect("connect");
+    NatsEventPublisher::connect(&cfg(&url)).await.expect("a wider live window is accepted");
     let text = logs.text();
     assert!(text.contains("beyond_dedup_window"), "{text}");
 }
