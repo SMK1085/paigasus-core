@@ -199,7 +199,8 @@ for a connect failure, or for a call that ended before the request left.
 
 - The organization, team, project, API key, request ID and correlation ID are those of the request
   that caused the call. "Parent call" names the record of that request.
-- There is no person. So a member who reads only their own calls sees no system call.
+- There is no person. So a member who reads only their own calls sees no system call. See "Erase
+  one principal" for what this means for an erase.
 - The model is `judge.model`, with no control character. A name above 128 bytes is recorded cut to
   128 bytes, between two characters. This is the limit of the model filter. The judge itself gets
   the full name. The provider is `openai_compatible`.
@@ -561,23 +562,61 @@ COMMIT;
 
 ### Erase one principal
 
-The order is important: the first statement reads the API keys of the principal before the rows go
-away.
+A principal is a person or a service account. A judge record holds no principal. The procedure finds
+the judge records of a principal in two ways:
+
+- by "Parent call": the model records of the principal. So it reads them before it deletes them.
+- by API key: the keys of a service account. This also finds the calls of the agent host, which have
+  no parent call, and the judge records whose parent call is not in the store.
+
+**Before you run it:**
+
+1. Stop the calls of the principal, and then wait some minutes. A judge record is written before the
+   record of the request that caused it. A judge record that arrives after the erase of its parent
+   call cannot be found again by "Parent call".
+2. For a service account, list its keys in IAM: `ServiceAccountService/ListApiKeys`, or
+   `GET /v1/service-accounts/{sa}/api-keys`. Read each page of the list. It holds revoked keys too.
+   Put the `id` of each key into `keys`, with commas: `'{<id>,<id>}'`. The records alone do not name
+   each key. A key that only screens calls of the agent host has no model record.
+3. For a person, keep `keys` as `'{}'`. A person has no API key.
+
+Give only keys of this principal. The procedure removes all records and sums of each key.
 
 ```sql
 \set org '00000000-0000-0000-0000-000000000000'
 \set principal 'prn:pgs:iam:::principal/00000000-0000-0000-0000-000000000000'
+\set keys '{}'
 BEGIN;
-DELETE FROM usage_label WHERE org_id = :'org' AND kind = 'api_key' AND id IN (
-    SELECT api_key_id::text FROM usage_record WHERE org_id = :'org' AND principal_prn = :'principal' AND api_key_id IS NOT NULL
+CREATE TEMPORARY TABLE erased_key ON COMMIT DROP AS
+    SELECT unnest(:'keys'::uuid[]) AS id
     UNION
-    SELECT api_key_id::text FROM usage_hourly WHERE org_id = :'org' AND principal_prn = :'principal' AND api_key_id IS NOT NULL
+    SELECT api_key_id FROM usage_record WHERE org_id = :'org' AND principal_prn = :'principal' AND api_key_id IS NOT NULL
+    UNION
+    SELECT api_key_id FROM usage_hourly WHERE org_id = :'org' AND principal_prn = :'principal' AND api_key_id IS NOT NULL;
+DELETE FROM usage_record WHERE org_id = :'org' AND kind = 'judge' AND (
+    parent_id IN (SELECT id FROM usage_record WHERE org_id = :'org' AND principal_prn = :'principal')
+    OR api_key_id IN (SELECT id FROM erased_key)
 );
+DELETE FROM usage_label  WHERE org_id = :'org' AND kind = 'api_key' AND id IN (SELECT id::text FROM erased_key);
 DELETE FROM usage_label  WHERE org_id = :'org' AND kind = 'service_account' AND id = :'principal';
 DELETE FROM usage_record WHERE org_id = :'org' AND principal_prn = :'principal';
-DELETE FROM usage_hourly WHERE org_id = :'org' AND principal_prn = :'principal';
+DELETE FROM usage_hourly WHERE org_id = :'org' AND (principal_prn = :'principal' OR api_key_id IN (SELECT id FROM erased_key));
 COMMIT;
 ```
+
+**What stays, and why:**
+
+- **A person who used an API key.** The key belongs to a service account, and no record names the
+  person. So the erase of a person does not remove these calls. To remove them, erase the service
+  account. This also removes the calls of each other user of its keys.
+- **Screens of the agent host.** Such a judge record holds the key of the agent host, and no person.
+  The erase of a person does not remove it.
+- **Hourly sums of the judge calls of a person.** A judge sum has no principal and, for a person, no
+  key. It adds the calls of all persons of the organization in that hour. So it cannot be split.
+- **A judge record of a person whose parent call is not in the store.** The parent can be lost, or
+  the retention removed its month one month earlier. This record holds no person and no key. It
+  holds the organization, the time, the request ID and the correlation ID. It goes away with its
+  month.
 
 `usage_loss` holds no principal, so there is nothing to erase there. `usage_loss_batch` holds only the
 ids of loss writes and their times. It holds no data of an organization or a principal.

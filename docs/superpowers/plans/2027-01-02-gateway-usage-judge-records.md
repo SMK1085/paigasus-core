@@ -227,7 +227,7 @@ Each line says: the ruling, why, and the cost to change it.
 | J3 | `id` and `occurred_at` are taken just before the adapter call, and `duration_ms` from the mark. — Between both is only the build of the body. — None. |
 | J4 | A time-out, a transport failure and a dropped call after the send get the prompt estimate. — A model call has the same rule, and the vendor can bill the prompt. — One match arm. |
 | J5 | The judge and the chat endpoint share the reader of the **cached** tokens only. — The chat reader needs `total_tokens`. The judge reader needs prompt and completion. One full reader would change a charge. — None. |
-| J6 | `judge.model` does not go through `clean_model_name`. Control characters are removed, and the name is cut at 256 characters. — The registry rule would change a valid judge name that starts with `@` to "(invalid name)". — One line. |
+| J6 | `judge.model` does not go through `clean_model_name`. Control characters are removed, and the name is cut at 128 bytes, the limit of the read filter (changed after the code review). — The registry rule would change a valid judge name that starts with `@` to "(invalid name)". — One line. |
 | J7 | `GatewayUsageStoreDrops` also fires for `system_shed`. — It means that the store is slow. `refusal_shed` fires it too. — One label matcher. |
 | J8 | In the system view, a key row shows its key prefix as its name. — A judge row has no principal, and the account name of a key comes from the principal. — A real account name needs a change of the store. |
 | J9 | A loss with `system_shed` does not count in a view with no system calls. — Today "About N requests are missing" would count judge rows for a member. Other reasons stay mixed: `usage_loss` has no kind. — One condition. |
@@ -456,7 +456,7 @@ The two functions that exist call the new one with `None`. `main` builds usage a
   - `a_sink_that_panics_does_not_change_the_verdict`.
   - `a_full_queue_does_not_delay_the_verdict`: a real `UsageFanout` over half full. The verdict is equal, and one `system_shed` is counted.
   - `no_canary_reaches_the_record`: put a canary in the message, tool name, arguments and reason. The `Debug` text and each text field of the record do not hold it.
-  - `a_judge_name_is_kept`: `@cf/model` stays. A name with a line break loses it. 300 characters become 256.
+  - `a_judge_name_is_kept`: `@cf/model` stays. A name with a line break loses it. a long name is cut at 128 bytes.
 - [ ] **Step 2: Implement.** `run_one` makes the draft after the cache check, and only with a capture and an attribution. The future owns the draft, so a dropped future drops the draft.
 - [ ] **Step 3: Extend the integration test** `GWT/tool_policy.rs`, near l.3373: a chat request whose answer calls `fetch`, with the judge mock and a memory sink. There are two records. The judge record has the id of the model record as `parent_id`, and the same organization, key and request id. Do this for a stream and for a non-stream answer. The charges are equal with usage on and off.
 - [ ] **Step 4: Mutations.** Remove the `Drop` body, then the send check, then `with_usage` in `build_judge`. Each one must fail a test.
