@@ -1112,6 +1112,8 @@ runs works with the new columns.
 2. Run the block below. The block loses only the schedule of the detection probes. It keeps each
    detection result and each value that an admin set. After a new upgrade, each active agent is due at
    once.
+3. Remove `external_agents.detection_period_secs` and `AGENT_HOST_EXTERNAL_AGENTS__DETECTION_PERIOD_SECS`
+   when they are set. The old binary does not start with a key that it does not know.
 
 The sidecar of the m0020 release waits for `m0020_add_agent_framework`, and it starts after step 2. A
 gateway that runs detection probes works with the old host: it gets no detection work.

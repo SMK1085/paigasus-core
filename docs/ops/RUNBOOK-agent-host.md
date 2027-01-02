@@ -1345,7 +1345,9 @@ this migration, because it is the last one. Do the upgrade in this order:
 An old replica that restarts after m0021 does not start.
 
 **Rollback.** See the README of the agent host, section "Rollback", `#### m0021`. The block loses only the
-schedule. Run the m0021 block before the m0020 block. You can roll back the host and keep the gateway.
+schedule. Run the m0021 block before the m0020 block. Before you start the old host, remove
+`external_agents.detection_period_secs` and `AGENT_HOST_EXTERNAL_AGENTS__DETECTION_PERIOD_SECS` when they are
+set: an old host does not start with a key that it does not know. You can keep the gateway.
 
 #### The credentials of external agents
 
