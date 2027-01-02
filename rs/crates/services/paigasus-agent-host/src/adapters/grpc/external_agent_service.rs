@@ -9,7 +9,7 @@ use std::sync::Arc;
 use jiff::Timestamp;
 use paigasus_agent_host_core::external_agent::{
     ChangeAction, ChangeCredential, ChangeRecord, ClaimedProbe, CredentialReport, CredentialResult, EntryPath, ExternalAgentFields, ExternalAgentPatch, ExternalAgentProtocol, ExternalAgentRecord,
-    HealthReport, HealthResult, ProbeFailure, Reachability, ResealCandidate, ResealWrite, SealedBlob, UrlChange,
+    HealthReport, HealthResult, OrgRouteChange, ProbeFailure, Reachability, ResealCandidate, ResealWrite, RouteCursor, SealedBlob, UrlChange,
 };
 use paigasus_agent_host_core::ids::AgentId;
 use paigasus_proto::paigasus::agents::v1 as pb;
@@ -218,6 +218,23 @@ fn change_message(change: ChangeRecord) -> pb::AgentChange {
     };
     set_time!(message.create_time, change.at);
     message
+}
+
+/// The cursor of a changes request. An empty epoch is no cursor.
+fn route_cursor(request: &pb::ListAgentRouteChangesRequest) -> Result<Option<RouteCursor>, AdminError> {
+    if request.epoch.is_empty() {
+        return Ok(None);
+    }
+    let epoch = Uuid::parse_str(&request.epoch).map_err(|_| invalid("epoch"))?;
+    Ok(Some(RouteCursor { epoch, after_seq: request.after_seq }))
+}
+
+fn org_change_message(change: OrgRouteChange) -> pb::AgentRouteOrgChange {
+    pb::AgentRouteOrgChange {
+        org_prn: org_prn(change.org),
+        seq: change.seq,
+        route_seq: change.route_seq,
+    }
 }
 
 fn route_message(record: ExternalAgentRecord) -> pb::AgentRoute {
@@ -485,9 +502,25 @@ impl ExternalAgentService for ExternalAgentGrpcSlot {
 impl AgentRouteService for AgentRouteGrpcSlot {
     async fn list_agent_routes(&self, request: Request<pb::ListAgentRoutesRequest>) -> Result<Response<pb::ListAgentRoutesResponse>, Status> {
         self.call("ListAgentRoutes", request, |routes, caller, m| async move {
-            let items = routes.list(&caller, org_of(&m.org_prn)?, m.accepts_sealed_credentials).await?;
+            let snapshot = routes.list(&caller, org_of(&m.org_prn)?, m.accepts_sealed_credentials).await?;
             Ok(pb::ListAgentRoutesResponse {
-                routes: items.into_iter().map(route_message).collect(),
+                routes: snapshot.routes.into_iter().map(route_message).collect(),
+                epoch: snapshot.epoch.to_string(),
+                as_of_seq: snapshot.as_of_seq,
+            })
+        })
+        .await
+    }
+
+    async fn list_agent_route_changes(&self, request: Request<pb::ListAgentRouteChangesRequest>) -> Result<Response<pb::ListAgentRouteChangesResponse>, Status> {
+        self.call("ListAgentRouteChanges", request, |routes, caller, m| async move {
+            let found = routes.changes(&caller, route_cursor(&m)?).await?;
+            Ok(pb::ListAgentRouteChangesResponse {
+                epoch: found.epoch.to_string(),
+                next_seq: found.next_seq,
+                changes: found.changes.into_iter().map(org_change_message).collect(),
+                complete: found.complete,
+                reset: found.reset,
             })
         })
         .await

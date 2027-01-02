@@ -338,8 +338,8 @@ pub trait ExternalAgentRegistry: Send + Sync {
     /// number of the same snapshot.
     async fn routes(&self, org: Uuid) -> Result<RouteSnapshot, RegistryError>;
     /// The organizations of all changes after `cursor`, in order of their last number. It gives at most
-    /// `limit` rows, and each organization one time. No cursor, a cursor of another epoch and a cursor
-    /// above the last number give a reset.
+    /// `limit` rows, and each organization one time. A `limit` of 0 is a limit of 1. No cursor, a
+    /// cursor of another epoch and a cursor above the last number give a reset.
     async fn route_changes(&self, cursor: Option<RouteCursor>, limit: u32) -> Result<RouteChanges, RegistryError>;
     /// The stored blobs of all organizations whose first 9 bytes are not `header`, in order of the
     /// agent id, after the agent `after`. `header` is the version byte and the current key id. `None`

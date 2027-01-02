@@ -197,7 +197,7 @@ mod tests {
     }
 
     fn read(rows: Vec<pb::AgentRoute>) -> Result<OrgAgentRoutes, AgentSourceError> {
-        routes_from_response(ORG, pb::ListAgentRoutesResponse { routes: rows })
+        routes_from_response(ORG, pb::ListAgentRoutesResponse { routes: rows, ..Default::default() })
     }
 
     fn sealed(blob: Vec<u8>, generation: i64) -> Option<pb::SealedAgentCredential> {

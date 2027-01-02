@@ -65,10 +65,14 @@ impl AgentRouteService for Fake {
         });
         let answer = self.answer.lock().unwrap().clone();
         match answer {
-            Answer::Routes(routes) => Ok(Response::new(pb::ListAgentRoutesResponse { routes })),
+            Answer::Routes(routes) => Ok(Response::new(pb::ListAgentRoutesResponse { routes, ..Default::default() })),
             Answer::Fail(status) => Err(status),
             Answer::Hang => std::future::pending().await,
         }
+    }
+
+    async fn list_agent_route_changes(&self, _: Request<pb::ListAgentRouteChangesRequest>) -> Result<Response<pb::ListAgentRouteChangesResponse>, Status> {
+        Err(Status::unimplemented("not part of this test"))
     }
 
     async fn claim_agent_probes(&self, _: Request<pb::ClaimAgentProbesRequest>) -> Result<Response<pb::ClaimAgentProbesResponse>, Status> {

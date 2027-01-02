@@ -25,7 +25,8 @@ pub mod sealer;
 use std::sync::Arc;
 
 use paigasus_agent_host_core::external_agent::{
-    ChangeAuthor, ChangeCredential, ChangeRecord, CredentialChange, ExternalAgentFields, ExternalAgentPatch, ExternalAgentRecord, NewCredential, ProbeTiming, UrlMark,
+    ChangeAuthor, ChangeCredential, ChangeRecord, CredentialChange, ExternalAgentFields, ExternalAgentPatch, ExternalAgentRecord, NewCredential, ProbeTiming, ROUTE_CHANGES_PAGE, RouteChanges,
+    RouteCursor, RouteSnapshot, UrlMark,
 };
 use paigasus_agent_host_core::ids::AgentId;
 use paigasus_agent_host_core::ports::{ExternalAgentRegistry, IdSource};
@@ -38,7 +39,7 @@ use self::sealer::AgentCredentialSealer;
 use crate::adapters::iam::Iam;
 use crate::application::agents::{AdminError, ResourceKey, in_org, page_size_of, page_token};
 use crate::application::auth::{
-    Caller, CallerKind, MANAGE_EXTERNAL_AGENTS_ACTION, READ_AGENT_ROUTES_ACTION, READ_AGENTS_ACTION, authorize_org, authorize_org_any, deny_unknown, deny_unknown_any, self_query,
+    Caller, CallerKind, MANAGE_EXTERNAL_AGENTS_ACTION, READ_AGENT_ROUTES_ACTION, READ_AGENTS_ACTION, authorize_org, authorize_org_any, authorize_root, deny_unknown, deny_unknown_any, self_query,
 };
 
 /// Where a read comes from. The transport reads it from the agent marker of the request. Each read
@@ -276,7 +277,8 @@ impl ExternalAgentAdmin {
 ///
 /// The two probe calls do not use the scope of the API key. They work over all organizations, and no
 /// API key has the Root scope. So the grant of `ReportAgentObservations` at Root is the control, and
-/// the host asks IAM only about Root.
+/// the host asks IAM only about Root. The list of the route changes is over all organizations too,
+/// with the grant of `ReadAgentRoutes` at Root.
 pub struct AgentRoutes {
     registry: Arc<dyn ExternalAgentRegistry>,
     iam: Arc<dyn Iam>,
@@ -301,17 +303,19 @@ impl AgentRoutes {
     /// With `accepts_sealed` false, the answer leaves out each agent that has a credential, and counts
     /// it (SMA-1045 spec 5.2). So a gateway that cannot send a credential gets no new route of such an
     /// agent. After a write, the gateway can use its old route, with no credential, until it loads the
-    /// routes again. This takes at most 30 s, or 300 s when it cannot load them.
+    /// routes again. See the limits of SMA-1175: this takes about 1 s when the gateway gets the event
+    /// of the change, at most 30 s and the time of the calls when the event is lost, and at most 300 s
+    /// when the gateway cannot load the routes.
     ///
     /// The scope of an API key is not a rule here (spec 6.2): only the IAM decision counts. An API
     /// key cannot have the Root scope, so with the scope rule one gateway could read one org only.
     /// The grant of `ReadAgentRoutes` at Root is the control. So this calls [`self_query`] and not
     /// [`authorize_org`].
-    pub async fn list(&self, caller: &Caller, org: Uuid, accepts_sealed: bool) -> Result<Vec<ExternalAgentRecord>, AdminError> {
+    pub async fn list(&self, caller: &Caller, org: Uuid, accepts_sealed: bool) -> Result<RouteSnapshot, AdminError> {
         self_query(self.iam.as_ref(), caller, org, READ_AGENT_ROUTES_ACTION).await?;
-        let mut routes = self.registry.routes(org).await?.routes;
+        let mut snapshot = self.registry.routes(org).await?;
         if !accepts_sealed {
-            routes.retain(|record| {
+            snapshot.routes.retain(|record| {
                 let sealed = record.credential_blob.is_some();
                 if sealed {
                     let agent = record.id.uuid();
@@ -321,7 +325,15 @@ impl AgentRoutes {
                 !sealed
             });
         }
-        Ok(routes)
+        Ok(snapshot)
+    }
+
+    /// The organizations whose routes changed after `cursor`, at most [`ROUTE_CHANGES_PAGE`] of them
+    /// (SMA-1175 spec 6). The answer is over all organizations, so the grant of `ReadAgentRoutes` at
+    /// Root is the control.
+    pub async fn changes(&self, caller: &Caller, cursor: Option<RouteCursor>) -> Result<RouteChanges, AdminError> {
+        authorize_root(self.iam.as_ref(), caller, READ_AGENT_ROUTES_ACTION).await?;
+        Ok(self.registry.route_changes(cursor, ROUTE_CHANGES_PAGE).await?)
     }
 }
 

@@ -583,6 +583,103 @@ async fn the_routes_need_read_agent_routes_and_no_key_scope() {
     assert_eq!(status.code(), Code::Unavailable);
 }
 
+async fn route_changes(c: &mut Clients, epoch: &str, after_seq: i64) -> Result<pb::ListAgentRouteChangesResponse, Status> {
+    let request = pb::ListAgentRouteChangesRequest { epoch: epoch.to_owned(), after_seq };
+    Ok(c.routes.list_agent_route_changes(req(request)).await?.into_inner())
+}
+
+/// The gateway for the change feed. The scope of the key is one organization, because no API key has
+/// the Root scope.
+fn feed_reader() -> StubIam {
+    StubIam::api_key(u(0x20)).granting_at_root(ROUTES).with_key_scope(&org_prn(org()))
+}
+
+/// SMA-1175: the routes carry the epoch and the last change number of their snapshot.
+#[tokio::test]
+async fn list_agent_routes_returns_the_epoch_and_the_head() {
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    let mut c = serve(&db, key(ROUTES)).await;
+    let list = || pb::ListAgentRoutesRequest {
+        org_prn: org_prn(org()),
+        accepts_sealed_credentials: false,
+    };
+    let empty = c.routes.list_agent_routes(req(list())).await.expect("the routes").into_inner();
+    assert_eq!((empty.routes.len(), empty.as_of_seq), (0, 0));
+    assert!(Uuid::parse_str(&empty.epoch).is_ok(), "{}", empty.epoch);
+
+    register_external(&db, &AgentId::new(org(), u(1)), "a").await;
+    register_external(&db, &AgentId::new(u(0x600), u(2)), "other").await;
+    let found = c.routes.list_agent_routes(req(list())).await.expect("the routes").into_inner();
+    assert_eq!((found.routes.len(), found.as_of_seq, found.epoch), (1, 2, empty.epoch), "the head is over all organizations");
+}
+
+/// SMA-1175: the change feed is over all organizations, so only the grant at Root permits it.
+#[tokio::test]
+async fn list_agent_route_changes_needs_the_grant_at_root() {
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    let mut c = serve(&db, feed_reader()).await;
+    route_changes(&mut c, "", 0).await.expect("the grant at Root");
+    assert_eq!(c.iam.self_query_args(), [(principal_prn(u(0x20)), "ReadAgentRoutes".to_owned(), ROOT_PRN.to_owned())]);
+
+    let others = StubIam::api_key(u(0x20)).granting_at_root(&["ManageExternalAgents", "ReadAgents", "ReportAgentObservations"]);
+    for iam in [key(ROUTES), others] {
+        let status = route_changes(&mut serve(&db, iam).await, "", 0).await.expect_err("no right");
+        assert_eq!(status.code(), Code::PermissionDenied);
+    }
+    let status = route_changes(&mut serve(&db, feed_reader().self_query_outage()).await, "", 0).await.unwrap_err();
+    assert_eq!(status.code(), Code::Unavailable);
+}
+
+/// SMA-1175: after a cursor, the answer names each organization that changed, with its numbers.
+#[tokio::test]
+async fn list_agent_route_changes_returns_the_changed_orgs_after_the_cursor() {
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    register_external(&db, &AgentId::new(u(0x700), u(1)), "before").await;
+    let mut c = serve(&db, feed_reader()).await;
+
+    // No cursor: a reset with the head, and no changes.
+    let first = route_changes(&mut c, "", 0).await.expect("no cursor");
+    assert_eq!((first.next_seq, first.changes.clone(), first.complete, first.reset), (1, Vec::new(), true, true));
+
+    register_external(&db, &AgentId::new(org(), u(2)), "a").await;
+    register_external(&db, &AgentId::new(u(0x600), u(3)), "b").await;
+    let next = route_changes(&mut c, &first.epoch, first.next_seq).await.expect("the changes");
+    let row = |org, seq| pb::AgentRouteOrgChange {
+        org_prn: org_prn(org),
+        seq,
+        route_seq: seq,
+    };
+    assert_eq!(
+        next,
+        pb::ListAgentRouteChangesResponse {
+            epoch: first.epoch,
+            next_seq: 3,
+            changes: vec![row(org(), 2), row(u(0x600), 3)],
+            complete: true,
+            reset: false,
+        }
+    );
+}
+
+#[tokio::test]
+async fn a_cursor_that_is_no_uuid_is_invalid() {
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    let mut c = serve(&db, feed_reader()).await;
+    let status = route_changes(&mut c, "not-a-uuid", 0).await.expect_err("a bad epoch");
+    assert_eq!(status.code(), Code::InvalidArgument);
+    assert_eq!(info(&status, "field"), (reason(ErrorReason::InvalidAgentField), Some("epoch".to_owned())));
+}
+
+/// `ListAgentRouteChanges` is not a call of a sandbox. The refusal comes before IAM.
+#[tokio::test]
+async fn the_changes_call_is_refused_for_a_caller_with_the_egress_marker() {
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    let mut c = serve(&db, feed_reader()).await;
+    let status = c.routes.list_agent_route_changes(marked(pb::ListAgentRouteChangesRequest::default())).await.expect_err("a marked call");
+    assert_eq!(status.code(), Code::PermissionDenied);
+    assert!(c.iam.calls().is_empty(), "{:?}", c.iam.calls());
+}
+
 /// SMA-1047: the answers of the admin and of the gateway show the stored credential result.
 #[tokio::test]
 async fn an_answer_holds_the_credential_result() {

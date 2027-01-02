@@ -1534,6 +1534,9 @@ service AgentRouteService {
   // `ReadAgentRoutes` on the organization. The answer has no pages: the limit of external agents
   // for each organization keeps it small.
   rpc ListAgentRoutes(ListAgentRoutesRequest) returns (ListAgentRoutesResponse);
+  // The organizations whose routes changed after a cursor, over all organizations. The caller needs
+  // the IAM action `ReadAgentRoutes` at Root.
+  rpc ListAgentRouteChanges(ListAgentRouteChangesRequest) returns (ListAgentRouteChangesResponse);
   // Claims agents that are due for a probe, over all organizations, also disabled agents. The
   // caller needs the IAM action `ReportAgentObservations` at the Root node. Error: `forbidden`.
   rpc ClaimAgentProbes(ClaimAgentProbesRequest) returns (ClaimAgentProbesResponse);
@@ -1576,13 +1579,44 @@ message ListAgentRoutesRequest {
   string org_prn = 1;
   // True when the caller can open a sealed credential and send it. When it is false, the answer has
   // no agent with a credential. After a write, a gateway can use its old route until it loads the
-  // routes again. This takes at most 30 s, or 300 s when it cannot load them.
+  // routes again. See the limits of SMA-1175: this takes about 1 s when the gateway gets the event
+  // of the change, at most 30 s and the time of the calls when the event is lost, and at most 300 s
+  // when the gateway cannot load the routes.
   bool accepts_sealed_credentials = 2;
 }
 
 message ListAgentRoutesResponse {
   // In the order of the labels.
   repeated AgentRoute routes = 1;
+  // The epoch and the head number of the snapshot of this answer. An empty epoch: an agent host
+  // that has no change numbers. The number 0 has no special meaning.
+  string epoch = 2;
+  int64 as_of_seq = 3;
+}
+
+message ListAgentRouteChangesRequest {
+  // The cursor: the `epoch` and the `next_seq` that the caller holds. Empty and 0: no cursor.
+  string epoch = 1;
+  int64 after_seq = 2;
+}
+
+message AgentRouteOrgChange {
+  string org_prn = 1;
+  int64 seq = 2;
+  int64 route_seq = 3;
+}
+
+message ListAgentRouteChangesResponse {
+  string epoch = 1;
+  // The cursor for the next call.
+  int64 next_seq = 2;
+  // In the order of `seq`. At most 5000.
+  repeated AgentRouteOrgChange changes = 3;
+  // False: the caller must call again with `next_seq` now, because more rows exist.
+  bool complete = 4;
+  // True: the request had no cursor, a different epoch, or a cursor above the head. The answer has
+  // no changes, `next_seq` is the head number, and `complete` is true.
+  bool reset = 5;
 }
 
 message ClaimAgentProbesRequest {

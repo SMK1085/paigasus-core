@@ -1042,4 +1042,5 @@ async fn route_changes_pages_and_resets() {
     assert_eq!(from(3, 2).await, page(last, vec![row(&a, 4)], true));
     assert_eq!(from(last, 2).await, page(last, Vec::new(), true), "the cursor is at the head");
     assert_eq!(from(0, 3).await, page(last, vec![row(&b, 2), row(&c, 3), row(&a, 4)], true), "a full last page");
+    assert_eq!(from(0, 0).await, page(2, vec![row(&b, 2)], false), "a limit of 0 is a limit of 1");
 }

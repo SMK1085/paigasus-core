@@ -707,6 +707,8 @@ impl ExternalAgentRegistry for PgExternalAgentRegistry {
     }
 
     async fn route_changes(&self, cursor: Option<RouteCursor>, limit: u32) -> Result<RouteChanges, RegistryError> {
+        // A page of 0 rows cannot move the cursor, so the caller would call for ever.
+        let limit = limit.max(1);
         // One row more than the page shows if more changes follow.
         let values = vec![cursor.map(|c| c.epoch).into(), cursor.map(|c| c.after_seq).into(), (i64::from(limit) + 1).into()];
         let rows = self.db.query_all_raw(stmt(ROUTE_CHANGES_SQL, values)).await.map_err(store)?;

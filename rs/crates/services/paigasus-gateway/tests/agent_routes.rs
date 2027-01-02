@@ -172,7 +172,7 @@ async fn an_answer_with_500_routes_of_the_maximum_size_decodes() {
         .collect();
     let last = routes[499].label.clone();
     assert_eq!((routes[499].agent_prn.len(), last.len(), routes[499].url.len()), (95, 64, 2048));
-    let answer = pb::ListAgentRoutesResponse { routes };
+    let answer = pb::ListAgentRoutesResponse { routes, ..Default::default() };
     // The number in the comment of `AGENT_ROUTES_DECODE_LIMIT`.
     assert_eq!(answer.encoded_len(), 4_228_000);
     assert!(answer.encoded_len() > 4 * 1024 * 1024, "{}", answer.encoded_len());
