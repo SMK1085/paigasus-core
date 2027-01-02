@@ -1372,6 +1372,55 @@ async fn a_change_during_the_reload_of_another_one_is_loaded_with_no_pause() {
     assert_eq!(rig.source.loads_of(ORG), 3, "one reload for each change");
 }
 
+/// The repair read at 2 s has its snapshot when the change comes, so its answer says nothing about the change.
+#[tokio::test(start_paused = true)]
+async fn a_change_during_a_repair_read_is_loaded_with_no_pause() {
+    let rig = rig().await;
+    rig.cache.org(ORG).await.expect("available");
+    rig.source.set_answer_time(1.0);
+    rig.until(2.1).await;
+    assert_eq!(rig.source.loads_of(ORG), 2, "the repair read runs");
+    rig.cache.notice(&rig.source.commit(ORG, &[]));
+    let lookup = Instant::now();
+    assert!(!rig.has_bot(ORG).await);
+    assert!(between(lookup.elapsed(), 1.9, 1.9), "{:?}", lookup.elapsed());
+    assert_eq!(rig.source.loads_of(ORG), 3);
+}
+
+/// As above, but the event is lost and a row of the feed names the change.
+#[tokio::test(start_paused = true)]
+async fn a_change_that_the_feed_names_during_a_load_is_loaded_with_no_pause() {
+    let rig = rig().await;
+    rig.cache.org(ORG).await.expect("available");
+    rig.until(27.9).await;
+    rig.source.hold([ORG]);
+    // The repair read at 28 s has its snapshot, and the pull at 30 s names the change.
+    rig.until(29.0).await;
+    rig.source.commit(ORG, &[]);
+    rig.until(30.5).await;
+    assert!(rig.frozen(ORG));
+    rig.source.open();
+    rig.until(30.6).await;
+    assert!(!rig.frozen(ORG) && !rig.has_bot(ORG).await);
+}
+
+/// The load that starts after the notice is the proof. When it does not reach the number, the pause comes.
+#[tokio::test(start_paused = true)]
+async fn a_notice_during_a_load_gives_only_one_reload_with_no_pause() {
+    let rig = rig().await;
+    rig.cache.org(ORG).await.expect("available");
+    rig.source.set_answer_time(1.0);
+    rig.until(2.1).await;
+    rig.cache.notice(&false_notice());
+    rig.until(3.1).await;
+    assert_eq!(rig.source.loads_of(ORG), 3, "at once after the repair read");
+    // That load ends at 4 s, so its pause ends at 9 s.
+    rig.until(8.9).await;
+    assert_eq!(rig.source.loads_of(ORG), 3);
+    rig.until(9.1).await;
+    assert_eq!(rig.source.loads_of(ORG), 4);
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_lookup_of_a_changed_org_waits_for_its_reload() {
     let rig = rig().await;

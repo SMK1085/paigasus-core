@@ -176,7 +176,10 @@ struct Entry {
     named: Named,
     /// The part of `named` that the feed gave.
     fed: Named,
-    /// When an event last raised `named`.
+    /// When a row of the feed or an event last raised `named`.
+    named_at: Option<Instant>,
+    /// When an event last raised `named`. Not `named_at`: a row of the feed must not move the time that
+    /// [`State::drop_unconfirmed`] reads.
     event_at: Option<Instant>,
     /// Set while the routes can be different from the registry: the time at which the gateway last knew that
     /// the entry was current.
@@ -205,6 +208,7 @@ impl Entry {
             last_read: started,
             named: Named::default(),
             fed: Named::default(),
+            named_at: None,
             event_at: None,
             frozen_at: None,
             reloading: None,
@@ -219,6 +223,7 @@ impl Entry {
     fn forget_numbers(&mut self) {
         self.named = Named::default();
         self.fed = Named::default();
+        self.named_at = None;
         self.event_at = None;
     }
 
@@ -345,11 +350,14 @@ impl State {
             return false;
         };
         let raised = entry.named.raise(seq, route_seq);
+        if raised {
+            entry.named_at = Some(Instant::now());
+        }
         match from {
             NoticeFrom::Feed => {
                 entry.fed.raise(seq, route_seq);
             }
-            NoticeFrom::Event if raised => entry.event_at = Some(Instant::now()),
+            NoticeFrom::Event if raised => entry.event_at = entry.named_at,
             NoticeFrom::Event => {}
         }
         if entry.as_of < entry.named.route_seq {
@@ -629,10 +637,14 @@ impl Inner {
         entry.frozen_at = routes_are_behind.then(|| entry.frozen_at.unwrap_or(start.at));
         // An answer that is still behind must not make a loop. After a reset there is no loop: the next load starts
         // after it. An answer that moved the entry forward makes no loop either: an event can name a second change
-        // while the load of the first one runs, and the next load gives that change.
+        // while the load of the first one runs, and the next load gives that change. A load that started before the
+        // notice says nothing about its number, so the next one starts at once. That one starts after the notice, so
+        // there is one such reload for each raise of `named`. With a different epoch, `named_at` is clear: the notices
+        // were for the old numbers, so the pause stays.
         let behind = other_epoch || as_of < entry.named.seq;
         let no_progress = other_epoch || !moved_forward;
-        entry.paused_until = (behind && no_progress && !across_reset).then(|| Instant::now() + self.settings.failure_pause);
+        let before_notice = entry.named_at.is_some_and(|at| start.at < at);
+        entry.paused_until = (behind && no_progress && !across_reset && !before_notice).then(|| Instant::now() + self.settings.failure_pause);
         entry.reloaded.send_replace(());
 
         if ask_pull {

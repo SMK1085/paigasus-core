@@ -312,7 +312,8 @@ rules below need one view of them.
   Each entry keeps its value at the last load that failed with a link code (8.4).
 - Each entry: `routes`, `epoch`, `as_of` (from the answer), `loaded_at` (before the call, as today),
   `last_read`, `named` (the highest `seq` and `route_seq` that a notice gave for it), the part of
-  `named` that the feed gave, the time at which an event last raised `named`, and
+  `named` that the feed gave, the time at which a notice last raised `named`, the time at which an event
+  last raised it, and
   `frozen_at`: nothing, or the time at which the gateway last knew that the entry was current.
 
 An entry is **covered** when its epoch is not empty and is the epoch of the cursor, and `polled` is
@@ -447,10 +448,14 @@ waits for the queue, so the queue must load its org before the orgs that nobody 
    the entry as frozen (`frozen_at` stays, or becomes the start time of the load), and ask for a
    pull. Stop.
 5. Else store the entry. When `as_of >= named.route_seq`, clear `frozen_at`. When `as_of < named.seq`,
-   the entry stays in its class. When this answer made no progress, so its `as_of` is not above the
-   `as_of` that the entry had before, the queue does not start the entry again sooner than `failure_pause`
-   after this answer. When it made progress, the entry has no pause: an event can name a second change
-   while the load of the first one runs, and the next load gives that change.
+   the entry stays in its class. The queue does not start the entry again sooner than `failure_pause`
+   after this answer when both of these are true:
+   - The answer made no progress: its `as_of` is not above the `as_of` that the entry had before. When it
+     made progress, the entry has no pause: an event can name a second change while the load of the first
+     one runs, and the next load gives that change.
+   - The load did not start before the time at which a notice last raised `named`. A load that started
+     before it, for example a repair read, says nothing about that number, so the next load starts at once.
+     That load starts after the notice, so there is one such reload for each raise of `named`.
 
 After a failed reload, the entry has the same pause. When the link failed, the whole reload queue
 starts no load for `failure_pause`. The failures of the link are exactly: no connection, a name that
@@ -828,3 +833,6 @@ the whole queue again and again, and with some hundred orgs the others failed cl
 Implementation (code review of the pull request): a good load that is still behind pauses its entry only when
 it made no progress (8.4 rule 5); found by the code review: a second change of an org during the reload of the
 first one applied about 5 s late, and each call of the org waited `load_timeout` in that time.
+
+Implementation (code review of the pull request): a load that started before the last notice of its org sets
+no pause (8.1, 8.4 rule 5); found by the code review: a change during a repair read applied about 5 s late.

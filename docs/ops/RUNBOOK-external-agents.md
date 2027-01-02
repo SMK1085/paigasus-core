@@ -459,7 +459,7 @@ Each limit is for one gateway replica.
   gateway loads the organization again each 5 s until the next complete read of the change feed. That read, normally
   at most about 30 s later, drops the number, and the next good load makes the routes current. Until then, a load
   that gives a higher head than the one before it, because a different change was written, starts the next load at
-  once.
+  once. A load that already ran when the event came does the same.
 - **No repair read for some organizations.** While 3 or more changed organizations hang for good, an organization
   whose last two loads failed gets no repair read. A change with no number then stays hidden for it, with no time
   limit, until fewer than 3 changed organizations hang. Its numbered changes still apply.
