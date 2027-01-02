@@ -12,7 +12,7 @@ use paigasus_agent_host::adapters::persistence::external_agents::PgExternalAgent
 use paigasus_agent_host_core::context::{ContextPolicy, ContextPolicyPatch};
 use paigasus_agent_host_core::external_agent::{
     ChangeAction, ChangeAuthor, ChangeCredential, CredentialChange, CredentialReport, EntryPath, ExternalAgentPatch, ExternalAgentRecord, HealthReport, HealthResult, NewCredential, OrgRouteChange,
-    ProbeTiming, Reachability, ResealWrite, RouteChanges, RouteCursor, RouteStamp, WrittenAgent,
+    ProbeTiming, Reachability, ResealWrite, RouteChanges, RouteCursor, RouteStamp, StoredCredentialReport, WrittenAgent,
 };
 use paigasus_agent_host_core::ids::AgentId;
 use paigasus_agent_host_core::ports::{AgentRegistry, ExternalAgentRegistry};
@@ -889,7 +889,7 @@ async fn each_write_action_moves_the_numbers_and_a_reseal_moves_only_seq() {
     assert_eq!(registry.reseal_credential(&write, &by).await, Ok((2, want)));
     assert_eq!(head(&db).await, (epoch, seq));
 
-    // The writes of the probes and of the gateway are no change of a route.
+    // The writes of the probes are no change of a route.
     let timing = ProbeTiming {
         claim: Duration::from_secs(30),
         period: Duration::from_secs(60),
@@ -902,13 +902,30 @@ async fn each_write_action_moves_the_numbers_and_a_reseal_moves_only_seq() {
         result: HealthResult::Reachable,
     };
     assert_eq!(registry.report_health(&health).await, Ok(true));
-    let credential = CredentialReport {
+    assert_eq!(head(&db).await, (epoch, seq), "no probe moves the head");
+
+    // A credential report that changes the stored result moves only `seq`, as a reseal does: the gateways
+    // read the result with the routes, and no open stream must see it.
+    let credential = |route_generation, accepted| CredentialReport {
         agent: id.clone(),
-        route_generation: health.route_generation,
-        accepted: true,
+        route_generation,
+        accepted,
     };
-    assert_eq!(registry.report_credential(&credential).await, Ok(true));
-    assert_eq!(head(&db).await, (epoch, seq), "no probe and no report moves the head");
+    let generation = health.route_generation;
+    for accepted in [true, false] {
+        seq += 1;
+        let want = RouteStamp { org: org(), epoch, seq, route_seq };
+        let stored = registry.report_credential(&credential(generation, accepted)).await;
+        assert_eq!(stored, Ok(StoredCredentialReport { applied: true, stamp: Some(want) }), "{accepted}");
+        assert_eq!(head(&db).await, (epoch, seq), "{accepted}");
+    }
+    // The stored result again: the report is stored, and it takes no number.
+    let same = registry.report_credential(&credential(generation, false)).await;
+    assert_eq!(same, Ok(StoredCredentialReport { applied: true, stamp: None }));
+    // A report that the fence refuses takes no number.
+    let late = registry.report_credential(&credential(generation + 1, true)).await;
+    assert_eq!(late, Ok(StoredCredentialReport { applied: false, stamp: None }));
+    assert_eq!(head(&db).await, (epoch, seq), "only a new result moves the head");
 
     moves_both!("clear the credential", registry.clear_credential(&id, set.version, &by));
     // A write that changes no value has no stamp.

@@ -954,7 +954,9 @@ generation. The host cannot open the blob.
 organizations whose routes changed after a cursor, over all organizations (SMA-1175). It has no REST route and
 needs the same IAM action at Root. One answer has at most 5000 organizations. A gateway calls it each 30 s and
 then loads only these organizations. With a `[nats]` section, the host also publishes the event
-`agents.route.changed` after each write. The event is a hint: a lost one costs only time. The times and the limits
+`agents.route.changed` after each write. A credential report of a gateway that changes the stored credential
+result counts as such a write: it gets a change number, it is in the answer of this call, and it has its event. It
+ends no stream of a gateway. The event is a hint: a lost one costs only time. The times and the limits
 are in `docs/ops/RUNBOOK-external-agents.md`, section 7.
 
 **Probe work for the gateway.** The same service has two more gRPC calls (SMA-1047). They have no REST

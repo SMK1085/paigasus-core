@@ -398,6 +398,16 @@ pub struct WrittenAgent {
     pub stamp: Option<RouteStamp>,
 }
 
+/// The answer of a credential report.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StoredCredentialReport {
+    /// `false`: the report is ignored, and nothing is stored.
+    pub applied: bool,
+    /// The change numbers of this report. `None` when the stored result is the same as before: then
+    /// the report took no number.
+    pub stamp: Option<RouteStamp>,
+}
+
 /// The most rows of one page of [`RouteChanges`].
 pub const ROUTE_CHANGES_PAGE: u32 = 5000;
 

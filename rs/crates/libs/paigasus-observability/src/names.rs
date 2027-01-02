@@ -128,7 +128,7 @@ pub const GATEWAY_AGENT_ROUTE_PULLS_TOTAL: &str = "gateway_agent_route_pulls_tot
 /// first good pull, the age counts from the start of the gateway.
 pub const GATEWAY_AGENT_ROUTES_VERIFIED_AGE_SECONDS: &str = "gateway_agent_routes_verified_age_seconds";
 /// The agent route entries that wait for a reload (SMA-1175), set after each pull. `kind` = `route` | `polled` |
-/// `reseal`. Primed at 0 for all three.
+/// `reseal`. `reseal` also counts an entry that waits only for a new credential result. Primed at 0 for all three.
 pub const GATEWAY_AGENT_ROUTES_BEHIND: &str = "gateway_agent_routes_behind";
 /// Route change events of the agent host that the gateway read (SMA-1175). `result` = `applied` (an org in the
 /// cache must be loaded again) | `ignored` (the cache needs nothing for it) | `invalid` (not a route change event; the
@@ -318,7 +318,7 @@ pub const AGENT_HOST_TIMER_CANCEL_NOT_ACTIVE_TOTAL: &str = "agent_host_timer_can
 /// binary does not know (SMA-1039), or the agent has a credential and the gateway does not accept a
 /// sealed credential (SMA-1045). It counts one for each agent and each answer. No label.
 pub const AGENT_HOST_AGENT_ROUTES_SKIPPED_TOTAL: &str = "agent_host_agent_routes_skipped_total";
-/// Route change events of the writes of external agents (SMA-1175), one for each committed change. Label: `result` (`published`: handed to the NATS client; `dropped`: the queue was full or the client refused it; `off`: no `[nats]` section).
+/// Route change events of the writes of external agents (SMA-1175), one for each committed change and one for each credential report that changed the stored result. Label: `result` (`published`: handed to the NATS client; `dropped`: the queue was full or the client refused it; `off`: no `[nats]` section).
 pub const AGENT_HOST_AGENT_ROUTE_EVENTS_TOTAL: &str = "agent_host_agent_route_events_total";
 /// Report entries of a gateway about external agents (SMA-1047). Labels: `kind` (`health` or `credential`), `result` (`applied` or `ignored`). An entry with no kind is not counted.
 pub const AGENT_HOST_AGENT_OBSERVATION_REPORTS_TOTAL: &str = "agent_host_agent_observation_reports_total";

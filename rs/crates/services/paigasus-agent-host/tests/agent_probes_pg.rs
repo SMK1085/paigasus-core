@@ -12,7 +12,7 @@ use std::time::Duration;
 use paigasus_agent_host::adapters::persistence::external_agents::{PgExternalAgentRegistry, READ_CLAIMED_SQL};
 use paigasus_agent_host_core::external_agent::{
     ClaimedProbe, CredentialChange, CredentialReport, CredentialResult, ExternalAgentPatch, ExternalAgentProtocol, HealthReport, HealthResult, NewCredential, Observation, ProbeClaim, ProbeFailure,
-    ProbeTiming, Reachability,
+    ProbeTiming, Reachability, StoredCredentialReport,
 };
 use paigasus_agent_host_core::ids::AgentId;
 use paigasus_agent_host_core::ports::ExternalAgentRegistry;
@@ -71,7 +71,7 @@ async fn report_credential(db: &DatabaseConnection, agent: &AgentId, route_gener
         route_generation,
         accepted,
     };
-    PgExternalAgentRegistry::new(db.clone()).report_credential(&report).await.expect("report")
+    PgExternalAgentRegistry::new(db.clone()).report_credential(&report).await.expect("report").applied
 }
 
 /// The stored observation.
@@ -595,7 +595,7 @@ async fn a_refused_report_that_waits_for_a_new_credential_is_ignored() {
 
     holder.commit().await.expect("release");
     assert_eq!(write.await.expect("the task").expect("the write").record.route_generation, 2);
-    assert_eq!(late.await.expect("the task"), Ok(false));
+    assert_eq!(late.await.expect("the task"), Ok(StoredCredentialReport { applied: false, stamp: None }));
     let after = observation(&db, &id).await;
     assert_eq!((after.credential_result, after.credential_checked_at), (CredentialResult::NotKnown, None));
 }

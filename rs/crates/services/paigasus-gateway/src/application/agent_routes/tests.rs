@@ -126,9 +126,15 @@ impl FakeSource {
     }
 
     /// Store what a call showed about the credential of each agent of `org` (SMA-1047). As at the agent host,
-    /// the report gets no change number.
-    fn report_credential(&self, org: Uuid, value: CredentialResult) {
-        self.registry().orgs.entry(org).or_insert_with(OrgRow::new).credential_result = value;
+    /// a new result gets a change number that is no change of the routes, and the stored result again gets
+    /// none.
+    fn report_credential(&self, org: Uuid, value: CredentialResult) -> Option<RouteNotice> {
+        let stored = self.registry().orgs.get(&org).map_or(CredentialResult::NotKnown, |row| row.credential_result);
+        (stored != value).then(|| {
+            let notice = self.write(org, None);
+            self.registry().orgs.entry(org).or_insert_with(OrgRow::new).credential_result = value;
+            notice
+        })
     }
 
     /// An agent host from before the change feed.
@@ -1153,22 +1159,44 @@ async fn a_changes_answer_for_a_cursor_that_a_load_lowered_is_dropped() {
 }
 
 /// SMA-1047: a credential result is not a change of the route. The cache holds the new value, and no open
-/// stream wakes. The report has no change number, so the repair read brings the value.
+/// stream wakes. The report has a change number as a reseal has (SMA-1175 spec 5.2), so the feed brings the
+/// value: no repair read is necessary, and nothing freezes.
 #[tokio::test(start_paused = true)]
 async fn a_new_credential_result_gives_no_change_signal() {
-    let rig = rig().await;
+    let (snapshotter, _guard) = record();
+    let rig = rig_without_repair().await;
     let stream = rig.stream(ORG).await;
     let changes = rig.cache.inner.changes.subscribe();
+    let credential_result = async || rig.cache.route(ORG, "bot").await.expect("available").expect("a route").credential_result;
 
-    rig.source.report_credential(ORG, CredentialResult::Refused);
-    rig.until(5.0).await;
+    // The event is lost. The pull at 30 s names the org. The reload hangs, so the gauge shows the entry.
+    assert!(rig.source.report_credential(ORG, CredentialResult::Refused).is_some(), "a new result has a number");
+    rig.source.hold([ORG]);
+    rig.until(30.5).await;
+    assert!(!rig.frozen(ORG), "a new credential result freezes nothing");
+    let seen = Seen::read(&snapshotter);
+    assert_eq!((seen.behind("route"), seen.behind("reseal")), (0.0, 1.0));
+    rig.source.open();
+    rig.until(31.0).await;
+    assert_eq!(credential_result().await, CredentialResult::Refused, "the cache has the new value");
     assert!(!changes.has_changed().expect("open"), "a credential result wakes no stream");
-    let route = rig.cache.route(ORG, "bot").await.expect("available").expect("a route");
-    assert_eq!(route.credential_result, CredentialResult::Refused, "the cache has the new value");
+
+    // With the event, the value is there at once.
+    let loads = rig.source.loads_of(ORG);
+    let notice = rig.source.report_credential(ORG, CredentialResult::Accepted).expect("a new result has a number");
+    assert!(notice.route_seq < notice.seq, "{notice:?}");
+    rig.cache.notice(&notice);
+    rig.until(31.5).await;
+    assert_eq!(credential_result().await, CredentialResult::Accepted);
+    assert!(!changes.has_changed().expect("open"), "a credential result wakes no stream");
+    // The stored result again has no number, so nothing loads the org.
+    assert!(rig.source.report_credential(ORG, CredentialResult::Accepted).is_none());
+    rig.until(200.0).await;
+    assert_eq!(rig.source.loads_of(ORG), loads + 1);
     assert!(!stream.is_finished());
 
     rig.cache.notice(&rig.source.commit(ORG, &[]));
-    rig.until(6.0).await;
+    rig.until(201.0).await;
     assert!(changes.has_changed().expect("open"), "a change of the routes still wakes the streams");
     assert!(matches!(stream.await.expect("no panic"), (_, RouteEnd::Changed, _)));
 }

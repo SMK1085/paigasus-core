@@ -31,7 +31,8 @@ enum Class {
     Route,
     /// The feed does not cover the entry, and it is older than `refresh`.
     Polled,
-    /// Only the sealed form of a credential changed. The entry has no deadline.
+    /// Only the sealed form of a credential changed, or the credential result of a call. The entry has no
+    /// deadline.
     Reseal,
 }
 

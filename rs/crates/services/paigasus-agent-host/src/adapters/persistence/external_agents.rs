@@ -28,7 +28,7 @@ use jiff::Timestamp;
 use paigasus_agent_host_core::external_agent::{
     ChangeAction, ChangeAuthor, ChangeCredential, ChangeRecord, ClaimedProbe, CredentialChange, CredentialReport, CredentialResult, EntryPath, ExternalAgentFields, ExternalAgentPatch,
     ExternalAgentProtocol, ExternalAgentRecord, HealthReport, HealthResult, NewCredential, Observation, OrgRouteChange, ProbeClaim, ProbeTiming, Reachability, ResealCandidate, ResealWrite,
-    RouteChanges, RouteCursor, RouteSnapshot, RouteStamp, SealedBlob, UrlChange, UrlMark, WrittenAgent,
+    RouteChanges, RouteCursor, RouteSnapshot, RouteStamp, SealedBlob, StoredCredentialReport, UrlChange, UrlMark, WrittenAgent,
 };
 use paigasus_agent_host_core::ids::{AgentId, PrincipalId};
 use paigasus_agent_host_core::ports::ExternalAgentRegistry;
@@ -192,7 +192,7 @@ pub const READ_CLAIMED_SQL: &str = "SELECT a.org_id, a.id, o.health_claim_seq, x
 
 /// `$1` = org, `$2` = agent. The lock of a report. The checks are in the next statement, because a
 /// statement that waits here reads the other tables as they were before the wait.
-const LOCK_OBSERVATION_SQL: &str = "SELECT 1 AS locked FROM agent_observation WHERE org_id = $1 AND agent_id = $2 FOR UPDATE";
+const LOCK_OBSERVATION_SQL: &str = "SELECT credential_result FROM agent_observation WHERE org_id = $1 AND agent_id = $2 FOR UPDATE";
 
 /// The side tables of a report, for an external agent that is not archived.
 macro_rules! of_active_external {
@@ -477,15 +477,17 @@ async fn record_change(
         new_sha256.into(),
     ];
     tx.execute_raw(stmt(INSERT_CHANGE_SQL, values)).await.map_err(store)?;
-    bump_route_numbers(tx, id, action).await
+    bump_route_numbers(tx, id, action != ChangeAction::ResealCredential).await
 }
 
-/// Take the next change number for the org of an agent. Only [`record_change`] calls it.
-async fn bump_route_numbers(tx: &DatabaseTransaction, id: &AgentId, action: ChangeAction) -> Result<RouteStamp, RegistryError> {
+/// Take the next change number for the org of an agent. With `for_streams` false, the change is nothing
+/// that an open stream must see, so `route_seq` stays: a reseal, and a new credential result. The commit
+/// must follow at once, because the transaction now holds the lock that each writer of each org needs.
+async fn bump_route_numbers(tx: &DatabaseTransaction, id: &AgentId, for_streams: bool) -> Result<RouteStamp, RegistryError> {
     tx.execute_unprepared(LOCK_TIMEOUT_SQL).await.map_err(store)?;
     let head = tx.query_one_raw(stmt(BUMP_HEAD_SQL, Vec::new())).await.map_err(store)?.ok_or_else(no_head_row)?;
     let seq: i64 = head.try_get("", "seq").map_err(store)?;
-    let values = vec![id.org().into(), seq.into(), (action != ChangeAction::ResealCredential).into()];
+    let values = vec![id.org().into(), seq.into(), for_streams.into()];
     let row = tx
         .query_one_raw(stmt(BUMP_ORG_SQL, values))
         .await
@@ -831,17 +833,25 @@ impl ExternalAgentRegistry for PgExternalAgentRegistry {
         Ok(applied)
     }
 
-    async fn report_credential(&self, report: &CredentialReport) -> Result<bool, RegistryError> {
+    async fn report_credential(&self, report: &CredentialReport) -> Result<StoredCredentialReport, RegistryError> {
         let key = || vec![report.agent.org().into(), report.agent.uuid().into()];
         let result = if report.accepted { CredentialResult::Accepted } else { CredentialResult::Refused };
         let tx = self.db.begin().await.map_err(store)?;
-        if tx.query_one_raw(stmt(LOCK_OBSERVATION_SQL, key())).await.map_err(store)?.is_none() {
-            return Ok(false);
-        }
+        let Some(locked) = tx.query_one_raw(stmt(LOCK_OBSERVATION_SQL, key())).await.map_err(store)? else {
+            return Ok(StoredCredentialReport { applied: false, stamp: None });
+        };
+        let before: String = locked.try_get("", "credential_result").map_err(store)?;
         let mut values = key();
         values.extend([report.route_generation.into(), result.as_str().into()]);
         let applied = tx.execute_raw(stmt(APPLY_CREDENTIAL_SQL, values)).await.map_err(store)?.rows_affected() > 0;
+        // SMA-1175: the gateways read the result with the routes, so a new result needs a change number. It
+        // is no change for an open stream. The head row is the last lock, as in each write of an admin.
+        let stamp = if applied && before != result.as_str() {
+            Some(bump_route_numbers(&tx, &report.agent, false).await?)
+        } else {
+            None
+        };
         tx.commit().await.map_err(store)?;
-        Ok(applied)
+        Ok(StoredCredentialReport { applied, stamp })
     }
 }

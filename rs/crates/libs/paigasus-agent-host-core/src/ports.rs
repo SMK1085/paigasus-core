@@ -16,7 +16,7 @@ use uuid::Uuid;
 use crate::claim::{Claim, ClaimConfig};
 use crate::external_agent::{
     ChangeAuthor, ChangeRecord, CredentialChange, CredentialReport, ExternalAgentFields, ExternalAgentPatch, ExternalAgentRecord, HealthReport, NewCredential, ProbeClaim, ProbeTiming,
-    ResealCandidate, ResealWrite, RouteChanges, RouteCursor, RouteSnapshot, RouteStamp, SealedBlob, WrittenAgent,
+    ResealCandidate, ResealWrite, RouteChanges, RouteCursor, RouteSnapshot, RouteStamp, SealedBlob, StoredCredentialReport, WrittenAgent,
 };
 pub use crate::fault::FaultPoint;
 use crate::ids::{AgentId, EventId, InboxId, PrincipalId, ThreadId, TimerId};
@@ -357,10 +357,12 @@ pub trait ExternalAgentRegistry: Send + Sync {
     /// is due again at once. A stored report keeps the due time, the credential result and each value
     /// of an admin. No report adds a change row.
     async fn report_health(&self, report: &HealthReport) -> Result<bool, RegistryError>;
-    /// Store what an agent did with its credential at a real call. `false` means that the report is
-    /// ignored: the route generation changed, or no active external agent has the id. A report
-    /// changes only the credential result and its time. It adds no change row.
-    async fn report_credential(&self, report: &CredentialReport) -> Result<bool, RegistryError>;
+    /// Store what an agent did with its credential at a real call. The report is ignored when the
+    /// route generation changed, or no active external agent has the id. A report changes only the
+    /// credential result and its time. It adds no change row. A report that changes the stored result
+    /// takes a change number for the routes of the organization, as a reseal does (SMA-1175 spec 5.2):
+    /// the gateways read the result with the routes.
+    async fn report_credential(&self, report: &CredentialReport) -> Result<StoredCredentialReport, RegistryError>;
 }
 
 /// Where the application layer hands each committed change of the routes, after its commit

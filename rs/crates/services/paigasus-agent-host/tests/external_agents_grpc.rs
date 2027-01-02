@@ -19,7 +19,7 @@ use paigasus_agent_host::application::external_agents::sealer::{AgentCredentialS
 use paigasus_agent_host::application::external_agents::{AgentRoutes, ExternalAgentAdmin};
 use paigasus_agent_host_core::external_agent::{
     ChangeAction, ChangeAuthor, ChangeCredential, ChangeRecord, CredentialChange, CredentialReport, CredentialResult, ExternalAgentFields, ExternalAgentPatch, ExternalAgentRecord, HealthReport,
-    NewCredential, ProbeClaim, ProbeTiming, ResealCandidate, ResealWrite, RouteChanges, RouteCursor, RouteSnapshot, RouteStamp, SealedBlob, WrittenAgent,
+    NewCredential, ProbeClaim, ProbeTiming, ResealCandidate, ResealWrite, RouteChanges, RouteCursor, RouteSnapshot, RouteStamp, SealedBlob, StoredCredentialReport, WrittenAgent,
 };
 use paigasus_agent_host_core::ids::AgentId;
 use paigasus_agent_host_core::ports::{ExternalAgentRegistry, IdSource};
@@ -99,7 +99,7 @@ async fn serve_registry(registry: Arc<dyn ExternalAgentRegistry>, iam: StubIam, 
         period: Duration::from_secs(60),
         claim: Duration::from_secs(60),
     };
-    routes.install(Arc::new(AgentRoutes::new(registry, iam.clone(), timing))).unwrap();
+    routes.install(Arc::new(AgentRoutes::new(registry, iam.clone(), timing, Arc::new(NoRouteEvents)))).unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(async move {
@@ -1014,7 +1014,7 @@ impl ExternalAgentRegistry for SpyRegistry {
         self.inner.report_health(report).await
     }
 
-    async fn report_credential(&self, report: &CredentialReport) -> Result<bool, RegistryError> {
+    async fn report_credential(&self, report: &CredentialReport) -> Result<StoredCredentialReport, RegistryError> {
         self.inner.report_credential(report).await
     }
 }

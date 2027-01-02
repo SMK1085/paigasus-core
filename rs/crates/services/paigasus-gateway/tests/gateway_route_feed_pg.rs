@@ -29,11 +29,12 @@ use paigasus_agent_host::application::external_agents::{AgentRoutes, ExternalAge
 use paigasus_agent_host_core::external_agent::{ChangeAuthor, ChangeCredential, ExternalAgentFields, ExternalAgentProtocol, ProbeTiming, SealedBlob};
 use paigasus_agent_host_core::ids::{AgentId, PrincipalId};
 use paigasus_agent_host_core::ports::{ExternalAgentRegistry, IdSource, RouteEventSink};
-use paigasus_gateway::adapters::agent_host::{AgentHostAddress, GrpcAgentRouteSource, LinkCredential, LookupRules};
+use paigasus_gateway::adapters::agent_host::{AgentHostAddress, GrpcAgentObservations, GrpcAgentRouteSource, LinkCredential, LookupRules};
 use paigasus_gateway::adapters::nats::connect_iam_events;
 use paigasus_gateway::application::agent_routes::{AgentRouteCache, AgentRouteSettings, RouteEnd, RouteEventTarget};
 use paigasus_gateway::application::tool_policy::Invalidate;
-use paigasus_gateway::domain::agent_routes::{AgentRoute, AgentRouteSource, AgentSourceError, OrgRouteLoad, RouteChanges, RouteCursor, SealedAgentCredential};
+use paigasus_gateway::domain::agent_probe::{AgentObservations, Observation, ObservationReport};
+use paigasus_gateway::domain::agent_routes::{AgentRoute, AgentRouteSource, AgentSourceError, CredentialResult, OrgRouteLoad, RouteChanges, RouteCursor, SealedAgentCredential};
 use paigasus_gateway::domain::model_routes::SealedSecret;
 use paigasus_model_seal::{AgentCredentialAad, RecipientPublicKey, seal_agent_credential};
 use paigasus_net_guard::SystemLookup;
@@ -147,10 +148,17 @@ impl Host {
         let key_file = keys.join("recipient.pub");
         std::fs::write(&key_file, CURRENT_KEY).expect("write the public key");
         let (admin, routes) = (ExternalAgentGrpcSlot::default(), AgentRouteGrpcSlot::default());
-        let service = ExternalAgentAdmin::new(registry.clone(), iam.clone(), Arc::new(CountingIds::default()), Arc::new(FileSealer::new(key_file)), 50, events);
+        let service = ExternalAgentAdmin::new(
+            registry.clone(),
+            iam.clone(),
+            Arc::new(CountingIds::default()),
+            Arc::new(FileSealer::new(key_file)),
+            50,
+            Arc::clone(&events),
+        );
         admin.install(Arc::new(service)).expect("an empty slot");
         let timing = ProbeTiming { period: HOUR, claim: HOUR };
-        routes.install(Arc::new(AgentRoutes::new(registry, iam, timing))).expect("an empty slot");
+        routes.install(Arc::new(AgentRoutes::new(registry, iam, timing, events))).expect("an empty slot");
 
         let listener = bind(addr).await;
         let addr = listener.local_addr().expect("the address");
@@ -264,6 +272,8 @@ impl AgentRouteSource for Counted {
 struct Gateway {
     cache: Arc<AgentRouteCache>,
     source: Arc<Counted>,
+    /// The report client of the gateway, on the link of the source.
+    observations: GrpcAgentObservations,
     _dir: TempDir,
 }
 
@@ -275,14 +285,21 @@ impl Gateway {
         let channel = Channel::from_shared(format!("http://{}", host.addr)).expect("an address").connect_lazy();
         let address = Arc::new(AgentHostAddress::new(host.addr.ip().to_string(), host.addr.port(), Arc::new(SystemLookup)));
         address.resolve(LookupRules::default()).await;
+        let credential = LinkCredential { file, iam_file: None };
+        let observations = GrpcAgentObservations::new(channel.clone(), credential.clone(), settings.load_timeout, Arc::clone(&address));
         let source = Arc::new(Counted {
-            source: GrpcAgentRouteSource::new(channel, LinkCredential { file, iam_file: None }, settings.load_timeout, address),
+            source: GrpcAgentRouteSource::new(channel, credential, settings.load_timeout, address),
             loads: AtomicUsize::new(0),
             pulls: AtomicUsize::new(0),
             last_pull: Mutex::new(None),
         });
         let cache = AgentRouteCache::new(source.clone(), settings);
-        Self { cache, source, _dir: dir }
+        Self {
+            cache,
+            source,
+            observations,
+            _dir: dir,
+        }
     }
 
     /// Start the pull task and the reload queue, and wait for the first read of the feed. So the next load
@@ -462,6 +479,53 @@ async fn a_reseal_does_not_end_the_stream_and_the_cache_gets_the_new_blob() {
 
     // The stream still follows its route.
     host.disable(&agent_prn).await;
+    assert_eq!(end_within(Duration::from_secs(4), stream).await.0, RouteEnd::Changed);
+}
+
+/// SMA-1047 with the feed: the report of a call gets a change number when it changes the stored value. So the
+/// cache of each gateway gets the new value with no repair read, and no stream ends.
+#[tokio::test]
+async fn a_credential_report_reaches_the_cache_and_does_not_end_the_stream() {
+    let Some((_pg, db)) = migrated_postgres().await else { return };
+    let keys = tempfile::tempdir().expect("a directory");
+    let host = Host::start(&db, keys.path(), Arc::new(NoRouteEvents), any_port()).await;
+    let agent = host.register().await;
+    let gateway = Gateway::new(&host, settings()).await;
+    let (_stop, shutdown) = watch::channel(());
+    gateway.follow(shutdown).await;
+
+    let (route, mut stream) = gateway.open_stream().await;
+    assert_eq!(route.credential_result, CredentialResult::NotKnown);
+    gateway.source.wait_for_pulls(2).await;
+    assert_eq!(gateway.source.loads(), 1);
+
+    let report = ObservationReport {
+        org: ORG,
+        agent_id: route.agent_id,
+        generation: route.generation,
+        observation: Observation::Credential(CredentialResult::Accepted),
+    };
+    gateway.observations.report(std::slice::from_ref(&report)).await.expect("the report");
+    let deadline = Instant::now() + Duration::from_secs(4);
+    let accepted = loop {
+        let now = gateway.route().await.expect("the agent keeps its route");
+        if now.credential_result != CredentialResult::NotKnown {
+            break now;
+        }
+        assert!(Instant::now() < deadline, "the cache has the old credential result");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    assert_eq!((accepted.credential_result, accepted.generation), (CredentialResult::Accepted, route.generation));
+    assert_eq!(gateway.source.loads(), 2, "the feed named the organization one time");
+    assert!(tokio::time::timeout(Duration::from_millis(500), &mut stream).await.is_err(), "the report ended the stream");
+
+    // The same value again changes nothing, so the feed does not name the organization.
+    gateway.observations.report(std::slice::from_ref(&report)).await.expect("the report");
+    gateway.source.wait_for_pulls(2).await;
+    assert_eq!(gateway.source.loads(), 2, "a report with the stored value gets no change number");
+
+    // The stream still follows its route.
+    host.disable(&agent).await;
     assert_eq!(end_within(Duration::from_secs(4), stream).await.0, RouteEnd::Changed);
 }
 

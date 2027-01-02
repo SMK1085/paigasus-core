@@ -309,12 +309,14 @@ pub struct AgentRoutes {
     iam: Arc<dyn Iam>,
     /// The times of the health probe.
     timing: ProbeTiming,
+    /// A credential report that changes the stored result is a change for the gateways (SMA-1175).
+    events: Arc<dyn RouteEventSink>,
 }
 
 impl AgentRoutes {
     #[must_use]
-    pub fn new(registry: Arc<dyn ExternalAgentRegistry>, iam: Arc<dyn Iam>, timing: ProbeTiming) -> Self {
-        Self { registry, iam, timing }
+    pub fn new(registry: Arc<dyn ExternalAgentRegistry>, iam: Arc<dyn Iam>, timing: ProbeTiming, events: Arc<dyn RouteEventSink>) -> Self {
+        Self { registry, iam, timing, events }
     }
 
     /// The IAM link. The transport authenticates the caller through it.

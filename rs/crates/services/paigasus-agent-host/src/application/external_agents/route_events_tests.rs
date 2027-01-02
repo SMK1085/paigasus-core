@@ -1,15 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Each committed write of [`ExternalAgentAdmin`] hands its stamp to the route event sink (SMA-1175
-//! spec 7). The registry here is a fake: `tests/external_agents_pg.rs` tests the numbers themselves.
+//! spec 7), and so does a credential report of a gateway that changed the stored result. The registry
+//! here is a fake: `tests/external_agents_pg.rs` tests the numbers themselves.
 
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use jiff::Timestamp;
 use paigasus_agent_host_core::external_agent::{
-    CredentialReport, CredentialResult, ExternalAgentProtocol, HealthReport, Observation, ProbeClaim, Reachability, ResealCandidate, ResealWrite, RouteStamp, SealedBlob,
+    CredentialReport, CredentialResult, ExternalAgentProtocol, HealthReport, Observation, ProbeClaim, Reachability, ResealCandidate, ResealWrite, RouteStamp, SealedBlob, StoredCredentialReport,
 };
 use paigasus_agent_host_core::ids::PrincipalId;
 use paigasus_agent_host_core::permission::PrincipalStanding;
@@ -17,6 +19,7 @@ use paigasus_agent_host_core::registry::{Page, RegistryError};
 use paigasus_model_seal::{AgentCredentialAad, BLOB_OVERHEAD, BLOB_VERSION, KeyId};
 use paigasus_proto::paigasus::iam::v1::{IntrospectApiKeyResponse, IntrospectResponse};
 
+use super::probes::{ObservationReport, ReportCounts};
 use super::sealer::SealerError;
 use super::*;
 use crate::adapters::iam::{AvailableModel, CallerCredential, CompiledAgentSet, IamError};
@@ -154,8 +157,8 @@ impl ExternalAgentRegistry for FakeRegistry {
     async fn report_health(&self, _: &HealthReport) -> Result<bool, RegistryError> {
         unimplemented!()
     }
-    async fn report_credential(&self, _: &CredentialReport) -> Result<bool, RegistryError> {
-        unimplemented!()
+    async fn report_credential(&self, _: &CredentialReport) -> Result<StoredCredentialReport, RegistryError> {
+        Ok(StoredCredentialReport { applied: true, stamp: self.stamp()? })
     }
 }
 
@@ -302,4 +305,51 @@ async fn a_write_that_changed_nothing_hands_nothing_to_the_sink() {
         assert!(ok, "{write}");
         assert_eq!(stamps, [], "{write}");
     }
+}
+
+// ---- The credential report of a gateway ----
+
+fn routes() -> (AgentRoutes, Arc<FakeRegistry>, Arc<RecordingSink>) {
+    let registry = Arc::new(FakeRegistry::default());
+    let sink = Arc::new(RecordingSink::default());
+    let timing = ProbeTiming {
+        period: Duration::from_secs(60),
+        claim: Duration::from_secs(60),
+    };
+    let routes = AgentRoutes::new(registry.clone(), Arc::new(AllowIam), timing, sink.clone());
+    (routes, registry, sink)
+}
+
+fn credential_reports(n: usize) -> Vec<ObservationReport> {
+    let report = CredentialReport {
+        agent: AgentId::new(ORG, AGENT),
+        route_generation: 1,
+        accepted: true,
+    };
+    vec![ObservationReport::Credential(Some(report)); n]
+}
+
+#[tokio::test]
+async fn a_credential_report_with_a_new_result_hands_its_stamp_to_the_sink() {
+    let (routes, _, sink) = routes();
+    let counts = routes.report_observations(&caller(), credential_reports(2)).await.expect("the report");
+    assert_eq!(counts, ReportCounts { applied: 2, ignored: 0 });
+    assert_eq!(sink.take().iter().map(|s| (s.org, s.seq)).collect::<Vec<_>>(), [(ORG, 1), (ORG, 2)]);
+}
+
+#[tokio::test]
+async fn a_credential_report_with_the_stored_result_hands_nothing_to_the_sink() {
+    let (routes, registry, sink) = routes();
+    registry.unchanged.store(true, Ordering::SeqCst);
+    let counts = routes.report_observations(&caller(), credential_reports(1)).await.expect("the report");
+    assert_eq!(counts, ReportCounts { applied: 1, ignored: 0 });
+    assert_eq!(sink.take(), []);
+}
+
+#[tokio::test]
+async fn a_failed_credential_report_hands_nothing_to_the_sink() {
+    let (routes, registry, sink) = routes();
+    registry.fail.store(true, Ordering::SeqCst);
+    assert!(routes.report_observations(&caller(), credential_reports(1)).await.is_err());
+    assert_eq!(sink.take(), []);
 }

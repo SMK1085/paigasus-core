@@ -149,10 +149,23 @@ credential, reseal) does this in its transaction, as its last statements before 
   description, as the poll of today does (the cache compares the complete route). No other write
   changes what `ListAgentRoutes` returns **[Read]**: there is no rename, no delete and no archive of
   an org for an external agent, and the statements for hosted agents filter on `kind = 'hosted'`.
-- A probe claim, a health report and a credential report write no change row and get no number. The
-  gateway does not read `credential_result` **[Read]** (`GW/domain/agent_routes.rs`).
-- All writers lock the agent row first and the head row last, so the order of the locks is the same
-  for each writer.
+- A probe claim and a health report write no change row and get no number.
+- **A credential report that changes the stored `credential_result` gets a number** (Ruling 24 of the
+  controller, 2027-01-02, after the merge of SMA-1047 part 2). In its transaction, as its last
+  statements, it does step 1 and step 2 as a reseal does: `seq` gets the new number and `route_seq`
+  stays. It writes no change row, and its event goes out as for each number (section 7). A report
+  with the stored value, and a report that the agent host ignores, get no number and no event.
+  The reason: since SMA-1047 part 2 the gateway reads `credential_result` with the routes, and
+  compares the result of a call with it (SMA-1047 spec 7.4). With no number, the value in the
+  gateway is as old as the repair read (8.7), and a stored "refused" can stay while the agent
+  accepts. With the number, each gateway loads the org again in class 3 (8.4): nothing freezes, and
+  no stream wakes, because the compare for the streams leaves the field out (SMA-1047 spec 7.3).
+  The cost: each such report takes the head row lock. A gateway replica sends a report only for a
+  value that is not the known one (SMA-1047 spec 7.4), so an agent whose answers change between 200
+  and 401 or 403 gives one number for each change.
+- All writers of the registry lock the agent row first and the head row last. A credential report
+  locks its observation row first and the head row last. So the head row is the last lock of each
+  writer, and no writer waits for a lock while it holds the head row.
 - The head row makes the route writes of all orgs wait for each other, each for the rest of one
   short transaction. A write that waits more than 5 s fails with the error that the registry uses
   for a store failure, and the caller can repeat it. **[Call]**
@@ -326,7 +339,8 @@ Only for an org with a **covered** entry, and only with the epoch of the cursor:
 - Raise `named` to the numbers of the notice.
 - `entry.as_of < named.route_seq`: the routes can be different. Set `frozen_at` to `current_at` if
   it is not set. The entry is now in class 1 of the reload queue.
-- Else `entry.as_of < named.seq`: only a reseal. The entry is in class 3. It is not frozen.
+- Else `entry.as_of < named.seq`: only a reseal or a new credential result (5.2). The entry is in
+  class 3. It is not frozen.
 - Else: nothing.
 
 For an org with no entry, or an entry that is not covered: nothing. An event never moves the cursor
@@ -348,7 +362,7 @@ next load from the first class that has an entry whose failure pause is over:
 |---|---|---|
 | 1 | frozen | the oldest `frozen_at` first |
 | 2 | not covered, and `loaded_at` older than `refresh` | the entries with a waiting lookup or stream first, then the oldest `loaded_at` |
-| 3 | covered, with `as_of < named.seq` (a reseal) | any |
+| 3 | covered, with `as_of < named.seq` (a reseal, or a new credential result) | any |
 | 4 | the repair read (8.7) | the oldest `loaded_at` first, at most one start each 2 s. After a failed load, the end of its pause counts in place of `loaded_at` |
 
 **Hanging entries hold at most one of the 4 places.** An entry is hanging when its last two loads in a
@@ -749,3 +763,8 @@ Implementation (final review): two known limits are written down, with no change
 whose last two loads failed gets no repair read while 3 or more changed orgs hang for good (8.7). After
 an outage in which each call times out, the entries that the queue tried two times share one reload place
 (8.4).
+
+Implementation (merge of SMA-1047 part 2, Ruling 24 of the controller, 2027-01-02): a credential report
+that changes the stored `credential_result` gets a change number that moves `seq` and not `route_seq`, and
+its event (5.2, 8.3, 8.4). The gateway of SMA-1047 part 2 reads the field with the routes, so the **[Read]**
+fact of 5.2 was no longer true. The owner was not asked.

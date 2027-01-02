@@ -1055,12 +1055,17 @@ async fn boot(
     let external_agents = match &iam {
         Some(iam) => {
             let registry = Arc::new(PgExternalAgentRegistry::new(db.clone()));
-            route_slot.install(Arc::new(AgentRoutes::new(registry.clone(), Arc::clone(iam), config.external_agents.probe_timing())))?;
             // SMA-1175: the hint of each change goes out on the `[nats]` connection.
             let events: Arc<dyn RouteEventSink> = match &nats {
                 Some(task) => NatsRouteEvents::spawn(task.source.client(), shutdown),
                 None => Arc::new(NoRouteEvents),
             };
+            route_slot.install(Arc::new(AgentRoutes::new(
+                registry.clone(),
+                Arc::clone(iam),
+                config.external_agents.probe_timing(),
+                Arc::clone(&events),
+            )))?;
             let admin = Arc::new(ExternalAgentAdmin::new(
                 registry,
                 Arc::clone(iam),
@@ -1406,7 +1411,7 @@ fn describe_agent_host_metrics() {
     );
     describe_counter!(
         names::AGENT_HOST_AGENT_ROUTE_EVENTS_TOTAL,
-        "Route change events of external agent writes, labeled by result (published, dropped or off)."
+        "Route change events of external agent writes and of new credential results, labeled by result (published, dropped or off)."
     );
     describe_counter!(names::AGENT_HOST_RUN_REPORTS_TOTAL, "Committed full run commits, labeled by report (message or silent).");
     describe_counter!(names::AGENT_HOST_COMMIT_MEMORY_CONFLICTS_TOTAL, "Run commits that the memory store refused with a version conflict.");

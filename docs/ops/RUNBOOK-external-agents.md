@@ -272,11 +272,12 @@ The gateway also reports what an agent did with its credential at a real call. A
 401 or a 403 gives "refused". Each other result gives no report. A replica compares each value with
 the last value that it sent for the agent in the last 60 s. It sends an equal value at most one time in 60 s,
 and it sends a different value at once. When it sent no value in that time, it compares with the stored
-credential result of the agent. The gateway has this value from its last load of the routes of the organization, and
-a report gives no change number. So the value can be as old as the repair read:
-(organizations in memory) × 2 s ([How a change reaches the gateway](#how-a-change-reaches-the-gateway)). So accepted,
-refused, accepted in 60 s gives three reports when the stored result is "not known", and two when it is "accepted". A
-call never waits for a report.
+credential result of the agent. The gateway has this value from its last load of the routes of the organization. A
+report that changes the stored result gets a change number, as a write of the agent does, so each replica loads the
+organization again in the times of [How a change reaches the gateway](#how-a-change-reaches-the-gateway): about 1 s
+with the event, and a little more than 30 s without it. This load ends no stream, and no call waits for it. So
+accepted, refused, accepted in 60 s gives three reports when the stored result is "not known", and two when it is
+"accepted". A call never waits for a report.
 
 ### Metrics, faults and the rollout
 
@@ -466,7 +467,7 @@ The catalog rows, with each label value, are in `RUNBOOK-observability.md` (the 
 | `gateway_agent_route_pulls_total{result="reset"}` increases | The change numbers of the agent host do not fit. The gateway loads each organization again. | This is normal after a restore, or after a new epoch. If nobody did one, look for a failover of the database, and do the SQL step above. A reset that a load found does not count here. It has the log line `a load of agent routes gave a head number below the cursor of the gateway`: the head went back and the epoch is the old one, so do the SQL step above. |
 | `gateway_agent_route_pulls_total{result="stale"}` increases | The gateway dropped one answer and asked again at once. | Nothing. |
 | `gateway_agent_routes_behind{kind="route"}` stays above 0 | Changed organizations wait for a load. Each one fails closed 300 s after its routes were last known to be current. | Find the organization and the cause in the log line `the agent routes could not be loaded`. When the link to the agent host fails, there is one line with the cause and no organization: `the agent host refused a reload of agent routes: the reloads pause and try again`. If there are many organizations, wait. |
-| `gateway_agent_routes_behind{kind="reseal"}` is above 0 | The gateway still has old sealed credentials in memory. They work while it has the old private key. | Do not remove the old private key yet. This value at 0 is not sufficient: an organization that also has a route change counts in `route`. All conditions are in the list ([step 8 of the key rotation](RUNBOOK-model-credentials.md#step-8-remove-the-old-private-key-from-the-gateways)). |
+| `gateway_agent_routes_behind{kind="reseal"}` is above 0 | The gateway still has old sealed credentials in memory. They work while it has the old private key. An organization whose agent got a new credential result of a call counts here too, for a short time: this load has no time limit and ends no stream. | Do not remove the old private key yet. This value at 0 is not sufficient: an organization that also has a route change counts in `route`. All conditions are in the list ([step 8 of the key rotation](RUNBOOK-model-credentials.md#step-8-remove-the-old-private-key-from-the-gateways)). |
 | `gateway_agent_routes_behind{kind="polled"}` is above 0 | The gateway is in the polled mode, or it leaves it now. | Upgrade the agent host. After the upgrade, the value goes to 0. |
 | `gateway_agent_route_events_total{result="invalid"}` increases | A message on the subject is not a route change event. The gateway reads the change feed, so no change is lost. | Find out who publishes on the subject. Compare the versions of the agent host and the gateway. |
 | `agent_host_agent_route_events_total{result="published"}` increases, and no series of `gateway_agent_route_events_total` does | The events do not arrive. | Check the grants ([`RUNBOOK-nats.md` section 12](RUNBOOK-nats.md#12-the-route-change-event-of-the-external-agents-sma-1175)) and the two NATS sections. |
