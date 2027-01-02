@@ -109,6 +109,8 @@ impl ResealStore for IamReseal {
         let message = pb::ListResealCandidatesRequest {
             cursor: cursor.map(|c| c.to_string()).unwrap_or_default(),
             limit: 0,
+            // The command does not reseal the usage export targets yet.
+            reseals_usage_export: false,
         };
         let sent = self.call(message, |mut client, request| async move { client.list_reseal_candidates(request).await }).await;
         page_of(sent.map_err(|status| iam_stop("ListResealCandidates", &status))?)

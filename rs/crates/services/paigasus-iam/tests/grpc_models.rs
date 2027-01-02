@@ -1216,6 +1216,7 @@ async fn a_reseal_with_a_bad_request_names_the_field() {
     let bad = pb::ListResealCandidatesRequest {
         cursor: "not-a-uuid".to_owned(),
         limit: 0,
+        reseals_usage_export: false,
     };
     let status = c.list_reseal_candidates(authed(bad, &env.admin)).await.unwrap_err();
     assert_status(&status, Code::InvalidArgument, "invalid-uuid");

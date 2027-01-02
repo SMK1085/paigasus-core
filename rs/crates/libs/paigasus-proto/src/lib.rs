@@ -145,6 +145,31 @@ impl ::core::fmt::Debug for paigasus::agents::v1::ResealExternalAgentCredentialR
     }
 }
 
+/// SMA-1179: the same rule for the secret of a usage export target.
+impl ::core::fmt::Debug for paigasus::iam::v1::UsageExportSecret {
+    fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+        f.write_str("UsageExportSecret([REDACTED])")
+    }
+}
+
+/// The blob is not printed.
+impl ::core::fmt::Debug for paigasus::iam::v1::SealedUsageExportSecret {
+    fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+        f.write_str("SealedUsageExportSecret([REDACTED])")
+    }
+}
+
+/// The blob and the key id are not printed.
+impl ::core::fmt::Debug for paigasus::iam::v1::ResealUsageExportTargetRequest {
+    fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+        f.debug_struct("ResealUsageExportTargetRequest")
+            .field("org_prn", &self.org_prn)
+            .field("target_id", &self.target_id)
+            .field("expected_generation", &self.expected_generation)
+            .finish_non_exhaustive()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::paigasus::agents::v1::{AgentCredentialSecret, ExternalAgentCredentialToReseal, ResealExternalAgentCredentialRequest, SealedAgentCredential, SetExternalAgentCredentialRequest};

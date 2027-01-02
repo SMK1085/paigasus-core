@@ -200,6 +200,12 @@ export const PRESENTATION: Record<Exclude<ErrorReason, ErrorReason.UNSPECIFIED>,
   [ErrorReason.MODEL_FIELD_INVALID]: 'from-transport',
   [ErrorReason.MODEL_CREDENTIAL_CHANGED]: 'from-transport',
   [ErrorReason.AGENT_GRANTS_DISABLED]: 'from-transport',
+  // SMA-1179. The usage export refusals of IAM (400, 409 and 404). The transport answer applies.
+  [ErrorReason.USAGE_EXPORT_ENDPOINT_INVALID]: 'from-transport',
+  [ErrorReason.USAGE_EXPORT_FIELD_INVALID]: 'from-transport',
+  [ErrorReason.USAGE_EXPORT_SECRET_REQUIRED]: 'from-transport',
+  [ErrorReason.USAGE_EXPORT_TARGET_CHANGED]: 'from-transport',
+  [ErrorReason.USAGE_EXPORT_TARGET_NOT_FOUND]: 'from-transport',
   // SMA-925. A Bash agent needs a sandbox that the host does not offer. A 409, so the transport
   // table's answer applies.
   [ErrorReason.SANDBOX_NOT_CONFIGURED]: 'from-transport',

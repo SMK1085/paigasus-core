@@ -375,6 +375,21 @@ enum ErrorReason {
   // "policy-self-lockout" — the change of a policy would take away the caller's own right to put or delete
   // policies. Nothing is saved. gRPC FAILED_PRECONDITION, HTTP 409.
   ERROR_REASON_POLICY_SELF_LOCKOUT = 101;
+  // "usage-export-endpoint-invalid" — the endpoint of a usage export target is not valid. gRPC
+  // INVALID_ARGUMENT, HTTP 400.
+  ERROR_REASON_USAGE_EXPORT_ENDPOINT_INVALID = 102;
+  // "usage-export-field-invalid" — another field of a usage export request is not valid. Metadata
+  // `field` names the field. gRPC INVALID_ARGUMENT, HTTP 400.
+  ERROR_REASON_USAGE_EXPORT_FIELD_INVALID = 103;
+  // "usage-export-secret-required" — a new usage export target, or a change of its kind, endpoint or
+  // project, without a secret. gRPC FAILED_PRECONDITION, HTTP 409.
+  ERROR_REASON_USAGE_EXPORT_SECRET_REQUIRED = 104;
+  // "usage-export-target-changed" — the usage export target changed after it was read. gRPC ABORTED,
+  // HTTP 409.
+  ERROR_REASON_USAGE_EXPORT_TARGET_CHANGED = 105;
+  // "usage-export-target-not-found" — the organization has no usage export target. gRPC NOT_FOUND,
+  // HTTP 404.
+  ERROR_REASON_USAGE_EXPORT_TARGET_NOT_FOUND = 106;
 
   // ---- Gateway (300-599) ---------------------------------------------------
   // Emitted snake_case today; SMA-504 recases them. `type` is untouched and

@@ -174,7 +174,11 @@ impl Env {
     }
 
     async fn list(&self, cursor: &str, limit: u32) -> pb::ListResealCandidatesResponse {
-        let request = pb::ListResealCandidatesRequest { cursor: cursor.to_owned(), limit };
+        let request = pb::ListResealCandidatesRequest {
+            cursor: cursor.to_owned(),
+            limit,
+            reseals_usage_export: false,
+        };
         self.client.clone().list_reseal_candidates(authed(request, &self.resealer)).await.expect("the list").into_inner()
     }
 
