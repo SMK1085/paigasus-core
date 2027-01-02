@@ -1262,6 +1262,7 @@ export type ListResealCandidatesRequest = Message<"paigasus.iam.v1.ListResealCan
   /**
    * True when the caller also reseals the usage export targets. When it is false and an export blob
    * does not use the current key, the last page has one more row that is no credential.
+   * Until the export targets exist, IAM ignores this field (SMA-1179).
    *
    * @generated from field: bool reseals_usage_export = 3;
    */

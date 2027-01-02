@@ -48,8 +48,6 @@ struct FakeIam {
     /// The node read takes this time more.
     node_delay: Duration,
     calls: AtomicUsize,
-    /// The calls of each method of IAM.
-    any_calls: AtomicUsize,
     /// The authentications of a token that starts with `bad` which wait now.
     pending: Arc<AtomicUsize>,
 }
@@ -77,7 +75,6 @@ impl Iam for FakeIam {
     }
     async fn introspect_api_key(&self, token: &str) -> Result<IntrospectApiKeyResponse, IamError> {
         self.calls.fetch_add(1, Ordering::SeqCst);
-        self.any_calls.fetch_add(1, Ordering::SeqCst);
         tokio::time::sleep(self.delay).await;
         if token.starts_with("bad") {
             let _waiting = Waiting::new(&self.pending);
@@ -89,7 +86,7 @@ impl Iam for FakeIam {
         Ok(IntrospectApiKeyResponse::default())
     }
     async fn introspect_token(&self, token: &str, _: Option<DpopContext>) -> Result<IntrospectResponse, IamError> {
-        self.any_calls.fetch_add(1, Ordering::SeqCst);
+        self.calls.fetch_add(1, Ordering::SeqCst);
         tokio::time::sleep(self.delay).await;
         Ok(IntrospectResponse {
             principal_prn: if token == "second" { second_person() } else { person() },
@@ -98,7 +95,7 @@ impl Iam for FakeIam {
         })
     }
     async fn is_authorized_self(&self, _: &CallerCredential, _: &str, action: &str, _: &str) -> Result<bool, IamError> {
-        self.any_calls.fetch_add(1, Ordering::SeqCst);
+        self.calls.fetch_add(1, Ordering::SeqCst);
         tokio::time::sleep(self.delay).await;
         Ok(match action {
             "ReadUsage" => self.read_usage,
@@ -116,7 +113,7 @@ impl Iam for FakeIam {
 #[async_trait]
 impl TenancyNodes for FakeIam {
     async fn stored_node(&self, _: &CallerCredential, _: NodeKind, prn: &str) -> Result<StoredNode, IamError> {
-        self.any_calls.fetch_add(1, Ordering::SeqCst);
+        self.calls.fetch_add(1, Ordering::SeqCst);
         tokio::time::sleep(self.delay + self.node_delay).await;
         Ok(StoredNode {
             prn: prn.to_owned(),
@@ -470,18 +467,19 @@ async fn the_export_calls_are_off() {
         let service = service();
         for status in export_calls(&service.grpc, credential).await {
             assert_eq!(status.code(), Code::Unimplemented, "{status:?}");
+            assert_eq!(status.message(), "This function is not enabled on this gateway.");
             let info = status.get_details_error_info().expect("an ErrorInfo");
             assert_eq!((info.reason.as_str(), info.domain.as_str()), ("capability-disabled", "gateway.paigasus.io"));
             assert_eq!(info.metadata["capability"], "gateway.usage.export");
             assert_eq!(info.metadata["retryable"], "false");
         }
-        assert_eq!(service.iam.any_calls.load(Ordering::SeqCst), 0, "no call of IAM");
+        assert_eq!(service.iam.calls.load(Ordering::SeqCst), 0, "no call of IAM");
         assert!(service.reader.views.lock().unwrap().is_empty(), "no read");
     }
     // The control: a read is counted.
     let control = service();
     control.grpc.get_usage_report(request(report_request())).await.expect("a read");
-    assert!(control.iam.any_calls.load(Ordering::SeqCst) > 0);
+    assert!(control.iam.calls.load(Ordering::SeqCst) > 0);
 }
 
 /// `result_label` maps UNIMPLEMENTED to `error`, and an alert counts `error`.

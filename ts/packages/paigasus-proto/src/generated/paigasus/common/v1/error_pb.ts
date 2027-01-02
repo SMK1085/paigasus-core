@@ -864,7 +864,7 @@ export enum ErrorReason {
 
   /**
    * "usage-export-secret-required" — a new usage export target, or a change of its kind, endpoint or
-   * project, without a secret. gRPC FAILED_PRECONDITION, HTTP 409.
+   * public key, without a secret. gRPC FAILED_PRECONDITION, HTTP 409.
    *
    * @generated from enum value: ERROR_REASON_USAGE_EXPORT_SECRET_REQUIRED = 104;
    */

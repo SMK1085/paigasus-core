@@ -382,7 +382,7 @@ enum ErrorReason {
   // `field` names the field. gRPC INVALID_ARGUMENT, HTTP 400.
   ERROR_REASON_USAGE_EXPORT_FIELD_INVALID = 103;
   // "usage-export-secret-required" — a new usage export target, or a change of its kind, endpoint or
-  // project, without a secret. gRPC FAILED_PRECONDITION, HTTP 409.
+  // public key, without a secret. gRPC FAILED_PRECONDITION, HTTP 409.
   ERROR_REASON_USAGE_EXPORT_SECRET_REQUIRED = 104;
   // "usage-export-target-changed" — the usage export target changed after it was read. gRPC ABORTED,
   // HTTP 409.

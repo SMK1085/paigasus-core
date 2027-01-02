@@ -273,14 +273,14 @@ impl Action {
     /// §6.9). These actions change what an agent may do or whether a tool call defers, so an
     /// agent could otherwise widen its own power or stop its own tool call from waiting for an
     /// approval. `ManageMcpServers` is here for a related reason: an MCP server registration
-    /// chooses which server a tool call reaches. `ManageExternalAgents` is here for the same reason: a
-    /// registration chooses where a call goes. `ReadAgentRoutes` and `ReportAgentObservations` are
-    /// here because only the gateway needs them, and an agent has no use for them.
-    /// `ManageUsageExport` is here because a target chooses where the usage records go.
-    /// `ReadUsageExportRoutes` is here as `ReadAgentRoutes` is: an agent has no reason to read a
-    /// sealed secret. `ResealUsageExportTargets` is here as the other reseal actions are. Role grants are not here: a grant changes who may
-    /// act, not whether a tool call defers. `Authorize::check` in `paigasus-iam` refuses these
-    /// actions for a marked request.
+    /// chooses which server a tool call reaches. `ManageExternalAgents` is here for the same
+    /// reason: a registration chooses where a call goes. `ReadAgentRoutes` and
+    /// `ReportAgentObservations` are here because only the gateway needs them, and an agent has no
+    /// use for them. `ManageUsageExport` is here because a target chooses where the usage records
+    /// go. `ReadUsageExportRoutes` is here as `ReadAgentRoutes` is: an agent has no reason to read
+    /// a sealed secret. `ResealUsageExportTargets` is here as the other reseal actions are. Role
+    /// grants are not here: a grant changes who may act, not whether a tool call defers.
+    /// `Authorize::check` in `paigasus-iam` refuses these actions for a marked request.
     pub const REFUSED_FOR_AGENT_EGRESS: &[Action] = &[
         Action::PutPolicy,
         Action::DeletePolicy,

@@ -187,7 +187,7 @@ mod tests {
         assert_eq!(open(&ring, &aad(), &assemble(pk.id(), &enc, &ct)).err(), Some(OpenError::AadMismatch));
     }
 
-    /// Two contexts with the same AAD bytes and the two real `INFO` values.
+    /// Three contexts with the same AAD bytes and the three real `INFO` values.
     struct ModelInfo;
     struct AgentInfo;
     struct ExportInfo;

@@ -155,7 +155,7 @@ pub fn is_starter_policy_id(id: &str) -> bool {
 
 /// The pinned content hash guarding [`STARTER_POLICY_REVISION`] — see the test that reads it.
 #[cfg(test)]
-const EXPECTED_STARTER_CONTENT_HASH: &str = "00264a516ba7ee9b4a206e2dca008c2cdf3f153f0646e299812eeb2cc174bdf1";
+const EXPECTED_STARTER_CONTENT_HASH: &str = "5039df7adb00aa8088e5420184a0525e49c3db26b02e0fdba011e8d9779229cd";
 
 /// `platform_admin`'s role key — also its template's `policy_id` (see module docs).
 const PLATFORM_ADMIN_KEY: &str = "platform_admin";
@@ -325,10 +325,11 @@ const MODEL_CREDENTIAL_RESEALER_ACTIONS: &[Action] = &[Action::ResealModelCreden
 const AGENT_CREDENTIAL_RESEALER_ACTIONS: &[Action] = &[Action::ResealAgentCredentials];
 
 /// `tool_policy_reader`: [ReadCompiledToolPolicies], [ReadMcpServers], [ReadModelRoutes] and
-/// [ReadUsageExportRoutes], at Root, for the gateway's service identity (SMA-775, SMA-1179). Of the Root roles, only this one and `platform_admin`
-/// hold [ReadCompiledToolPolicies]. [ReadMcpServers] lets `GetCompiledToolPolicies` fill the MCP
-/// server list for the gateway (the MCP gateway). `agent_host` reads compiled policies too, but
-/// does not hold [ReadMcpServers], because a URL path can name a private system.
+/// [ReadUsageExportRoutes], at Root, for the gateway's service identity (SMA-775, SMA-1179). Of
+/// the Root roles, only this one and `platform_admin` hold [ReadCompiledToolPolicies].
+/// [ReadMcpServers] lets `GetCompiledToolPolicies` fill the MCP server list for the gateway (the
+/// MCP gateway). `agent_host` reads compiled policies too, but does not hold [ReadMcpServers],
+/// because a URL path can name a private system.
 const TOOL_POLICY_READER_ACTIONS: &[Action] = &[Action::ReadCompiledToolPolicies, Action::ReadMcpServers, Action::ReadModelRoutes, Action::ReadUsageExportRoutes];
 
 /// `usage_export_resealer`: only [ResealUsageExportTargets], at Root, for the operator's reseal
@@ -465,7 +466,7 @@ pub fn system_roles() -> Vec<Role> {
             key: "tool_policy_reader".to_string(),
             template_id: "tool_policy_reader".to_string(),
             scope_kinds: vec![NodeKind::Root],
-            description: "Read the compiled tool policies of every organization and the floor, and the MCP server registry of every organization, and the usage export targets with their sealed secrets (the gateway's service identity).".to_string(),
+            description: "Read the floor, and the compiled tool policies and MCP server registry of every organization. Read the usage export targets and their sealed secrets. This is the role of the gateway's service identity.".to_string(),
             system: true,
         },
         Role {
@@ -2285,12 +2286,13 @@ mod tests {
         assert_eq!(role("tool_policy_reader").unwrap().scope_kinds, vec![NodeKind::Root]);
     }
 
-    /// The MCP gateway: the gateway service role reads the MCP server registry with the compiled
-    /// policies, so `GetCompiledToolPolicies` fills `mcp_servers` for it. `agent_host` also reads
-    /// compiled policies, but a URL path can name a private system, so it does not get the
-    /// registry.
+    /// `tool_policy_reader` holds exactly four actions. The MCP gateway: the gateway service role
+    /// reads the MCP server registry with the compiled policies, so `GetCompiledToolPolicies`
+    /// fills `mcp_servers` for it. `agent_host` also reads compiled policies, but a URL path can
+    /// name a private system, so it does not get the registry. SMA-1179: the role also reads the
+    /// usage export routes, with `ReadUsageExportRoutes`.
     #[test]
-    fn tool_policy_reader_holds_read_mcp_servers_and_read_model_routes() {
+    fn tool_policy_reader_holds_its_four_actions() {
         assert_eq!(
             TOOL_POLICY_READER_ACTIONS,
             &[Action::ReadCompiledToolPolicies, Action::ReadMcpServers, Action::ReadModelRoutes, Action::ReadUsageExportRoutes]
@@ -2373,6 +2375,36 @@ mod tests {
             }
         }
         assert_eq!(allowed, 3);
+    }
+
+    /// SMA-1179: the exact set of roles that holds each usage export action. The decision of the
+    /// engine answers, so `platform_admin` is in each set through its every-action template.
+    #[test]
+    fn each_usage_export_action_has_exactly_its_roles() {
+        let uni = universe();
+        let table: [(Action, &[&str]); 3] = [
+            (Action::ManageUsageExport, &["org_admin", "platform_admin"]),
+            (Action::ReadUsageExportRoutes, &["platform_admin", "tool_policy_reader"]),
+            (Action::ResealUsageExportTargets, &["platform_admin", "usage_export_resealer"]),
+        ];
+        for (action, want) in table {
+            let mut holders = Vec::new();
+            for (i, role) in system_roles().into_iter().enumerate() {
+                let grants = vec![grant(1300 + i as u128, &uni.principal, &role.key, GrantScope::Root)];
+                let compiled = PolicyEngine::compile(&starter_policies(), &grants).expect("compile");
+                let req = AccessRequest {
+                    principal: uni.principal.clone(),
+                    action,
+                    resource: root_prn(),
+                    context: RequestContext::default(),
+                };
+                if PolicyEngine::decide(&compiled.policy_set, &uni.slice, &req).effect == Effect::Allow {
+                    holders.push(role.key);
+                }
+            }
+            holders.sort_unstable();
+            assert_eq!(holders, want, "{}", action.as_wire());
+        }
     }
 
     #[test]

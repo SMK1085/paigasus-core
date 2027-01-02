@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! The gRPC answer of each failure of a usage read (SMA-1158), and of a call that is off: a code, a fixed message and a
-//! `google.rpc.ErrorInfo` of the gateway domain. No part holds a value of the request, of IAM or of
-//! the database.
+//! The gRPC answer of each failure of a usage read (SMA-1158), and of a call that is off: a code,
+//! a fixed message and a `google.rpc.ErrorInfo` of the gateway domain. No part holds a value of
+//! the request, of IAM or of the database.
 
 use std::collections::HashMap;
 

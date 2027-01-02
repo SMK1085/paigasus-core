@@ -977,7 +977,7 @@ class ErrorReason(betterproto2.Enum):
     USAGE_EXPORT_SECRET_REQUIRED = 104
     """
     "usage-export-secret-required" — a new usage export target, or a change of its kind, endpoint or
-    project, without a secret. gRPC FAILED_PRECONDITION, HTTP 409.
+    public key, without a secret. gRPC FAILED_PRECONDITION, HTTP 409.
     """
 
     USAGE_EXPORT_TARGET_CHANGED = 105

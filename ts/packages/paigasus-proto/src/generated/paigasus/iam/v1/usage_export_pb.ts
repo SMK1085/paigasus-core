@@ -538,6 +538,8 @@ export const UsageExportStateSchema: GenEnum<UsageExportState> = /*@__PURE__*/
 /**
  * The usage export target of an organization (SMA-1179).
  *
+ * IAM does not serve `UsageExportService` yet.
+ *
  * An organization has at most one target. IAM stores it with its secret sealed to the gateway.
  * No response carries the clear secret. Only `GetUsageExportRoute` and
  * `ListUsageExportResealCandidates` carry the sealed blob.
