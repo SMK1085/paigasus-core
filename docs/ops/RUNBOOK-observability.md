@@ -568,7 +568,7 @@ upgrade for a low-traffic window if the count is large.
 **Remediation.** The API is the primary recovery path — reach for the SQL fallback at the very
 end of this section only when the API itself is unreachable.
 - **Replay one row:** `POST /v1/outbox/dead-letters/{id}/replay` returns the named row to the live
-  queue; the relay picks it up on its next poll. **Discard one row permanently:**
+  queue; the relay picks it up at its next poll at the latest. **Discard one row permanently:**
   `POST /v1/outbox/dead-letters/{id}/discard`. Both are Root-only, the same posture as the `GET`
   listed under Confirm above.
 - **In the IAM console:** a Root user can also list, replay and discard single entries at
@@ -598,8 +598,8 @@ end of this section only when the API itself is unreachable.
   2. For `max_payload`, restart **every** IAM replica. The NATS client checks the size against a
      value that it caches for each connection. Do not rely on a NATS config reload to update that
      value. The server checks `max_msg_size`, so that limit needs no restart.
-  3. Replay ONE row and wait for the next poll tick (`poll_interval_secs`). Confirm that the row
-     is not in the dead-letter list again and that it is published
+  3. Replay ONE row. The relay tries it at the next poll tick (`poll_interval_secs`) at the
+     latest. Confirm that the row is not in the dead-letter list again and that it is published
      (`SELECT published_at FROM event_outbox WHERE id = '<row-id>'`). If it parked again, its new
      `last_error` names the limit that is still in use. A replay keeps the old `last_error`, so read
      it together with a new `parked_at`.
@@ -614,8 +614,9 @@ end of this section only when the API itself is unreachable.
   0. If the cause is a permanent failure and is still there, each row parks again on its next
   attempt. If the cause is an outage and is still there, each row uses a full retry budget again
   before it parks.
-- **A large replay drains in one run, not in one batch for each poll interval.** A replay sends no
-  notification, so it waits for the next poll tick. Replayed rows have `attempts = 0`. So after a
+- **A large replay drains in one run, not in one batch for each poll interval.** The drain
+  starts at the next poll tick at the latest. A replay sends no notification itself, but replayed
+  rows have `attempts = 0`, so a notification from another commit can start it earlier. After a
   full batch that made progress, the relay starts the next batch at once, and it continues until a
   batch is not full or makes no progress. The time is about the number of rows × the time of one
   publish (`iam_nats_publish_duration_seconds`), because the relay publishes one row at a time.
@@ -662,7 +663,7 @@ end of this section only when the API itself is unreachable.
 - If a row's payload is genuinely malformed (a bug in the writer, not a downstream outage), it will
   never publish successfully no matter how many times it's replayed; leave it parked (or discard it
   with a recorded reconciliation plan) and open a follow-up to fix the writer. If you replay a row
-  that fails permanently, it is in the dead-letter list again after the next poll tick.
+  that fails permanently, it is in the dead-letter list again after the next poll tick at the latest.
 
 **Break-glass fallback (API unreachable only).** If the HTTP API itself is down, a row can still
 be un-parked directly in Postgres — this mirrors the API's own `REPLAY_ONE_SQL` exactly, including

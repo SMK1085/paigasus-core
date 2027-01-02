@@ -387,10 +387,10 @@ async fn a_lock_blocked_replica_is_bound_and_reports_migrating() {
 }
 
 /// SMA-713 T2: the prime is gated like the relay. With `outbox.relay_enabled = false` no relay
-/// runs, so `main` must not make the publish-failure series. The lock is held, as in T1, so the
-/// assertion reads the state before any migration.
+/// runs, so `main` must not make the publish-failure or the parked series. The lock is held, as in
+/// T1, so the assertions read the state before any migration.
 #[tokio::test]
-async fn a_relay_disabled_replica_does_not_prime_the_publish_failure_counter() {
+async fn a_relay_disabled_replica_does_not_prime_the_relay_counters() {
     let Some((node, _pinned)) = support::start_raw_postgres().await else {
         eprintln!("skipping boot lifecycle test: Docker unavailable");
         return;
