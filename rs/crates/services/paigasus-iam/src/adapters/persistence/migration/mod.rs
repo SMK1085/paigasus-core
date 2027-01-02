@@ -30,6 +30,7 @@ mod m0025_model_grant_grantee_idx;
 mod m0026_model_api_support;
 mod m0027_role_grant_agent_scope;
 mod m0028_model_ask_stream_usage;
+mod m0029_usage_export_target;
 
 pub struct Migrator;
 
@@ -65,6 +66,7 @@ impl MigratorTrait for Migrator {
             Box::new(m0026_model_api_support::Migration),
             Box::new(m0027_role_grant_agent_scope::Migration),
             Box::new(m0028_model_ask_stream_usage::Migration),
+            Box::new(m0029_usage_export_target::Migration),
         ]
     }
 }
