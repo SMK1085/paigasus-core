@@ -282,13 +282,23 @@ impl Inner {
         if let Some(until) = state.queue_paused_until.filter(|until| now < *until) {
             return Next::Wait(until);
         }
-        // All hanging orgs together hold one place, so they cannot stop the loads of the others.
-        let a_hanging_one_runs = state.entries.values().any(|e| e.hangs() && e.reloading.is_some());
+        // All hanging orgs together hold one place, so they cannot stop the loads of the others. They take turns, so an
+        // org that works again gets its load while others still hang: the first is the one whose pause ended first. An
+        // entry that waits only for a repair read takes no turn, because its load can be a long time away.
+        let hanging = || state.entries.iter().filter(|(_, e)| e.hangs());
+        let a_hanging_one_runs = hanging().any(|(_, e)| e.reloading.is_some());
+        let turn = hanging()
+            .filter(|(_, e)| Class::of(&state.feed, e, self.settings.refresh).is_some())
+            .min_by_key(|(org, e)| (e.paused_until, **org))
+            .map(|(org, _)| *org);
         let mut next = None;
         let mut repair = None;
         let mut ready_at: Option<Instant> = None;
-        for (org, entry) in state.entries.iter().filter(|(_, e)| e.reloading.is_none() && !(a_hanging_one_runs && e.hangs())) {
+        for (org, entry) in state.entries.iter().filter(|(_, e)| e.reloading.is_none()) {
             let class = Class::of(&state.feed, entry, self.settings.refresh);
+            if entry.hangs() && (a_hanging_one_runs || (class.is_some() && turn != Some(*org))) {
+                continue;
+            }
             let waits_until = match class {
                 None if !state.feed.covers(entry) => Some(entry.loaded_at + self.settings.refresh),
                 _ => entry.paused_until.filter(|until| now < *until),

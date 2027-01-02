@@ -353,7 +353,9 @@ next load from the first class that has an entry whose failure pause is over:
 **Hanging entries hold at most one of the 4 places.** An entry is hanging when its last two loads in a
 row failed, and neither was a failure of the link. A failure of the link does not count and does not
 reset the count: it says nothing about the org. A good load resets it. While a load of a hanging entry
-runs, the queue skips every other hanging entry. A failure does not change the order of the table for
+runs, the queue skips every other hanging entry. The hanging entries of the classes 1 to 3 take turns:
+only the one whose pause ended first competes, with its normal order, so an org that works again is
+loaded while others hang for good. A failure does not change the order of the table for
 the classes 1 to 3. Without the limit, 12 orgs whose loads time out hold all 4 places.
 
 Measured on the paused clock, in the polled mode, with an answer time of 1 s **[Measured]**:
@@ -691,3 +693,5 @@ Implementation (Task 7, review): the last good pass still counts for an entry wh
 
 Implementation (Task 7, review): the entries whose last two loads failed together hold at most one place
 of the reload queue (8.4); found by the review: 12 orgs whose loads time out stopped all other reloads.
+They take turns for that place; found by the next review: without turns, 3 orgs that hang for good
+stopped the reloads of each other hanging org, also after it worked again.

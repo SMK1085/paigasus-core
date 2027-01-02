@@ -1370,13 +1370,15 @@ fn hanging_orgs() -> impl Iterator<Item = Uuid> {
     (1_000_000..1_000_012).map(nth)
 }
 
-/// Polled orgs, a stream on each of `orgs`, and the hanging ones before them in the queue. The answer time is 1 s.
-async fn polled_orgs(orgs: usize, hanging: bool) -> (Rig, Vec<Streams>) {
+/// Polled orgs, a stream on each of `orgs`, and `hanging` of the hanging ones before them in the queue. The answer time is 1 s.
+async fn polled_orgs(orgs: usize, hanging: usize) -> (Rig, Vec<Streams>) {
     let rig = rig_with_an_old_host().await;
-    if hanging {
-        for org in hanging_orgs() {
+    if hanging > 0 {
+        for org in hanging_orgs().take(hanging) {
             rig.cache.org(org).await.expect("available");
             rig.source.set_routes(org, Mode::Hang);
+            // No two have the same age, so each run has the same order.
+            tokio::time::sleep(secs(0.002)).await;
         }
         rig.until(0.1).await;
     }
@@ -1418,7 +1420,7 @@ async fn changed_orgs_that_time_out_do_not_stop_the_reloads_of_the_other_orgs() 
 #[tokio::test(start_paused = true)]
 async fn polled_orgs_that_time_out_do_not_stop_the_reloads_of_the_other_orgs() {
     for lookups in [true, false] {
-        let (rig, mut streams) = polled_orgs(100, true).await;
+        let (rig, mut streams) = polled_orgs(100, 12).await;
         if lookups {
             hanging_orgs().for_each(|org| client(&rig, org));
         }
@@ -1436,7 +1438,7 @@ async fn polled_orgs_that_time_out_do_not_stop_the_reloads_of_the_other_orgs() {
 #[tokio::test(start_paused = true)]
 async fn after_one_timeout_near_the_ceiling_an_org_is_loaded_again_at_once() {
     for orgs in [1000, 800] {
-        let (rig, mut streams) = polled_orgs(orgs, false).await;
+        let (rig, mut streams) = polled_orgs(orgs, 0).await;
         // The youngest entry has its first turn at the latest time.
         rig.until(0.1).await;
         rig.source.set_answer_time(0.0);
@@ -1507,13 +1509,91 @@ async fn two_failures_that_are_not_of_the_link_limit_the_orgs_to_one_place() {
 #[tokio::test(start_paused = true)]
 async fn a_short_link_failure_near_the_ceiling_ends_no_stream() {
     for orgs in [1000, 800] {
-        let (rig, streams) = polled_orgs(orgs, false).await;
+        let (rig, streams) = polled_orgs(orgs, 0).await;
         rig.until(500.0).await;
         rig.source.registry().routes = down();
         rig.until(520.0).await;
         rig.source.registry().routes = Mode::Up;
         rig.until(1500.0).await;
         assert_eq!(ended(&streams), 0, "{orgs} orgs");
+    }
+}
+
+/// Some orgs hang for good, and the others recover. The others get their turn for the one place.
+#[tokio::test(start_paused = true)]
+async fn a_changed_org_that_recovers_is_loaded_while_others_hang_for_good() {
+    for for_good in [3, 4] {
+        let rig = rig().await;
+        for org in hanging_orgs() {
+            rig.cache.org(org).await.expect("available");
+            rig.source.set_routes(org, Mode::Hang);
+            // No two have the same age, so each run has the same order. The ones that hang for good are the oldest.
+            tokio::time::sleep(secs(0.002)).await;
+        }
+        hanging_orgs().for_each(|org| rig.cache.notice(&rig.source.commit(org, &["bot"])));
+        rig.until(100.0).await;
+        hanging_orgs().skip(for_good).for_each(|org| rig.source.set_routes(org, Mode::Up));
+        let frozen = || hanging_orgs().skip(for_good).filter(|org| rig.frozen(*org)).count();
+        while frozen() > 0 && rig.started.elapsed() < secs(2000.0) {
+            tokio::time::sleep(secs(1.0)).await;
+        }
+        assert_eq!(frozen(), 0, "{for_good} orgs hang for good");
+        assert!(rig.started.elapsed() <= secs(125.0), "{for_good} orgs hang for good: {:?}", rig.started.elapsed());
+    }
+}
+
+/// The pause of the first org ended long ago, but it waits only for a repair read.
+#[tokio::test(start_paused = true)]
+async fn an_entry_that_waits_for_a_repair_read_does_not_hold_the_turn() {
+    let rig = rig_without_repair().await;
+    for org in [OTHER, ORG] {
+        rig.cache.org(org).await.expect("available");
+        let state = &mut *lock(&rig.cache.inner.state);
+        let entry = state.entries.get_mut(&org).expect("an entry");
+        entry.failures = 2;
+        entry.paused_until = Some(rig.started + secs(if org == OTHER { 1.0 } else { 2.0 }));
+    }
+    rig.until(5.0).await;
+    rig.cache.notice(&rig.source.commit(ORG, &[]));
+    rig.until(6.0).await;
+    assert!(!rig.frozen(ORG));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_polled_org_that_recovers_is_loaded_while_others_hang_for_good() {
+    for for_good in [3, 4] {
+        let (rig, _) = polled_orgs(0, 12).await;
+        hanging_orgs().for_each(|org| client(&rig, org));
+        rig.until(100.0).await;
+        let recovered = || hanging_orgs().skip(for_good);
+        recovered().for_each(|org| rig.source.set_routes(org, Mode::Up));
+        let before: Vec<usize> = recovered().map(|org| rig.source.loads_of(org)).collect();
+        rig.until(2000.0).await;
+        let loads: Vec<usize> = recovered().zip(before).map(|(org, before)| rig.source.loads_of(org) - before).collect();
+        assert!(loads.iter().all(|n| *n >= 60), "{for_good} orgs hang for good: {loads:?}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_healthy_org_with_two_timeouts_is_loaded_while_others_hang_for_good() {
+    // The hanging orgs are older, so the result does not depend on the order of equal entries.
+    for for_good in [3, 4] {
+        let (rig, streams) = polled_orgs(100, for_good).await;
+        hanging_orgs().take(for_good).for_each(|org| client(&rig, org));
+        rig.source.set_routes(nth(7), Mode::Hang);
+        while rig.source.loads_of(nth(7)) < 3 {
+            tokio::time::sleep(secs(0.5)).await;
+        }
+        rig.source.set_routes(nth(7), Mode::Up);
+        let from = rig.started.elapsed().as_secs_f64();
+        let mut refused = 0;
+        for lookup in 1..=100 {
+            rig.until(from + 10.0 * f64::from(lookup)).await;
+            refused += usize::from(rig.cache.org(nth(7)).await.is_err());
+        }
+        let loads = rig.source.loads_of(nth(7)) - 3;
+        assert!(loads >= 25 && refused == 0, "{for_good} orgs hang for good: {loads} loads in 1000 s, {refused} lookups refused");
+        assert_eq!(ended(&streams), 0, "{for_good} orgs hang for good");
     }
 }
 
@@ -1545,7 +1625,7 @@ async fn after_one_timeout_above_the_ceiling_an_org_is_loaded_like_the_others() 
 async fn orgs_that_time_out_near_the_ceiling_end_only_some_streams() {
     // Measured: 35 and 235.
     for (orgs, most) in [(800, 40), (1000, 245)] {
-        let (rig, streams) = polled_orgs(orgs, true).await;
+        let (rig, streams) = polled_orgs(orgs, 12).await;
         hanging_orgs().for_each(|org| client(&rig, org));
         rig.until(1000.0).await;
         assert!(ended(&streams) <= most, "{orgs} orgs: {} streams ended", ended(&streams));
