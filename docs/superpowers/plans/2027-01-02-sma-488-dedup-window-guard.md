@@ -25,8 +25,9 @@ the warning text. `NatsEventPublisher::connect` calls it with the live window an
 
 - A live window of exactly 3600 or exactly 7200 must give no warning (both edges).
 - A stream that exists at 3600 with the config set lower must give no warning (live, not config).
-  Covered by construction: the call passes `info.config.duplicate_window`; the Task 2 test uses a
-  fresh stream, so the reviewer checks the argument by reading.
+  Covered since the slop review: the Task 2 test was replaced by
+  `a_live_duplicate_window_wider_than_the_config_warns_at_connect`, which makes the stream with an
+  86400s window and connects with the default config. Step 1 below shows the first version.
 - A changed default of `duplicate_window_secs` must fail a test (Task 1, last test).
 - The warning text must not promise a safe range for a narrow window.
 - `u64` input far above `u32::MAX` must not panic or wrap (`u64::MAX` test in Task 1).
