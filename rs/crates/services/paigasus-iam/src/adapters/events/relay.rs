@@ -10,8 +10,10 @@
 //!    concurrent tick is silently excluded from this one's result set rather than blocking on
 //!    it. Two replicas' `run` loops therefore never grab the same row.
 //! 2. Each locked row is handed to `publisher.publish`; the outcome is written back on the SAME
-//!    transaction (`published_at` on success, `attempts += 1` and — once `attempts` reaches
-//!    `max_attempts` — `parked = true` on failure).
+//!    transaction (`published_at` on success, `attempts += 1` on failure). A failed row is
+//!    parked (`parked = true`) once `attempts` reaches `max_attempts`, or at once when a retry
+//!    cannot succeed: [`PublishError::Permanent`], or a row that no version of the binary can
+//!    decode.
 //! 3. `commit` releases the row locks.
 //!
 //! Verified against the vendored `sea-orm 1.1.20` (via `sea-query 0.32.7`, its lock-clause
@@ -30,7 +32,7 @@ use std::time::Duration;
 
 use chrono::Utc;
 use metrics::{counter, gauge, histogram};
-use paigasus_iam_core::{DomainEvent, EventPublisher, EventType};
+use paigasus_iam_core::{DomainEvent, EventPublisher, EventType, PublishError};
 use paigasus_observability::names;
 use sea_orm::sea_query::{LockBehavior, LockType};
 use sea_orm::{ActiveModelTrait, ColumnTrait, DatabaseConnection, DbErr, EntityTrait, IntoActiveModel, QueryFilter, QueryOrder, QuerySelect, Set, TransactionTrait};
@@ -46,8 +48,12 @@ pub struct TickReport {
     pub drained: u64,
     /// Of `drained`, how many failed to publish (a subset that includes `parked`).
     pub failures: u64,
-    /// Of `failures`, how many hit `max_attempts` and were parked this tick.
+    /// Of `failures`, how many were parked this tick: at `max_attempts`, or at once for a
+    /// permanent failure.
     pub parked: u64,
+    /// Of `parked`, how many were parked at once because a retry cannot succeed. Only these parks
+    /// count as progress for the backlog continuation (see `should_continue`).
+    pub parked_permanent: u64,
     /// Age (seconds) of the oldest row in this tick's batch, if the batch was non-empty — a
     /// cheap staleness signal (no extra query: derived from the already-fetched rows).
     pub oldest_unpublished_age_secs: Option<i64>,
@@ -67,17 +73,39 @@ fn truncate_error(s: &str) -> String {
     format!("{}…", &s[..end])
 }
 
+/// Why a row was not published, with the reason text for the log and `last_error`.
+#[derive(Debug)]
+enum RowFailure {
+    /// A retry gives the same result: the row is parked at once.
+    Permanent(String),
+    /// Everything else: the row is retried until `max_attempts`.
+    Transient(String),
+}
+
+impl From<PublishError> for RowFailure {
+    fn from(err: PublishError) -> Self {
+        match err {
+            // Described from the CAUSE: the relay adds the class itself, as the `permanent: `
+            // prefix.
+            PublishError::Permanent(cause) => RowFailure::Permanent(describe_error(cause.as_ref())),
+            PublishError::Backend(_) => RowFailure::Transient(describe_error(&err)),
+        }
+    }
+}
+
 /// Reconstructs a [`DomainEvent`] from a persisted `event_outbox` row for handing to
-/// [`EventPublisher::publish`]. Returns `Err` (a human-readable reason) for a malformed row — an
-/// unrecognized `event_type` wire string, an out-of-range `schema_version`, or invalid `payload`
-/// JSON — which should never happen for a row this relay's own writer (`PgOutbox::enqueue`, B2)
-/// ever produced, but a defensive check here costs nothing next to a `panic!`/`unwrap()` that
-/// would wedge the relay on a single corrupted row. The relay treats this exactly like a failed
-/// `publish` call (counts against `attempts`, eventually parks).
-fn row_to_domain_event(row: &event_outbox::Model) -> Result<DomainEvent, String> {
-    let event_type = EventType::parse(&row.event_type).ok_or_else(|| format!("unrecognized event_type wire string {:?}", row.event_type))?;
-    let schema_version = u16::try_from(row.schema_version).map_err(|_| format!("schema_version {} out of u16 range", row.schema_version))?;
-    let payload = serde_json::from_str(&row.payload).map_err(|e| format!("invalid payload json: {e}"))?;
+/// [`EventPublisher::publish`]. Returns `Err` for a malformed row, which should never happen for a
+/// row this relay's own writer (`PgOutbox::enqueue`, B2) ever produced, but a defensive check here
+/// costs nothing next to a `panic!`/`unwrap()` that would wedge the relay on a single corrupted
+/// row. The relay treats the failure exactly like a failed `publish` call of the same class:
+/// - an out-of-range `schema_version` or invalid `payload` JSON is permanent: neither depends on
+///   the version of the binary;
+/// - an unrecognized `event_type` is transient: in a rollout an old replica can lock a row that a
+///   new replica wrote, and a new replica can still publish it.
+fn row_to_domain_event(row: &event_outbox::Model) -> Result<DomainEvent, RowFailure> {
+    let event_type = EventType::parse(&row.event_type).ok_or_else(|| RowFailure::Transient(format!("unrecognized event_type wire string {:?}", row.event_type)))?;
+    let schema_version = u16::try_from(row.schema_version).map_err(|_| RowFailure::Permanent(format!("schema_version {} out of u16 range", row.schema_version)))?;
+    let payload = serde_json::from_str(&row.payload).map_err(|e| RowFailure::Permanent(format!("invalid payload json: {e}")))?;
     Ok(DomainEvent {
         id: row.id,
         event_type,
@@ -88,6 +116,18 @@ fn row_to_domain_event(row: &event_outbox::Model) -> Result<DomainEvent, String>
         payload,
         correlation_id: row.correlation_id,
     })
+}
+
+/// Whether the run loop starts another tick at once (SMA-489 D9): only after a FULL batch that
+/// made progress. `drained > failures` rather than `failures == 0`, so one failing row cannot
+/// disable the continuation.
+///
+/// A row parked for a permanent failure is progress too: it left the eligible rows for good and
+/// says nothing about the health of the broker. A park at `max_attempts` is NOT: with
+/// `max_attempts = 1` each transient failure parks, and counting those parks would let one outage
+/// dead-letter the whole never-attempted backlog in one run.
+fn should_continue(report: &TickReport, batch_size: u64) -> bool {
+    report.drained == batch_size && report.drained > report.failures.saturating_sub(report.parked_permanent)
 }
 
 /// Which rows a tick may drain (SMA-489 D13).
@@ -177,8 +217,8 @@ impl OutboxRelay {
 
         for row in rows {
             let outcome = match row_to_domain_event(&row) {
-                Ok(ev) => publisher.publish(&ev).await.map_err(|e| describe_error(&e)),
-                Err(reason) => Err(reason),
+                Ok(ev) => publisher.publish(&ev).await.map_err(RowFailure::from),
+                Err(failure) => Err(failure),
             };
 
             let mut active = row.clone().into_active_model();
@@ -191,7 +231,20 @@ impl OutboxRelay {
                     histogram!(names::IAM_OUTBOX_PUBLISH_LAG_SECONDS).record(published_at.signed_duration_since(row.occurred_at).num_milliseconds() as f64 / 1000.0);
                     active.published_at = Set(Some(published_at));
                 }
-                Err(reason) => {
+                Err(RowFailure::Permanent(cause)) => {
+                    report.failures += 1;
+                    report.parked += 1;
+                    report.parked_permanent += 1;
+                    let attempts = row.attempts + 1;
+                    // The prefix is how an operator sees the class on the dead-letter surface.
+                    let reason = format!("permanent: {cause}");
+                    active.attempts = Set(attempts);
+                    active.last_error = Set(Some(truncate_error(&reason)));
+                    active.parked = Set(true);
+                    active.parked_at = Set(Some(Utc::now()));
+                    tracing::error!(id = %row.id, event_type = %row.event_type, attempts, reason = %reason, "outbox event parked at once (permanent publish error)");
+                }
+                Err(RowFailure::Transient(reason)) => {
                     report.failures += 1;
                     let attempts = row.attempts + 1;
                     active.attempts = Set(attempts);
@@ -220,6 +273,7 @@ impl OutboxRelay {
             drained = report.drained,
             failures = report.failures,
             parked = report.parked,
+            parked_permanent = report.parked_permanent,
             oldest_unpublished_age_secs = report.oldest_unpublished_age_secs,
             "outbox relay tick"
         );
@@ -250,7 +304,7 @@ impl OutboxRelay {
 
     /// Runs one [`Self::tick_with`] and records its outcome on the `ticks_total{result}`
     /// run-loop counter. Returns `tick_with`'s own `Result` so [`Self::run`]'s backlog
-    /// continuation (SMA-489 D9) can read `drained`/`failures` and so an `Err` ends a
+    /// continuation (SMA-489 D9) can read the report and so an `Err` ends a
     /// continuation run instead of hot-looping a broken database.
     pub async fn tick_and_record(&self, publisher: &dyn EventPublisher, mode: TickMode) -> Result<TickReport, DbErr> {
         match self.tick_with(publisher, mode).await {
@@ -331,9 +385,9 @@ impl OutboxRelay {
                 let Ok(report) = self.tick_and_record(publisher.as_ref(), mode).await else {
                     break; // already logged and counted; never hot-loop a broken database
                 };
-                // D9: continue only on a FULL batch that made progress. `drained > failures`
-                // rather than `failures == 0` so one poison row cannot disable the continuation.
-                if report.drained < self.batch_size || report.drained <= report.failures {
+                // This cannot loop without end: a continuation is a `Fresh` tick, and each one
+                // takes all its rows out of the `attempts = 0` set.
+                if !should_continue(&report, self.batch_size) {
                     break;
                 }
                 // Poll shutdown WITHOUT cancelling anything, then keep draining.
@@ -364,8 +418,8 @@ mod tests {
     //! `row_to_domain_event` unit tests (SMA-446 Slice B Task B8, review finding, Fix 3): the
     //! three malformed-row error branches its own doc comment enumerates — an unrecognized
     //! `event_type` wire string, invalid `payload` JSON, and an out-of-range `schema_version`
-    //! — each return `Err`, plus a well-formed row maps to the exact `DomainEvent` its fields
-    //! describe. No DB needed: `event_outbox::Model` is hand-built, never persisted.
+    //! — each return the right class of `RowFailure`, plus a well-formed row maps to the exact
+    //! `DomainEvent` its fields describe. No DB needed: `event_outbox::Model` is hand-built, never persisted.
     use super::*;
     use uuid::Uuid;
 
@@ -394,7 +448,7 @@ mod tests {
         let mut row = base_model();
         row.event_type = "iam.nope.happened".to_string();
         let err = row_to_domain_event(&row).unwrap_err();
-        assert!(err.contains("unrecognized event_type"), "unexpected error: {err}");
+        assert!(matches!(&err, RowFailure::Transient(reason) if reason.contains("unrecognized event_type")), "unexpected error: {err:?}");
     }
 
     #[test]
@@ -402,7 +456,7 @@ mod tests {
         let mut row = base_model();
         row.payload = "{not valid json".to_string();
         let err = row_to_domain_event(&row).unwrap_err();
-        assert!(err.contains("invalid payload json"), "unexpected error: {err}");
+        assert!(matches!(&err, RowFailure::Permanent(reason) if reason.contains("invalid payload json")), "unexpected error: {err:?}");
     }
 
     #[test]
@@ -410,12 +464,12 @@ mod tests {
         let mut negative = base_model();
         negative.schema_version = -1;
         let err = row_to_domain_event(&negative).unwrap_err();
-        assert!(err.contains("schema_version"), "unexpected error: {err}");
+        assert!(matches!(&err, RowFailure::Permanent(reason) if reason.contains("schema_version")), "unexpected error: {err:?}");
 
         let mut too_large = base_model();
         too_large.schema_version = i32::from(u16::MAX) + 1;
         let err = row_to_domain_event(&too_large).unwrap_err();
-        assert!(err.contains("schema_version"), "unexpected error: {err}");
+        assert!(matches!(&err, RowFailure::Permanent(reason) if reason.contains("schema_version")), "unexpected error: {err:?}");
     }
 
     #[test]
@@ -479,18 +533,40 @@ mod tests {
         assert_eq!(prefix.len(), 1023, "must give up the trailing partial byte rather than split a character");
     }
 
-    /// The D9 continuation predicate, isolated. The mixed case is what discriminates
-    /// `drained > failures` from the naive `failures == 0`: a single poison row sits at a fixed
-    /// FIFO position and reappears in every batch until it parks 60 attempts later, so
-    /// `failures == 0` would leave the continuation dead exactly when a deep backlog needs it.
+    /// The D9 continuation predicate. The mixed case is what discriminates `drained > failures`
+    /// from the naive `failures == 0`: a row that fails transiently sits at a fixed FIFO position
+    /// and reappears in every poll batch until it parks at `max_attempts`, so `failures == 0`
+    /// would leave the continuation dead exactly when a deep backlog needs it.
     #[test]
     fn continuation_predicate_requires_a_full_batch_that_made_progress() {
-        let batch = 100u64;
-        let should_continue = |drained: u64, failures: u64| drained == batch && drained > failures;
+        let continues = |drained: u64, failures: u64, parked_permanent: u64| {
+            let report = TickReport {
+                drained,
+                failures,
+                parked: parked_permanent,
+                parked_permanent,
+                ..TickReport::default()
+            };
+            should_continue(&report, 100)
+        };
 
-        assert!(should_continue(100, 0), "full batch, all published");
-        assert!(should_continue(100, 99), "full batch, one row published — still progress");
-        assert!(!should_continue(100, 100), "full batch, nothing published — would hot-loop");
-        assert!(!should_continue(99, 0), "partial batch — queue is drained");
+        assert!(continues(100, 0, 0), "full batch, all published");
+        assert!(continues(100, 99, 0), "full batch, one row published — still progress");
+        assert!(!continues(100, 100, 0), "full batch, every row failed transiently — no progress");
+        assert!(continues(100, 100, 100), "full batch, every row parked for a permanent failure — progress");
+        assert!(continues(100, 100, 1), "full batch, one row parked for a permanent failure — progress");
+        assert!(!continues(99, 0, 0), "partial batch — queue is drained");
+        assert!(!continues(99, 99, 99), "partial batch of permanent failures — queue is drained");
+
+        let parked_at_max_attempts = TickReport {
+            drained: 100,
+            failures: 100,
+            parked: 100,
+            ..TickReport::default()
+        };
+        assert!(
+            !should_continue(&parked_at_max_attempts, 100),
+            "a park at max_attempts is not progress — with max_attempts = 1 one outage would dead-letter the whole backlog"
+        );
     }
 }

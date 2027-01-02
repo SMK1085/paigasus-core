@@ -3,14 +3,16 @@
 //! Integration tests for Task B8 (SMA-446, Slice B): the outbox relay's transactional
 //! `SELECT ... FOR UPDATE SKIP LOCKED` drain, against real Postgres.
 //!
-//! Three scenarios, mirroring the task brief:
+//! The core scenarios:
 //! 1. a healthy publisher drains N seeded rows in one tick and marks each `published_at`;
 //! 2. a publisher that always fails increments `attempts` each tick and parks the row once
 //!    `attempts` reaches `max_attempts` (the poison path);
 //! 3. `FOR UPDATE SKIP LOCKED` safety: a row locked by another, uncommitted transaction is
 //!    skipped by the relay's tick rather than blocking on it or being double-processed — proven
 //!    deterministically by holding the lock open across the relay's own tick rather than racing
-//!    two ticks concurrently.
+//!    two ticks concurrently;
+//! 4. a row that can never be published (a permanent publish failure, or a payload that is not
+//!    JSON) is parked on its first attempt, while every other failure is retried.
 //!
 //! Runs against an ephemeral Postgres in Docker. In CI (`CI` env set) a missing Docker daemon is
 //! a HARD FAILURE; on a Docker-less laptop each test skips (returns) with a note — same gating
@@ -18,8 +20,9 @@
 
 mod support;
 
-use std::sync::Arc;
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -27,7 +30,7 @@ use chrono::Utc;
 use paigasus_iam::adapters::events::{OutboxRelay, TickMode};
 use paigasus_iam::adapters::persistence::entities::event_outbox;
 use paigasus_iam_core::{DomainEvent, EventPublisher, EventType, PublishError};
-use sea_orm::{ActiveModelTrait, ConnectionTrait, DatabaseConnection, DbBackend, EntityTrait, Set, Statement, TransactionTrait};
+use sea_orm::{ActiveModelTrait, ConnectionTrait, DatabaseConnection, DbBackend, EntityTrait, IntoActiveModel, Set, Statement, TransactionTrait};
 use uuid::Uuid;
 
 /// A publisher that always succeeds, counting how many events it has seen — the healthy-drain
@@ -52,6 +55,29 @@ struct FailingPublisher;
 impl EventPublisher for FailingPublisher {
     async fn publish(&self, _ev: &DomainEvent) -> Result<(), PublishError> {
         Err(Box::<dyn std::error::Error + Send + Sync>::from("always fails").into())
+    }
+}
+
+/// A publisher that fails by event id: [`PublishError::Permanent`] for the ids in `permanent`, a
+/// `Backend` error for the ids in `backend`. It records every other event as published.
+#[derive(Default)]
+struct SelectivePublisher {
+    permanent: HashSet<Uuid>,
+    backend: HashSet<Uuid>,
+    published: Mutex<Vec<Uuid>>,
+}
+
+#[async_trait]
+impl EventPublisher for SelectivePublisher {
+    async fn publish(&self, ev: &DomainEvent) -> Result<(), PublishError> {
+        if self.permanent.contains(&ev.id) {
+            return Err(PublishError::Permanent(Box::new(std::io::Error::other("payload too large"))));
+        }
+        if self.backend.contains(&ev.id) {
+            return Err(PublishError::Backend(Box::new(std::io::Error::other("broker away"))));
+        }
+        self.published.lock().unwrap().push(ev.id);
+        Ok(())
     }
 }
 
@@ -212,6 +238,161 @@ async fn skip_locked_leaves_a_row_held_by_another_transaction_untouched() {
 
     let a_final = event_outbox::Entity::find_by_id(row_a).one(&db).await.unwrap().unwrap();
     assert!(a_final.published_at.is_some());
+}
+
+async fn load_row(db: &DatabaseConnection, id: Uuid) -> event_outbox::Model {
+    event_outbox::Entity::find_by_id(id).one(db).await.unwrap().expect("row still present")
+}
+
+/// Runs one tick in `mode` against one row whose publish fails permanently, with a retry budget
+/// far from exhausted, and asserts that the row is parked.
+async fn assert_a_permanent_failure_parks_on_the_first_tick(mode: TickMode) {
+    let Some((_pg, db)) = support::start_migrated_postgres().await else { return };
+    let id = Uuid::from_u128(1);
+    seed_row(&db, id, Utc::now()).await;
+
+    let relay = OutboxRelay::new(db.clone(), Duration::from_secs(60), 10, 60);
+    let publisher = SelectivePublisher {
+        permanent: HashSet::from([id]),
+        ..SelectivePublisher::default()
+    };
+    let report = relay.tick_with(&publisher, mode).await.expect("tick succeeds");
+    assert_eq!((report.drained, report.failures, report.parked, report.parked_permanent), (1, 1, 1, 1));
+
+    let row = load_row(&db, id).await;
+    assert!(row.parked);
+    assert!(row.parked_at.is_some(), "a parked row must record parked_at");
+    assert_eq!(row.attempts, 1, "one attempt was made; the budget is not set to max_attempts");
+    assert_eq!(row.published_at, None);
+    let err = row.last_error.expect("a parked row must record last_error");
+    assert!(err.starts_with("permanent: "), "the prefix is how an operator sees the class, got: {err}");
+    assert_eq!(err.matches("permanent").count(), 1, "the class must be named once, got: {err}");
+    assert!(err.contains("payload too large"), "last_error must name the real cause, got: {err}");
+}
+
+/// Scenario 4 — a permanent failure parks at once, without spending the retry budget.
+#[tokio::test]
+async fn a_permanent_failure_parks_the_row_on_the_first_tick() {
+    assert_a_permanent_failure_parks_on_the_first_tick(TickMode::All).await;
+}
+
+#[tokio::test]
+async fn a_permanent_failure_parks_under_fresh_mode_too() {
+    assert_a_permanent_failure_parks_on_the_first_tick(TickMode::Fresh).await;
+}
+
+#[tokio::test]
+async fn a_poison_row_does_not_block_the_healthy_row_behind_it() {
+    let Some((_pg, db)) = support::start_migrated_postgres().await else { return };
+    let (poison, healthy) = (Uuid::from_u128(1), Uuid::from_u128(2)); // drained in id order
+    seed_row(&db, poison, Utc::now()).await;
+    seed_row(&db, healthy, Utc::now()).await;
+
+    let relay = OutboxRelay::new(db.clone(), Duration::from_secs(60), 10, 60);
+    let publisher = SelectivePublisher {
+        permanent: HashSet::from([poison]),
+        ..SelectivePublisher::default()
+    };
+    let report = relay.tick(&publisher).await.expect("tick succeeds");
+    assert_eq!((report.drained, report.failures, report.parked, report.parked_permanent), (2, 1, 1, 1));
+
+    assert!(load_row(&db, poison).await.parked);
+    let row = load_row(&db, healthy).await;
+    assert!(row.published_at.is_some(), "the healthy row must be published in the same tick");
+    assert!(!row.parked);
+    assert_eq!(*publisher.published.lock().unwrap(), vec![healthy]);
+}
+
+/// A payload that is not JSON does not decode under any version of the binary, so it parks at once.
+#[tokio::test]
+async fn a_row_with_invalid_payload_json_parks_on_the_first_tick() {
+    let Some((_pg, db)) = support::start_migrated_postgres().await else { return };
+    let id = Uuid::from_u128(1);
+    seed_row(&db, id, Utc::now()).await;
+    db.execute_raw(Statement::from_sql_and_values(
+        DbBackend::Postgres,
+        r#"UPDATE "event_outbox" SET payload = $1 WHERE id = $2"#,
+        ["{not valid json".into(), id.into()],
+    ))
+    .await
+    .expect("corrupt the payload");
+
+    let relay = OutboxRelay::new(db.clone(), Duration::from_secs(60), 10, 60);
+    let publisher = SelectivePublisher::default();
+    let report = relay.tick(&publisher).await.expect("tick succeeds");
+    assert_eq!((report.failures, report.parked, report.parked_permanent), (1, 1, 1));
+
+    let row = load_row(&db, id).await;
+    assert!(row.parked);
+    assert!(row.parked_at.is_some());
+    assert_eq!(row.attempts, 1);
+    let err = row.last_error.expect("a parked row must record last_error");
+    assert!(err.starts_with("permanent: invalid payload json: "), "got: {err}");
+    assert!(publisher.published.lock().unwrap().is_empty(), "a row that does not decode never reaches the publisher");
+}
+
+/// In a rollout an old replica can lock a row whose `event_type` only the new binary knows, so
+/// parking it at once would dead-letter a healthy event.
+#[tokio::test]
+async fn a_row_with_an_unknown_event_type_is_retried_not_parked() {
+    let Some((_pg, db)) = support::start_migrated_postgres().await else { return };
+    let id = Uuid::from_u128(1);
+    let mut row = seed_row(&db, id, Utc::now()).await.into_active_model();
+    row.event_type = Set("iam.nope.happened".to_string());
+    row.update(&db).await.expect("set an unknown event_type");
+
+    assert_one_tick_leaves_the_row_for_a_retry(&db, id, &SelectivePublisher::default()).await;
+}
+
+#[tokio::test]
+async fn a_backend_failure_is_still_retried_not_parked() {
+    let Some((_pg, db)) = support::start_migrated_postgres().await else { return };
+    let id = Uuid::from_u128(1);
+    seed_row(&db, id, Utc::now()).await;
+
+    let publisher = SelectivePublisher {
+        backend: HashSet::from([id]),
+        ..SelectivePublisher::default()
+    };
+    assert_one_tick_leaves_the_row_for_a_retry(&db, id, &publisher).await;
+}
+
+async fn assert_one_tick_leaves_the_row_for_a_retry(db: &DatabaseConnection, id: Uuid, publisher: &SelectivePublisher) {
+    let relay = OutboxRelay::new(db.clone(), Duration::from_secs(60), 10, 60);
+    let report = relay.tick(publisher).await.expect("tick succeeds");
+    assert_eq!((report.failures, report.parked, report.parked_permanent), (1, 0, 0));
+
+    let row = load_row(db, id).await;
+    assert_eq!(row.attempts, 1);
+    assert!(!row.parked);
+    assert!(row.parked_at.is_none());
+    let err = row.last_error.expect("last_error is recorded on every failed attempt");
+    assert!(!err.contains("permanent"), "a retried row must not carry the permanent class, got: {err}");
+}
+
+/// The bound on `last_error` cuts the end of a long cause, never the class prefix.
+#[tokio::test]
+async fn a_long_permanent_cause_keeps_its_prefix() {
+    struct LongCausePublisher;
+
+    #[async_trait]
+    impl EventPublisher for LongCausePublisher {
+        async fn publish(&self, _ev: &DomainEvent) -> Result<(), PublishError> {
+            Err(PublishError::Permanent(Box::new(std::io::Error::other("x".repeat(3000)))))
+        }
+    }
+
+    let Some((_pg, db)) = support::start_migrated_postgres().await else { return };
+    let id = Uuid::from_u128(1);
+    seed_row(&db, id, Utc::now()).await;
+
+    let relay = OutboxRelay::new(db.clone(), Duration::from_secs(60), 10, 60);
+    relay.tick(&LongCausePublisher).await.expect("tick succeeds");
+
+    let err = load_row(&db, id).await.last_error.expect("a parked row must record last_error");
+    assert!(err.starts_with("permanent: x"), "got: {err}");
+    assert!(err.ends_with('…'), "a cut cause must carry the elision mark");
+    assert!(err.len() <= 1024 + '…'.len_utf8(), "not bounded: {} bytes", err.len());
 }
 
 /// SMA-446 Unit 5 (Task A11): `tick()` on a non-empty batch emits the drained/published/
