@@ -568,7 +568,7 @@ upgrade for a low-traffic window if the count is large.
 **Remediation.** The API is the primary recovery path — reach for the SQL fallback at the very
 end of this section only when the API itself is unreachable.
 - **Replay one row:** `POST /v1/outbox/dead-letters/{id}/replay` returns the named row to the live
-  queue; the relay picks it up at its next poll at the latest. **Discard one row permanently:**
+  queue; the relay normally picks it up at its next poll at the latest (see step 3 of the size-limit recovery below for the exception). **Discard one row permanently:**
   `POST /v1/outbox/dead-letters/{id}/discard`. Both are Root-only, the same posture as the `GET`
   listed under Confirm above.
 - **In the IAM console:** a Root user can also list, replay and discard single entries at
@@ -598,8 +598,9 @@ end of this section only when the API itself is unreachable.
   2. For `max_payload`, restart **every** IAM replica. The NATS client checks the size against a
      value that it caches for each connection. Do not rely on a NATS config reload to update that
      value. The server checks `max_msg_size`, so that limit needs no restart.
-  3. Replay ONE row. The relay tries it at the next poll tick (`poll_interval_secs`) at the
-     latest. Confirm that the row is not in the dead-letter list again and that it is published
+  3. Replay ONE row. The relay normally tries it at the next poll tick (`poll_interval_secs`)
+     at the latest. It can take longer: the relay drains in `id` order, so if `batch_size` or more older rows keep failing transiently, they fill each poll batch first.
+     Confirm that the row is not in the dead-letter list again and that it is published
      (`SELECT published_at FROM event_outbox WHERE id = '<row-id>'`). If it parked again, its new
      `last_error` names the limit that is still in use. A replay keeps the old `last_error`, so read
      it together with a new `parked_at`.
@@ -615,7 +616,8 @@ end of this section only when the API itself is unreachable.
   attempt. If the cause is an outage and is still there, each row uses a full retry budget again
   before it parks.
 - **A large replay drains in one run, not in one batch for each poll interval.** The drain
-  starts at the next poll tick at the latest. A replay sends no notification itself, but replayed
+  normally starts at the next poll tick at the latest (later if `batch_size` or more older rows
+  keep failing transiently and fill the poll batches). A replay sends no notification itself, but replayed
   rows have `attempts = 0`, so a notification from another commit can start it earlier. After a
   full batch that made progress, the relay starts the next batch at once, and it continues until a
   batch is not full or makes no progress. The time is about the number of rows × the time of one
@@ -663,7 +665,7 @@ end of this section only when the API itself is unreachable.
 - If a row's payload is genuinely malformed (a bug in the writer, not a downstream outage), it will
   never publish successfully no matter how many times it's replayed; leave it parked (or discard it
   with a recorded reconciliation plan) and open a follow-up to fix the writer. If you replay a row
-  that fails permanently, it is in the dead-letter list again after the next poll tick at the latest.
+  that fails permanently, it is normally in the dead-letter list again after the next poll tick.
 
 **Break-glass fallback (API unreachable only).** If the HTTP API itself is down, a row can still
 be un-parked directly in Postgres — this mirrors the API's own `REPLAY_ONE_SQL` exactly, including
@@ -699,7 +701,9 @@ budget: about `max_attempts × poll_interval_secs / replicas`, so about 5 minute
 with one replica and about 2.5 minutes with two (see above). For a permanent failure,
 `IamOutboxEventsParked` is the early signal: the row parks on its first attempt. `main` primes the
 counter at zero when `outbox.relay_enabled` is true, and `relay.rs` increments it by 0 on every
-tick. So `increase()` has a zero baseline before the first failure.
+tick. So `increase()` sees the first failure once Prometheus has scraped a zero sample. A row
+that parks before the first scrape of a new process (a backlog drained at startup) is not seen by
+`increase()`; the dead-letter list still shows it.
 
 **Scrape interval.** This rule **needs a scrape interval of 1 m or less** for reliable detection.
 At that interval, the 2-minute window holds at least 2 samples at every evaluation. At a longer
