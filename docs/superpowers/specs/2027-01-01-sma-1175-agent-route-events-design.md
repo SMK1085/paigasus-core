@@ -48,7 +48,8 @@ streams. The three limits of decision 14 stay true.
 - G6. The acceptance test of the issue passes: 5000 orgs with open streams, an answer time of 1 s, no
   change, 1000 s: no stream ends and no new org is refused.
 - G7. A difference between an entry and the registry that no change number showed does not stay for
-  an unlimited time (8.7).
+  an unlimited time (8.7). One case has no limit, and 8.7 states it: an org whose last two loads
+  failed, while 3 or more changed orgs hang for good.
 
 **Non-goals:** a JetStream stream for these events; an outbox in the agent host; an event with the
 content of a route; a faster first load of an org; a change of the model route cache or of the
@@ -88,7 +89,7 @@ of the 4 reload places (8.4): (changed orgs in front of it) / 4 × (answer time)
 | The event is lost, the agent host answers | at most 30 s + `T_pull` + `T_wait` + `T_load` |
 | The upper limit in each case: the org cannot be loaded, the wait is long, or the agent host is down | a new call: at most 300 s after the last time the gateway knew that the entry was current. An open stream: 300 s to 303 s. After that time the entry fails closed. |
 | The agent host has no changes call (an old version, section 10) | as today: 30 s, with the ceiling of today |
-| A difference that no change number showed (G7) | (entries in memory) × 2 s: 2.8 hours at 5000 orgs |
+| A difference that no change number showed (G7) | (entries in memory) × 2 s: 2.8 hours at 5000 orgs. No limit for an org whose last two loads failed while 3 or more changed orgs hang for good (8.7). |
 
 While the gateway waits for the load of a changed org, it serves the old entry to new calls. So in
 the worst case a disabled agent stays callable for 300 s, as today while the agent host is down.
@@ -505,7 +506,9 @@ behind the other entries (8.4), so some orgs that always fail do not take each r
 While 3 or more changed orgs hang for good (8.4), an org whose last two loads failed gets no repair
 read, so a change with no number in it stays hidden; its numbered changes still apply **[Measured]**:
 0 loads in 2000 s with 3 or 4 changed orgs that hang for good, 997 with 0 to 2. This applies to the
-covered mode only: the polled mode has no repair read.
+covered mode only: the polled mode has no repair read. This is the one exception to G7: for such an
+org the difference has no time limit, until fewer than 3 changed orgs hang or one of its own
+numbered changes loads it.
 
 The reason: the poll of today heals each difference in 30 s, whatever its cause. Without this read,
 an entry in use is never read again without a numbered change. A manual SQL change, a later

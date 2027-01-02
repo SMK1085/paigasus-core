@@ -454,8 +454,8 @@ Each limit is for one gateway replica.
   agent host answers again, these organizations share the one place until each had a good load. So they are current
   later than the organizations that the gateway did not try. In the polled mode this can be all organizations.
 - **No repair read for some organizations.** While 3 or more changed organizations hang for good, an organization
-  whose last two loads failed gets no repair read. A change with no number then stays hidden for it. Its numbered
-  changes still apply.
+  whose last two loads failed gets no repair read. A change with no number then stays hidden for it, with no time
+  limit, until fewer than 3 changed organizations hang. Its numbered changes still apply.
 - **Loads that fail at once, but not because of the link.** The gateway tries each such organization again each 5 s.
   5000 such organizations would give up to 1000 calls each second. This number is calculated, not measured.
 
