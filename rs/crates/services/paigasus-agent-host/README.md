@@ -1104,7 +1104,10 @@ RESTARTS after m0021 does not start, because it does not know the migration.
 **Upgrade order.** Deploy the new agent host first. Its boot applies the migration. Deploy the new
 egress-proxy sidecar after the host, or together with it: the sidecar waits for m0021, because it is the
 last migration. Deploy a gateway that runs detection probes after the host. An old replica that still
-runs works with the new columns.
+runs works with the new columns. But a change of the URL there does not make the agent due for a new
+detection. The agent then shows the framework of the old URL until the next detection that completes. That
+detection is normally due within `external_agents.detection_period_secs` plus 10 %. So replace all replicas
+before an admin changes a URL.
 
 **Rollback.** The old binary does not run `down`. Do these steps in this order:
 
