@@ -174,7 +174,7 @@ impl OrgAgentRoutes {
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum AgentSourceError {
     /// The link to the agent host does not work, so each call fails: no connection, the agent host is not ready, or
-    /// it refuses the credential.
+    /// it refuses the credential. The agent host can also give these codes for one organization only.
     #[error("the agent host is unavailable: {0}")]
     Unavailable(String),
     /// The agent host failed this call, or the gateway could not take the answer. A call for a different

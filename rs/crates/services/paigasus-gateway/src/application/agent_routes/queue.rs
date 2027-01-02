@@ -199,6 +199,7 @@ impl Inner {
             .map_err(|_| Failure::timeout())??;
 
         let state = &mut *lock(&self.state);
+        state.good_calls += 1;
         // A load moved the cursor during the call. This answer does not name the changes below its own cursor. After a
         // reset that a load found, the answer can be from the old numbers, also when the cursor has the same value.
         if state.feed.cursor != cursor || state.feed.resets != resets {
@@ -370,12 +371,21 @@ impl Inner {
                     self.store(&mut state, org, &Arc::new(load.routes), load.epoch, load.as_of_seq, start);
                 }
             }
-            Err(failure) if failure.link => {
+            Err(failure) if failure.link && !self.is_of_the_org(org, number) => {
                 reloading.link_failed = true;
                 self.pause_queue(&failure);
             }
             Err(failure) => self.log_failed_load(org, &failure),
         }
+    }
+
+    /// A reload failed as a failure of the link does. Is it a failure of this org only? Yes, when a call was good after
+    /// the last such failure of the org: the good call was for a different org or for the changes, because a good load
+    /// of this org clears the mark. In an outage no call is good, so each failure is one of the link.
+    fn is_of_the_org(&self, org: Uuid, number: u64) -> bool {
+        let state = &mut *lock(&self.state);
+        let entry = state.entries.get_mut(&org).filter(|e| e.reloading == Some(number));
+        entry.and_then(|e| e.link_failed_at.replace(state.good_calls)).is_some_and(|last| last < state.good_calls)
     }
 
     /// The link to the agent host failed, so the next org would fail too. Without this pause, an agent host that

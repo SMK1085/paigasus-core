@@ -308,6 +308,8 @@ rules below need one view of them.
   liveness fact.
 - `polled`: true while the last changes call gave `UNIMPLEMENTED` (section 10).
 - `resets`: a counter of the resets (8.2).
+- `good_calls`: a counter of the calls that gave an answer, for the routes of an org or for the changes.
+  Each entry keeps its value at the last load that failed with a link code (8.4).
 - Each entry: `routes`, `epoch`, `as_of` (from the answer), `loaded_at` (before the call, as today),
   `last_read`, `named` (the highest `seq` and `route_seq` that a notice gave for it), the part of
   `named` that the feed gave, the time at which an event last raised `named`, and
@@ -386,7 +388,8 @@ next load from the first class that has an entry whose failure pause is over:
 
 **Hanging entries hold at most one of the 4 places.** An entry is hanging when its last two loads in a
 row failed, and neither was a failure of the link. A failure of the link does not count and does not
-reset the count: it says nothing about the org. A good load resets it. While a load of a hanging entry
+reset the count: it says nothing about the org. Below is the rule that says when a link code is a
+failure of the org. A good load resets it. While a load of a hanging entry
 runs, the queue skips every other hanging entry. The hanging entries of the classes 1 to 3 take turns:
 of the hanging entries that come before each healthy entry, the one whose pause ended first is loaded,
 so an org that works again is loaded while others hang for good. A hanging entry that comes behind a
@@ -452,6 +455,18 @@ starts no load for `failure_pause`. The failures of the link are exactly: no con
 does not resolve, a credential file that gives no credential, and the gRPC codes `UNAVAILABLE`,
 `UNAUTHENTICATED` and `PERMISSION_DENIED`. A timeout, a decode error and each other gRPC code are
 failures of one call: only the entry has a pause.
+
+**A link code can also be the failure of one org.** The agent host gives `PERMISSION_DENIED` when IAM
+refuses that org, and `UNAVAILABLE` when it cannot read a row of that org **[Read]**. So a load with a
+link code is a failure of the org when a call was good after the last load of this org with a link code:
+a load of a different org, or a page of the changes. Then only the entry has a pause, and the failure
+counts for "hanging". A good load of the org itself clears the mark. The first such failure of an org
+always pauses the queue. In an outage no call is good, so each failure pauses the queue, and the queue
+makes at most 4 calls each 5 s, as before.
+
+Measured on the paused clock **[Measured]**: one org that always fails with a link code, 300 other orgs
+and an answer time of 1 s. After a reset, and in the polled mode, each other org is loaded in 90 s (75 s is
+the time of 300 loads on 4 places). Without this rule, 255 of the 300 still wait after 90 s.
 
 As today, a load that changed the routes of an entry wakes the open streams.
 
@@ -578,6 +593,7 @@ The gateway still makes at most 8 route calls at the same time, plus one changes
 | A failover to a database replica that lost commits, with no operator | As the two rows above, but nobody sets the epoch. When new changes pass the cursor before the next pull and the next load, the repair read is the only control: 2.8 hours at 5000 orgs. The runbook says: after such a failover, set a new epoch. |
 | An event has the right epoch and a number above the head, for example from before a restore | The entry is frozen, and no load reaches the number. The next complete pull drops it (8.2, rule 7), and the next load makes the entry current. |
 | One org cannot be loaded (a decode error) and it has a route change | Its entry is frozen and serves for the rest of its 300 s. Then it fails closed. The other orgs are not affected. |
+| One org always gets `UNAVAILABLE` or `PERMISSION_DENIED`, and the agent host answers for the others | The first failure pauses the queue for 5 s. Each later one that comes after a good call pauses only this org (8.4). The org fails closed after its 300 s. |
 | Polled or frozen entries whose loads fail at once, and not because of the link | Known limit: the queue tries each such org again each 5 s, so 5000 such orgs give up to 1000 calls each second (calculated, not measured). |
 | The cache is full and drops an entry | As today. |
 
@@ -802,3 +818,7 @@ Implementation (code review of the pull request): a complete pull drops the numb
 above the head, and a row of the feed above the head of its answer is refused (8.1, 8.2, 8.3, 8.4, 9); found
 by the code review: one event with a number that the agent host never gave held an org closed with no time
 limit.
+
+Implementation (code review of the pull request): a link code is the failure of one org when a call was good
+after the last one of that org (8.1, 8.4, 9); found by the code review: one org that IAM refuses paused
+the whole queue again and again, and with some hundred orgs the others failed closed.

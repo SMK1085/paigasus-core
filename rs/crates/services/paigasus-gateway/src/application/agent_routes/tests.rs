@@ -2276,6 +2276,111 @@ async fn a_failure_of_one_org_does_not_pause_the_queue() {
     }
 }
 
+/// The agent host gives the codes of a link failure for one org too, for example when IAM refuses that org.
+fn link_codes() -> [Mode; 2] {
+    [down(), Mode::Fail(AgentSourceError::Unavailable("agent host PermissionDenied".to_owned()))]
+}
+
+/// 300 orgs with an open stream, and ORG, which is the oldest. The loads of ORG always fail as a link failure does.
+async fn an_org_that_looks_like_a_link_failure(rig: &Rig, failure: Mode) -> Vec<Streams> {
+    rig.cache.org(ORG).await.expect("available");
+    rig.source.set_routes(ORG, failure);
+    tokio::time::sleep(secs(0.01)).await;
+    let streams = rig.streams((0..300).map(nth)).await;
+    rig.source.set_answer_time(1.0);
+    streams
+}
+
+#[tokio::test(start_paused = true)]
+async fn after_a_reset_one_org_with_a_link_code_does_not_stop_the_reloads_of_the_others() {
+    for failure in link_codes() {
+        let rig = rig_without_repair().await;
+        let streams = an_org_that_looks_like_a_link_failure(&rig, failure).await;
+        rig.source.registry().epoch = "epoch-2".to_owned();
+        // The pull starts at 30 s, and its answer freezes each entry at 31 s.
+        rig.until(31.5).await;
+        assert!(rig.frozen(ORG) && (0..300).all(|i| rig.frozen(nth(i))));
+        // 300 loads of 1 s on 4 places are 75 s. The first failure pauses the queue for 5 s, and the org takes a place
+        // for 1 s of each 6 s.
+        rig.until(31.0 + 90.0).await;
+        let frozen = (0..300).filter(|i| rig.frozen(nth(*i))).count();
+        assert_eq!(frozen, 0, "healthy orgs that wait");
+        assert!(rig.frozen(ORG));
+        rig.until(700.0).await;
+        assert_eq!(ended(&streams), 0);
+        assert_eq!(rig.cache.org(ORG).await, Err(AgentRegistryUnavailable), "the org itself fails closed");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn in_the_polled_mode_one_org_with_a_link_code_does_not_stop_the_reloads_of_the_others() {
+    for failure in link_codes() {
+        let rig = rig_with_an_old_host().await;
+        let streams = an_org_that_looks_like_a_link_failure(&rig, failure).await;
+        client(&rig, ORG);
+        // Each entry is due at 30 s. The times are those of the test above.
+        rig.until(30.0 + 90.0).await;
+        let waiting = (0..300).filter(|i| rig.source.loads_of(nth(*i)) < 2).count();
+        assert_eq!(waiting, 0, "healthy orgs that wait");
+        rig.until(1000.0).await;
+        assert_eq!(ended(&streams), 0);
+    }
+}
+
+/// A failure is one of the org when a call for a different org, or a pull, was good after the last failure of the org.
+#[tokio::test(start_paused = true)]
+async fn a_link_code_after_a_good_call_is_a_failure_of_the_org() {
+    let rig = rig_without_repair().await;
+    rig.cache.org(ORG).await.expect("available");
+    // (loads of ORG after the first one, failures that count, is the queue paused).
+    let state = || {
+        let state = &*lock(&rig.cache.inner.state);
+        let paused = state.queue_paused_until.is_some_and(|until| Instant::now() < until);
+        (rig.source.loads_of(ORG) - 1, state.entries[&ORG].failures, paused)
+    };
+    rig.source.set_routes(ORG, down());
+    rig.cache.notice(&rig.source.commit(ORG, &[]));
+    rig.until(1.0).await;
+    assert_eq!(state(), (1, 0, true), "the first failure");
+    rig.until(6.0).await;
+    assert_eq!(state(), (2, 0, true), "no good call");
+    // A first load does not wait for the queue, so the order is always the same.
+    rig.cache.org(OTHER).await.expect("available");
+    rig.until(11.0).await;
+    assert_eq!(state(), (3, 1, false), "a good load of a different org");
+    rig.until(16.0).await;
+    assert_eq!(state(), (4, 1, true), "no good call after the last failure");
+    // The pull at 30 s is good.
+    rig.until(36.0).await;
+    assert_eq!(state().1, 2, "a good pull");
+    rig.source.set_routes(ORG, Mode::Up);
+    rig.until(50.0).await;
+    assert!(!rig.frozen(ORG));
+    let state = lock(&rig.cache.inner.state);
+    assert_eq!((state.entries[&ORG].failures, state.entries[&ORG].link_failed_at), (0, None));
+}
+
+/// A long outage with many changed orgs: each round of the queue is 4 calls, and no failure counts for an org.
+#[tokio::test(start_paused = true)]
+async fn in_an_outage_the_queue_makes_one_round_of_calls_each_5_s() {
+    let rig = rig().await;
+    for i in 0..5000 {
+        rig.cache.org(nth(i)).await.expect("available");
+    }
+    rig.source.set(down());
+    for i in 0..5000 {
+        rig.cache.notice(&rig.source.commit(nth(i), &[]));
+    }
+    let mut before = rig.source.loads();
+    for minute in 1..=60 {
+        rig.until(60.0 * f64::from(minute)).await;
+        let calls = rig.source.loads() - before;
+        assert!(calls <= 4 * (60 / 5 + 1), "minute {minute}: {calls}");
+        before = rig.source.loads();
+    }
+    assert!(lock(&rig.cache.inner.state).entries.values().all(|e| e.failures == 0), "no failure is one of an org");
+}
+
 // ---- The clock, the log and the metrics -----------------------------------------------------------
 
 /// The cache holds instants of a monotonic clock, so a step of the wall clock cannot keep an entry in use. The type is

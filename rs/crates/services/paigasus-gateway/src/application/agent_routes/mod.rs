@@ -188,6 +188,9 @@ struct Entry {
     paused_until: Option<Instant>,
     /// How many loads in a row failed, without the failures of the link: those say nothing about the org.
     failures: u32,
+    /// The value of [`State::good_calls`] at the last load that failed as a failure of the link does. A good load
+    /// clears it.
+    link_failed_at: Option<u64>,
     /// It tells the waiting lookups that a reload stored an answer. It closes when the cache drops the entry.
     reloaded: watch::Sender<()>,
 }
@@ -207,6 +210,7 @@ impl Entry {
             reloading: None,
             paused_until: None,
             failures: 0,
+            link_failed_at: None,
             reloaded: watch::Sender::new(()),
         }
     }
@@ -292,6 +296,8 @@ struct State {
     failed: HashMap<Uuid, Instant>,
     /// The reload queue starts no load before this time, because the link to the agent host failed.
     queue_paused_until: Option<Instant>,
+    /// How many calls gave an answer, for the routes of an org or for the changes. Each one proves that the link works.
+    good_calls: u64,
     /// The next repair read starts not sooner than this time.
     repair_at: Instant,
     /// The number of the last reload.
@@ -423,7 +429,8 @@ fn insert_bounded<V>(map: &mut HashMap<Uuid, V>, org: Uuid, value: V, age: impl 
 struct Failure {
     kind: &'static str,
     cause: String,
-    /// The link to the agent host does not work, so a call for a different org would fail too.
+    /// The link to the agent host does not work, so a call for a different org would fail too. The agent host gives the
+    /// same codes for one org, for example when IAM refuses it, so the reload queue also looks at the other calls.
     link: bool,
 }
 
@@ -547,6 +554,7 @@ impl Inner {
         };
         counter!(names::GATEWAY_AGENT_ROUTE_LOADS_TOTAL, "result" => result.as_ref().map_or_else(|f| f.kind, |_| "ok")).increment(1);
         if result.is_ok() {
+            lock(&self.state).good_calls += 1;
             self.unsupported.store(false, Ordering::SeqCst);
         }
         result
@@ -611,6 +619,7 @@ impl Inner {
         entry.loaded_at = start.at;
         entry.reloading = None;
         entry.failures = 0;
+        entry.link_failed_at = None;
         if !numbered {
             // The numbers of two epochs do not compare.
             entry.forget_numbers();
@@ -661,6 +670,7 @@ impl AgentRouteCache {
                     first_loads: HashMap::new(),
                     failed: HashMap::new(),
                     queue_paused_until: None,
+                    good_calls: 0,
                     repair_at: now + settings.repair_period,
                     last_reload: 0,
                 }),
