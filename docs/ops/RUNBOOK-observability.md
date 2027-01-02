@@ -12,7 +12,8 @@ For the underlying design decisions, see:
   walking skeleton + IAM-backed auth).
 
 The agent host has its own runbook: [`RUNBOOK-agent-host.md`](./RUNBOOK-agent-host.md). It holds the
-metric catalog, the dashboard tour and the alert entries of the `agent_host_*` metrics.
+metric catalog, the dashboard tour and the alert entries of the `agent_host_*` metrics. The events
+of a route change (`agent_host_agent_route_events_total`, SMA-1175) are in its section 2.15.
 
 ---
 

@@ -371,6 +371,14 @@ pub trait ExternalAgentRegistry: Send + Sync {
     async fn report_credential(&self, report: &CredentialReport) -> Result<bool, RegistryError>;
 }
 
+/// Where the application layer hands each committed change of the routes, after its commit
+/// (SMA-1175 spec 7). It is a hint only, so the call does not wait and never fails: a write never
+/// depends on it. Owner: SMA-1175.
+pub trait RouteEventSink: Send + Sync {
+    /// Take one change. An implementation that cannot take it drops it.
+    fn route_changed(&self, stamp: &RouteStamp);
+}
+
 /// What this host can run. The registry checks the model and the tools of an agent against it.
 /// Owner: SMA-852.
 pub trait RunCapabilities: Send + Sync {

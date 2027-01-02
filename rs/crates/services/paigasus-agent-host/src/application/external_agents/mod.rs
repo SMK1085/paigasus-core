@@ -19,6 +19,8 @@
 pub mod credential;
 pub mod probes;
 pub mod reseal;
+#[cfg(test)]
+mod route_events_tests;
 pub mod rules;
 pub mod sealer;
 
@@ -29,7 +31,7 @@ use paigasus_agent_host_core::external_agent::{
     RouteCursor, RouteSnapshot, UrlMark,
 };
 use paigasus_agent_host_core::ids::AgentId;
-use paigasus_agent_host_core::ports::{ExternalAgentRegistry, IdSource};
+use paigasus_agent_host_core::ports::{ExternalAgentRegistry, IdSource, RouteEventSink};
 use paigasus_agent_host_core::registry::PageRequest;
 use uuid::Uuid;
 use zeroize::Zeroizing;
@@ -141,17 +143,20 @@ pub struct ExternalAgentAdmin {
     sealer: Arc<dyn AgentCredentialSealer>,
     /// The most active external agents of one org.
     max_per_org: u32,
+    /// It gets each write that changed the routes, after the commit.
+    events: Arc<dyn RouteEventSink>,
 }
 
 impl ExternalAgentAdmin {
     #[must_use]
-    pub fn new(registry: Arc<dyn ExternalAgentRegistry>, iam: Arc<dyn Iam>, ids: Arc<dyn IdSource>, sealer: Arc<dyn AgentCredentialSealer>, max_per_org: u32) -> Self {
+    pub fn new(registry: Arc<dyn ExternalAgentRegistry>, iam: Arc<dyn Iam>, ids: Arc<dyn IdSource>, sealer: Arc<dyn AgentCredentialSealer>, max_per_org: u32, events: Arc<dyn RouteEventSink>) -> Self {
         Self {
             registry,
             iam,
             ids,
             sealer,
             max_per_org,
+            events,
         }
     }
 
@@ -175,7 +180,7 @@ impl ExternalAgentAdmin {
             None => None,
         };
         let record = self.registry.register(&id, label, &fields, sealed.as_ref(), self.max_per_org, &author(caller)).await?;
-        Ok(written("RegisterExternalAgent", caller, record))
+        Ok(self.written("RegisterExternalAgent", caller, record))
     }
 
     /// Read an agent.
@@ -214,7 +219,7 @@ impl ExternalAgentAdmin {
                 self.write_sealed(row, version, patch.url.as_deref(), &secret, write).await?
             }
         };
-        Ok(written("UpdateExternalAgent", caller, record))
+        Ok(self.written("UpdateExternalAgent", caller, record))
     }
 
     /// Enable or disable an agent. With no `version` there is no version check, so a caller can
@@ -226,14 +231,14 @@ impl ExternalAgentAdmin {
             ..Default::default()
         };
         let record = self.registry.update(&id, version, &patch, &CredentialChange::Keep, &author(caller)).await?;
-        Ok(written("SetExternalAgentEnabled", caller, record))
+        Ok(self.written("SetExternalAgentEnabled", caller, record))
     }
 
     /// Archive an agent. It frees the label.
     pub async fn archive(&self, caller: &Caller, agent: ResourceKey) -> Result<ExternalAgentView, AdminError> {
         let id = self.writable(caller, agent).await?.id;
         let record = self.registry.archive(&id, &author(caller)).await?;
-        Ok(written("ArchiveExternalAgent", caller, record))
+        Ok(self.written("ArchiveExternalAgent", caller, record))
     }
 
     /// List the change record of an agent, newest first, with the next page token.
@@ -270,6 +275,26 @@ impl ExternalAgentAdmin {
         };
         authorize_org(self.iam.as_ref(), caller, row.id.org(), MANAGE_EXTERNAL_AGENTS_ACTION).await?;
         Ok(row)
+    }
+}
+
+impl ExternalAgentAdmin {
+    /// The end of each write: the event of its change, the info log and the answer. The log never
+    /// holds the address or the credential. A write that changed nothing has no stamp and no event.
+    fn written(&self, action: &'static str, caller: &Caller, record: ExternalAgentRecord) -> ExternalAgentView {
+        if let Some(stamp) = &record.route_stamp {
+            self.events.route_changed(stamp);
+        }
+        tracing::info!(
+            action,
+            principal = %caller.principal.as_prn().canonical(),
+            agent = %record.id.as_prn().canonical(),
+            version = record.version,
+            route_generation = record.route_generation,
+            credential_generation = record.credential_generation,
+            "the registry of external agents answered a write"
+        );
+        ExternalAgentView::new(record, Access::Full)
     }
 }
 
@@ -346,21 +371,6 @@ fn author(caller: &Caller) -> ChangeAuthor {
             CallerKind::Oidc { .. } => ChangeCredential::Oidc,
         },
     }
-}
-
-/// The info log and the answer of a write. The log never holds the address or the
-/// credential.
-fn written(action: &'static str, caller: &Caller, record: ExternalAgentRecord) -> ExternalAgentView {
-    tracing::info!(
-        action,
-        principal = %caller.principal.as_prn().canonical(),
-        agent = %record.id.as_prn().canonical(),
-        version = record.version,
-        route_generation = record.route_generation,
-        credential_generation = record.credential_generation,
-        "the registry of external agents answered a write"
-    );
-    ExternalAgentView::new(record, Access::Full)
 }
 
 #[cfg(test)]

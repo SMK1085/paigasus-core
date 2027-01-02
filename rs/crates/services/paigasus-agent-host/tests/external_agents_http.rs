@@ -14,6 +14,7 @@ use axum::http::{Method, Request, StatusCode};
 use paigasus_agent_host::adapters::agent_credential::FileSealer;
 use paigasus_agent_host::adapters::http::{AppState, app_router};
 use paigasus_agent_host::adapters::memory_commit::MemoryCommit;
+use paigasus_agent_host::adapters::nats::route_events::NoRouteEvents;
 use paigasus_agent_host::adapters::persistence::external_agents::PgExternalAgentRegistry;
 use paigasus_agent_host::adapters::persistence::memory::PgMemoryStore;
 use paigasus_agent_host::application::external_agents::ExternalAgentAdmin;
@@ -46,7 +47,14 @@ fn key_file() -> std::path::PathBuf {
 fn router(db: &DatabaseConnection, actions: &'static [&'static str], mounted: bool) -> Router {
     let iam = Arc::new(StubIam::api_key(Uuid::from_u128(0x10)).granting(org(), actions));
     let sealer = Arc::new(FileSealer::new(key_file()));
-    let admin = ExternalAgentAdmin::new(Arc::new(PgExternalAgentRegistry::new(db.clone())), iam, Arc::new(CountingIds::default()), sealer, 50);
+    let admin = ExternalAgentAdmin::new(
+        Arc::new(PgExternalAgentRegistry::new(db.clone())),
+        iam,
+        Arc::new(CountingIds::default()),
+        sealer,
+        50,
+        Arc::new(NoRouteEvents),
+    );
     app_router(
         AppState {
             db: DatabaseConnection::default(),

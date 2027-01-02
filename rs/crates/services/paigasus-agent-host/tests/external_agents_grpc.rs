@@ -13,6 +13,7 @@ use async_trait::async_trait;
 use metrics_util::debugging::{DebugValue, DebuggingRecorder};
 use paigasus_agent_host::adapters::agent_credential::{FileSealer, UnconfiguredSealer};
 use paigasus_agent_host::adapters::grpc::{AgentRouteGrpcSlot, ExternalAgentGrpcSlot};
+use paigasus_agent_host::adapters::nats::route_events::NoRouteEvents;
 use paigasus_agent_host::adapters::persistence::external_agents::PgExternalAgentRegistry;
 use paigasus_agent_host::application::external_agents::sealer::{AgentCredentialSealer, SealerError};
 use paigasus_agent_host::application::external_agents::{AgentRoutes, ExternalAgentAdmin};
@@ -84,7 +85,16 @@ async fn serve_with(db: &DatabaseConnection, iam: StubIam, sealer: Arc<dyn Agent
 async fn serve_registry(registry: Arc<dyn ExternalAgentRegistry>, iam: StubIam, sealer: Arc<dyn AgentCredentialSealer>) -> Clients {
     let iam = Arc::new(iam);
     let (admin, routes) = (ExternalAgentGrpcSlot::default(), AgentRouteGrpcSlot::default());
-    admin.install(Arc::new(ExternalAgentAdmin::new(registry.clone(), iam.clone(), Arc::new(RandomIds), sealer, 2))).unwrap();
+    admin
+        .install(Arc::new(ExternalAgentAdmin::new(
+            registry.clone(),
+            iam.clone(),
+            Arc::new(RandomIds),
+            sealer,
+            2,
+            Arc::new(NoRouteEvents),
+        )))
+        .unwrap();
     let timing = ProbeTiming {
         period: Duration::from_secs(60),
         claim: Duration::from_secs(60),

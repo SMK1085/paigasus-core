@@ -14,7 +14,7 @@ use paigasus_agent_host_core::registry::RegistryError;
 use paigasus_model_seal::{AgentCredentialAad, blob_key_id};
 use zeroize::Zeroizing;
 
-use super::{ExternalAgentAdmin, ExternalAgentView, author, written};
+use super::{ExternalAgentAdmin, ExternalAgentView, author};
 use crate::application::agents::{AdminError, ResourceKey};
 use crate::application::auth::Caller;
 
@@ -78,7 +78,7 @@ impl ExternalAgentAdmin {
         let (registry, id, author) = (&self.registry, &row.id.clone(), &author(caller));
         let write = |version, new: NewCredential| async move { registry.set_credential(id, version, &new, author).await };
         let record = self.write_sealed(row, version, None, &secret, write).await?;
-        Ok(written("SetExternalAgentCredential", caller, record))
+        Ok(self.written("SetExternalAgentCredential", caller, record))
     }
 
     /// Seals `secret` and calls `write` with the version for the write and the sealed credential.
@@ -125,7 +125,7 @@ impl ExternalAgentAdmin {
     pub async fn clear_credential(&self, caller: &Caller, agent: ResourceKey, version: u64) -> Result<ExternalAgentView, AdminError> {
         let id = self.writable(caller, agent).await?.id;
         let record = self.registry.clear_credential(&id, version, &author(caller)).await?;
-        Ok(written("ClearExternalAgentCredential", caller, record))
+        Ok(self.written("ClearExternalAgentCredential", caller, record))
     }
 
     /// Seals for the generation after `stored_generation`, to the key that the file holds now. `url` is
