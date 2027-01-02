@@ -257,7 +257,7 @@ paigasus-iam-core = { path = "crates/libs/paigasus-iam-core", version = "0.0.0" 
 paigasus-agent-host-core = { path = "crates/libs/paigasus-agent-host-core", version = "0.0.0" }
 # A dev-dependency only. The Postgres tests of the egress-proxy sidecar run the agent-host migrations (SMA-921), and
 # `tests/gateway_route_feed_pg.rs` of the gateway runs the real agent-host services (SMA-1175).
-paigasus-agent-host = { path = "crates/services/paigasus-agent-host", version = "0.13.0" }
+paigasus-agent-host = { path = "crates/services/paigasus-agent-host", version = "0.14.0" }
 paigasus-cloudevents = { path = "crates/libs/paigasus-cloudevents", version = "0.0.0" }
 # paigasus-service-info — the shared `ServiceInfo` builder + HTTP DTO (SMA-505). Owns the wire
 # invariants both services must not re-derive: the UNSPECIFIED sentinel is never advertised,

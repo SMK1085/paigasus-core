@@ -8,6 +8,43 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 A maintainer writes this file by hand. release-plz does not process this crate, because its Cargo
 manifest sets `publish = false`.
 
+## [0.14.0] - 2027-01-02
+
+### Added
+
+- The framework of an external agent (SMA-1050, #862). The agent host stores the detected value with its evidence and a
+  short history, and a value that an admin declares. The declared value is the shown one. Both are for display only.
+- The gRPC call `SetDeclaredFramework` and the REST route `PUT /v1/external-agents/{agent}/declared-framework` (#862). They
+  need the right `ManageExternalAgents`.
+- The work for the detection of the gateway (SMA-1052, #866). An agent is due after its registration, after a change of its
+  URL, and one time in the new setting `external_agents.detection_period_secs` (default 86400, range 3600 to 604800).
+- The change feed of the external agent routes (SMA-1175, #857): the gRPC call `ListAgentRouteChanges`, and with `[nats]`
+  the event `agents.route.changed` after each change. A lost event stops no write.
+- The metric `agent_host_agent_route_events_total` (#857), and the new kind `framework` of
+  `agent_host_agent_observation_reports_total` (#862).
+
+### Fixed
+
+- The egress proxy did not start when `EGRESS_PROXY_VAULT__PRIMARY_KEY_ID` had only digits (#859).
+
+### Upgrade notes
+
+- **This version has three migrations:** `m0019_create_agent_route_feed`, `m0020_add_agent_framework` and
+  `m0021_add_agent_detection_work`. Version 0.13.0 does not start after them. Make a backup of the database first.
+- From a version before 0.13.0, stop all old pods first.
+- If you set `external_agents.claim_secs`, use 53 or more. A lower value can end the claim of a detection too early.
+- The egress-proxy sidecar of this version waits for m0021. Update the agent host first, or both together.
+- Replace all replicas before you update the gateway, before an admin declares a framework and before an admin changes the
+  URL of an external agent.
+- With `[nats]`, the identity of the agent host needs the grant to publish `agents.route.changed`. Without it, only the event
+  is missing. See `docs/ops/RUNBOOK-nats.md`, section 12.
+- After a restore or a failover of the database, set a new epoch. See `docs/ops/RUNBOOK-external-agents.md`, "After a restore
+  or a failover of the agent host database".
+- For a rollback to 0.13.0, stop the host and the sidecar, and run the SQL blocks of the README in this order: m0021, m0020,
+  m0019. **The blocks delete the declared frameworks and the detection results.** Also remove
+  `external_agents.detection_period_secs` and `AGENT_HOST_EXTERNAL_AGENTS__DETECTION_PERIOD_SECS` when they are set.
+  Version 0.13.0 refuses them.
+
 ## [0.13.0] - 2027-01-01
 
 Part 1 of the health probe of the external agents (SMA-1047). **No gateway calls the new RPCs yet**, so the status of each

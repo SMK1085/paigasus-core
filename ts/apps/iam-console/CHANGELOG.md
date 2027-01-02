@@ -8,6 +8,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 A maintainer writes this file by hand. The version source is the `version` field of this app's
 `package.json`. release-plz does not process this app (SMA-688, spec D1).
 
+## [0.17.0] - 2027-01-02
+
+### Added
+
+- The name "Usage export resealer" and the scope "Platform" of the new role `usage_export_resealer` (SMA-1179, #860).
+
+### Upgrade notes
+
+- No setting must change. IAM 0.18.0 or later has the role.
+
 ## [0.16.0] - 2026-12-31
 
 ### Added

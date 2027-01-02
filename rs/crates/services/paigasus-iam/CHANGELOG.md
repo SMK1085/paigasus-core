@@ -8,6 +8,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 A maintainer writes this file by hand. release-plz does not process this crate, because its Cargo
 manifest sets `publish = false` (SMA-658, spec § 3.1).
 
+## [0.18.0] - 2027-01-02
+
+The base for a later export of the usage data (SMA-1179, #860). **No function uses it yet.**
+
+### Added
+
+- The actions `ManageUsageExport`, `ReadUsageExportRoutes` and `ResealUsageExportTargets` (#860). `platform_admin`
+  holds all three. `org_admin` also holds the first one, and `tool_policy_reader` the second one.
+- The role `usage_export_resealer`, only at Root (#860). It holds only `ResealUsageExportTargets`.
+- A warning in the log when IAM connects to a NATS stream whose live duplicate window is below 3600 s or above 7200 s
+  (SMA-488, #864). The label `beyond_dedup_window` of `iam_outbox_dead_letters_replayed_total` is then not exact. IAM
+  starts as before.
+
+### Upgrade notes
+
+- There is no migration and no new setting.
+- The starter policy has the revision 22, and IAM loads it at the start. **Before the upgrade, look for a policy of your
+  own with the id `usage_export_resealer`.** The new role uses this id, and IAM does not start with such a policy.
+- Deploy IAM before the gateway.
+- After a rollback to 0.17.0, the policies of revision 22 stay in the database. IAM 0.17.0 reports the changed policies
+  with the outcome `stale_binary`, and the new policy `usage_export_resealer` with the outcome `orphaned`. Do not retire
+  this policy if you plan to upgrade again. A rollback was not tested.
+- Make no API key whose own list of actions holds one of the three new actions, and give nobody the new role, while a
+  rollback is possible.
+
 ## [0.17.0] - 2027-01-01
 
 ### Added
