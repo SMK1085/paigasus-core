@@ -62,6 +62,12 @@ function options(entries: readonly FacetView[], selected: string | null): readon
 
 const byId = (facet: UsageFacet): FacetView => ({ value: facet.id, label: optionName(facet.name === '' ? facet.id : facet.name) });
 
+/** A key with no account name, for example in the system calls, shows its prefix only (SMA-1172). */
+function keyLabel(facet: UsageFacet): string {
+  if (facet.name !== '') return `${facet.name} (${facet.keyPrefix})`;
+  return facet.keyPrefix === '' ? facet.id : facet.keyPrefix;
+}
+
 /** `answer` is null when the call failed. Each list then holds the selected value only. */
 export function facetsView(answer: ListUsageFacetsResponse | null, query: UsageQuery): FacetsView {
   // The filter sends a model name, so each name is in the list one time.
@@ -72,7 +78,7 @@ export function facetsView(answer: ListUsageFacetsResponse | null, query: UsageQ
       query.model,
     ),
     keys: options(
-      (answer?.apiKeys ?? []).map((facet) => ({ value: facet.id, label: optionName(`${facet.name} (${facet.keyPrefix})`) })),
+      (answer?.apiKeys ?? []).map((facet) => ({ value: facet.id, label: optionName(keyLabel(facet)) })),
       query.key,
     ),
     teams: options((answer?.teams ?? []).map(byId), query.team),

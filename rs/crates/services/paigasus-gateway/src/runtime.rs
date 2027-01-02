@@ -27,8 +27,8 @@ use tokio::task::{JoinHandle, JoinSet};
 use tokio_util::task::TaskTracker;
 
 use crate::adapters::agent_call_log::{AGENT_CALLS, RedisAgentCallLog, TracingAgentCallLog, prime_agent_call_log_metrics};
-use crate::adapters::agent_client::AgentClients;
-use crate::adapters::agent_host::{AgentHostAddress, GrpcAgentRouteSource, LinkCredential, LookupRules, ThreadKey};
+use crate::adapters::agent_client::{AgentClients, GuardedProber};
+use crate::adapters::agent_host::{AgentHostAddress, GrpcAgentObservations, GrpcAgentRouteSource, LinkCredential, LookupRules, ThreadKey};
 use crate::adapters::decision_log::jetstream;
 use crate::adapters::decision_log::lane::{DECISIONS, Lane};
 use crate::adapters::decision_log::{RedisDecisionLog, RedisSlot, RelaySettings, WriterSettings, connect_loop, prime_decision_log_metrics, run_relay, run_writer};
@@ -48,8 +48,10 @@ use crate::adapters::upstream::{ExtraCaError, build_extra_ca_client};
 use crate::adapters::usage_store::{PgUsageReader, PgUsageWriter, StoreHealth, StoreTaskTimes, UsageRetention, UsageStoreTask};
 use crate::application::agent_call::AgentCallRecorder;
 use crate::application::agent_credential::{AgentCredentialOpener, prime_agent_credential_metrics};
+use crate::application::agent_probe::{ProbeWorker, ProbeWorkerSettings, count_task_ended};
+use crate::application::agent_reports::{CallReports, ReportQueue, ReportTimes, prime_agent_observation_metrics, report_queue, run_reports};
 use crate::application::agent_routes::{AgentRouteCache, AgentRouteSettings, RouteEventTarget};
-use crate::application::agent_run::{AgentProxy, AgentRunSettings, prime_agent_run_metrics};
+use crate::application::agent_run::{AgentProxy, AgentProxyParts, AgentRunSettings, prime_agent_run_metrics};
 use crate::application::agent_screen::{AgentScreen, OptIns, ScreenSettings};
 use crate::application::decision_log::DecisionRecorder;
 use crate::application::detectors::DetectorPipeline;
@@ -65,9 +67,10 @@ use crate::application::tool_policy::{CacheSettings, CedarDecider, FindingLabels
 use crate::application::usage_fanout::UsageTasks;
 use crate::application::usage_fanout::{UsageFanout, UsageQueueSettings};
 use crate::config::{
-    DEFAULT_JUDGE_MAX_MESSAGE_BYTES, DependencyHost, EnvReader, GatewayConfig, IamTlsConfig, JudgeBilling, JudgeConfig, PolicySourceConfig, ProcessEnv, ProviderSecrets, ToolHistoryConfig,
-    UsageStoreConfig, load_judge_key, load_webhook_secrets,
+    AgentsConfig, DEFAULT_JUDGE_MAX_MESSAGE_BYTES, DependencyHost, EnvReader, GatewayConfig, IamTlsConfig, JudgeBilling, JudgeConfig, PolicySourceConfig, ProcessEnv, ProviderSecrets,
+    ToolHistoryConfig, UsageStoreConfig, load_judge_key, load_webhook_secrets,
 };
+use crate::domain::agent_probe::AgentObservations;
 use crate::domain::decision_log::{Entropy, TracingDecisionLog};
 use crate::domain::detectors::{WebhookEntry, WebhookRegistry};
 use crate::domain::limits::{ChargeDropReason, Clock, SystemClock};
@@ -158,6 +161,11 @@ pub struct AgentRuntime {
     pub denied: Arc<DenyList>,
     /// The agent host only, for the MCP and model clients. They do not wait for it.
     pub host_denied: Arc<DenyList>,
+    /// The clients of the external agents. The calls and the probes use the same ones, so their address rules
+    /// are equal (SMA-1047).
+    pub clients: Arc<AgentClients>,
+    /// The probe claim and the observation report of the agent host.
+    observations: Arc<dyn AgentObservations>,
     /// A private target exists and `denied_targets` is empty.
     warn_on_loopback: bool,
 }
@@ -201,6 +209,36 @@ impl AgentRuntime {
         }
     }
 
+    /// The reports of the calls, and the two tasks of the health probe that are not started yet (SMA-1047).
+    /// With `[agents.probe] enabled = false`, only the report task exists, because calls make reports too.
+    #[must_use]
+    pub fn observer(&self, config: &AgentsConfig, times: ObserverTimes) -> (CallReports, AgentObserver) {
+        prime_agent_observation_metrics();
+        let (sender, queue) = report_queue();
+        let worker = config.probe.enabled.then(|| {
+            let limit = Duration::from_millis(config.probe.timeout_ms);
+            let prober = Arc::new(GuardedProber {
+                clients: Arc::clone(&self.clients),
+                limit,
+            });
+            let settings = ProbeWorkerSettings {
+                tick: times.tick,
+                first_delay_max: times.first_delay_max,
+                host_pause: times.report.host_pause,
+                max_parallel: config.probe.max_parallel as usize,
+                probe_limit: limit,
+            };
+            ProbeWorker::new(Arc::clone(&self.observations), prober, sender.clone(), settings)
+        });
+        let observer = AgentObserver {
+            worker,
+            queue,
+            source: Arc::clone(&self.observations),
+            times: times.report,
+        };
+        (CallReports::new(sender, times.holdback), observer)
+    }
+
     /// The agent routes of the HTTP surface, over the parts of this runtime.
     ///
     /// # Errors
@@ -209,13 +247,12 @@ impl AgentRuntime {
     pub fn proxy(
         &self,
         config: &GatewayConfig,
-        lookup: Arc<dyn paigasus_net_guard::Lookup>,
         authz: Arc<dyn AgentAuthz>,
         credentials: Arc<dyn AgentCredentialOpener>,
         calls: Arc<AgentCallRecorder>,
+        reports: CallReports,
     ) -> anyhow::Result<Arc<AgentProxy>> {
         let agents = &config.agents;
-        let clients = AgentClients::build(agents, Arc::clone(&self.denied), lookup)?;
         let thread_key = paigasus_gateway_core::agui::ThreadKey::from_bytes(self.thread_key.as_bytes())?;
         let settings = AgentRunSettings {
             max_request_bytes: agents.max_request_bytes,
@@ -228,9 +265,73 @@ impl AgentRuntime {
         };
         prime_agent_run_metrics();
         prime_agent_credential_metrics();
-        let (routes, denied) = (Arc::clone(&self.routes), Arc::clone(&self.denied));
-        Ok(Arc::new(AgentProxy::new(routes, clients, denied, authz, credentials, thread_key, settings, calls)))
+        Ok(Arc::new(AgentProxy::new(AgentProxyParts {
+            routes: Arc::clone(&self.routes),
+            clients: Arc::clone(&self.clients),
+            authz,
+            credentials,
+            thread_key,
+            settings,
+            calls,
+            reports,
+        })))
     }
+}
+
+/// The times of the probe and of the reports. They are constants in the first version.
+#[derive(Debug, Clone, Copy)]
+pub struct ObserverTimes {
+    pub tick: Duration,
+    pub first_delay_max: Duration,
+    /// The times of the report task. Its `host_pause` is also the pause of the probe worker.
+    pub report: ReportTimes,
+    pub holdback: Duration,
+}
+
+impl Default for ObserverTimes {
+    fn default() -> Self {
+        Self {
+            tick: Duration::from_secs(15),
+            first_delay_max: Duration::from_secs(15),
+            report: ReportTimes::default(),
+            holdback: Duration::from_secs(60),
+        }
+    }
+}
+
+/// The probe worker and the report task before their start (SMA-1047).
+pub struct AgentObserver {
+    /// `None` with `[agents.probe] enabled = false`.
+    worker: Option<ProbeWorker>,
+    queue: ReportQueue,
+    source: Arc<dyn AgentObservations>,
+    times: ReportTimes,
+}
+
+impl AgentObserver {
+    /// Start the tasks outside the server set: the end of one of them never stops the gateway. Each task
+    /// ends at the shutdown signal, and it does not wait for an open probe or an open call.
+    pub fn spawn(self, shutdown: &watch::Receiver<()>) {
+        let reports = run_reports(self.queue, self.source, self.times, shutdown.clone());
+        watch_task("agent observation report", tokio::spawn(reports), shutdown.clone());
+        if let Some(worker) = self.worker {
+            watch_task("agent probe worker", tokio::spawn(worker.run(shutdown.clone())), shutdown.clone());
+        }
+    }
+}
+
+/// Report the end of a task that ran outside the server set, when no shutdown asked for it. The line does
+/// not hold the `JoinError`, because its text can hold the text of a panic.
+fn watch_task(name: &'static str, task: JoinHandle<()>, shutdown: watch::Receiver<()>) {
+    tokio::spawn(async move {
+        let ended = task.await;
+        // `Ok(false)`: no shutdown signal came.
+        if matches!(shutdown.has_changed(), Ok(false)) {
+            let is_panic = ended.is_err_and(|error| error.is_panic());
+            count_task_ended();
+            tracing::error!(task = name, is_panic, "a task of the external agents ended; the gateway goes on without it");
+        }
+    });
 }
 
 /// SMA-1063: the external agents, only with `[agents] enabled = true`. It checks the settings and the files.
@@ -271,8 +372,11 @@ pub async fn build_agents(config: &GatewayConfig, lookup: Arc<dyn paigasus_net_g
     }
     let channel = build_link_channel("agents.host", &host.grpc_addr, &host.tls, host.call_timeout_ms).map_err(anyhow::Error::msg)?;
     let (denied, host_denied) = agent_deny_lists(config, &lookup)?;
+    let clients = Arc::new(AgentClients::build(agents, Arc::clone(&denied), Arc::clone(&lookup))?);
     let host_address = Arc::new(AgentHostAddress::new(name, port, lookup));
-    let source = GrpcAgentRouteSource::new(channel, credential, Duration::from_millis(host.call_timeout_ms), Arc::clone(&host_address));
+    let call_timeout = Duration::from_millis(host.call_timeout_ms);
+    let observations = GrpcAgentObservations::new(channel.clone(), credential.clone(), call_timeout, Arc::clone(&host_address));
+    let source = GrpcAgentRouteSource::new(channel, credential, call_timeout, Arc::clone(&host_address));
     let routes = AgentRouteCache::new(Arc::new(source), AgentRouteSettings::default());
     tracing::info!("the external agents are on (SMA-1063)");
     Ok(Some(AgentRuntime {
@@ -281,6 +385,8 @@ pub async fn build_agents(config: &GatewayConfig, lookup: Arc<dyn paigasus_net_g
         thread_key,
         denied,
         host_denied,
+        clients,
+        observations: Arc::new(observations),
         warn_on_loopback: !agents.private_target.is_empty() && agents.denied_targets.is_empty(),
     }))
 }
@@ -1184,6 +1290,12 @@ mod mcp_tests {
     use std::net::{IpAddr, SocketAddr};
     use std::sync::Mutex;
 
+    use metrics_util::debugging::DebuggingRecorder;
+
+    use crate::domain::agent_probe::{ClaimedWork, ObservationReport};
+    use crate::domain::agent_routes::{AgentProtocol, AgentRoute, AgentSourceError, CredentialResult};
+    use crate::test_support::{FakeObservations, counter};
+
     /// A lookup that fails the first `failures[host]` calls for a host, then answers `127.0.0.1`.
     /// A host with `u32::MAX` failures never resolves.
     struct Flaky {
@@ -1407,6 +1519,133 @@ mod mcp_tests {
             let hosts = hosts.expect("hosts");
             assert!(hosts.iter().all(|h| !h.origin.starts_with("agents.call_log")), "{hosts:?}");
         }
+    }
+
+    /// An agent host whose claim panics.
+    struct PanicsInClaim;
+
+    #[async_trait::async_trait]
+    impl AgentObservations for PanicsInClaim {
+        async fn claim(&self, _: u32) -> Result<ClaimedWork, AgentSourceError> {
+            panic!("canary-panic-text")
+        }
+
+        async fn report(&self, _: &[ObservationReport]) -> Result<(), AgentSourceError> {
+            Ok(())
+        }
+    }
+
+    /// An agent runtime with resolved names and `observations` in place of the agent host.
+    async fn observer_runtime(probe: bool, observations: Arc<dyn AgentObservations>) -> (AgentRuntime, GatewayConfig, tempfile::TempDir) {
+        let dir = tempfile::TempDir::new().expect("dir");
+        let (key, credential) = (dir.path().join("key"), dir.path().join("credential"));
+        std::fs::write(&key, [7_u8; 32]).expect("key");
+        std::fs::write(&credential, "pg_credential").expect("credential");
+        let mut cfg = load("[agents]\nenabled = true\n[agents.host]\ngrpc_addr = \"https://agent-host.example.test:9096\"\nservice_credential_file = \"/k\"\n[agents.host.tls]\nmode = \"tls\"\n");
+        cfg.agents.thread_key_file = Some(key);
+        cfg.agents.host.as_mut().expect("a host").service_credential_file = credential.display().to_string();
+        cfg.agents.probe.enabled = probe;
+        let mut agents = build_agents(&cfg, Arc::new(StoreName::default())).await.expect("builds").expect("agents");
+        agents.observations = observations;
+        let denied = Arc::clone(&agents.denied);
+        tokio::spawn(async move { denied.run(DenyRules::default()).await });
+        agents.denied.wait_ready().await;
+        (agents, cfg, dir)
+    }
+
+    fn probe_times() -> ObserverTimes {
+        ObserverTimes {
+            tick: Duration::from_millis(50),
+            first_delay_max: Duration::ZERO,
+            ..ObserverTimes::default()
+        }
+    }
+
+    #[test]
+    fn the_production_times_of_the_probe_and_of_the_reports() {
+        let ObserverTimes {
+            tick,
+            first_delay_max,
+            report: ReportTimes { flush_after, host_pause },
+            holdback,
+        } = ObserverTimes::default();
+        assert_eq!([tick, first_delay_max, host_pause, flush_after, holdback], [15, 15, 300, 1, 60].map(Duration::from_secs));
+    }
+
+    /// SMA-1047: a defect of an optional probe must not stop the model traffic.
+    #[tokio::test]
+    async fn a_panic_in_the_probe_worker_does_not_stop_the_gateway() {
+        let (logs, _guard) = paigasus_logging::test_support::capture_logs();
+        let recorder = DebuggingRecorder::new();
+        let snapshotter = recorder.snapshotter();
+        let _recorder = metrics::set_default_local_recorder(&recorder);
+        // One snapshot clears the counters, so this adds them up.
+        let mut ended = 0;
+        let mut task_ended = || {
+            ended += counter(&snapshotter, names::GATEWAY_AGENT_PROBE_WORKER_PAUSES_TOTAL, &[("reason", "task_ended")]).unwrap_or(0);
+            ended
+        };
+        let (agents, cfg, _dir) = observer_runtime(true, Arc::new(PanicsInClaim)).await;
+        let (_reports, observer) = agents.observer(&cfg.agents, probe_times());
+        let (tx, rx) = watch::channel(());
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let mut servers = JoinSet::new();
+        let mut server = rx.clone();
+        servers.spawn(async move {
+            let _ = server.changed().await;
+            Ok(())
+        });
+        observer.spawn(&rx);
+        let shutdown = async {
+            let _ = stopped.await;
+        };
+        let gateway = tokio::spawn(supervise(servers, shutdown, tx, None, None, Vec::new(), None));
+
+        tokio::time::timeout(Duration::from_secs(20), async {
+            while task_ended() == 0 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the end of the worker is counted");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(!gateway.is_finished(), "the gateway still runs");
+        let text = logs.text();
+        assert_eq!(text.matches("a task of the external agents ended").count(), 1, "{text}");
+        assert!(text.contains("agent probe worker") && !text.contains("canary-panic-text"), "{text}");
+
+        stop.send(()).expect("the gateway listens");
+        gateway.await.expect("no panic").expect("a clean end");
+        // The report task ended because of the shutdown.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(task_ended(), 1);
+    }
+
+    /// SMA-1047 P14: calls make reports also with the probe off.
+    #[tokio::test(start_paused = true)]
+    async fn with_the_probe_off_only_the_report_task_runs() {
+        let source = Arc::new(FakeObservations::default());
+        let (agents, cfg, _dir) = observer_runtime(false, source.clone()).await;
+        let (reports, observer) = agents.observer(&cfg.agents, ObserverTimes::default());
+        let (_tx, rx) = watch::channel(());
+        observer.spawn(&rx);
+        let route = AgentRoute {
+            agent_id: uuid::Uuid::from_u128(1),
+            label: "bot".to_owned(),
+            description: String::new(),
+            url: "https://agent.example.test/run".to_owned(),
+            protocol: AgentProtocol::AgUi,
+            protocol_version: String::new(),
+            generation: 1,
+            entry_paths: Default::default(),
+            allow_system_messages: false,
+            sealed_credential: None,
+            credential_result: CredentialResult::NotKnown,
+        };
+        reports.observe(uuid::Uuid::from_u128(1), &route, CredentialResult::Accepted);
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        assert!(source.claims().is_empty());
+        assert_eq!(source.reports().len(), 1);
     }
 
     fn build(config: &GatewayConfig) -> Option<UsageRuntime> {

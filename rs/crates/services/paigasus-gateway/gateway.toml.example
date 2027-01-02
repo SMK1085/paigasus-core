@@ -490,6 +490,14 @@
 # mode         = "tls"
 # ca_cert_path = "/path/to/ca.pem"   # unset = system trust store only
 
+# SMA-1047: the health probe of the external agents. It runs only with [agents] enabled = true. A probe is a
+# GET with no credential, no cookie and no header of a caller. The values are for each replica. A misspelt
+# key fails at start. Env: GATEWAY_AGENTS__PROBE__ENABLED.
+# [agents.probe]
+# enabled      = true      # default shown; false stops the probe, and the gateway still reports call results
+# max_parallel = 16        # default shown; 1 to 64; the most probes that are open at the same time
+# timeout_ms   = 5000      # default shown; 500 to 30000; the time limit of one probe
+
 # SMA-1044: the record of each agent call. Off by default. With it off, the gateway writes each record as
 # one log line "agent call record". That line holds the client runId and a label that the caller selects.
 # enabled = true needs [agents] enabled = true, redis_url and [agents.call_log.nats]. The block reads no

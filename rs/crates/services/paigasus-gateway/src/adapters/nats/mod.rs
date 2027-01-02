@@ -3,7 +3,7 @@
 //! NATS adapters. One client holds two core subscriptions: `policy_events` on `iam.policy.>`, which
 //! invalidates the tool-policy cache (SMA-752 § 6.3.5, Q1-A), and `route_events` on
 //! `agents.route.changed`, which tells the agent route cache of a change (SMA-1175 § 8.9). `client`
-//! holds the connection and its event callback.
+//! holds the connection, its event callback and the loop of the two subscriptions.
 
 mod client;
 pub mod policy_events;

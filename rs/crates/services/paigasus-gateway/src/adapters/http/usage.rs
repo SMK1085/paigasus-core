@@ -123,9 +123,15 @@ pub fn prime_cache_metrics() {
     }
 }
 
-/// The cached prompt tokens of a chat usage object: `prompt_tokens_details.cached_tokens`.
+/// `prompt_tokens_details.cached_tokens` of a chat usage object. The judge adapter reads the same
+/// field (SMA-1171).
+pub(crate) fn cached_prompt_tokens(usage: &Value) -> Option<u64> {
+    usage.pointer("/prompt_tokens_details/cached_tokens").and_then(Value::as_u64)
+}
+
+/// The cached prompt tokens of a chat body or stream record.
 fn chat_cache_read(value: &Value) -> Option<u64> {
-    value.pointer("/usage/prompt_tokens_details/cached_tokens").and_then(Value::as_u64)
+    value.get("usage").and_then(cached_prompt_tokens)
 }
 
 /// What a non-stream chat `2xx` body says about cached tokens. Only `read` exists on this route.
@@ -665,6 +671,61 @@ mod tests {
 
     fn usage_chunk_cached(total: u64, cached: u64) -> String {
         format!("data: {{\"choices\":[],\"usage\":{{\"prompt_tokens\":3,\"total_tokens\":{total},\"prompt_tokens_details\":{{\"cached_tokens\":{cached}}}}}}}\n\n")
+    }
+
+    /// SMA-1171: the judge shares only the cached-token reader. These are the numbers that the chat
+    /// endpoint charges and records, for shapes where a shared full reader would differ.
+    #[test]
+    fn the_chat_numbers_do_not_move() {
+        type Row = (&'static str, BodyUsage, Option<TokenCounts>, Option<u64>);
+        let counts = |prompt, completion, cached| Some(TokenCounts::from_openai(prompt, completion, cached));
+        let rows: [Row; 6] = [
+            (
+                r#"{"usage":{"prompt_tokens":100,"completion_tokens":20,"total_tokens":120,"prompt_tokens_details":{"cached_tokens":40}}}"#,
+                BodyUsage::Reported(120),
+                counts(Some(100), Some(20), Some(40)),
+                Some(40),
+            ),
+            // The total is that of the vendor, also when it is below prompt plus completion.
+            (
+                r#"{"usage":{"prompt_tokens":7,"completion_tokens":3,"total_tokens":1}}"#,
+                BodyUsage::Reported(1),
+                counts(Some(7), Some(3), None),
+                None,
+            ),
+            // A total alone is enough for a charge.
+            (r#"{"usage":{"total_tokens":10}}"#, BodyUsage::Reported(10), counts(None, None, None), None),
+            // No total: the charge uses the completion estimate, and there is no split.
+            (
+                r#"{"usage":{"prompt_tokens":7,"completion_tokens":3,"prompt_tokens_details":{"cached_tokens":2}}}"#,
+                BodyUsage::Completion(0),
+                None,
+                Some(2),
+            ),
+            (
+                r#"{"usage":{"total_tokens":10,"prompt_tokens_details":{"cached_tokens":"4"}}}"#,
+                BodyUsage::Reported(10),
+                counts(None, None, None),
+                None,
+            ),
+            (r#"{"usage":null,"choices":[{"message":{"content":"abcdefgh"}}]}"#, BodyUsage::Completion(2), None, None),
+        ];
+        for (body, charge, tokens, cached) in rows {
+            assert_eq!(non_stream_usage(body.as_bytes()), charge, "{body}");
+            assert_eq!(non_stream_tokens(body.as_bytes()).tokens, tokens, "{body}");
+            assert_eq!(non_stream_cache(body.as_bytes()), CacheTokens { read: cached, write: None }, "{body}");
+            let stream = format!("data: {body}\n\ndata: [DONE]\n\n");
+            let scanner = scan(&[stream.as_str()]);
+            let total = match charge {
+                BodyUsage::Reported(total) => Some(total),
+                BodyUsage::Completion(_) => None,
+            };
+            assert_eq!(scanner.reported_total(), total, "{body}");
+            assert_eq!(scanner.token_counts(), tokens, "{body}");
+        }
+        let stream = usage_chunk_cached(10, 3);
+        let scanner = scan(&[stream.as_str()]);
+        assert_eq!((scanner.reported_total(), scanner.cache_tokens().read), (Some(10), Some(3)));
     }
 
     #[test]

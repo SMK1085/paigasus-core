@@ -4,7 +4,8 @@
 // value. The times go back from the start of the stack. The two handlers do what the gateway does:
 // newest first, the exact range, each filter with AND, the scope of the PRN, pages with a token that
 // is valid for one view only, and the same not-found answer for each unknown id. The view is always
-// that of an administrator.
+// that of an administrator. A record of the tool policy judge has the shape that the gateway writes
+// (SMA-1172): the ids of the call that caused it, no principal, no model of the registry and no price.
 import { createHash } from 'node:crypto';
 import type { MessageInitShape } from '@bufbuild/protobuf';
 import { Code } from '@connectrpc/connect';
@@ -54,20 +55,22 @@ const MODELS = ['gpt-5.5', 'llama-local', 'gpt-mini-batch', 'gpt-5.5'] as const;
 const PRICES = { input: '2.5', output: '10', cacheRead: '0.25' } as const;
 const CREDENTIAL_ID = '0190a1d2-0000-7000-8000-00000000d006';
 
+/** The one judge model. `testing/dev-usage.ts` uses it too. */
+export const JUDGE_MODEL = 'judge-model';
+
 const uuid = (group: string, index: number): string => `0190a1${group}-0000-7000-8000-${String(index).padStart(12, '0')}`;
 
 const OUTCOMES: Readonly<Record<number, UsageOutcome>> = { 5: UsageOutcome.UPSTREAM_ERROR, 7: UsageOutcome.GATEWAY_ERROR, 8: UsageOutcome.CANCELLED, 9: UsageOutcome.REFUSED };
 const HTTP_STATUS: Readonly<Partial<Record<UsageOutcome, number>>> = { [UsageOutcome.UPSTREAM_ERROR]: 502, [UsageOutcome.GATEWAY_ERROR]: 500, [UsageOutcome.REFUSED]: 429 };
 
-function record(index: number, newest: number): DevRecord {
-  const judge = index % 20 === 19;
-  const outcome = judge ? UsageOutcome.SUCCEEDED : (OUTCOMES[index % 10] ?? UsageOutcome.SUCCEEDED);
+function modelRecord(index: number, newest: number): DevRecord {
+  const outcome = OUTCOMES[index % 10] ?? UsageOutcome.SUCCEEDED;
   // Each third call is a signed-in person. A person has no team, no project and no key.
   const person = index % 3 === 1;
   const account = ACCOUNTS[index % 2 === 0 ? 0 : 1];
   const modelName = MODELS[index % MODELS.length] ?? MODELS[0];
   const noTokens = outcome === UsageOutcome.REFUSED || outcome === UsageOutcome.GATEWAY_ERROR || outcome === UsageOutcome.UPSTREAM_ERROR;
-  const costStatus = noTokens ? CostStatus.NO_TOKENS : judge || modelName === 'llama-local' ? CostStatus.NO_PRICE : CostStatus.PRICED;
+  const costStatus = noTokens ? CostStatus.NO_TOKENS : modelName === 'llama-local' ? CostStatus.NO_PRICE : CostStatus.PRICED;
   const estimated = !noTokens && (outcome === UsageOutcome.CANCELLED || index % 11 === 3);
   // Each sixth call is small, so that its cost is below one cent.
   const small = index % 6 === 0;
@@ -83,8 +86,8 @@ function record(index: number, newest: number): DevRecord {
   return {
     id: uuid('e6', index),
     occurredAt: { seconds: BigInt(newest - index * STEP_SECONDS), nanos: 0 },
-    kind: judge ? UsageKind.JUDGE : UsageKind.MODEL,
-    parentId: judge ? uuid('e6', index - 1) : '',
+    kind: UsageKind.MODEL,
+    parentId: '',
     principalPrn: person ? PERSON : `prn:pgs:iam:::principal/${uuid('e7', index % 2)}`,
     principalName: person ? '' : account.name,
     apiKeyId: person ? '' : account.keyId,
@@ -118,6 +121,67 @@ function record(index: number, newest: number): DevRecord {
     requestId: uuid('e8', index),
     correlationId: uuid('e9', index),
   };
+}
+
+/** The results of the judge calls, newest first: each result that a judge call can have. */
+const JUDGE_CALLS = [
+  { outcome: UsageOutcome.SUCCEEDED, source: UsageSource.REPORTED },
+  { outcome: UsageOutcome.GATEWAY_ERROR, source: UsageSource.REPORTED },
+  { outcome: UsageOutcome.UPSTREAM_ERROR, source: UsageSource.NONE },
+  { outcome: UsageOutcome.SUCCEEDED, source: UsageSource.ESTIMATED },
+  { outcome: UsageOutcome.CANCELLED, source: UsageSource.ESTIMATED },
+  { outcome: UsageOutcome.SUCCEEDED, source: UsageSource.REPORTED },
+] as const;
+
+/** The tokens of one judge call. An estimate has no cache number, and a dropped call has no output. */
+function judgeTokens(source: UsageSource, outcome: UsageOutcome): { inputTokens?: bigint; outputTokens?: bigint; cacheReadTokens?: bigint } {
+  if (source === UsageSource.NONE) return {};
+  if (source === UsageSource.REPORTED) return { inputTokens: 600n, outputTokens: 50n, cacheReadTokens: 400n };
+  return { inputTokens: 900n, outputTokens: outcome === UsageOutcome.CANCELLED ? 0n : 256n };
+}
+
+/**
+ * The record of one judge call. `parent` is the model call that caused it. With no parent it has the
+ * shape of the screen route of the agent host: the key of the host, and no team and no project.
+ */
+function judgeRecord(index: number, newest: number, parent: DevRecord | null): DevRecord {
+  const { outcome, source } = JUDGE_CALLS[Math.floor(index / 20) % JUDGE_CALLS.length] ?? JUDGE_CALLS[0];
+  const host = ACCOUNTS[0];
+  const cause = parent ?? { teamId: '', teamName: '', projectId: '', projectName: '', apiKeyId: host.keyId, keyPrefix: host.prefix, requestId: uuid('e8', index), correlationId: uuid('e9', index) };
+  return {
+    id: uuid('e6', index),
+    // The judge call is made while its parent runs. With no parent it keeps its own time.
+    occurredAt: { seconds: parent === null ? BigInt(newest - index * STEP_SECONDS) : parent.occurredAt.seconds + 2n, nanos: 0 },
+    kind: UsageKind.JUDGE,
+    parentId: parent?.id ?? '',
+    principalPrn: '',
+    principalName: '',
+    teamId: cause.teamId,
+    teamName: cause.teamName ?? '',
+    projectId: cause.projectId,
+    projectName: cause.projectName ?? '',
+    apiKeyId: cause.apiKeyId,
+    keyPrefix: cause.keyPrefix ?? '',
+    requestId: cause.requestId,
+    correlationId: cause.correlationId ?? '',
+    endpoint: 'chat_completions',
+    stream: false,
+    usageAsked: false,
+    modelName: JUDGE_MODEL,
+    vendorModel: JUDGE_MODEL,
+    provider: 'openai_compatible',
+    outcome,
+    usageSource: source,
+    ...judgeTokens(source, outcome),
+    costStatus: source === UsageSource.NONE ? CostStatus.NO_TOKENS : CostStatus.NO_PRICE,
+    durationMs: BigInt(450 + ((index * 37) % 900)),
+  };
+}
+
+/** Each twentieth record is a judge call of the next record, which is older. The last one has none. */
+function record(index: number, newest: number): DevRecord {
+  if (index % 20 !== 19) return modelRecord(index, newest);
+  return judgeRecord(index, newest, index + 1 < COUNT ? modelRecord(index + 1, newest) : null);
 }
 
 const scopeOf = (prn: string): { readonly teamId: string | null; readonly projectId: string | null } => ({

@@ -177,6 +177,7 @@ mod tests {
             entry_paths: BTreeSet::new(),
             allow_system_messages: false,
             sealed_credential: None,
+            credential_result: Default::default(),
         }
     }
 

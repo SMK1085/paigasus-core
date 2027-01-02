@@ -14,7 +14,7 @@ import { visibleName } from '../usage/names';
 import { LOGS_COPY, RESULT_TEXT } from './copy';
 import { formatDuration, type LogRowView } from './view';
 
-type Context = { readonly own: boolean };
+type Context = { readonly own: boolean; readonly mark: boolean };
 
 /** The text takes the width of its column, and no more. */
 const FILL = 'block max-w-full';
@@ -91,11 +91,12 @@ const table = defineDataTable<LogRowView, Context>({
       header: 'Model',
       nowrap: true,
       cellProps: shared('w-[12%] min-w-18'),
-      cell: ({ row }) => (
-        <span className="flex items-baseline gap-2">
-          <TruncatedText text={visibleName(row.original.model)} className="min-w-0 max-w-full" />
-          {row.original.system ? <span className="text-muted-foreground text-xs">system</span> : null}
-        </span>
+      cell: ({ row, context }) => (
+        <>
+          <TruncatedText text={visibleName(row.original.model)} className={FILL} />
+          {/* A second line, so that the mark takes no width from the name. */}
+          {row.original.system && context.mark ? <span className="text-muted-foreground block text-xs">system</span> : null}
+        </>
       ),
     }),
     col.accessor((row) => row.caller?.name ?? '', { id: 'caller', header: 'Caller', nowrap: true, cellProps: shared('w-[14%] min-w-28'), cell: ({ row }) => <Caller caller={row.original.caller} /> }),
@@ -130,6 +131,17 @@ const table = defineDataTable<LogRowView, Context>({
   columnVisible: (column, context) => column !== 'caller' || !context.own,
 });
 
-export function LogsTable({ rows, pager, own }: { readonly rows: readonly LogRowView[]; readonly pager: PagerProps | null; readonly own: boolean }): ReactElement {
-  return <DataTable table={table} rows={rows} context={{ own }} label={LOGS_COPY.tableLabel} mode={{ kind: 'server', pager }} />;
+/** `mark`: false when each row is a system call, and the line above the table says so. */
+export function LogsTable({
+  rows,
+  pager,
+  own,
+  mark = true,
+}: {
+  readonly rows: readonly LogRowView[];
+  readonly pager: PagerProps | null;
+  readonly own: boolean;
+  readonly mark?: boolean;
+}): ReactElement {
+  return <DataTable table={table} rows={rows} context={{ own, mark }} label={LOGS_COPY.tableLabel} mode={{ kind: 'server', pager }} />;
 }

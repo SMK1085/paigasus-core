@@ -7,7 +7,7 @@ import { Code } from '@connectrpc/connect';
 import { organizationPrn, projectPrn, teamPrn } from '@paigasus/console-core';
 import { devUsageWorld, startFakeUsage, usageError, type FakeUsage } from '@paigasus/console-core/testing';
 import { createUsageClient, disposeTransports } from '@paigasus/sdk/usage';
-import { UsageBreakdownOrder, UsageCalls, UsageDimension } from '@paigasus/sdk/usage/types';
+import { UsageBreakdownOrder, UsageCalls, UsageDimension, UsageVisibility } from '@paigasus/sdk/usage/types';
 import { breakdownsOf, loadUsage, type UsageLoadDeps, type UsageScope } from '../../app/(console)/usage/load';
 import { parseUsageQuery } from '../../app/(console)/usage/query';
 import { IDS } from './support';
@@ -87,6 +87,27 @@ describe('loadUsage', () => {
         projects: [{ value: FACET_IDS.project, label: FACET_IDS.project }],
       },
     });
+  });
+
+  // SMA-1172. A key of a system call has no account name.
+  it('a key with no account name has no empty text in the filter', async () => {
+    usage.setHandlers(
+      usageAnswers({
+        listUsageFacets: () => ({
+          visibility: UsageVisibility.SCOPE,
+          apiKeys: [
+            { id: FACET_IDS.key, name: '', keyPrefix: 'pgs_1a2b' },
+            { id: IDS.teamA1, name: '', keyPrefix: '' },
+          ],
+        }),
+      }),
+    );
+    const loaded = await loadUsage(deps(), ORG, { calls: 'system' });
+    if (loaded.kind !== 'ok') throw new Error(loaded.kind);
+    expect(loaded.facets.keys).toEqual([
+      { value: FACET_IDS.key, label: 'pgs_1a2b' },
+      { value: IDS.teamA1, label: IDS.teamA1 },
+    ]);
   });
 
   it.each([

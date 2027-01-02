@@ -73,7 +73,8 @@ describe('ExternalAgentTable', () => {
     protocol: 'AG-UI',
     enabled: true,
     archived: false,
-    health: 'Not checked',
+    status: 'not-checked',
+    checked: null,
   };
   const wide = { ...EXTERNAL, address: { url: 'https://agent.example.com:8443/private-name/run', healthPath: '/ping' } };
   const unknown = { ...EXTERNAL, id: '0190a100-0000-7000-8000-0000000000b2', label: 'old', origin: null, enabled: false, archived: true };
@@ -88,7 +89,7 @@ describe('ExternalAgentTable', () => {
   it('has its name, its test id, its columns and its cells', () => {
     const html = renderToStaticMarkup(<ExternalAgentTable orgId={ORG} agents={[EXTERNAL, unknown]} pager={null} />);
     expect(html).toMatch(/<table [^>]*data-testid="external-agent-table"[^>]*aria-label="External agents"/);
-    expect(headers(html)).toEqual(['Label', 'URL', 'Protocol', 'State', 'Framework', 'Health']);
+    expect(headers(html)).toEqual(['Label', 'URL', 'Protocol', 'State', 'Framework', 'Status', 'Last check']);
     expect(html).toContain(`<bdi>${RTL}</bdi></a>`);
     expect(html).toContain('>Unknown</td>');
     expect(html).toContain('Enabled');
@@ -96,6 +97,23 @@ describe('ExternalAgentTable', () => {
     expect(html).not.toContain('Disabled');
     expect(html.match(/>unknown</g)).toHaveLength(2);
     expect(html).not.toContain('href="http');
+  });
+
+  it('shows the time of the last check, and a dash before the first check', () => {
+    const checked = renderToStaticMarkup(<ExternalAgentTable orgId={ORG} agents={[{ ...EXTERNAL, checked: '2026-12-31T08:00:00Z' }]} pager={null} />);
+    expect(checked).toContain('<time dateTime="2026-12-31T08:00:00Z"');
+    expect(checked).not.toContain('>—<');
+    const never = renderToStaticMarkup(<ExternalAgentTable orgId={ORG} agents={[EXTERNAL]} pager={null} />);
+    expect(never).toContain('>—<');
+    expect(never).not.toContain('<time');
+  });
+
+  it('shows "Not authorized" as a warning, and sends no reason code and no credential result', () => {
+    const agent = { ...EXTERNAL, status: 'not-authorized' as const, reason: 'http-401', credentialResult: 'refused' };
+    const html = renderToStaticMarkup(<ExternalAgentTable orgId={ORG} agents={[agent]} pager={null} />);
+    expect(html).toMatch(/data-tone="warning"[^>]*>Not authorized</);
+    const rows = dataTableProps(ExternalAgentTable({ orgId: ORG, agents: [agent], pager: null })).rows;
+    expect(rows).toStrictEqual([{ ...EXTERNAL, status: 'not-authorized', href: `/agents/orgs/${ORG}/agents/external/${EXTERNAL.id}` }]);
   });
 });
 

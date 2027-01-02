@@ -4,9 +4,10 @@
 // admin: they are plain text, and the address is never a link.
 'use client';
 
-import { Link } from '@paigasus/ui';
+import { DateTime, Link } from '@paigasus/ui';
 import { defineDataTable } from '@paigasus/ui/data-table';
-import { ExternalAgentState, UNKNOWN_FRAMEWORK } from './external-agent-state';
+import type { ExternalStatus } from '../../lib/external-status';
+import { ExternalAgentState, ExternalAgentStatus, UNKNOWN_FRAMEWORK } from './external-agent-state';
 import { Untrusted } from './untrusted';
 
 export type ExternalAgentTableRow = {
@@ -17,7 +18,8 @@ export type ExternalAgentTableRow = {
   readonly protocol: string;
   readonly enabled: boolean;
   readonly archived: boolean;
-  readonly health: string;
+  readonly status: ExternalStatus;
+  readonly checked: string | null;
   readonly href: string;
 };
 
@@ -42,6 +44,7 @@ export const externalAgentsTable = defineDataTable<ExternalAgentTableRow>({
     col.accessor('protocol', { header: 'Protocol' }),
     col.display({ id: 'state', header: 'State', cell: ({ row }) => <ExternalAgentState agent={row.original} /> }),
     col.display({ id: 'framework', header: 'Framework', cell: () => UNKNOWN_FRAMEWORK }),
-    col.accessor('health', { header: 'Health' }),
+    col.display({ id: 'status', header: 'Status', cell: ({ row }) => <ExternalAgentStatus status={row.original.status} /> }),
+    col.accessor('checked', { header: 'Last check', cell: ({ row }) => <DateTime value={row.original.checked} /> }),
   ],
 });

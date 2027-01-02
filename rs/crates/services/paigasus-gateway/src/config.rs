@@ -1782,6 +1782,8 @@ pub struct AgentsConfig {
     pub max_streams_per_principal: u32,
     /// The audit record of each call (SMA-1044).
     pub call_log: AgentCallLogConfig,
+    /// The health probe of the agents (SMA-1047).
+    pub probe: AgentProbeConfig,
 }
 
 impl Default for AgentsConfig {
@@ -1803,7 +1805,42 @@ impl Default for AgentsConfig {
             max_streams_per_org: 100,
             max_streams_per_principal: 10,
             call_log: AgentCallLogConfig::default(),
+            probe: AgentProbeConfig::default(),
         }
+    }
+}
+
+/// `[agents.probe]` (SMA-1047): the health probe of the external agents. A misspelt key fails extraction.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AgentProbeConfig {
+    pub enabled: bool,
+    /// The most probes that are open at the same time in one replica.
+    pub max_parallel: u32,
+    /// The time limit of one probe.
+    pub timeout_ms: u64,
+}
+
+impl Default for AgentProbeConfig {
+    fn default() -> Self {
+        AgentProbeConfig {
+            enabled: true,
+            max_parallel: 16,
+            timeout_ms: 5_000,
+        }
+    }
+}
+
+impl AgentProbeConfig {
+    /// The rules hold also with `enabled = false`.
+    fn validate(&self) -> Result<(), String> {
+        if !(1..=64).contains(&self.max_parallel) {
+            return Err(format!("agents.probe.max_parallel must be between 1 and 64 (got {})", self.max_parallel));
+        }
+        if !(500..=30_000).contains(&self.timeout_ms) {
+            return Err(format!("agents.probe.timeout_ms must be between 500 and 30000 (got {})", self.timeout_ms));
+        }
+        Ok(())
     }
 }
 
@@ -1981,6 +2018,7 @@ impl AgentsConfig {
     /// A message that names the key of the first wrong value.
     pub fn validate(&self, iam_credential_file: Option<&str>) -> Result<(), String> {
         self.call_log.validate(self.enabled)?;
+        self.probe.validate()?;
         if let Some(host) = &self.host {
             host.validate(iam_credential_file)?;
         } else if self.enabled {
@@ -4046,6 +4084,38 @@ mod tests {
 
     fn agents_host(lines: &str) -> Result<AgentsConfig, String> {
         agents(&format!("{AGENTS_ON}[agents.host]\n{lines}"))
+    }
+
+    #[test]
+    fn the_probe_settings_have_the_defaults_and_the_limits_of_the_spec() {
+        let probe = agents("").expect("a config with no table").probe;
+        assert_eq!((probe.enabled, probe.max_parallel, probe.timeout_ms), (true, 16, 5_000));
+        for good in ["max_parallel = 1", "max_parallel = 64", "timeout_ms = 500", "timeout_ms = 30000", "enabled = false"] {
+            agents(&format!("[agents.probe]\n{good}\n")).expect(good);
+        }
+        for (bad, key) in [
+            ("max_parallel = 0", "agents.probe.max_parallel"),
+            ("max_parallel = 65", "agents.probe.max_parallel"),
+            ("timeout_ms = 499", "agents.probe.timeout_ms"),
+            ("timeout_ms = 30001", "agents.probe.timeout_ms"),
+            ("max_paralel = 4", "max_paralel"),
+        ] {
+            let err = agents(&format!("[agents.probe]\n{bad}\n")).expect_err(bad);
+            assert!(err.contains(key), "{bad}: {err}");
+        }
+    }
+
+    #[test]
+    fn the_example_probe_block_parses() {
+        let example = include_str!("../gateway.toml.example");
+        let start = example.find("# [agents.probe]").expect("the example holds the probe block");
+        let block: Vec<String> = example[start..]
+            .lines()
+            .take_while(|l| l.starts_with('#') && !l.trim_start_matches('#').trim().is_empty())
+            .map(|l| l.strip_prefix("# ").or_else(|| l.strip_prefix('#')).unwrap_or(l).to_string())
+            .collect();
+        let probe = agents(&block.join("\n")).expect("the uncommented block parses").probe;
+        assert_eq!((probe.enabled, probe.max_parallel, probe.timeout_ms), (true, 16, 5_000));
     }
 
     #[test]

@@ -138,10 +138,15 @@ export function completePoints(series: readonly UsagePoint[], range: UsageRange)
   return [...buckets].map(([at, totals]) => ({ at: new Date(at).toISOString(), totals }));
 }
 
-/** A model row with no id keeps its name: a row of the tool policy judge has one (R26). */
-function rowName(kind: BreakdownKind, id: string, name: string): string {
+/**
+ * A model row with no id keeps its name: a row of the tool policy judge has one (R26). The name of a
+ * key comes from its principal, and a judge record has none, so such a row shows the key prefix
+ * (SMA-1172).
+ */
+function rowName(kind: BreakdownKind, id: string, name: string, keyPrefix: string): string {
   if (id === '') return kind === 'model' && name !== '' ? name : UNKNOWN[kind];
-  return name === '' ? id : name;
+  if (name !== '') return name;
+  return kind === 'key' && keyPrefix !== '' ? keyPrefix : id;
 }
 
 function breakdownRows(breakdown: UsageBreakdown, kind: BreakdownKind): readonly BreakdownRowView[] {
@@ -149,7 +154,7 @@ function breakdownRows(breakdown: UsageBreakdown, kind: BreakdownKind): readonly
     // The index makes the key unique, also for two rows with one id.
     rowId: `${String(index)}:${row.id}`,
     id: row.id,
-    name: rowName(kind, row.id, row.name),
+    name: rowName(kind, row.id, row.name, row.keyPrefix),
     keyPrefix: row.keyPrefix,
     // Only a service account has a name in a breakdown by principal (D10).
     mark: kind === 'principal' && row.id !== '' && row.name !== '' ? 'service account' : null,

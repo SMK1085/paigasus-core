@@ -9,7 +9,7 @@ use metrics_util::debugging::{DebugValue, DebuggingRecorder, Snapshotter};
 use tokio::task::JoinHandle;
 
 use super::*;
-use crate::domain::agent_routes::{AgentProtocol, EntryPath, OrgRouteChange, RouteChanges};
+use crate::domain::agent_routes::{AgentProtocol, CredentialResult, EntryPath, OrgRouteChange, RouteChanges};
 
 const ORG: Uuid = Uuid::from_u128(0xa1);
 const OTHER: Uuid = Uuid::from_u128(0xb2);
@@ -53,6 +53,19 @@ struct OrgRow {
     labels: Vec<&'static str>,
     seq: i64,
     route_seq: i64,
+    credential_result: CredentialResult,
+}
+
+impl OrgRow {
+    /// The agent `bot` and no change.
+    fn new() -> Self {
+        Self {
+            labels: vec!["bot"],
+            seq: 0,
+            route_seq: 0,
+            credential_result: CredentialResult::NotKnown,
+        }
+    }
 }
 
 struct Registry {
@@ -109,7 +122,13 @@ impl FakeSource {
     /// Change the routes of `org` with no change number, for example with SQL by hand.
     fn change_silently(&self, org: Uuid, labels: &[&'static str]) {
         let labels = labels.to_vec();
-        self.registry().orgs.insert(org, OrgRow { labels, seq: 0, route_seq: 0 });
+        self.registry().orgs.insert(org, OrgRow { labels, ..OrgRow::new() });
+    }
+
+    /// Store what a call showed about the credential of each agent of `org` (SMA-1047). As at the agent host,
+    /// the report gets no change number.
+    fn report_credential(&self, org: Uuid, value: CredentialResult) {
+        self.registry().orgs.entry(org).or_insert_with(OrgRow::new).credential_result = value;
     }
 
     /// An agent host from before the change feed.
@@ -129,11 +148,7 @@ impl FakeSource {
     fn write(&self, org: Uuid, labels: Option<&[&'static str]>) -> RouteNotice {
         let registry = &mut *self.registry();
         registry.head += 1;
-        let row = registry.orgs.entry(org).or_insert(OrgRow {
-            labels: vec!["bot"],
-            seq: 0,
-            route_seq: 0,
-        });
+        let row = registry.orgs.entry(org).or_insert_with(OrgRow::new);
         row.seq = registry.head;
         if let Some(labels) = labels {
             row.labels = labels.to_vec();
@@ -182,9 +197,9 @@ async fn wait(time: Duration) {
     }
 }
 
-fn routes_of(labels: &[&'static str]) -> OrgAgentRoutes {
+fn routes_of(row: &OrgRow) -> OrgAgentRoutes {
     let mut routes = OrgAgentRoutes::default();
-    for label in labels {
+    for label in &row.labels {
         assert!(routes.insert(AgentRoute {
             agent_id: Uuid::from_u128(1),
             label: (*label).to_owned(),
@@ -196,6 +211,7 @@ fn routes_of(labels: &[&'static str]) -> OrgAgentRoutes {
             entry_paths: BTreeSet::from([EntryPath::Interactive]),
             allow_system_messages: false,
             sealed_credential: None,
+            credential_result: row.credential_result,
         }));
     }
     routes
@@ -208,7 +224,7 @@ impl AgentRouteSource for FakeSource {
         let (mode, time, load) = {
             let registry = self.registry();
             let load = OrgRouteLoad {
-                routes: routes_of(registry.orgs.get(&org).map_or(&["bot"][..], |row| &row.labels)),
+                routes: routes_of(registry.orgs.get(&org).unwrap_or(&OrgRow::new())),
                 epoch: registry.epoch.clone(),
                 as_of_seq: registry.head,
             };
@@ -1134,6 +1150,27 @@ async fn a_changes_answer_for_a_cursor_that_a_load_lowered_is_dropped() {
     rig.until(13.0).await;
     assert_eq!(rig.cursor(), Some(1));
     assert!(!rig.has_bot(ORG).await);
+}
+
+/// SMA-1047: a credential result is not a change of the route. The cache holds the new value, and no open
+/// stream wakes. The report has no change number, so the repair read brings the value.
+#[tokio::test(start_paused = true)]
+async fn a_new_credential_result_gives_no_change_signal() {
+    let rig = rig().await;
+    let stream = rig.stream(ORG).await;
+    let changes = rig.cache.inner.changes.subscribe();
+
+    rig.source.report_credential(ORG, CredentialResult::Refused);
+    rig.until(5.0).await;
+    assert!(!changes.has_changed().expect("open"), "a credential result wakes no stream");
+    let route = rig.cache.route(ORG, "bot").await.expect("available").expect("a route");
+    assert_eq!(route.credential_result, CredentialResult::Refused, "the cache has the new value");
+    assert!(!stream.is_finished());
+
+    rig.cache.notice(&rig.source.commit(ORG, &[]));
+    rig.until(6.0).await;
+    assert!(changes.has_changed().expect("open"), "a change of the routes still wakes the streams");
+    assert!(matches!(stream.await.expect("no panic"), (_, RouteEnd::Changed, _)));
 }
 
 #[tokio::test(start_paused = true)]

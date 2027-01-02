@@ -8,7 +8,6 @@
 //! never logged and never put in an error.
 
 use std::collections::BTreeSet;
-use std::future::Future;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -20,14 +19,13 @@ use paigasus_proto::paigasus::agents::v1 as pb;
 use paigasus_proto::paigasus::agents::v1::agent_route_service_client::AgentRouteServiceClient;
 use tonic::metadata::{Ascii, MetadataValue};
 use tonic::transport::Channel;
-use tonic::{Code, Request, Response, Status};
 use uuid::Uuid;
 
 use super::AgentHostAddress;
-use crate::adapters::iam::client::with_correlation;
+use super::link::AgentLink;
 use crate::adapters::policy_source::iam::read_service_bearer;
 use crate::domain::agent_routes::{
-    AgentProtocol, AgentRoute, AgentRouteSource, AgentSourceError, EntryPath, OrgAgentRoutes, OrgRouteChange, OrgRouteLoad, RouteChanges, RouteCursor, SealedAgentCredential,
+    AgentProtocol, AgentRoute, AgentRouteSource, AgentSourceError, CredentialResult, EntryPath, OrgAgentRoutes, OrgRouteChange, OrgRouteLoad, RouteChanges, RouteCursor, SealedAgentCredential,
 };
 use crate::domain::model_routes::SealedSecret;
 
@@ -72,9 +70,7 @@ impl LinkCredential {
 /// Reads the routes from the agent host.
 pub struct GrpcAgentRouteSource {
     client: AgentRouteServiceClient<Channel>,
-    credential: LinkCredential,
-    call_timeout: Duration,
-    address: Arc<AgentHostAddress>,
+    link: AgentLink,
 }
 
 impl GrpcAgentRouteSource {
@@ -82,36 +78,7 @@ impl GrpcAgentRouteSource {
     pub fn new(channel: Channel, credential: LinkCredential, call_timeout: Duration, address: Arc<AgentHostAddress>) -> Self {
         Self {
             client: AgentRouteServiceClient::new(channel).max_decoding_message_size(AGENT_ROUTES_DECODE_LIMIT),
-            credential,
-            call_timeout,
-            address,
-        }
-    }
-}
-
-impl GrpcAgentRouteSource {
-    /// Make one call with the credential of the link, the time limit and the error mapping of this link.
-    async fn call<T, R, F>(&self, message: T, rpc: impl FnOnce(AgentRouteServiceClient<Channel>, Request<T>) -> F) -> Result<R, AgentSourceError>
-    where
-        F: Future<Output = Result<Response<R>, Status>>,
-    {
-        if self.address.addresses().is_none() {
-            return Err(AgentSourceError::Unresolved);
-        }
-        let bearer = self.credential.read().await.map_err(AgentSourceError::Unavailable)?;
-        let mut req = with_correlation(Request::new(message));
-        req.metadata_mut().insert("authorization", bearer);
-        // The timer covers the complete call: the connection, the headers, the message and the trailers.
-        let answer = tokio::time::timeout(self.call_timeout, rpc(self.client.clone(), req)).await.map_err(|_| AgentSourceError::Timeout)?;
-        match answer {
-            Ok(resp) => Ok(resp.into_inner()),
-            // The message of the status can hold text of the peer. The code is sufficient.
-            Err(status) => Err(match status.code() {
-                Code::Unimplemented => AgentSourceError::Unsupported,
-                // tonic also gives `Unavailable` when it gets no connection.
-                code @ (Code::Unavailable | Code::Unauthenticated | Code::PermissionDenied) => AgentSourceError::Unavailable(format!("agent host {code:?}")),
-                code => AgentSourceError::Rejected(code.description()),
-            }),
+            link: AgentLink::new(credential, call_timeout, address),
         }
     }
 }
@@ -119,22 +86,30 @@ impl GrpcAgentRouteSource {
 #[async_trait]
 impl AgentRouteSource for GrpcAgentRouteSource {
     async fn routes(&self, org: Uuid) -> Result<OrgRouteLoad, AgentSourceError> {
-        let message = pb::ListAgentRoutesRequest {
-            org_prn: format!("prn:pgs:iam:::organization/{}", org.hyphenated()),
-            // SMA-1045: without this, the host leaves out each agent that has a credential.
-            accepts_sealed_credentials: true,
-        };
-        let answer = self.call(message, |mut client, req| async move { client.list_agent_routes(req).await }).await?;
+        let request = self
+            .link
+            .request(pb::ListAgentRoutesRequest {
+                org_prn: format!("prn:pgs:iam:::organization/{}", org.hyphenated()),
+                // SMA-1045: without this, the host leaves out each agent that has a credential.
+                accepts_sealed_credentials: true,
+            })
+            .await?;
+        let mut client = self.client.clone();
+        let answer = self.link.answer(client.list_agent_routes(request)).await?;
         routes_from_response(org, answer)
     }
 
     async fn changes(&self, cursor: Option<&RouteCursor>) -> Result<RouteChanges, AgentSourceError> {
         // An empty epoch and the number 0: no cursor.
-        let message = pb::ListAgentRouteChangesRequest {
-            epoch: cursor.map(|c| c.epoch.clone()).unwrap_or_default(),
-            after_seq: cursor.map_or(0, |c| c.seq),
-        };
-        let answer = self.call(message, |mut client, req| async move { client.list_agent_route_changes(req).await }).await?;
+        let request = self
+            .link
+            .request(pb::ListAgentRouteChangesRequest {
+                epoch: cursor.map(|c| c.epoch.clone()).unwrap_or_default(),
+                after_seq: cursor.map_or(0, |c| c.seq),
+            })
+            .await?;
+        let mut client = self.client.clone();
+        let answer = self.link.answer(client.list_agent_route_changes(request)).await?;
         changes_from_response(answer)
     }
 }
@@ -185,6 +160,7 @@ fn routes_from_response(org: Uuid, answer: pb::ListAgentRoutesResponse) -> Resul
             pb::ExternalAgentProtocol::AgUi => AgentProtocol::AgUi,
             pb::ExternalAgentProtocol::Unspecified => AgentProtocol::Unknown,
         };
+        let credential_result = credential_result_of(r.credential_result());
         let agent_id = agent_id_of(org, &r.agent_prn)?;
         if r.label.is_empty() {
             return Err(AgentSourceError::Decode("a route has no label"));
@@ -207,6 +183,7 @@ fn routes_from_response(org: Uuid, answer: pb::ListAgentRoutesResponse) -> Resul
                 blob: SealedSecret::new(s.blob.into()),
                 generation: s.generation,
             }),
+            credential_result,
         });
         if !added {
             return Err(AgentSourceError::Decode("a label occurs twice"));
@@ -228,8 +205,17 @@ fn entry_path_of(path: pb::AgentEntryPath) -> Option<EntryPath> {
     }
 }
 
+/// A value that this gateway does not know reads as `NotKnown`, as a missing value does.
+fn credential_result_of(result: pb::AgentCredentialResult) -> CredentialResult {
+    match result {
+        pb::AgentCredentialResult::Accepted => CredentialResult::Accepted,
+        pb::AgentCredentialResult::Refused => CredentialResult::Refused,
+        pb::AgentCredentialResult::NotKnown | pb::AgentCredentialResult::Unspecified => CredentialResult::NotKnown,
+    }
+}
+
 /// The id of the agent PRN `text`. The agent must belong to `org`.
-fn agent_id_of(org: Uuid, text: &str) -> Result<Uuid, AgentSourceError> {
+pub(super) fn agent_id_of(org: Uuid, text: &str) -> Result<Uuid, AgentSourceError> {
     let prn = Prn::parse(text).map_err(|_| AgentSourceError::Decode("agent_prn is not a PRN"))?;
     if prn.service() != "agents" || prn.resource_type() != "agent" {
         return Err(AgentSourceError::Decode("agent_prn is not the PRN of an agent"));
@@ -338,6 +324,7 @@ mod tests {
     fn each_field_of_a_route_is_read() {
         let mut r = row();
         r.sealed_credential = sealed(vec![0x5a; 60], 3);
+        r.credential_result = pb::AgentCredentialResult::Refused as i32;
         let routes = read(vec![r]).expect("routes");
         let route = routes.get("bot").expect("the route");
         assert_eq!(
@@ -356,6 +343,7 @@ mod tests {
                     blob: SealedSecret::new(vec![0x5a; 60]),
                     generation: 3
                 }),
+                credential_result: CredentialResult::Refused,
             }
         );
         assert!(route.permits(EntryPath::Interactive));
@@ -385,6 +373,22 @@ mod tests {
                 generation: 2
             })
         );
+    }
+
+    /// A newer or an older agent host can send a value that this gateway does not know.
+    #[test]
+    fn a_missing_or_unknown_credential_result_is_not_known() {
+        for (value, want) in [
+            (0, CredentialResult::NotKnown),
+            (1, CredentialResult::NotKnown),
+            (99, CredentialResult::NotKnown),
+            (pb::AgentCredentialResult::Accepted as i32, CredentialResult::Accepted),
+        ] {
+            let mut r = row();
+            r.credential_result = value;
+            let routes = read(vec![r]).expect("the answer is good");
+            assert_eq!(routes.get("bot").expect("the route").credential_result, want, "{value}");
+        }
     }
 
     #[test]

@@ -6,7 +6,7 @@
 // PRNs are literal strings: the PRN helpers of @paigasus/console-core import server-only, which throws
 // under Playwright. NodeStatus comes from the guard-free ./iam/types entry of @paigasus/sdk.
 import { Code } from '@connectrpc/connect';
-import { agentsError, createFakeExternalAgents, denial, type FakeAgentsHandlers, type FakeIamHandlers } from '@paigasus/console-core/testing';
+import { agentsError, createFakeExternalAgents, denial, type FakeAgentsHandlers, type FakeExternalAgentSeed, type FakeIamHandlers } from '@paigasus/console-core/testing';
 import { NodeStatus } from '@paigasus/sdk/iam/types';
 
 import { createFakeAgentAccess, type FakeAgentAccessOptions } from '../../support/fake-agent-access';
@@ -100,6 +100,8 @@ export type WorldOptions = {
   readonly externalUrl?: string;
   /** The version of the external agent. The default is 1. */
   readonly externalVersion?: bigint;
+  /** What the gateway and the calls found out about the external agent. The default is no check. */
+  readonly externalObservation?: Pick<FakeExternalAgentSeed, 'reachability' | 'reachabilityReason' | 'lastCheckTime' | 'lastSuccessTime' | 'credentialResult' | 'credentialCheckTime'>;
   /** Replace single handlers of the agent host, for example with one that throws agentsError(). */
   readonly agents?: FakeAgentsHandlers;
   /** The operator side of the host: inboxes, events, runs and approvals (ops-world.ts). */
@@ -171,6 +173,7 @@ export function agentsHandlers(options: WorldOptions = {}, ops: Ops = createOps(
         archived: options.externalArchived === true,
         credentialSet: options.externalCredentialSet === true,
         version: options.externalVersion ?? 1n,
+        ...options.externalObservation,
       },
     ],
   });

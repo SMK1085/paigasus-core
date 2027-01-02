@@ -6,7 +6,7 @@
 // These tests are the proof of the mounted wiring: the locks, the focus, the dialogs and the one refresh
 // after a change. agent-setup.spec.ts explains `clickTwice`.
 import { Code } from '@connectrpc/connect';
-import { agentsError, createFakeExternalAgents } from '@paigasus/console-core/testing';
+import { AgentCredentialResult, AgentReachability, agentsError, createFakeExternalAgents } from '@paigasus/console-core/testing';
 import { NodeStatus } from '@paigasus/sdk/iam/types';
 import type { Locator, Page } from '@playwright/test';
 import { disabledAtFirstText } from './support/first-show';
@@ -1067,4 +1067,37 @@ test('a late refresh does not remove the credential field of the register form',
   await refreshPage(page);
   await expect(page.getByText('New Name').first()).toBeVisible();
   await expect(credentialField(page)).toHaveValue('first-credential-1');
+});
+
+test('the list and the page show the status and the last check', async ({ page, harness }) => {
+  harness.useWorld({
+    externalCredentialSet: true,
+    externalObservation: {
+      reachability: AgentReachability.NOT_REACHABLE,
+      reachabilityReason: 'http-401',
+      lastCheckTime: 1_798_704_000n,
+      credentialResult: AgentCredentialResult.REFUSED,
+      credentialCheckTime: 1_798_704_000n,
+    },
+  });
+  await signIn(page, harness, AGENTS_PATH);
+  const row = table(page).getByRole('row').filter({ hasText: EXTERNAL_AGENT_LABEL });
+  await expect(row).toContainText('Not authorized');
+  await expect(row.locator('time')).toHaveAttribute('datetime', '2026-12-31T08:00:00Z');
+
+  await row.getByRole('link', { name: EXTERNAL_AGENT_LABEL }).click();
+  await page.waitForURL(harness.url(AGENT_PATH));
+  const status = page.getByTestId('external-agent-status');
+  const result = page.getByTestId('external-agent-credential-result');
+  await expect(page.getByTestId('external-agent-reason')).toHaveText('The health path answered with the HTTP status 401.');
+  await expect(result).toContainText('The agent refused the credential of the gateway at the last call');
+  await expect(status).toHaveText('Not authorized');
+
+  // A new credential: the last call says nothing about it. The probe result stays.
+  await setButton(page).click();
+  await credentialField(page).fill('new-credential-1');
+  await inDialog(page, 'Replace credential').click();
+  await expect(toasts(page)).toContainText('The credential is replaced.');
+  await expect(result).toHaveText('Not known');
+  await expect(status).toHaveText('Not reachable');
 });

@@ -548,9 +548,10 @@ impl Inner {
             wake_streams = insert_bounded(&mut state.entries, org, Entry::new(Arc::clone(routes), start.at), |e| e.last_read);
         }
         let Some(entry) = state.entries.get_mut(&org) else { return };
+        // SMA-1047: a new credential result is stored, and it wakes no stream.
+        wake_streams |= !entry.routes.same_for_streams(routes);
         if entry.routes != *routes {
             entry.routes = Arc::clone(routes);
-            wake_streams = true;
         }
         let numbered = !epoch.is_empty() && !other_epoch;
         entry.epoch = epoch;

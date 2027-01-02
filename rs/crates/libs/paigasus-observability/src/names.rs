@@ -93,7 +93,7 @@ pub const GATEWAY_TOOL_POLICY_DETECTOR_SECONDS: &str = "gateway_tool_policy_dete
 /// `reason` = one of the 16 fixed failure reasons. No label carries tenant content.
 pub const GATEWAY_TOOL_POLICY_WEBHOOK_FAILURES_TOTAL: &str = "gateway_tool_policy_webhook_failures_total";
 /// Tool calls that the judge model saw (SMA-857 D18). `outcome` = `block` | `allow` | `cache_block` |
-/// `cache_allow` | one of the nine fixed judge failures | `panicked`. Calls that the pipeline did not
+/// `cache_allow` | one of the ten fixed judge failures | `panicked`. Calls that the pipeline did not
 /// select are not counted. No label carries tenant content.
 pub const GATEWAY_TOOL_POLICY_JUDGE_CALLS_TOTAL: &str = "gateway_tool_policy_judge_calls_total";
 /// Judge model tokens (SMA-857 D10, D18). `billing` = `tenant` | `operator`: who pays. No label
@@ -152,6 +152,20 @@ pub const GATEWAY_AGENT_RUN_DURATION_SECONDS: &str = "gateway_agent_run_duration
 pub const GATEWAY_AGENT_STREAMS_OPEN: &str = "gateway_agent_streams_open";
 /// Events that the gateway read from external agents (SMA-1043). `result` = `passed` | `dropped`. Primed at 0 for both.
 pub const GATEWAY_AGENT_EVENTS_TOTAL: &str = "gateway_agent_events_total";
+/// Health probes of external agents that ended (SMA-1047). `result` = `reachable` | `not_reachable` | `skipped`. No label
+/// carries an org, an agent or a URL. Primed at 0 for all three.
+pub const GATEWAY_AGENT_PROBES_TOTAL: &str = "gateway_agent_probes_total";
+/// Starts of a state in which the probe worker makes no claim (SMA-1047). `reason` = `not_ready` |
+/// `host_unimplemented` | `task_ended`. `task_ended` counts each probe task or report task that ended before the
+/// shutdown. Primed at 0 for all three.
+pub const GATEWAY_AGENT_PROBE_WORKER_PAUSES_TOTAL: &str = "gateway_agent_probe_worker_pauses_total";
+/// Seconds of one health probe of an external agent (SMA-1047).
+pub const GATEWAY_AGENT_PROBE_DURATION_SECONDS: &str = "gateway_agent_probe_duration_seconds";
+/// Claims of probe work at the agent host (SMA-1047). `result` = `ok` | `full` | `failed`. Primed at 0 for all three.
+pub const GATEWAY_AGENT_PROBE_CLAIMS_TOTAL: &str = "gateway_agent_probe_claims_total";
+/// Observations of external agents for the agent host (SMA-1047). `kind` = `health` | `credential`; `result` = `sent` |
+/// `failed` | `held_back` | `dropped`. No label carries an org, an agent or a URL. Primed at 0 for each pair.
+pub const GATEWAY_AGENT_OBSERVATION_REPORTS_TOTAL: &str = "gateway_agent_observation_reports_total";
 /// Tool-history store calls that failed or ran past the request budget (SMA-753 D13). `op` = `lookup` |
 /// `write` | `reserve` | `settle` | `append`; `kind` = `io` | `server` | `decode` | `deadline`. Primed at 0
 /// for all twenty pairs.
@@ -1216,6 +1230,11 @@ pub const ALL: &[&str] = &[
     GATEWAY_AGENT_RUN_DURATION_SECONDS,
     GATEWAY_AGENT_STREAMS_OPEN,
     GATEWAY_AGENT_EVENTS_TOTAL,
+    GATEWAY_AGENT_PROBES_TOTAL,
+    GATEWAY_AGENT_PROBE_WORKER_PAUSES_TOTAL,
+    GATEWAY_AGENT_PROBE_DURATION_SECONDS,
+    GATEWAY_AGENT_PROBE_CLAIMS_TOTAL,
+    GATEWAY_AGENT_OBSERVATION_REPORTS_TOTAL,
     GATEWAY_TOOL_HISTORY_STORE_ERRORS_TOTAL,
     GATEWAY_TOOL_HISTORY_IDS_CAPPED_TOTAL,
     GATEWAY_TOOL_HISTORY_EVENTS_TRIMMED_TOTAL,
@@ -1541,6 +1560,20 @@ mod tests {
         assert!(ALL.contains(&GATEWAY_AGENT_ROUTES_OLDEST_ENTRY_AGE_SECONDS));
         assert!(ALL.contains(&GATEWAY_AGENT_STREAMS_OPEN));
         assert!(ALL.contains(&GATEWAY_AGENT_EVENTS_TOTAL));
+    }
+
+    #[test]
+    fn the_gateway_agent_probe_families_are_registered() {
+        for (name, want) in [
+            (GATEWAY_AGENT_PROBES_TOTAL, "gateway_agent_probes_total"),
+            (GATEWAY_AGENT_PROBE_WORKER_PAUSES_TOTAL, "gateway_agent_probe_worker_pauses_total"),
+            (GATEWAY_AGENT_PROBE_DURATION_SECONDS, "gateway_agent_probe_duration_seconds"),
+            (GATEWAY_AGENT_PROBE_CLAIMS_TOTAL, "gateway_agent_probe_claims_total"),
+            (GATEWAY_AGENT_OBSERVATION_REPORTS_TOTAL, "gateway_agent_observation_reports_total"),
+        ] {
+            assert_eq!(name, want);
+            assert!(ALL.contains(&name), "{name} is missing from ALL");
+        }
     }
 
     #[test]

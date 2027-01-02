@@ -4,7 +4,8 @@ This runbook is for the platform operator. It explains the group `[agents]` of t
 `GET /agents/{label}` and `POST /agents/{label}/ag-ui`. The design is
 `docs/superpowers/specs/2026-12-28-sma-1038-external-agents-design.md`. The permissions are in
 `RUNBOOK-agent-permissions.md`. Each setting is in `gateway.toml.example`. The record of each call is in
-[section 8](#8-the-call-record) (SMA-1044).
+[section 9](#9-the-call-record) (SMA-1044). The health probe of the agents is in
+[section 6](#6-the-health-probe) (SMA-1047).
 
 The two routes, and the limits of section 5, are in images later than gateway 0.11.0. Gateway 0.11.0 reads the
 registry only, and it has no route to call an agent.
@@ -141,11 +142,11 @@ ids must be values that nobody can guess.
 | Answer | Cause |
 |---|---|
 | 404 with no body | `[agents]` is off. |
-| 404 `agent-not-found` | The label does not exist, the agent is disabled, it has no path `interactive`, or the caller has no `InvokeAgent` on it. The client cannot see which. The log line `agent call refused` has the `reason`. An older gateway, which cannot send a credential, also gives this answer for each agent with a credential. The metric `agent_host_agent_routes_skipped_total` of the agent host counts these agents (section 7). |
-| 503 `agent-registry-unavailable` | For 300 s, the gateway did not know that the routes in memory are current. Or the routes of the organization are not in memory, and the gateway could not load them in 3 s. Section 6 has the causes. Or a name in the list of refused addresses did not resolve since the start. Look for `does not resolve` in the log: it names the config key. |
+| 404 `agent-not-found` | The label does not exist, the agent is disabled, it has no path `interactive`, or the caller has no `InvokeAgent` on it. The client cannot see which. The log line `agent call refused` has the `reason`. An older gateway, which cannot send a credential, also gives this answer for each agent with a credential. The metric `agent_host_agent_routes_skipped_total` of the agent host counts these agents (section 8). |
+| 503 `agent-registry-unavailable` | For 300 s, the gateway did not know that the routes in memory are current. Or the routes of the organization are not in memory, and the gateway could not load them in 3 s. Section 7 has the causes. Or a name in the list of refused addresses did not resolve since the start. Look for `does not resolve` in the log: it names the config key. |
 | 400 `agent-input-refused` | The run input breaks a rule, it is too large, or its `protocolVersion` has a major number that is not 1. The text names the rule. |
 | 502 `agent-credential-unavailable` | The gateway could not open the stored credential of the agent. It did not call the agent. See the alert [`GatewayAgentCredentialOpenFailure`](RUNBOOK-observability.md#gatewayagentcredentialopenfailure--the-gateway-cannot-open-the-credential-of-an-external-agent-warning). |
-| 502 `agent-credential-refused` | The agent answered 401 or 403: the credential is missing or wrong. Compare `credential_set` of the agent with the settings of the agent. Then set the credential again (section 7). |
+| 502 `agent-credential-refused` | The agent answered 401 or 403: the credential is missing or wrong. Compare `credential_set` of the agent with the settings of the agent. Then set the credential again (section 8). |
 | 502 `agent-unavailable` | Each other failure of the agent. The field `outcome` of the log line `agent run ended` has the class. `address` means that the scheme or the address is not permitted, or that the URL has user info (`user:password@`). |
 | 429 `rate-limited` | The request rate of `[limits]`, or too many open runs of the caller or of the organization (section 5). For the open runs, the log line `agent call refused` has the `reason` `stream_cap`. |
 
@@ -159,7 +160,7 @@ reason, and the field `outcome` of the log line `agent run ended` is more exact:
 | `agent-event-refused` | `event_refused` | An event is too large, is not valid, or uses a name of the platform. |
 | `agent-unavailable` | `broken` | The connection broke, or the agent closed the stream before the end of the run. |
 | `agent-route-changed` | `route_changed` | The agent was disabled, archived or changed. |
-| `agent-registry-unavailable` | `registry_unavailable` | For 300 s, the gateway did not know that the route is current, and one more wait of at most 3 s did not help (section 6). |
+| `agent-registry-unavailable` | `registry_unavailable` | For 300 s, the gateway did not know that the route is current, and one more wait of at most 3 s did not help (section 7). |
 
 A client gets one final event: `RUN_FINISHED` or `RUN_ERROR` of the agent, or one of these. After the final event of
 the agent, the gateway sends nothing more. It waits 5 s at most for the agent to close the stream, and then it ends the
@@ -199,7 +200,95 @@ run. This time is fixed.
   Strands or LangGraph that runs can run to its end. This is true for each limit, for a disabled agent and for a
   client that stops.
 
-## 6. Know these points
+## 6. The health probe
+
+Each gateway replica with `[agents] enabled = true` probes the external agents (SMA-1047). The agent host
+says which agents are due and stores each result. The agents console shows one status for each agent, with the
+time of the last check.
+
+### What the probe sends
+
+One `GET` with `user-agent: paigasus-gateway-probe` and `accept: */*`. It has no credential, no cookie and no
+header of a caller. It follows no redirect, and it reads no body. The address rules are the rules of a call:
+`[[agents.private_target]]` and `denied_targets` apply to it too. A disabled agent is probed. An archived
+agent is not probed. An agent with no call since the start of the gateway is probed too.
+
+| The agent has | Target | The agent is reachable with |
+|---|---|---|
+| a health path | the origin of the agent URL and the health path | a 2xx status only |
+| no health path | the origin of the agent URL and the path `/` | each HTTP answer, also 401, 404 and a redirect |
+
+**The health route must need no credential.** A health path that answers 401 gives the reason `http-401`, and
+the agent is not reachable. With no health path, a 401 is an answer, and the agent is reachable. A probe never
+changes the credential result: only a real call does.
+
+### The settings
+
+| Setting in `[agents.probe]` | Default | Effect |
+|---|---|---|
+| `enabled` | `true` | With `false`, the gateway makes no probe. It still reports the credential result of real calls. |
+| `max_parallel` | 16 | The most probes that are open at the same time. Range 1 to 64. |
+| `timeout_ms` | 5000 | The time limit of one probe. Range 500 to 30000. |
+
+Each replica has its own places. A replica claims only as many agents as it has free places, so each claimed
+probe starts at once. With the default values and agents that all end at the time limit, one replica completes
+at least 192 probes in a minute. Above that load, the agents wait in the agent host, in the order of their due
+time. When the metric `agent_host_agent_probe_lag_seconds` of the agent host is above one period, set a larger
+`max_parallel` or add one replica.
+
+### The reason of an agent that is not reachable
+
+| Reason | Cause |
+|---|---|
+| `address-refused` | The gateway does not permit the scheme or the address for the organization, or the URL has user info. The probe makes no connection. |
+| `dns-failed` | The host name does not resolve. |
+| `connect-failed` | The connection failed, or it ended before a valid answer, also during the TLS handshake. Also each DNS fault that the gateway cannot tell from a connection fault. |
+| `tls-failed` | The TLS handshake or the certificate failed. |
+| `timeout` | No answer in `timeout_ms`, or no connection in `agents.connect_timeout_ms`. |
+| `redirect` | The health path answered with a 3xx status. |
+| `http-<status>` | The health path answered with a different status that is not 2xx. |
+
+**A fault of the gateway gives no result.** The gateway makes no claim while a name in the list of refused
+addresses did not resolve since the start. It sends no result for a target that can be a server of such a name.
+In these cases, the metrics `gateway_agent_probe_worker_pauses_total` and `gateway_agent_probes_total` show it,
+and the stored status of the agent does not change.
+
+### The time until a status changes
+
+With the default values, a status changes at most 93 s after the agent changed: at most 66 s until the agent
+host gives the agent again, 15 s until the next claim, 3 s for the claim call (`agents.host.call_timeout_ms`),
+5 s for the probe, and 1 s plus 3 s until the report arrives. This is true while the replicas have free places
+and the report task is not behind. The report calls run one after the other, with at most 100 entries each.
+When many results and call reports wait, or a report call is slow, a result waits for each call before its
+own, so the time is longer.
+
+**An old probe result stays.** When no gateway probes, or a report fails, the console shows the last probe
+result. It has no state for an old result. Read the time of the last check. A real call can still change the
+credential result, and with it the status, also when the probe is off.
+
+### The credential result of a call
+
+The gateway also reports what an agent did with its credential at a real call. A 200 answer gives "accepted". A
+401 or a 403 gives "refused". Each other result gives no report. A replica compares each value with
+the last value that it sent for the agent in the last 60 s. It sends an equal value at most one time in 60 s,
+and it sends a different value at once. When it sent no value in that time, it compares with the stored
+credential result of the agent. The gateway has this value from its last load of the routes of the organization, and
+a report gives no change number. So the value can be as old as the repair read:
+(organizations in memory) × 2 s ([How a change reaches the gateway](#how-a-change-reaches-the-gateway)). So accepted,
+refused, accepted in 60 s gives three reports when the stored result is "not known", and two when it is "accepted". A
+call never waits for a report.
+
+### Metrics, faults and the rollout
+
+The metrics are in `RUNBOOK-observability.md`, section 2.3. A failed claim and a failed report are a warning in
+the log. The gateway does not send a failed report again. A defect of the probe does not stop the gateway: the
+log line `a task of the external agents ended` and `gateway_agent_probe_worker_pauses_total{reason="task_ended"}`
+show it. Restart the gateway to start the probe again.
+
+Deploy the agent host before the gateway. With an older agent host, the gateway gets no probe work. It waits
+300 s before it asks again, and it drops each report.
+
+## 7. Know these points
 
 - A caller who names an org that they have no relation to gets the 404. The gateway does not load the routes
   of that org, and the call does not count for the request rate of the org.
@@ -223,7 +312,7 @@ run. This time is fixed.
   health path ends no stream.
 - **Each change of `entry_paths` ends the open runs of that agent**, also when `interactive` stays in the list. Make
   such a change when no important run is open. A new credential, a removed credential and a new URL also end them
-  (section 7).
+  (section 8).
 - **An outage of the agent host of about 5 minutes ends each open run.** The gateway cannot see then if an agent was
   disabled.
 - **`agent-registry-unavailable` does not always mean that the agent host is down.** It can also come when the gateway
@@ -250,7 +339,7 @@ run. This time is fixed.
   refused after the next lookup, 30 s at most.
 
 - The gateway makes one record for each call. With `[agents]` on, an update writes new log lines with the
-  default setting. See [section 8](#8-the-call-record).
+  default setting. See [section 9](#9-the-call-record).
 
 ### How a change reaches the gateway
 
@@ -389,7 +478,7 @@ The catalog rows, with each label value, are in `RUNBOOK-observability.md` (the 
 - **`applied` does not count changes.** It also counts a repeated event while the gateway still has the old routes.
   `ignored` is normal: each replica gets each event, also for an organization that it does not have in memory.
 
-## 7. The credential of an agent
+## 8. The credential of an agent
 
 An external agent can have one bearer credential (SMA-1045). The agent host seals it to the public key of the
 gateway and stores only the sealed blob. The gateway opens the blob for each call and sends
@@ -561,7 +650,7 @@ An archive of the agent also removes the credential. A disabled agent keeps it.
 - The gateway key also protects these credentials. Before you change it or remove an old key, read
   [section 5 of `RUNBOOK-model-credentials.md`](RUNBOOK-model-credentials.md#5-rotate-the-gateway-key).
 
-## 8. The call record
+## 9. The call record
 
 The gateway makes one record for each request to `POST /agents/{label}/ag-ui` that passed the authentication
 (SMA-1044). A refused request also gives a record. `GET /agents/{label}` gives no record, and a request that

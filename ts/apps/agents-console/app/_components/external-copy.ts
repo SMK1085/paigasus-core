@@ -2,8 +2,43 @@
 //
 // The fixed texts of an external agent (SMA-1041). CLIENT-SAFE. No text repeats a message of the agent
 // host. An error that has no text here uses the copy of the zone (error-copy.ts).
+import type { BadgeTone } from '@paigasus/ui';
+import type { CredentialOutcome, ExternalStatus } from '../../lib/external-status';
 import type { ChangeExternalResult, ExternalFailure, ExternalField, ExternalInvalid } from '../(console)/orgs/[org]/agents/external/external-state';
 import { PRESENTATION_COPY } from './error-copy';
+
+/** The one status of an external agent (SMA-1047). */
+export const EXTERNAL_STATUS_COPY: Readonly<Record<ExternalStatus, { readonly text: string; readonly tone: BadgeTone }>> = {
+  'not-checked': { text: 'Not checked', tone: 'muted' },
+  reachable: { text: 'Reachable', tone: 'neutral' },
+  'not-reachable': { text: 'Not reachable', tone: 'warning' },
+  'not-authorized': { text: 'Not authorized', tone: 'warning' },
+};
+
+// A Map, so a code such as `constructor` finds no member of an object.
+const EXTERNAL_REASON_COPY: ReadonlyMap<string, string> = new Map([
+  ['address-refused', 'The gateway does not permit the address of this agent.'],
+  ['dns-failed', 'The host name of the agent does not resolve.'],
+  ['connect-failed', 'The connection to the agent failed.'],
+  ['tls-failed', 'The TLS connection to the agent failed. Check its certificate.'],
+  ['timeout', 'The agent did not answer in time.'],
+  ['redirect', 'The health path answered with a redirect. The gateway does not follow it.'],
+]);
+
+/** The sentence for a reason code of the probe, or `null` for an empty code. It never shows the code. */
+export function externalReasonText(code: string): string | null {
+  if (code === '') return null;
+  const status = /^http-([1-5]\d\d)$/.exec(code)?.[1];
+  if (status !== undefined) return `The health path answered with the HTTP status ${status}.`;
+  return EXTERNAL_REASON_COPY.get(code) ?? 'The health check failed. This console does not know the cause.';
+}
+
+/** What the agent said about the credential at the last call. */
+export function externalCredentialResultText(result: CredentialOutcome, credentialSet: boolean): string {
+  if (result === 'refused') return credentialSet ? 'The agent refused the credential of the gateway at the last call' : 'The agent asks for a credential, and none is set';
+  if (result === 'accepted') return credentialSet ? 'The agent accepted the credential of the gateway at the last call' : 'The agent accepted the last call, and no credential is set';
+  return 'Not known';
+}
 
 /** The text at a field that the console or the host refuses. */
 export const EXTERNAL_FIELD_COPY: Readonly<Record<ExternalField, string>> = {

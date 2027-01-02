@@ -4,8 +4,8 @@
 // (SMA-1039 spec 5.2, 5.3 and 6.1).
 import { ConnectError } from '@connectrpc/connect';
 import { describe, expect, it } from 'vitest';
-import { AgentReachability } from '@paigasus/proto/agents';
-import { AgentEntryPath, createFakeExternalAgents, errorInfoOf, ExternalAgentProtocol, type FakeExternalAgentsOptions } from '../../testing/index';
+import { AgentCredentialResult, AgentReachability } from '@paigasus/proto/agents';
+import { AgentEntryPath, createFakeExternalAgents, errorInfoOf, ExternalAgentProtocol, type FakeExternalAgentSeed, type FakeExternalAgentsOptions } from '../../testing/index';
 
 const ORG = '0190a100-0000-7000-8000-00000000d002';
 const ORG_PRN = `prn:pgs:iam:::organization/${ORG}`;
@@ -281,5 +281,46 @@ describe('createFakeExternalAgents: the credential', () => {
     ];
     expect(answers.slice(5)).not.toContain('ok');
     expect(answers.join('\n')).not.toContain('canary');
+  });
+});
+
+describe('createFakeExternalAgents: the observation', () => {
+  const SEED: FakeExternalAgentSeed = {
+    id: ID,
+    label: 'planner',
+    url: 'https://agent.example.com/run',
+    healthPath: '/ping',
+    credentialSet: true,
+    reachability: AgentReachability.NOT_REACHABLE,
+    reachabilityReason: 'http-401',
+    lastCheckTime: 100n,
+    lastSuccessTime: 90n,
+    credentialResult: AgentCredentialResult.REFUSED,
+    credentialCheckTime: 80n,
+  };
+  const at = (seconds: bigint) => ({ seconds, nanos: 0 });
+  const PROBE = { reachability: AgentReachability.NOT_REACHABLE, reachabilityReason: 'http-401', lastCheckTime: at(100n), lastSuccessTime: at(90n) };
+  const NO_PROBE = { reachability: AgentReachability.NOT_CHECKED, reachabilityReason: '' };
+  const CREDENTIAL = { credentialResult: AgentCredentialResult.REFUSED, credentialCheckTime: at(80n) };
+  const NO_CREDENTIAL = { credentialResult: AgentCredentialResult.NOT_KNOWN };
+  const seeded = () => world({ seeds: [SEED] });
+
+  it('gives each field of the observation, and no time before the first check', () => {
+    expect(seeded().getExternalAgent({ agentPrn: PRN } as never).agent?.observation).toStrictEqual({ ...PROBE, ...CREDENTIAL });
+    expect(world().getExternalAgent({ agentPrn: PRN } as never).agent?.observation).toStrictEqual({ ...NO_PROBE, ...NO_CREDENTIAL });
+  });
+
+  type Fake = ReturnType<typeof world>;
+  const update = (fake: Fake, over: Record<string, unknown>) => fake.updateExternalAgent({ agentPrn: PRN, version: 1n, ...over } as never);
+
+  it.each<[string, (fake: Fake) => { agent?: { observation?: unknown } | undefined }, object, object]>([
+    ['a new description', (fake) => update(fake, { description: 'x' }), PROBE, CREDENTIAL],
+    ['a new health path', (fake) => update(fake, { healthPath: '/live' }), NO_PROBE, CREDENTIAL],
+    ['a new URL with a credential decision', (fake) => update(fake, { url: 'https://b.example.com/', credentialChange: { case: 'removeCredential', value: true } }), NO_PROBE, NO_CREDENTIAL],
+    ['a set of the credential', (fake) => fake.setExternalAgentCredential({ agentPrn: PRN, version: 1n, credential: { bearer: 'k' } } as never), PROBE, NO_CREDENTIAL],
+    ['a removal of the stored credential', (fake) => fake.clearExternalAgentCredential({ agentPrn: PRN, version: 1n } as never), PROBE, NO_CREDENTIAL],
+    ['a disable', (fake) => fake.setExternalAgentEnabled({ agentPrn: PRN, enabled: false } as never), PROBE, CREDENTIAL],
+  ])('resets the observation as the host does for %s', (_label, change, probe, credential) => {
+    expect(change(seeded()).agent?.observation).toStrictEqual({ ...probe, ...credential });
   });
 });

@@ -5,6 +5,7 @@
 //! the chat handler to log request metadata (never the prompt/response body or any other PII).
 
 pub mod agent_call;
+pub mod agent_probe;
 pub mod agent_routes;
 pub mod decision_log;
 pub mod detectors;

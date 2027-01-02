@@ -31,6 +31,7 @@ export {
 } from './fake-iam';
 // The enums of the agent host, for a fake that must answer in the proto's own values (the e2e world of an app cannot import the guarded sdk entry).
 export {
+  AgentCredentialResult,
   AgentEntryPath,
   AgentReachability,
   ApprovalDecisionKind,

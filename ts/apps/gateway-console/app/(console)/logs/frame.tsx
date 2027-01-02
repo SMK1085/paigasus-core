@@ -59,7 +59,7 @@ function results(load: Extract<LogsLoad, { kind: 'ok' }>, path: string, own: boo
   if (load.rows.length > 0) {
     return (
       <SectionCard title={LOGS_COPY.tableLabel}>
-        <LogsTable rows={load.rows} pager={pager} own={own} />
+        <LogsTable rows={load.rows} pager={pager} own={own} mark={query.usage.calls !== 'system'} />
       </SectionCard>
     );
   }

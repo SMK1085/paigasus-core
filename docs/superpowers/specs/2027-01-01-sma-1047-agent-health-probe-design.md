@@ -404,9 +404,12 @@ The loop, one task for each gateway replica:
   place is free, with no wait for the tick. The test uses `max_parallel = 50` for the literal case,
   and a smaller value for the general case.
 - **The time until a status changes.** An agent is due again at most 66 s after its last claim. The
-  next claim comes at most 15 s later, the probe needs at most `timeout_ms` (5 s), and the report
-  task sends the result at most 1 s later (7.4). So the limit is 66 + 15 + 5 + 1 = 87 s, below two
-  periods (120 s), while the replicas have free probe places. With the default values, one replica
+  next claim starts at most 15 s later, and its call needs at most `agents.host.call_timeout_ms`
+  (3 s). The tick counts from the start of a claim, so only this one claim call adds time. The probe
+  needs at most `timeout_ms` (5 s), and the report task sends the result at most 1 s + 3 s later
+  (7.4). So the limit is 66 + 15 + 3 + 5 + 1 + 3 = 93 s (owner decision, 2027-01-01), below two
+  periods (120 s), while the replicas have free probe places and the report task is not behind.
+  With the default values, one replica
   completes at least 192 probes in a minute when each agent times out. Above that load, the rows
   wait in the agent host, in the order of their due time, and the lag metric of 5.8 shows it.
 - The answer holds `claim_secs`. When `claim_secs` is not larger than the time limit of a probe plus
@@ -443,8 +446,12 @@ The loop, one task for each gateway replica:
 
 **One channel and one task.** Health results and call results go into one bounded channel (256
 entries). One background task sends them with `ReportAgentObservations`. It sends when it has 100
-entries, or 1 s after the first entry that waits. So a batch of probes costs a small number of RPCs,
-and a result is at most 1 s old when it goes out.
+entries, or 1 s after the first entry that waits. So a batch of probes costs a small number of RPCs.
+The report calls run one after the other, because the agent host applies the entries in their order.
+An entry that arrives during a slow call also waits for that call, at most
+`agents.host.call_timeout_ms` (3 s by default). So a result is at most 1 s + 3 s old when it goes out
+(owner decision, 2027-01-01). This holds while the report task is not behind: more than 100 entries that wait
+need more than one call.
 
 - A probe waits for a place in the channel. A call never waits: when the channel is full, the report
   of a call is dropped and a metric counts it.
@@ -453,7 +460,9 @@ and a result is at most 1 s old when it goes out.
 - After an `UNIMPLEMENTED` answer, the task drops each entry for 300 s.
 
 **The report of a call result.** After `AgentClients::start` returns, `agent_run.rs` compares the
-result with the `credential_result` of the route that it used:
+result with the **known value** (owner decision, 2027-01-01). The known value is the last value that
+this replica sent for the same agent and the same `route_generation` in the last 60 s. When there is
+none, it is the `credential_result` of the route that the call used:
 
 | Result of the call | Value |
 |---|---|
@@ -461,12 +470,15 @@ result with the `credential_result` of the route that it used:
 | Status 401 or 403 (`AgentCallError::Credential`) | refused |
 | Each other result | no value, no report |
 
-- When the value differs from the value of the route, the gateway makes a report with the
-  `route_generation` of that route **[ADR]**.
+- When the value differs from the known value, the gateway makes a report with the
+  `route_generation` of that route **[ADR]**. The last sent value is first, because the cached route
+  can be 30 s old. With a route value "accepted", the sequence refused, accepted in that time must
+  give two reports. A compare with the route value only loses the second one.
 - An agent with no stored credential that answers 200 gets "accepted". The value says that the
   agent accepted the call, with or without a credential.
-- **The holdback [ADR].** A replica sends at most one report with the same value for the same agent
-  and the same `route_generation` in 60 s. A report with a different value is not held back. The
+- **The holdback [ADR].** A replica compares a value with the last value that it sent for the same
+  agent and the same `route_generation`. It holds back a value that is equal to that last value for
+  60 s. A report with a different value is not held back. The
   state is a map from (agent, `route_generation`) to the last value and its time. It has at most
   10 000 entries, and an entry older than 60 s can go.
   - The `route_generation` is in the key **[Call]**. After a change of the URL or of the credential,
@@ -620,7 +632,7 @@ one in earlier work. Check the state of SMA-1047 after pull request 1 is merged.
 
 | AC | Test | Place |
 |---|---|---|
-| 1, 2 | The test agent stops: the next claimed probe reports "not reachable", and the stored state changes. It starts again: "reachable". The limit is the formula of 7.2 (87 s). One gateway test with a paused clock has 50 agents, 49 of them time out, and one stops and starts again: the report of that one leaves the gateway at most `timeout_ms` + 1 s after its claim. One agent host test proves that the next due time counts from the claim and is at most 66 s later. | Gateway test with the fake agent host; agent host test |
+| 1, 2 | The test agent stops: the next claimed probe reports "not reachable", and the stored state changes. It starts again: "reachable". The limit is the formula of 7.2 (93 s). One gateway test with a paused clock has 50 agents, 49 of them time out, and one stops and starts again: the report of that one leaves the gateway at most `timeout_ms` + 1 s after its claim. One agent host test proves that the next due time counts from the claim and is at most 66 s later. | Gateway test with the fake agent host; agent host test |
 | 3 | A call with a 401 answer stores "refused", and the reachability does not change. A later probe result "reachable" keeps "refused". | Gateway, agent host |
 | 4, 13 | A report of each kind changes no `version`, `updated_at`, `route_generation` and no row of `agent_change`. A refresh that shows only a new credential result sends no "route changed" signal and ends no stream. | Agent host, gateway |
 | 5 | A key without the action gets `PERMISSION_DENIED` on the two RPCs. A key with only `agent_gateway` cannot update or disable an agent. | Agent host, `paigasus-iam/tests/agent_gateway_authz.rs` |

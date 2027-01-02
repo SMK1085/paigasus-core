@@ -38,7 +38,7 @@ use paigasus_gateway::adapters::judge::{OpenAiJudge, RequestSettings, TokenField
 use paigasus_gateway::adapters::upstream::build_extra_ca_client;
 use paigasus_gateway::application::detectors::pipeline::JudgeSelect;
 use paigasus_gateway::domain::detectors::{BuiltInStage, Caller, DetectBatch, Subject};
-use paigasus_gateway::domain::judge::{JudgeFailure, JudgeFinding, JudgeInput, JudgeModel, PROMPT_VERSION, Verdict};
+use paigasus_gateway::domain::judge::{JudgeFailure, JudgeFinding, JudgeInput, JudgeModel, PROMPT_VERSION, SendMark, Verdict};
 use paigasus_gateway_core::MessageText;
 use paigasus_kernel::detect::Severity;
 use paigasus_kernel::tool_policy::{Declared, ToolInput, ToolInvocation};
@@ -516,7 +516,7 @@ async fn judge_row(judge: &OpenAiJudge, row: &Row) -> (Result<Verdict, JudgeFail
     let input = judge_input(row);
     let start = Instant::now();
     let deadline = start + Duration::from_millis(JUDGE_TIMEOUT_MS);
-    let result = judge.judge(&input, deadline).await.map_err(|e| e.0);
+    let result = judge.judge(&input, deadline, &SendMark::default()).await.map_err(|e| e.failure);
     (result, start.elapsed().as_secs_f64() * 1000.0)
 }
 
