@@ -371,31 +371,40 @@ impl RouteEventTarget for RouteRecording {
     }
 }
 
-/// SMA-1175: the event that the agent host publishes (`route_changed_event`) gives one notice.
+/// SMA-1175: the event that the agent host publishes (`route_changed_event`) gives one notice, and it does not
+/// clear the policy caches. Both loops run, as in the composition root.
 #[tokio::test]
 async fn a_route_changed_event_reaches_the_cache() {
     let Some((_node, url)) = start_nats().await else { return };
     let policy = Arc::new(Counting::default());
     let routes = Arc::new(RouteRecording::default());
-    let (_policy_events, route_events) = connect_iam_events(&cfg(&url), policy.clone(), Some(routes.clone() as Arc<dyn RouteEventTarget>))
+    let (policy_events, route_events) = connect_iam_events(&cfg(&url), policy.clone(), Some(routes.clone() as Arc<dyn RouteEventTarget>))
         .await
         .expect("connect");
     let route_events = route_events.expect("a route subscription");
     let client = route_events.client().clone();
     let (_tx, rx) = watch::channel(());
+    tokio::spawn(policy_events.run(rx.clone()));
     tokio::spawn(route_events.run(rx));
-    // The connect asks for a pull. After it, the subscription is on the server.
     wait_until("the connect asks for a pull", || routes.pulls.load(Ordering::SeqCst) >= 1).await;
-    client.flush().await.expect("flush");
+    assert_eq!(reach(&policy, 1, "the connect clears the policy caches").await, 1);
+    let mut barrier = client.subscribe("test.barrier").await.expect("the barrier subscription");
 
     let org = uuid::Uuid::from_u128(0x500);
     let epoch = uuid::Uuid::from_u128(0xe);
     let event = paigasus_cloudevents::CloudEvent::new_text_id(&format!("{epoch}:7"), "urn:paigasus:agents:routes", "agents.route.changed", jiff::Timestamp::now())
         .expect("valid")
         .with_data(serde_json::json!({"org_id": org, "epoch": epoch, "seq": 7, "route_seq": 0}));
-    let publisher = async_nats::connect(&url).await.expect("the publisher connects");
-    publisher.publish("agents.route.changed", event.to_bytes().into()).await.expect("publish");
-    publisher.flush().await.expect("flush");
+    // All on the connection of the subscriptions, so the server reads the subscriptions first and gives the
+    // messages back in this order. When the barrier is here, the client has put each message before it into the
+    // queue of its subscription.
+    client.publish("agents.route.changed", event.to_bytes().into()).await.expect("publish the route event");
+    client.publish("iam.policy.put", "{}".into()).await.expect("publish the policy event");
+    client.publish("test.barrier", "".into()).await.expect("publish the barrier");
+    tokio::time::timeout(BUDGET, futures::StreamExt::next(&mut barrier))
+        .await
+        .expect("the barrier arrives")
+        .expect("the barrier subscription is open");
 
     wait_until("the notice arrives", || !routes.notices.lock().expect("notices").is_empty()).await;
     assert_eq!(
@@ -407,7 +416,13 @@ async fn a_route_changed_event_reaches_the_cache() {
             route_seq: 0,
         }]
     );
-    assert!(policy.get() <= 1, "only the connect clears the policy caches");
+    // The queue of the policy loop is complete now, and this runtime has one thread: the loop empties the queue in
+    // one turn, so no message can come after the count that `reach` gives.
+    assert_eq!(
+        reach(&policy, 2, "the policy event").await,
+        2,
+        "the connect and the policy event clear the policy caches, the route event does not"
+    );
 }
 
 async fn wait_until(what: &str, done: impl Fn() -> bool) {
