@@ -95,7 +95,8 @@ function credentialOutcomeOf(value: AgentCredentialResult | undefined): Credenti
 function confidenceOf(value: AgentFrameworkConfidence): FrameworkConfidence | null {
   if (value === AgentFrameworkConfidence.HIGH) return 'high';
   if (value === AgentFrameworkConfidence.MEDIUM) return 'medium';
-  return value === AgentFrameworkConfidence.LOW ? 'low' : null;
+  if (value === AgentFrameworkConfidence.LOW) return 'low';
+  return value === AgentFrameworkConfidence.UNSPECIFIED ? null : 'not-known';
 }
 
 const SIGNALS: ReadonlyMap<AgentFrameworkSignal, FrameworkSignal> = new Map([

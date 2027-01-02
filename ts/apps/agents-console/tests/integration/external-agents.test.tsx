@@ -854,7 +854,18 @@ describe('the framework of an external agent', () => {
   it('shows the detected value, the version, the confidence, the evidence and the note on the page', async () => {
     framework();
     const html = text(card(await detail()));
-    for (const part of ['Strands', 'detected, high confidence', '1.2.3', 'High', 'Path of the agent', 'strands.ping-body', 'Strands/1.2', '31 Dec 2026, 08:00 UTC', '30 Dec 2026, 08:00 UTC', NOTE]) {
+    for (const part of [
+      'Strands',
+      'detected, high confidence',
+      '1.2.3',
+      'High',
+      'Answer of a fixed path of the agent',
+      'strands.ping-body',
+      'Strands/1.2',
+      '31 Dec 2026, 08:00 UTC',
+      '30 Dec 2026, 08:00 UTC',
+      NOTE,
+    ]) {
       expect(html).toContain(part);
     }
     expect(html).toContain('No earlier value.');
@@ -1016,5 +1027,12 @@ describe('the framework of an external agent', () => {
     expect(html).toContain('Strands');
     expect(html).not.toContain('set by an admin');
     expect(html).not.toContain('detected,');
+  });
+
+  it('shows "Unknown" for a confidence of a newer host, not "None"', async () => {
+    framework({ detection: { ...DETECTION, confidence: 99 as never } });
+    const html = text(card(await detail()));
+    expect(html).toContain('Confidence Unknown');
+    expect(html).not.toContain('confidence');
   });
 });

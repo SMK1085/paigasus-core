@@ -88,7 +88,7 @@ export function ExternalAgentFrameworkControl(props: ExternalAgentFrameworkProps
   }, [wrong, outcome]);
 
   return (
-    <div className="flex flex-col items-start gap-2">
+    <div className="flex flex-col items-start">
       <div className="flex flex-wrap gap-2">
         {changes.map((kind) => (
           <Button
@@ -184,7 +184,7 @@ export function ExternalAgentFrameworkControl(props: ExternalAgentFrameworkProps
         ) : null}
       </ConfirmDialog>
       {/* Always mounted, so a screen reader announces the text, and the focus has a place to go. */}
-      <div ref={messageRef} tabIndex={-1} role="status" data-testid="external-framework-message">
+      <div ref={messageRef} tabIndex={-1} role="status" {...(message === null ? {} : { className: 'mt-2' })} data-testid="external-framework-message">
         {message === null ? null : <p className="text-sm">{message}</p>}
       </div>
     </div>

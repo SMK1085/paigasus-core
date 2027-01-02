@@ -26,7 +26,8 @@ export const frameworkName = (id: string): string => NAMES.get(id) ?? id;
 /** Is `name` a value that the host can store? The caller removes the spaces at the ends first. */
 export const isFrameworkName = (name: string): boolean => name !== '' && [...name].length <= DECLARED_FRAMEWORK_MAX_CHARS && !/\p{Cc}/u.test(name);
 
-export type FrameworkConfidence = 'low' | 'medium' | 'high';
+/** `not-known`: a newer agent host gave a value that this console does not know. */
+export type FrameworkConfidence = 'low' | 'medium' | 'high' | 'not-known';
 export type FrameworkSignal = 'probe' | 'card' | 'ag-ui-stream' | 'user-agent' | 'not-known';
 
 /** The framework to show, with its source. */

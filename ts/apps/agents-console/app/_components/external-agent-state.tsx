@@ -14,7 +14,7 @@ import { Untrusted } from './untrusted';
 function sourceText(framework: ShownFramework): string | null {
   if (framework.kind === 'declared') return EXTERNAL_FRAMEWORK_COPY.declared;
   if (framework.kind === 'unknown' || framework.kind === 'unmarked') return null;
-  return framework.confidence === null ? EXTERNAL_FRAMEWORK_COPY.detected : `${EXTERNAL_FRAMEWORK_COPY.detected}, ${framework.confidence} confidence`;
+  return framework.confidence === null || framework.confidence === 'not-known' ? EXTERNAL_FRAMEWORK_COPY.detected : `${EXTERNAL_FRAMEWORK_COPY.detected}, ${framework.confidence} confidence`;
 }
 
 /** The framework to show with its source. `null` is an older agent host. */

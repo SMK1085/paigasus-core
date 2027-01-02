@@ -217,10 +217,10 @@ export const EXTERNAL_FRAMEWORK_CHANGE_COPY = {
 
 export type ExternalFrameworkChange = keyof typeof EXTERNAL_FRAMEWORK_CHANGE_COPY;
 
-export const EXTERNAL_CONFIDENCE_COPY = { low: 'Low', medium: 'Medium', high: 'High' } as const;
+export const EXTERNAL_CONFIDENCE_COPY = { low: 'Low', medium: 'Medium', high: 'High', 'not-known': 'Unknown' } as const;
 
 export const EXTERNAL_SIGNAL_COPY = {
-  probe: 'Path of the agent',
+  probe: 'Answer of a fixed path of the agent',
   card: 'A2A agent card',
   'ag-ui-stream': 'AG-UI stream',
   'user-agent': 'User-Agent of a model call',
