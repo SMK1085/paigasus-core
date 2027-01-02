@@ -49,42 +49,45 @@ const firstRecord = (page: Page) => logRows(page).first().getByRole('rowheader')
 test('R70: an administrator sees the judge call of a request (SMA-1174)', async ({ page, stack }) => {
   const { orgC, erin, frank } = stack.seed;
   const judge = await stack.withJudge();
-  const call = judge.judgedCall(frank.token);
+  // Sign in before the call, so the call is not held open during the sign-in.
+  await as(page, stack, 'erin', logsPath(orgC.id));
 
   // The fake vendor holds the end of its answer. So the judge call has its record, and the request
   // that caused it does not: this is the state of a parent that is not there.
+  const call = judge.judgedCall(frank.token);
   const [judged] = await waitForRecords(stack, erin.token, true, 1);
   expect(await idsOf(stack, erin.token, false)).toEqual([]);
+  const judgeUrl = stack.url(`${logsPath(orgC.id)}/${judged ?? ''}`);
+  await page.goto(judgeUrl);
+  const record = page.getByTestId('record-page');
+  const references = page.getByRole('region', { name: 'References' });
+  const parent = references.getByRole('link');
+  await expect(references.getByText(PARENT_NOTE)).toBeVisible();
+  await expect(parent).toHaveCount(1);
+  await parent.click();
+  await expect(page.locator('h1')).toHaveText(NOT_FOUND);
+  call.release();
+  expect(await call.answer).toBe(200);
+  const [request] = await waitForRecords(stack, erin.token, false, 1);
 
-  await as(page, stack, 'erin', logsPath(orgC.id));
   await page.goto(stack.url(`${logsPath(orgC.id)}?calls=system`));
   await expect(logRows(page)).toHaveCount(1);
   await expect(logRows(page)).toContainText('Tool policy judge');
   // A verdict with its tokens. A failed judge call shows "Upstream error" and no "No price".
   await expect(logRows(page)).toContainText('Succeeded');
   await expect(logRows(page)).toContainText('No price');
+  // The fake judge waits before its answer, so the last column, "Duration", is above 0 ms.
+  await expect(logRows(page).getByRole('cell').last()).toHaveText(/^([1-9]\d* ms|\d+\.\d s)$/);
   await expect(firstRecord(page)).toHaveAttribute('href', `${logsPath(orgC.id)}/${judged ?? ''}`);
   await firstRecord(page).click();
 
-  const record = page.getByTestId('record-page');
   await expect(record).toContainText('Tool policy judge');
   await expect(record).toContainText('300');
   await expect(record).toContainText(NEW_NOTE);
   await expect(record).not.toContainText(OLD_NOTE);
-  const references = page.getByRole('region', { name: 'References' });
-  await expect(references.getByText(PARENT_NOTE)).toBeVisible();
   await expect(references.getByRole('link', { name: JUDGE_LINK })).toHaveCount(0);
-  const judgeUrl = page.url();
-  const parent = references.getByRole('link');
-  await expect(parent).toHaveCount(1);
-  await parent.click();
-  await expect(page.locator('h1')).toHaveText(NOT_FOUND);
 
-  call.release();
-  expect(await call.answer).toBe(200);
-  const [request] = await waitForRecords(stack, erin.token, false, 1);
-
-  // The same link of the judge record now opens the user call.
+  // The link of the judge record that gave "Request not found" now opens the user call.
   await page.goto(judgeUrl);
   await expect(parent).toHaveAttribute('href', `${logsPath(orgC.id)}/${request ?? ''}`);
   await parent.click();

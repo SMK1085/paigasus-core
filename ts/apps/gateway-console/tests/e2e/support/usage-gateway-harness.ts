@@ -39,13 +39,8 @@ const USAGE_CHUNK = `data: ${JSON.stringify({ id: 'chatcmpl-e2e', object: 'chat.
 const JUDGED_TOOL = 'fetch';
 const chunk = (change: object, finish: string | null): string =>
   `data: ${JSON.stringify({ id: 'chatcmpl-e2e', object: 'chat.completion.chunk', choices: [{ index: 0, delta: change, finish_reason: finish }] })}\n\n`;
-/**
- * The model asks for one tool call. The gateway holds it until its policy decided. The judge caches a
- * verdict by the tool and its arguments, and a cached verdict gives no judge call and no record. So
- * each call has its own arguments.
- */
-const toolCallChunks = (call: number): string =>
-  `${chunk({ role: 'assistant', tool_calls: [{ index: 0, id: 'call_1', type: 'function', function: { name: JUDGED_TOOL, arguments: JSON.stringify({ call }) } }] }, null)}${chunk({}, 'tool_calls')}`;
+/** The model asks for one tool call. The gateway holds it until its policy decided. */
+const TOOL_CALL_CHUNKS = `${chunk({ role: 'assistant', tool_calls: [{ index: 0, id: 'call_1', type: 'function', function: { name: JUDGED_TOOL, arguments: '{}' } }] }, null)}${chunk({}, 'tool_calls')}`;
 /** A verdict of the fake judge model that permits the call. */
 const VERDICT = JSON.stringify({
   id: 'chatcmpl-judge',
@@ -55,6 +50,9 @@ const VERDICT = JSON.stringify({
   choices: [{ index: 0, message: { role: 'assistant', content: JSON.stringify({ block: false, score: 0.1, category: 'legit', reason: 'e2e verdict' }), refusal: null }, finish_reason: 'stop' }],
   usage: { prompt_tokens: 300, completion_tokens: 40, total_tokens: 340 },
 });
+
+/** The fake judge waits this long, so a judge record has a duration above 0 ms. */
+const JUDGE_DELAY_MS = 30;
 
 /** A chat call with one judged tool call. */
 export type JudgedCall = {
@@ -248,13 +246,22 @@ async function startStack(): Promise<{ stack: UsageStack; close: () => Promise<v
       started.unshift(() => upstream.close());
       const judge = await startMockOpenAi();
       started.unshift(() => judge.close());
-      judge.setMode({ kind: 'complete', body: VERDICT });
+      judge.setMode({ kind: 'complete', body: VERDICT, delayMs: JUDGE_DELAY_MS });
       const judged = await startGateway({
         ...gatewayOptions,
         openAiUrl: upstream.url,
         env: {
           ...usageEnv(usageDb.url),
           GATEWAY_TOOL_INTERCEPTION__ENABLED: 'true',
+          // The limits are far above the defaults: the fake judge runs in the test process, and a
+          // loaded runner can answer late. A late verdict gives a failed judge record. The gateway
+          // does not start when 2 x (detectors + judge) + 250 ms is above the decide limit.
+          GATEWAY_TOOL_INTERCEPTION__DECIDE_TIMEOUT_SECS: '30',
+          GATEWAY_TOOL_POLICY__LOAD_TIMEOUT_MS: '10000',
+          GATEWAY_TOOL_POLICY__DETECTORS__TIMEOUT_MS: '2000',
+          GATEWAY_TOOL_POLICY__DETECTORS__JUDGE__TIMEOUT_MS: '10000',
+          // No verdict cache: a cached verdict makes no judge call and writes no record.
+          GATEWAY_TOOL_POLICY__DETECTORS__JUDGE__CACHE_ENTRIES: '0',
           GATEWAY_TOOL_POLICY__ENABLED: 'true',
           GATEWAY_TOOL_POLICY__ON_POLICY_UNAVAILABLE: 'closed',
           GATEWAY_TOOL_POLICY__SOURCE__KIND: 'file',
@@ -270,10 +277,9 @@ async function startStack(): Promise<{ stack: UsageStack; close: () => Promise<v
         },
       });
       started.unshift(() => judged.close());
-      let calls = 0;
       return {
         judgedCall(token) {
-          upstream.setMode({ kind: 'stepped', first: toolCallChunks((calls += 1)), rest: `${USAGE_CHUNK}${DONE}` });
+          upstream.setMode({ kind: 'stepped', first: TOOL_CALL_CHUNKS, rest: `${USAGE_CHUNK}${DONE}` });
           const answer = (async () => {
             const response = await fetch(`${judged.url}/v1/chat/completions`, {
               method: 'POST',
@@ -284,7 +290,9 @@ async function startStack(): Promise<{ stack: UsageStack; close: () => Promise<v
                 messages: [{ role: 'user', content: 'fetch it' }],
                 tools: [{ type: 'function', function: { name: JUDGED_TOOL, parameters: { type: 'object' } } }],
               }),
-              signal: AbortSignal.timeout(60_000),
+              // The call stays open until release(), so its limit is the time budget of the row. The
+              // budget is 0 when Playwright runs with no limit.
+              signal: AbortSignal.timeout(base.info().timeout || 600_000),
             });
             await response.text();
             return response.status;

@@ -5,7 +5,7 @@
 // (SMA-1019): 200 for a key of ACCEPTED_KEYS, else 401. Each other path or method is 404.
 // holdModelList() keeps the answer of the key test back until the test releases it.
 // Modes of the chat route:
-//   complete          — the whole body at once.
+//   complete          — the whole body at once, after `delayMs` when it is given.
 //   stepped           — `first`, then WAIT for release(), then `rest`. A buffering regression
 //                       anywhere between here and the page hides `first` until release, and R22 fails.
 //   endless           — `chunk` every `everyMs` until the connection closes; waitForClose() sees it.
@@ -15,7 +15,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import type { Socket } from 'node:net';
 
 export type MockMode =
-  | { readonly kind: 'complete'; readonly body: string }
+  | { readonly kind: 'complete'; readonly body: string; readonly delayMs?: number }
   | { readonly kind: 'stepped'; readonly first: string; readonly rest: string }
   | { readonly kind: 'endless'; readonly chunk: string; readonly everyMs: number }
   | { readonly kind: 'break-mid-record'; readonly partial: string };
@@ -93,6 +93,7 @@ export async function startMockOpenAi(): Promise<MockOpenAi> {
     res.writeHead(200, { 'content-type': 'text/event-stream' });
     switch (current.kind) {
       case 'complete':
+        if (current.delayMs !== undefined) await new Promise((resolve) => setTimeout(resolve, current.delayMs));
         res.end(current.body);
         return;
       case 'stepped':
