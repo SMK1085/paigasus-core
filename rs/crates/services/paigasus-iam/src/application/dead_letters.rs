@@ -43,7 +43,9 @@ use crate::application::list_cursor::{decode_micros, decode_sorted, decode_uuid,
 /// 1. **The window may not be 3600s.** A deployment that widens `duplicate_window_secs` sees
 ///    over-warning (`"true"` for rows the real, wider window still deduped); one that narrows it
 ///    — legal, since `IamConfig::validate` only enforces a floor of
-///    `max_attempts × poll_interval_secs` — sees under-warning.
+///    `max_attempts × poll_interval_secs` — sees under-warning. This one is diagnosed (SMA-488):
+///    `NatsEventPublisher::connect` logs [`dedup_window_divergence_warning`] at WARN, computed
+///    from the LIVE stream's window — the one JetStream applies — not from the config.
 /// 2. **`parked_at` is the wrong clock.** JetStream's window starts when it STORED the first
 ///    publish; `parked_at` is stamped only once the relay exhausts `max_attempts`, i.e. about
 ///    `max_attempts × poll_interval_secs` later (~5 min at defaults). So the elapsed time this
@@ -58,6 +60,32 @@ use crate::application::list_cursor::{decode_micros, decode_sorted, decode_uuid,
 /// on this label: it is observability only, and an approximate signal about a real risk beats no
 /// signal about it. See SMA-471 §8.
 const ASSUMED_DEDUP_WINDOW_SECS: u32 = 3_600;
+
+/// How many times wider than [`ASSUMED_DEDUP_WINDOW_SECS`] a live window may be before
+/// [`dedup_window_divergence_warning`] reports it. Wider is the harmless direction (the label
+/// over-warns), so it gets a tolerance; narrower gets none.
+const DEDUP_WINDOW_WIDER_TOLERANCE: u64 = 2;
+
+/// The startup warning for a JetStream stream whose live duplicate window diverges from
+/// [`ASSUMED_DEDUP_WINDOW_SECS`], or `None` when the `beyond_dedup_window` label's assumption
+/// holds well enough (SMA-488). Pure: the caller logs the text.
+///
+/// Pass the window of the LIVE stream, not `outbox.publisher.duplicate_window_secs`: an existing
+/// stream keeps its own window, and boot only rejects one narrower than the config.
+pub fn dedup_window_divergence_warning(live_window_secs: u64) -> Option<String> {
+    let assumed = u64::from(ASSUMED_DEDUP_WINDOW_SECS);
+    if live_window_secs < assumed {
+        Some(format!(
+            "the stream's duplicate window is {live_window_secs}s, narrower than the {assumed}s that the beyond_dedup_window label of iam_outbox_dead_letters_replayed_total assumes — beyond_dedup_window=\"false\" on scope=\"one\" replays is not reliable and a replay can make a duplicate that consumers see; widen the stream's duplicate window to {assumed}s or more, or do not rely on \"false\""
+        ))
+    } else if live_window_secs > assumed.saturating_mul(DEDUP_WINDOW_WIDER_TOLERANCE) {
+        Some(format!(
+            "the stream's duplicate window is {live_window_secs}s, more than {DEDUP_WINDOW_WIDER_TOLERANCE}x the {assumed}s that the beyond_dedup_window label of iam_outbox_dead_letters_replayed_total assumes — the label over-reports beyond_dedup_window=\"true\" for replays that JetStream still deduplicates; no action is necessary"
+        ))
+    } else {
+        None
+    }
+}
 
 /// One page of the dead-letter list.
 pub struct DeadLetterPage {
@@ -740,5 +768,35 @@ mod tests {
         let got = page(&f, 2, SortRequest::new(0, 0), "").await.unwrap();
         assert_eq!(got.entries.len(), 1);
         assert_eq!(got.next_cursor, None);
+    }
+
+    #[test]
+    fn dedup_window_warning_is_silent_inside_the_tolerated_band() {
+        for secs in [3_600, 3_601, 7_200] {
+            assert_eq!(dedup_window_divergence_warning(secs), None, "{secs}");
+        }
+    }
+
+    #[test]
+    fn dedup_window_warning_fires_on_any_narrower_window() {
+        let just_under = dedup_window_divergence_warning(3_599).expect("3599 is narrower");
+        for needle in ["3599", "3600", "beyond_dedup_window"] {
+            assert!(just_under.contains(needle), "{needle}: {just_under}");
+        }
+        let issue_example = dedup_window_divergence_warning(400).expect("400 is narrower");
+        assert!(issue_example.contains("\"false\""), "{issue_example}");
+    }
+
+    #[test]
+    fn dedup_window_warning_fires_above_twice_the_assumed_window() {
+        let wider = dedup_window_divergence_warning(7_201).expect("7201 is wider");
+        assert!(wider.contains("\"true\""), "{wider}");
+        assert!(dedup_window_divergence_warning(u64::MAX).is_some());
+    }
+
+    /// The constant mirrors the default by hand. This test makes a changed default fail here.
+    #[test]
+    fn assumed_dedup_window_mirrors_the_shipped_default() {
+        assert_eq!(u64::from(ASSUMED_DEDUP_WINDOW_SECS), crate::config::PublisherConfig::default().duplicate_window_secs);
     }
 }

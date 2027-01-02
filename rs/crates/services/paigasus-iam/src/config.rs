@@ -831,7 +831,9 @@ pub struct PublisherConfig {
     pub source: String,
     pub publish_timeout_secs: u64,
     /// JetStream's per-stream dedup window. A COVERAGE window, not a guarantee — see
-    /// `IamConfig::validate` and SMA-471 D3/D10 for what it does and does not cover.
+    /// `IamConfig::validate` and SMA-471 D3/D10 for what it does and does not cover. A live stream
+    /// window below 3600s, or above twice that, logs a WARN at connect: the `beyond_dedup_window`
+    /// replay label assumes 3600s (SMA-488, `dedup_window_divergence_warning`).
     pub duplicate_window_secs: u64,
     /// Stream `max_age`. `0` = unlimited (warns at startup when this service creates the
     /// stream): an unbounded `File` stream grows until the broker's disk fills.
