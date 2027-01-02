@@ -12,7 +12,7 @@ use async_nats::jetstream;
 use chrono::Utc;
 use paigasus_iam::adapters::events::NatsEventPublisher;
 use paigasus_iam::config::{PublisherBackend, PublisherConfig};
-use paigasus_iam_core::{DomainEvent, EventPublisher, EventType};
+use paigasus_iam_core::{DomainEvent, EventPublisher, EventType, PublishError};
 use testcontainers_modules::nats::{Nats, NatsServerCmd};
 use testcontainers_modules::testcontainers::{ContainerAsync, ImageExt};
 use uuid::Uuid;
@@ -302,6 +302,71 @@ fn describe_chain(err: &(dyn std::error::Error + 'static)) -> String {
         source = e.source();
     }
     parts.join(": ")
+}
+
+/// An event whose payload holds one string of `len` bytes.
+fn event_with_payload_len(id: Uuid, len: usize) -> DomainEvent {
+    DomainEvent {
+        payload: serde_json::json!({"filler": "x".repeat(len)}),
+        ..event(id, EventType::PolicyPut)
+    }
+}
+
+/// Publishes one oversized event as many times as opens the breaker, and returns each rendered
+/// error chain. Each error must be permanent, and a normal event must publish directly after:
+/// an open breaker would refuse it.
+async fn assert_oversized_is_permanent_and_breaker_stays_closed(publisher: &NatsEventPublisher, len: usize) -> Vec<String> {
+    let oversized = event_with_payload_len(Uuid::from_u128(90), len);
+    let mut chains = Vec::new();
+    for _ in 0..3 {
+        let err = publisher.publish(&oversized).await.expect_err("an oversized event must fail");
+        let chain = describe_chain(&err);
+        assert!(matches!(err, PublishError::Permanent(_)), "{chain}");
+        chains.push(chain);
+    }
+    publisher
+        .publish(&event(Uuid::from_u128(91), EventType::PolicyPut))
+        .await
+        .expect("the breaker must still be closed for a normal event");
+    chains
+}
+
+/// SMA-490: the client refuses a message above the server's `max_payload` (1 MiB by default)
+/// before the wire.
+#[tokio::test]
+async fn an_event_above_max_payload_is_permanent_and_does_not_open_the_breaker() {
+    let Some((_node, url)) = start_nats().await else { return };
+    let publisher = NatsEventPublisher::connect(&cfg(&url)).await.unwrap();
+
+    for chain in assert_oversized_is_permanent_and_breaker_stays_closed(&publisher, 2 * 1024 * 1024).await {
+        assert!(chain.contains("max payload size exceeded"), "{chain}");
+    }
+}
+
+/// SMA-490: the broker refuses a message above the stream's `max_msg_size` with API error 10054.
+#[tokio::test]
+async fn an_event_above_the_stream_max_msg_size_is_permanent_and_does_not_open_the_breaker() {
+    let Some((_node, url)) = start_nats().await else { return };
+    let c = cfg(&url);
+    let js = jetstream::new(async_nats::connect(&url).await.unwrap());
+    js.create_stream(jetstream::stream::Config {
+        name: c.stream.clone(),
+        subjects: vec!["iam.>".to_string()],
+        retention: jetstream::stream::RetentionPolicy::Limits,
+        storage: jetstream::stream::StorageType::File,
+        duplicate_window: Duration::from_secs(c.duplicate_window_secs),
+        max_age: Duration::from_secs(c.max_age_secs),
+        num_replicas: 1,
+        max_message_size: 1024,
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    let publisher = NatsEventPublisher::connect(&c).await.expect("a size limit is not drift");
+
+    for chain in assert_oversized_is_permanent_and_breaker_stays_closed(&publisher, 4 * 1024).await {
+        assert!(chain.contains("message size exceeds maximum allowed"), "{chain}");
+    }
 }
 
 /// SMA-471 D3/§4.3.5: JetStream's dedup state must survive a broker restart, or D3's coverage
