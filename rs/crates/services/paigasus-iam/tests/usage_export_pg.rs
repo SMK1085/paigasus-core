@@ -5,13 +5,32 @@
 
 mod support;
 
+use std::sync::Arc;
+use std::time::Duration;
+
+use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use paigasus_iam::adapters::persistence::{Migrator, PgUsageExportRepository, SeaOrmUnitOfWork};
+use paigasus_iam::adapters::authz::Generations;
+use paigasus_iam::adapters::clock::SystemClock;
+use paigasus_iam::adapters::id::KernelIdGenerator;
+use paigasus_iam::adapters::persistence::{Migrator, PgAuditLog, PgOrganizationRepository, PgOutbox, PgProjectRepository, PgTeamRepository, PgUsageExportRepository, SeaOrmUnitOfWork};
+use paigasus_iam::application::authorize::Authorize;
+use paigasus_iam::application::error::TenancyError;
+use paigasus_iam::application::models::FileSealer;
+use paigasus_iam::application::tenancy_nodes::TenancyNodes;
+use paigasus_iam::application::usage_export::input::PutTarget;
+use paigasus_iam::application::usage_export::{UsageExportDeps, UsageExportService};
 use paigasus_iam_core::model_registry::RecordState;
-use paigasus_iam_core::{ExportBackend, UnitOfWork, UsageExportRepository, UsageExportRow};
+use paigasus_iam_core::{
+    AccessRequest, AuditEntry, AuditFilter, AuditLog, AuditPage, Authorizer, AuthzError, Decision, Effect, ExportBackend, RepositoryError, Transaction, UnitOfWork, UsageExportRepository,
+    UsageExportRow,
+};
+use paigasus_kernel::Prn;
 use sea_orm::{ConnectionTrait, DatabaseConnection, DbBackend, DbErr, Statement};
 use sea_orm_migration::MigratorTrait;
+use tempfile::TempDir;
 use uuid::Uuid;
+use zeroize::Zeroizing;
 
 async fn run(db: &DatabaseConnection, sql: &str) -> Result<(), DbErr> {
     db.execute_unprepared(sql).await.map(|_| ())
@@ -324,4 +343,183 @@ async fn reseal_candidates_include_disabled_and_archived_rows() {
     }
     assert_eq!(repo.reseal_candidates(&OTHER, None, 10).await.unwrap(), vec![]);
     assert!(!repo.has_reseal_candidate(&OTHER).await.unwrap());
+}
+
+// --- the use cases on real Postgres ---------------------------------------------------------------
+
+/// Allows every action. These tests check the transaction, not the policy. With `archive`, the
+/// check also archives the organization, so the archive falls between the check and the write.
+struct AllowAll {
+    archive: Option<(DatabaseConnection, u128)>,
+}
+
+#[async_trait]
+impl Authorizer for AllowAll {
+    async fn is_authorized(&self, _req: &AccessRequest) -> Result<Decision, AuthzError> {
+        if let Some((db, n)) = &self.archive {
+            set_status(db, *n, "archived").await;
+        }
+        Ok(Decision {
+            effect: Effect::Allow,
+            determining_policies: vec![],
+        })
+    }
+}
+
+struct FailingAudit;
+
+#[async_trait]
+impl AuditLog for FailingAudit {
+    async fn record_out_of_band(&self, _e: &AuditEntry) -> Result<(), RepositoryError> {
+        unimplemented!("a write audits inside its transaction")
+    }
+
+    async fn record(&self, _tx: &dyn Transaction, _e: &AuditEntry) -> Result<(), RepositoryError> {
+        Err(RepositoryError::Backend(Box::new(std::io::Error::other("audit sink down"))))
+    }
+
+    async fn query(&self, _f: &AuditFilter) -> Result<AuditPage, RepositoryError> {
+        unimplemented!("no test queries")
+    }
+}
+
+type Service = UsageExportService<KernelIdGenerator, SystemClock>;
+
+// RFC 7748 section 6.1 public key (Alice).
+const PK: [u8; 32] = [
+    0x85, 0x20, 0xf0, 0x09, 0x89, 0x30, 0xa7, 0x54, 0x74, 0x8b, 0x7d, 0xdc, 0xb4, 0x3e, 0xf7, 0x5a, 0x0d, 0xbf, 0x3a, 0x0d, 0x26, 0x38, 0x1a, 0xf4, 0xeb, 0xa4, 0xa9, 0x8e, 0xaa, 0x9b, 0x4e, 0x6a,
+];
+
+fn service(db: &DatabaseConnection, dir: &TempDir, authorizer: AllowAll, audit: Arc<dyn AuditLog>) -> Service {
+    let key = dir.path().join("model.pub");
+    std::fs::write(&key, PK).unwrap();
+    let gens = Generations::memory();
+    UsageExportService::new(UsageExportDeps {
+        repo: Arc::new(PgUsageExportRepository::new(db.clone())),
+        scopes: TenancyNodes {
+            orgs: Arc::new(PgOrganizationRepository::new(db.clone(), gens.clone())),
+            teams: Arc::new(PgTeamRepository::new(db.clone(), gens.clone())),
+            projects: Arc::new(PgProjectRepository::new(db.clone(), gens)),
+        },
+        authorize: Authorize::new(Arc::new(authorizer)),
+        uow: Arc::new(SeaOrmUnitOfWork::new(db.clone())),
+        audit,
+        outbox: Arc::new(PgOutbox::new(false)),
+        sealer: Arc::new(FileSealer::new(key)),
+        ids: KernelIdGenerator,
+        clock: SystemClock,
+    })
+}
+
+fn plain_service(db: &DatabaseConnection, dir: &TempDir) -> Service {
+    service(db, dir, AllowAll { archive: None }, Arc::new(PgAuditLog::new(db.clone())))
+}
+
+fn org_prn(n: u128) -> Prn {
+    Prn::parse(&format!("prn:pgs:iam:::organization/{}", org(n))).unwrap()
+}
+
+fn actor() -> Prn {
+    Prn::build("iam", "", None, "principal", Uuid::from_u128(9)).unwrap()
+}
+
+fn input(secret: Option<&str>, state: RecordState) -> PutTarget {
+    PutTarget {
+        endpoint: "https://lf.example.com".to_owned(),
+        backend: Some(ExportBackend::Langfuse { public_key: "pk-lf-1".to_owned() }),
+        state: Some(state),
+        secret: secret.map(|s| Zeroizing::new(s.to_owned())),
+    }
+}
+
+async fn scalar(db: &DatabaseConnection, sql: &str) -> i64 {
+    db.query_one_raw(Statement::from_string(DbBackend::Postgres, sql.to_owned()))
+        .await
+        .unwrap()
+        .unwrap()
+        .try_get::<i64>("", "n")
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_put_commits_row_audit_and_event_together() {
+    let Some((_pg, db)) = support::start_migrated_postgres().await else { return };
+    seed_org(&db, 1).await;
+    let dir = TempDir::new().unwrap();
+    let events = "SELECT count(*) AS n FROM event_outbox WHERE event_type = 'iam.policy.usage_export.changed'";
+    let audits = "SELECT count(*) AS n FROM audit_log WHERE action = 'PutUsageExportTarget'";
+
+    let failing = service(&db, &dir, AllowAll { archive: None }, Arc::new(FailingAudit));
+    assert_eq!(failing.put(&actor(), &org_prn(1), input(Some("sk-lf-1"), RecordState::Active)).await, Err(TenancyError::Internal));
+    assert_eq!((count(&db).await, scalar(&db, events).await, scalar(&db, audits).await), (0, 0, 0));
+
+    let svc = plain_service(&db, &dir);
+    let row = svc.put(&actor(), &org_prn(1), input(Some("sk-lf-1"), RecordState::Active)).await.unwrap();
+    assert_eq!((count(&db).await, scalar(&db, events).await, scalar(&db, audits).await), (1, 1, 1));
+    assert_eq!(svc.get(&actor(), &org_prn(1)).await, Ok(Some(row)));
+}
+
+#[tokio::test]
+async fn two_creates_give_one_row() {
+    let Some((_pg, db)) = support::start_migrated_postgres().await else { return };
+    seed_org(&db, 1).await;
+    let dir = TempDir::new().unwrap();
+    let svc = plain_service(&db, &dir);
+    // Several rounds: one round alone can run the two puts one after the other.
+    for round in 0..8 {
+        let (actor, org) = (actor(), org_prn(1));
+        let (a, b) = tokio::join!(
+            svc.put(&actor, &org, input(Some("sk-lf-a"), RecordState::Active)),
+            svc.put(&actor, &org, input(Some("sk-lf-b"), RecordState::Active)),
+        );
+        let (a, b) = (a.expect("the first put"), b.expect("the second put"));
+        let mut generations = [a.generation, b.generation];
+        generations.sort_unstable();
+        assert_eq!(generations, [1, 2], "round {round}");
+        assert_eq!(a.target_id, b.target_id, "round {round}");
+        assert_eq!(count(&db).await, 1);
+        assert_eq!(svc.delete(&actor, &org).await, Ok(true));
+    }
+}
+
+#[tokio::test]
+async fn a_state_change_after_a_delete_needs_a_secret() {
+    let Some((_pg, db)) = support::start_migrated_postgres().await else { return };
+    seed_org(&db, 1).await;
+    let dir = TempDir::new().unwrap();
+    let svc = Arc::new(plain_service(&db, &dir));
+    svc.put(&actor(), &org_prn(1), input(Some("sk-lf-1"), RecordState::Active)).await.unwrap();
+
+    // Another writer holds the lock and removes the target.
+    let repo = PgUsageExportRepository::new(db.clone());
+    let tx = SeaOrmUnitOfWork::new(db.clone()).begin().await.unwrap();
+    repo.lock_org(&*tx, org(1)).await.unwrap();
+    assert!(repo.delete_in(&*tx, org(1)).await.unwrap());
+
+    let blocked = svc.clone();
+    let put = tokio::spawn(async move { blocked.put(&actor(), &org_prn(1), input(None, RecordState::Disabled)).await });
+    let waiting = "SELECT count(*) AS n FROM pg_locks WHERE NOT granted AND database = (SELECT oid FROM pg_database WHERE datname = current_database())";
+    for _ in 0..200 {
+        if scalar(&db, waiting).await > 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(scalar(&db, waiting).await > 0, "the put must wait for the lock");
+    tx.commit().await.unwrap();
+
+    assert_eq!(put.await.unwrap(), Err(TenancyError::UsageExportSecretRequired));
+    assert_eq!(count(&db).await, 0);
+}
+
+#[tokio::test]
+async fn an_archive_during_a_put_gives_no_route() {
+    let Some((_pg, db)) = support::start_migrated_postgres().await else { return };
+    seed_org(&db, 1).await;
+    let dir = TempDir::new().unwrap();
+    let svc = service(&db, &dir, AllowAll { archive: Some((db.clone(), 1)) }, Arc::new(PgAuditLog::new(db.clone())));
+    svc.put(&actor(), &org_prn(1), input(Some("sk-lf-1"), RecordState::Active)).await.expect("the put");
+    let repo = PgUsageExportRepository::new(db.clone());
+    assert!(repo.target(org(1)).await.unwrap().is_some(), "the target can be stored");
+    assert_eq!(repo.live_target(org(1)).await.unwrap(), None);
 }
