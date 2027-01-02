@@ -211,6 +211,10 @@ impl ExternalAgentService for Fake {
         Err(Status::unimplemented("not part of this test"))
     }
 
+    async fn set_declared_framework(&self, _: Request<pb::SetDeclaredFrameworkRequest>) -> Result<Response<pb::SetDeclaredFrameworkResponse>, Status> {
+        Err(Status::unimplemented("not part of this test"))
+    }
+
     async fn list_external_agent_credentials_to_reseal(
         &self,
         request: Request<pb::ListExternalAgentCredentialsToResealRequest>,

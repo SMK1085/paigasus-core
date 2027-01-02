@@ -1224,6 +1224,11 @@ service ExternalAgentService {
   // Removes the credential. It needs no public key setting. With no stored credential, it changes
   // nothing and writes no change record. Errors: `agent-version-mismatch` and `agent-archived`.
   rpc ClearExternalAgentCredential(ClearExternalAgentCredentialRequest) returns (ClearExternalAgentCredentialResponse);
+  // Sets or clears the framework that an admin declares (SMA-1050). The value is for display only. A
+  // request that changes no value is accepted, does not increase `version` and writes no change
+  // record. Errors: `invalid-agent-field` (the field `framework`), `agent-version-mismatch` and
+  // `agent-archived`.
+  rpc SetDeclaredFramework(SetDeclaredFrameworkRequest) returns (SetDeclaredFrameworkResponse);
   // The credentials that are not sealed to the current public key, of all organizations, also of
   // disabled agents. When the host has no public key setting, the list holds each credential. It is
   // for the reseal command of the gateway only. The caller needs the IAM action
@@ -1304,6 +1309,85 @@ enum AgentProbeFailure {
   AGENT_PROBE_FAILURE_HTTP_STATUS = 7;
 }
 
+// How sure a detection is. An agent can forge each signal, so also HIGH is only a hint.
+enum AgentFrameworkConfidence {
+  // No value. The framework is `unknown`, or a newer host sent a value that the reader does not know.
+  AGENT_FRAMEWORK_CONFIDENCE_UNSPECIFIED = 0;
+  AGENT_FRAMEWORK_CONFIDENCE_LOW = 1;
+  AGENT_FRAMEWORK_CONFIDENCE_MEDIUM = 2;
+  AGENT_FRAMEWORK_CONFIDENCE_HIGH = 3;
+}
+
+// Where a detection rule read.
+enum AgentFrameworkSignal {
+  AGENT_FRAMEWORK_SIGNAL_UNSPECIFIED = 0;
+  // The answer of a fixed path of the agent.
+  AGENT_FRAMEWORK_SIGNAL_PROBE = 1;
+  // An A2A agent card.
+  AGENT_FRAMEWORK_SIGNAL_CARD = 2;
+  // The events of an AG-UI stream.
+  AGENT_FRAMEWORK_SIGNAL_AG_UI_STREAM = 3;
+  // The `User-Agent` of a model call of the agent.
+  AGENT_FRAMEWORK_SIGNAL_USER_AGENT = 4;
+}
+
+// One signal that matched a detection rule. The agent side controls the signal, so show `value` as
+// plain text only.
+message AgentFrameworkEvidence {
+  AgentFrameworkSignal signal = 1;
+  // The id of the rule: 1 to 64 characters of `[a-z0-9._-]`.
+  string rule_id = 2;
+  // At most 128 printable ASCII characters. It can be empty.
+  string value = 3;
+  // When the host stored the report with this item. The host ignores it in a report.
+  google.protobuf.Timestamp observe_time = 4;
+}
+
+// The last detection result of an external agent (SMA-1050). It is a hint, and nothing verified it.
+message AgentFrameworkDetection {
+  // `helikon`, `strands`, `langgraph`, `langchain` or `unknown`. A later version can add a value.
+  string framework = 1;
+  // Empty when it is not known.
+  string version = 2;
+  // UNSPECIFIED when the framework is `unknown`.
+  AgentFrameworkConfidence confidence = 3;
+  // At most 32.
+  repeated AgentFrameworkEvidence evidence = 4;
+  // The first report with this framework and this version, with no other value after it.
+  google.protobuf.Timestamp first_time = 5;
+  // The last report.
+  google.protobuf.Timestamp last_time = 6;
+}
+
+// An earlier detected value.
+message AgentPastFramework {
+  string framework = 1;
+  string version = 2;
+  // The confidence of the last report with this value.
+  AgentFrameworkConfidence confidence = 3;
+  google.protobuf.Timestamp first_time = 4;
+  google.protobuf.Timestamp last_time = 5;
+}
+
+// Where the effective framework comes from.
+enum AgentFrameworkSource {
+  // An answer of an older agent host.
+  AGENT_FRAMEWORK_SOURCE_UNSPECIFIED = 0;
+  // No admin set a value, and no report came. The framework is `unknown`.
+  AGENT_FRAMEWORK_SOURCE_NONE = 1;
+  AGENT_FRAMEWORK_SOURCE_DETECTED = 2;
+  AGENT_FRAMEWORK_SOURCE_DECLARED = 3;
+}
+
+// The framework to show: the declared value if an admin set one, else the detected value.
+message AgentEffectiveFramework {
+  string framework = 1;
+  AgentFrameworkSource source = 2;
+  // Why no value is known: `no-observation` with the source NONE, and `not-identified` when the last
+  // report says `unknown`. Else empty.
+  string unknown_reason = 3;
+}
+
 // What the gateway observed. No admin writes it. A change of it does not change `version`,
 // `update_time` or `route_generation`.
 message ExternalAgentObservation {
@@ -1317,6 +1401,11 @@ message ExternalAgentObservation {
   AgentCredentialResult credential_result = 5;
   // Not set before the first report of a call.
   google.protobuf.Timestamp credential_check_time = 6;
+  // Not set before the first detection report, and after a change of the URL.
+  AgentFrameworkDetection framework = 7;
+  // The detected values before `framework`, newest first, at most 10. A new entry means that the
+  // framework or its version changed. A change of the URL clears the list.
+  repeated AgentPastFramework framework_history = 8;
 }
 
 // An external agent.
@@ -1358,6 +1447,11 @@ message ExternalAgent {
   // True when a credential is stored. Each reader of the agent sees it. No response returns the
   // credential.
   bool credential_set = 19;
+  // The framework that an admin declared: a value of `AgentFrameworkDetection.framework`, or a custom
+  // name. Empty when there is none. It is for display only.
+  string declared_framework = 20;
+  // It is for display only.
+  AgentEffectiveFramework effective_framework = 21;
 }
 
 // The credential of an external agent. A request carries it. No response returns it.
@@ -1473,6 +1567,8 @@ enum AgentChangeAction {
   AGENT_CHANGE_ACTION_SET_CREDENTIAL = 6;
   AGENT_CHANGE_ACTION_CLEAR_CREDENTIAL = 7;
   AGENT_CHANGE_ACTION_RESEAL_CREDENTIAL = 8;
+  AGENT_CHANGE_ACTION_SET_DECLARED_FRAMEWORK = 9;
+  AGENT_CHANGE_ACTION_CLEAR_DECLARED_FRAMEWORK = 10;
 }
 
 // The type of the credential that made a change.
@@ -1509,7 +1605,7 @@ message AgentChange {
   int64 version = 8;
   // The names of the changed fields of `ExternalAgent`, sorted. The one name that is not a field of
   // `ExternalAgent` is `credential`. Empty for an archive, for the three credential actions, and for
-  // a registration with no credential.
+  // a registration with no credential. The two actions of a declared framework have `declared_framework`.
   repeated string changed_fields = 9;
   // Set for a registration and for a change of the URL.
   AgentUrlChange url_change = 10;
@@ -1664,6 +1760,20 @@ message AgentCredentialObservation {
   AgentCredentialResult result = 1;
 }
 
+// The result of the framework detection (SMA-1050). The host refuses the whole entry when one value
+// breaks its rule. Such an entry counts as ignored, and the stored result does not change. The other
+// entries of the call, for example the health entries, are not affected.
+message AgentFrameworkObservation {
+  // A value of `AgentFrameworkDetection.framework`.
+  string framework = 1;
+  // At most 64 characters of `[A-Za-z0-9.+_-]`. It must be empty for `unknown`.
+  string version = 2;
+  // Necessary. It must be UNSPECIFIED for `unknown`.
+  AgentFrameworkConfidence confidence = 3;
+  // At most 32. It replaces the stored list.
+  repeated AgentFrameworkEvidence evidence = 4;
+}
+
 message AgentObservationReport {
   string agent_prn = 1;
   // The generation of the probe or of the route that the gateway used.
@@ -1671,6 +1781,7 @@ message AgentObservationReport {
   oneof observation {
     AgentHealthObservation health = 3;
     AgentCredentialObservation credential = 4;
+    AgentFrameworkObservation framework = 5;
   }
 }
 
@@ -1703,6 +1814,19 @@ message ClearExternalAgentCredentialRequest {
 }
 
 message ClearExternalAgentCredentialResponse {
+  ExternalAgent agent = 1;
+}
+
+message SetDeclaredFrameworkRequest {
+  string agent_prn = 1;
+  // The version that the caller read. It is necessary.
+  int64 version = 2;
+  // A value of `AgentFrameworkDetection.framework`, or a custom name of at most 64 characters with no
+  // control character and no space at its start or its end. An empty text clears the value.
+  string framework = 3;
+}
+
+message SetDeclaredFrameworkResponse {
   ExternalAgent agent = 1;
 }
 
