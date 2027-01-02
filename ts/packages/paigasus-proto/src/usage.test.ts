@@ -6,7 +6,7 @@ import { GetUsageReportRequestSchema, UsageCalls, UsageDimension, UsageService, 
 describe('gateway usage types', () => {
   it('has the usage service of the gateway', () => {
     expect(UsageService.typeName).toBe('paigasus.gateway.v1.UsageService');
-    expect(Object.keys(UsageService.method).sort()).toEqual(['getUsageRecord', 'getUsageReport', 'listUsageFacets', 'listUsageRecords']);
+    expect(Object.keys(UsageService.method).sort()).toEqual(['getUsageExportStatus', 'getUsageRecord', 'getUsageReport', 'listUsageFacets', 'listUsageRecords', 'testUsageExport']);
   });
 
   it('keeps a missing price absent', () => {

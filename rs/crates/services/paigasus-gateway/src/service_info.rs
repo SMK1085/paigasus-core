@@ -228,6 +228,8 @@ mod tests {
             let capabilities = Capabilities::from_config(&cfg);
             assert_eq!(capabilities.usage, advertised, "{usage} {top}");
             assert_eq!(capabilities.enabled().contains(&Capability::GatewayUsage), advertised);
+            // SMA-1179: the two export calls are stubs, so the capability is never there.
+            assert!(!capabilities.enabled().contains(&Capability::GatewayUsageExport), "{usage} {top}");
         }
     }
 

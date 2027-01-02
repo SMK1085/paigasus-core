@@ -500,6 +500,64 @@ pub mod usage_service_client {
                 );
             self.inner.unary(req, path, codec).await
         }
+        pub async fn get_usage_export_status(
+            &mut self,
+            request: impl tonic::IntoRequest<super::GetUsageExportStatusRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::GetUsageExportStatusResponse>,
+            tonic::Status,
+        > {
+            self.inner
+                .ready()
+                .await
+                .map_err(|e| {
+                    tonic::Status::unknown(
+                        format!("Service was not ready: {}", e.into()),
+                    )
+                })?;
+            let codec = tonic_prost::ProstCodec::default();
+            let path = http::uri::PathAndQuery::from_static(
+                "/paigasus.gateway.v1.UsageService/GetUsageExportStatus",
+            );
+            let mut req = request.into_request();
+            req.extensions_mut()
+                .insert(
+                    GrpcMethod::new(
+                        "paigasus.gateway.v1.UsageService",
+                        "GetUsageExportStatus",
+                    ),
+                );
+            self.inner.unary(req, path, codec).await
+        }
+        pub async fn test_usage_export(
+            &mut self,
+            request: impl tonic::IntoRequest<super::TestUsageExportRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::TestUsageExportResponse>,
+            tonic::Status,
+        > {
+            self.inner
+                .ready()
+                .await
+                .map_err(|e| {
+                    tonic::Status::unknown(
+                        format!("Service was not ready: {}", e.into()),
+                    )
+                })?;
+            let codec = tonic_prost::ProstCodec::default();
+            let path = http::uri::PathAndQuery::from_static(
+                "/paigasus.gateway.v1.UsageService/TestUsageExport",
+            );
+            let mut req = request.into_request();
+            req.extensions_mut()
+                .insert(
+                    GrpcMethod::new(
+                        "paigasus.gateway.v1.UsageService",
+                        "TestUsageExport",
+                    ),
+                );
+            self.inner.unary(req, path, codec).await
+        }
     }
 }
 /// Generated server implementations.
@@ -541,6 +599,20 @@ pub mod usage_service_server {
             request: tonic::Request<super::GetUsageRecordRequest>,
         ) -> std::result::Result<
             tonic::Response<super::GetUsageRecordResponse>,
+            tonic::Status,
+        >;
+        async fn get_usage_export_status(
+            &self,
+            request: tonic::Request<super::GetUsageExportStatusRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::GetUsageExportStatusResponse>,
+            tonic::Status,
+        >;
+        async fn test_usage_export(
+            &self,
+            request: tonic::Request<super::TestUsageExportRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::TestUsageExportResponse>,
             tonic::Status,
         >;
     }
@@ -787,6 +859,101 @@ pub mod usage_service_server {
                     let inner = self.inner.clone();
                     let fut = async move {
                         let method = GetUsageRecordSvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                }
+                "/paigasus.gateway.v1.UsageService/GetUsageExportStatus" => {
+                    #[allow(non_camel_case_types)]
+                    struct GetUsageExportStatusSvc<T: UsageService>(pub Arc<T>);
+                    impl<
+                        T: UsageService,
+                    > tonic::server::UnaryService<super::GetUsageExportStatusRequest>
+                    for GetUsageExportStatusSvc<T> {
+                        type Response = super::GetUsageExportStatusResponse;
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<super::GetUsageExportStatusRequest>,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as UsageService>::get_usage_export_status(
+                                        &inner,
+                                        request,
+                                    )
+                                    .await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings = self.accept_compression_encodings;
+                    let send_compression_encodings = self.send_compression_encodings;
+                    let max_decoding_message_size = self.max_decoding_message_size;
+                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = GetUsageExportStatusSvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                }
+                "/paigasus.gateway.v1.UsageService/TestUsageExport" => {
+                    #[allow(non_camel_case_types)]
+                    struct TestUsageExportSvc<T: UsageService>(pub Arc<T>);
+                    impl<
+                        T: UsageService,
+                    > tonic::server::UnaryService<super::TestUsageExportRequest>
+                    for TestUsageExportSvc<T> {
+                        type Response = super::TestUsageExportResponse;
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<super::TestUsageExportRequest>,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as UsageService>::test_usage_export(&inner, request)
+                                    .await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings = self.accept_compression_encodings;
+                    let send_compression_encodings = self.send_compression_encodings;
+                    let max_decoding_message_size = self.max_decoding_message_size;
+                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = TestUsageExportSvc(inner);
                         let codec = tonic_prost::ProstCodec::default();
                         let mut grpc = tonic::server::Grpc::new(codec)
                             .apply_compression_config(

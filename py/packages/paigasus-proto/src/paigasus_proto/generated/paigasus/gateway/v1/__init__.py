@@ -30,6 +30,8 @@ __all__ = (
     "DecisionSide",
     "Finding",
     "FindingSeverity",
+    "GetUsageExportStatusRequest",
+    "GetUsageExportStatusResponse",
     "GetUsageRecordRequest",
     "GetUsageRecordResponse",
     "GetUsageReportRequest",
@@ -43,6 +45,8 @@ __all__ = (
     "PolicyRef",
     "Prevention",
     "RequestAction",
+    "TestUsageExportRequest",
+    "TestUsageExportResponse",
     "ToolDecisionEvent",
     "ToolRef",
     "UsageBreakdown",
@@ -51,6 +55,8 @@ __all__ = (
     "UsageBucket",
     "UsageCalls",
     "UsageDimension",
+    "UsageExportFailure",
+    "UsageExportTestOutcome",
     "UsageFacet",
     "UsageFilter",
     "UsageKind",
@@ -992,6 +998,108 @@ class UsageDimension(betterproto2.Enum):
         }
 
 
+class UsageExportFailure(betterproto2.Enum):
+    """
+    Why the last send to an export target failed. No value holds a text of the other server.
+    """
+
+    UNSPECIFIED = 0
+    """
+    No failure.
+    """
+
+    KEY_REFUSED = 1
+
+    ADDRESS_REFUSED = 2
+
+    NOT_REACHABLE = 3
+
+    SERVER_ERROR = 4
+
+    KEY_NOT_READABLE = 5
+
+    REJECTED = 6
+    """
+    A 4xx answer that is not about the key, for example 404 for a wrong path.
+    """
+
+    RATE_LIMITED = 7
+
+    @classmethod
+    def betterproto_value_to_renamed_proto_names(cls) -> dict[int, str]:
+        return {
+            0: "USAGE_EXPORT_FAILURE_UNSPECIFIED",
+            1: "USAGE_EXPORT_FAILURE_KEY_REFUSED",
+            2: "USAGE_EXPORT_FAILURE_ADDRESS_REFUSED",
+            3: "USAGE_EXPORT_FAILURE_NOT_REACHABLE",
+            4: "USAGE_EXPORT_FAILURE_SERVER_ERROR",
+            5: "USAGE_EXPORT_FAILURE_KEY_NOT_READABLE",
+            6: "USAGE_EXPORT_FAILURE_REJECTED",
+            7: "USAGE_EXPORT_FAILURE_RATE_LIMITED",
+        }
+
+    @classmethod
+    def betterproto_renamed_proto_names_to_value(cls) -> dict[str, int]:
+        return {
+            "USAGE_EXPORT_FAILURE_UNSPECIFIED": 0,
+            "USAGE_EXPORT_FAILURE_KEY_REFUSED": 1,
+            "USAGE_EXPORT_FAILURE_ADDRESS_REFUSED": 2,
+            "USAGE_EXPORT_FAILURE_NOT_REACHABLE": 3,
+            "USAGE_EXPORT_FAILURE_SERVER_ERROR": 4,
+            "USAGE_EXPORT_FAILURE_KEY_NOT_READABLE": 5,
+            "USAGE_EXPORT_FAILURE_REJECTED": 6,
+            "USAGE_EXPORT_FAILURE_RATE_LIMITED": 7,
+        }
+
+
+class UsageExportTestOutcome(betterproto2.Enum):
+    """
+    The result of a test of an export target. "No target" is an error of the call, not an outcome.
+    """
+
+    UNSPECIFIED = 0
+
+    ACCEPTED = 1
+
+    KEY_REFUSED = 2
+
+    ADDRESS_REFUSED = 3
+
+    NOT_REACHABLE = 4
+
+    SERVER_ERROR = 5
+
+    KEY_NOT_READABLE = 6
+
+    REJECTED = 7
+
+    @classmethod
+    def betterproto_value_to_renamed_proto_names(cls) -> dict[int, str]:
+        return {
+            0: "USAGE_EXPORT_TEST_OUTCOME_UNSPECIFIED",
+            1: "USAGE_EXPORT_TEST_OUTCOME_ACCEPTED",
+            2: "USAGE_EXPORT_TEST_OUTCOME_KEY_REFUSED",
+            3: "USAGE_EXPORT_TEST_OUTCOME_ADDRESS_REFUSED",
+            4: "USAGE_EXPORT_TEST_OUTCOME_NOT_REACHABLE",
+            5: "USAGE_EXPORT_TEST_OUTCOME_SERVER_ERROR",
+            6: "USAGE_EXPORT_TEST_OUTCOME_KEY_NOT_READABLE",
+            7: "USAGE_EXPORT_TEST_OUTCOME_REJECTED",
+        }
+
+    @classmethod
+    def betterproto_renamed_proto_names_to_value(cls) -> dict[str, int]:
+        return {
+            "USAGE_EXPORT_TEST_OUTCOME_UNSPECIFIED": 0,
+            "USAGE_EXPORT_TEST_OUTCOME_ACCEPTED": 1,
+            "USAGE_EXPORT_TEST_OUTCOME_KEY_REFUSED": 2,
+            "USAGE_EXPORT_TEST_OUTCOME_ADDRESS_REFUSED": 3,
+            "USAGE_EXPORT_TEST_OUTCOME_NOT_REACHABLE": 4,
+            "USAGE_EXPORT_TEST_OUTCOME_SERVER_ERROR": 5,
+            "USAGE_EXPORT_TEST_OUTCOME_KEY_NOT_READABLE": 6,
+            "USAGE_EXPORT_TEST_OUTCOME_REJECTED": 7,
+        }
+
+
 class UsageKind(betterproto2.Enum):
     UNSPECIFIED = 0
 
@@ -1542,6 +1650,55 @@ default_message_pool.register_message("paigasus.gateway.v1", "Finding", Finding)
 
 
 @dataclass(eq=False, repr=False)
+class GetUsageExportStatusRequest(betterproto2.Message):
+    org_prn: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
+
+
+default_message_pool.register_message(
+    "paigasus.gateway.v1", "GetUsageExportStatusRequest", GetUsageExportStatusRequest
+)
+
+
+@dataclass(eq=False, repr=False)
+class GetUsageExportStatusResponse(betterproto2.Message):
+    """
+    A reader compares the status with the target of IAM. With an empty or another `target_id` there
+    is no status. With the same `target_id` and an older `generation` the status is from before the
+    last change of the stored key. A reseal also increases the generation, so "older" can also mean a
+    key rotation with the same secret.
+    """
+
+    target_id: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
+
+    generation: "int" = betterproto2.field(2, betterproto2.TYPE_INT64)
+
+    last_success_at: "datetime.datetime | None" = betterproto2.field(
+        3,
+        betterproto2.TYPE_MESSAGE,
+        unwrap=lambda: ___google__protobuf__.Timestamp,
+        optional=True,
+    )
+
+    last_failure: "UsageExportFailure" = betterproto2.field(
+        4, betterproto2.TYPE_ENUM, default_factory=lambda: UsageExportFailure(0)
+    )
+
+    last_failure_at: "datetime.datetime | None" = betterproto2.field(
+        5,
+        betterproto2.TYPE_MESSAGE,
+        unwrap=lambda: ___google__protobuf__.Timestamp,
+        optional=True,
+    )
+
+    lost_records_24h: "int" = betterproto2.field(6, betterproto2.TYPE_INT64)
+
+
+default_message_pool.register_message(
+    "paigasus.gateway.v1", "GetUsageExportStatusResponse", GetUsageExportStatusResponse
+)
+
+
+@dataclass(eq=False, repr=False)
 class GetUsageRecordRequest(betterproto2.Message):
     scope_prn: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
 
@@ -1837,6 +1994,35 @@ class PolicyRef(betterproto2.Message):
 
 
 default_message_pool.register_message("paigasus.gateway.v1", "PolicyRef", PolicyRef)
+
+
+@dataclass(eq=False, repr=False)
+class TestUsageExportRequest(betterproto2.Message):
+    org_prn: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
+
+
+default_message_pool.register_message(
+    "paigasus.gateway.v1", "TestUsageExportRequest", TestUsageExportRequest
+)
+
+
+@dataclass(eq=False, repr=False)
+class TestUsageExportResponse(betterproto2.Message):
+    outcome: "UsageExportTestOutcome" = betterproto2.field(
+        1, betterproto2.TYPE_ENUM, default_factory=lambda: UsageExportTestOutcome(0)
+    )
+
+    target_id: "str" = betterproto2.field(2, betterproto2.TYPE_STRING)
+    """
+    The target and the generation that the test used.
+    """
+
+    generation: "int" = betterproto2.field(3, betterproto2.TYPE_INT64)
+
+
+default_message_pool.register_message(
+    "paigasus.gateway.v1", "TestUsageExportResponse", TestUsageExportResponse
+)
 
 
 @dataclass(eq=False, repr=False)
@@ -2359,6 +2545,9 @@ class UsageServiceStub(betterproto2_grpclib.ServiceStub):
       iam-unavailable, store-unavailable                              UNAVAILABLE
       internal                                                        INTERNAL
     GetUsageRecord also answers usage-record-not-found (NOT_FOUND).
+    GetUsageExportStatus and TestUsageExport also answer capability-disabled (UNIMPLEMENTED), with the
+    metadata `capability` = "gateway.usage.export". Today both answer only that, to each caller: the
+    gateway reads no credential, no store and no answer of IAM for them.
     """
 
     async def get_usage_report(
@@ -2428,6 +2617,49 @@ class UsageServiceStub(betterproto2_grpclib.ServiceStub):
             "/paigasus.gateway.v1.UsageService/GetUsageRecord",
             message,
             GetUsageRecordResponse,
+            timeout=timeout,
+            deadline=deadline,
+            metadata=metadata,
+        )
+
+    async def get_usage_export_status(
+        self,
+        message: "GetUsageExportStatusRequest",
+        *,
+        timeout: "float | None" = None,
+        deadline: "Deadline | None" = None,
+        metadata: "MetadataLike | None" = None,
+    ) -> "GetUsageExportStatusResponse":
+        """
+        The state of the export of the usage records of one organization to its own target.
+        """
+
+        return await self._unary_unary(
+            "/paigasus.gateway.v1.UsageService/GetUsageExportStatus",
+            message,
+            GetUsageExportStatusResponse,
+            timeout=timeout,
+            deadline=deadline,
+            metadata=metadata,
+        )
+
+    async def test_usage_export(
+        self,
+        message: "TestUsageExportRequest",
+        *,
+        timeout: "float | None" = None,
+        deadline: "Deadline | None" = None,
+        metadata: "MetadataLike | None" = None,
+    ) -> "TestUsageExportResponse":
+        """
+        Sends one test to the stored target of the organization. It needs a signed-in person: an API
+        key cannot start it. A disabled target has no route, so nobody can test it.
+        """
+
+        return await self._unary_unary(
+            "/paigasus.gateway.v1.UsageService/TestUsageExport",
+            message,
+            TestUsageExportResponse,
             timeout=timeout,
             deadline=deadline,
             metadata=metadata,

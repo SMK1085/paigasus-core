@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! The gRPC answer of each failure of a usage read (SMA-1158): a code, a fixed message and a
+//! The gRPC answer of each failure of a usage read (SMA-1158), and of a call that is off: a code, a fixed message and a
 //! `google.rpc.ErrorInfo` of the gateway domain. No part holds a value of the request, of IAM or of
 //! the database.
 
@@ -8,7 +8,7 @@ use std::collections::HashMap;
 
 use paigasus_observability::correlation::Retryable;
 use paigasus_proto::error::GATEWAY_DOMAIN;
-use paigasus_proto::paigasus::common::v1::ErrorReason;
+use paigasus_proto::paigasus::common::v1::{Capability, ErrorReason};
 use tonic::{Code, Status};
 use tonic_types::{ErrorDetails, StatusExt};
 
@@ -32,19 +32,25 @@ fn message(reason: ErrorReason, retryable: Retryable) -> &'static str {
         ErrorReason::IamUnavailable => "The authorization service is not available.",
         ErrorReason::StoreUnavailable if retryable == Retryable::No => TOO_SLOW,
         ErrorReason::StoreUnavailable => "The usage store is not available.",
+        ErrorReason::CapabilityDisabled => "This function is not enabled on this gateway.",
         _ => "An internal error occurred.",
     }
 }
 
 fn build(reason: ErrorReason, code: Code, field: Option<&'static str>, retryable: Retryable) -> Status {
+    build_with(reason, code, field.map(|field| ("field", field.to_owned())), retryable)
+}
+
+/// `extra` is one more entry of the metadata.
+fn build_with(reason: ErrorReason, code: Code, extra: Option<(&'static str, String)>, retryable: Retryable) -> Status {
     let wire = reason.as_wire_reason().unwrap_or_default();
     let mut metadata = HashMap::from([("retryable".to_owned(), retryable.as_wire().to_owned())]);
     if let Some(ids) = paigasus_observability::current_ids() {
         metadata.insert("request_id".to_owned(), ids.request_id.to_string());
         metadata.insert("correlation_id".to_owned(), ids.correlation_id.to_string());
     }
-    if let Some(field) = field {
-        metadata.insert("field".to_owned(), field.to_owned());
+    if let Some((key, value)) = extra {
+        metadata.insert(key.to_owned(), value);
     }
     Status::with_error_details(code, message(reason, retryable), ErrorDetails::with_error_info(wire, &*GATEWAY_DOMAIN, metadata))
 }
@@ -55,6 +61,14 @@ fn build(reason: ErrorReason, code: Code, field: Option<&'static str>, retryable
 pub fn usage_status(reason: ErrorReason, code: Code, field: Option<&'static str>, retryable: bool) -> Status {
     let retryable = if retryable { Retryable::Yes } else { Retryable::No };
     build(reason, code, field, retryable)
+}
+
+/// `capability-disabled` (UNIMPLEMENTED) for a call of `capability`, which is off. A retry does not
+/// help.
+#[must_use]
+pub fn capability_disabled(capability: Capability) -> Status {
+    let key = capability.as_wire_key().unwrap_or_default();
+    build_with(ErrorReason::CapabilityDisabled, Code::Unimplemented, Some(("capability", key)), Retryable::No)
 }
 
 /// `usage-request-invalid` with the name of the field.
