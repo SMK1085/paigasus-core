@@ -200,8 +200,9 @@ for a connect failure, or for a call that ended before the request left.
 - The organization, team, project, API key, request ID and correlation ID are those of the request
   that caused the call. "Parent call" names the record of that request.
 - There is no person. So a member who reads only their own calls sees no system call.
-- The model is `judge.model`, with no control character and at most 256 characters. The provider is
-  `openai_compatible`.
+- The model is `judge.model`, with no control character. A name above 128 bytes is recorded cut to
+  128 bytes, between two characters. This is the limit of the model filter. The judge itself gets
+  the full name. The provider is `openai_compatible`.
 - There is no price and no cost. The price status is "no price", or "no tokens".
 - The result is `succeeded` for a verdict, and also for a block verdict. It is `gateway_error` for
   an answer that is no verdict or a refusal. It is `upstream_error` for a time limit, a transport

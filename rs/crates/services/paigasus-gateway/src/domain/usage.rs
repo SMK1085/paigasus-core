@@ -193,6 +193,25 @@ pub trait UsageBackend: Send + Sync {
     async fn write_losses(&self, batch: Uuid, losses: &[UsageLoss]) -> Result<(), UsageBackendError>;
 }
 
+/// The longest model name of a record and of the read filter `filter.model_name`, in bytes. A name
+/// that the writer keeps must pass the filter, so that a model of the facet list can be selected.
+pub const MAX_MODEL_NAME: usize = 128;
+
+/// `judge.model` for a record: no control character, and cut at [`MAX_MODEL_NAME`] bytes on a
+/// character boundary. The rule of the model registry does not apply: a judge name can start with
+/// `@`. The config has no length limit for the name, so that no gateway stops at a start for it.
+#[must_use]
+pub fn clean_judge_name(name: &str) -> String {
+    let mut out = String::new();
+    for c in name.chars().filter(|c| !c.is_control()) {
+        if out.len() + c.len_utf8() > MAX_MODEL_NAME {
+            break;
+        }
+        out.push(c);
+    }
+    out
+}
+
 /// The model name of a client. A name that the model registry accepts (ASCII letters, digits and
 /// `._:/@-`, a letter or digit first, at most 128 bytes) stays, so that the Logs page can show a
 /// wrong name. Of any other text nothing stays: no model can have such a name. The error message

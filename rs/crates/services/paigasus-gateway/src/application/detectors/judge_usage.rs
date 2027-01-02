@@ -20,11 +20,8 @@ use paigasus_kernel::mint_uuid7;
 
 use crate::application::request_meter::UsageCapture;
 use crate::domain::judge::{JudgeError, JudgeFailure, JudgeUsed, SendMark, TokenUsage};
-use crate::domain::usage::{TokenCounts, UsageKind, UsageOutcome, UsageRecord, UsageSink, UsageSource};
+use crate::domain::usage::{TokenCounts, UsageKind, UsageOutcome, UsageRecord, UsageSink, UsageSource, clean_judge_name};
 use crate::domain::usage_cost::{CostStatus, cost_of};
-
-/// The longest model name of a judge record, in characters.
-const MAX_NAME_CHARS: usize = 256;
 
 /// What the call gave: its result, where the token numbers come from, and the numbers.
 type Ended = (UsageOutcome, UsageSource, TokenCounts);
@@ -177,12 +174,6 @@ impl Drop for JudgeDraft {
             tracing::error!("the usage sink panicked; one record is lost");
         }
     }
-}
-
-/// `judge.model` for a record: no control character, at most [`MAX_NAME_CHARS`] characters. The
-/// rule of the model registry does not apply: a judge name can start with `@`.
-fn clean_judge_name(name: &str) -> String {
-    name.chars().filter(|c| !c.is_control()).take(MAX_NAME_CHARS).collect()
 }
 
 #[cfg(test)]
@@ -900,6 +891,8 @@ mod tests {
     fn a_judge_name_is_kept() {
         assert_eq!(clean_judge_name("@cf/model"), "@cf/model");
         assert_eq!(clean_judge_name("gpt\n-4\u{7}o"), "gpt-4o");
-        assert_eq!(clean_judge_name(&"é".repeat(300)), "é".repeat(256));
+        assert_eq!(clean_judge_name(&"é".repeat(300)), "é".repeat(64));
+        // The cut does not split a character: 1 byte and 63 characters of 2 bytes are 127 bytes.
+        assert_eq!(clean_judge_name(&format!("a{}", "é".repeat(100))), format!("a{}", "é".repeat(63)));
     }
 }
