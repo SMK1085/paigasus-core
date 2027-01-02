@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! The command `paigasus-gateway model-credentials reseal` (SMA-994 § 5.5, SMA-1045 § 8.1): the clients
-//! of IAM and of the agent host behind the port [`ResealStore`], and [`run`], which reads the
-//! configuration, the keys and the tokens.
+//! of IAM (the model credentials and the usage export targets) and of the agent host behind the port
+//! [`ResealStore`], and [`run`], which reads the configuration, the keys and the tokens.
 //!
 //! The operator removes the old private key when the command exits with 0. So these clients drop no
 //! row: a row that a client cannot read is a [`BadRow`]. A cursor or a key id that it cannot read is
@@ -26,6 +26,7 @@ use paigasus_proto::paigasus::agents::v1::external_agent_service_client::Externa
 use paigasus_proto::paigasus::common::v1::ErrorReason;
 use paigasus_proto::paigasus::iam::v1 as pb;
 use paigasus_proto::paigasus::iam::v1::model_service_client::ModelServiceClient;
+use paigasus_proto::paigasus::iam::v1::usage_export_service_client::UsageExportServiceClient;
 use tokio::io::AsyncRead;
 use tonic::metadata::{Ascii, MetadataValue};
 use tonic::transport::Channel;
@@ -38,8 +39,8 @@ use crate::adapters::model_source::iam::provider_of;
 use crate::adapters::policy_source::iam::{MAX_CREDENTIAL_BYTES, bearer_from, bearer_of, read_secret, read_service_bearer};
 use crate::adapters::upstream::build_extra_ca_client;
 use crate::application::model_reseal::{
-    AGENT_STORE, AgentArgs, AgentCandidate, AgentPart, BadRow, Candidate, Exit, MODEL_STORE, Page, ResealArgs, ResealStore, Stop, StoreExit, StoreText, TokenSource, USAGE, Written, agent_row_name,
-    combined, model_row_name, parse_args, reseal, split_stdin_tokens,
+    AGENT_STORE, AgentArgs, AgentCandidate, AgentPart, BadRow, Candidate, Exit, MODEL_STORE, Page, ResealArgs, ResealStore, Stop, StoreExit, StoreText, TokenSource, USAGE, USAGE_EXPORT_STORE,
+    UsageExportCandidate, Written, agent_row_name, combined, model_row_name, parse_args, reseal, split_stdin_tokens, usage_export_row_name,
 };
 use crate::config::{GatewayConfig, IamTlsConfig};
 
@@ -51,6 +52,8 @@ const RETRY_WAIT: Duration = Duration::from_millis(500);
 /// The names of the two calls that write.
 const RESEAL: &str = "ResealModelCredential";
 const AGENT_RESEAL: &str = "ResealExternalAgentCredential";
+const USAGE_EXPORT_LIST: &str = "ListUsageExportResealCandidates";
+const USAGE_EXPORT_RESEAL: &str = "ResealUsageExportTarget";
 
 const IAM_TOKEN: &str = "--iam-credential-file";
 const AGENT_TOKEN: &str = "--agent-host-credential-file";
@@ -68,6 +71,7 @@ struct Link<C> {
 }
 
 type IamReseal = Link<ModelServiceClient<Channel>>;
+type UsageExportReseal = Link<UsageExportServiceClient<Channel>>;
 type AgentReseal = Link<ExternalAgentServiceClient<Channel>>;
 
 impl<C: Clone> Link<C> {
@@ -109,8 +113,8 @@ impl ResealStore for IamReseal {
         let message = pb::ListResealCandidatesRequest {
             cursor: cursor.map(|c| c.to_string()).unwrap_or_default(),
             limit: 0,
-            // The command does not reseal the usage export targets yet.
-            reseals_usage_export: false,
+            // The command reseals them too, so IAM adds no marker row.
+            reseals_usage_export: true,
         };
         let sent = self.call(message, |mut client, request| async move { client.list_reseal_candidates(request).await }).await;
         page_of(sent.map_err(|status| iam_stop("ListResealCandidates", &status))?)
@@ -132,6 +136,44 @@ impl ResealStore for IamReseal {
                 (Code::Aborted, Some(ErrorReason::ModelCredentialChanged)) => Ok(Written::Changed),
                 (Code::NotFound, Some(ErrorReason::ModelCredentialNotFound)) => Ok(Written::Gone),
                 _ => Err(iam_stop(RESEAL, &status)),
+            },
+        }
+    }
+}
+
+#[async_trait]
+impl ResealStore for UsageExportReseal {
+    type Row = UsageExportCandidate;
+
+    fn text(&self) -> StoreText {
+        USAGE_EXPORT_STORE
+    }
+
+    async fn list(&self, cursor: Option<Uuid>) -> Result<Page<UsageExportCandidate>, Stop> {
+        let message = pb::ListUsageExportResealCandidatesRequest {
+            cursor: cursor.map(|c| c.to_string()).unwrap_or_default(),
+            limit: 0,
+        };
+        let sent = self.call(message, |mut client, request| async move { client.list_usage_export_reseal_candidates(request).await }).await;
+        usage_export_page_of(sent.map_err(|status| iam_stop(USAGE_EXPORT_LIST, &status))?)
+    }
+
+    async fn reseal(&self, c: &UsageExportCandidate, expected_key: KeyId, blob: Vec<u8>) -> Result<Written, Stop> {
+        let message = pb::ResealUsageExportTargetRequest {
+            org_prn: c.org_prn.clone(),
+            target_id: c.target_id.to_string(),
+            expected_generation: c.generation,
+            expected_key_id: expected_key.as_bytes().to_vec().into(),
+            sealed_blob: blob.into(),
+        };
+        let sent = self.call(message, |mut client, request| async move { client.reseal_usage_export_target(request).await }).await;
+        match sent {
+            Ok(answer) if Some(answer.generation) == c.generation.checked_add(1) => Ok(Written::Resealed),
+            Ok(_) => Err(bad_generation(USAGE_EXPORT_STORE.service, USAGE_EXPORT_RESEAL)),
+            Err(status) => match (status.code(), known_reason(&status, &IAM_DOMAIN)) {
+                (Code::Aborted, Some(ErrorReason::UsageExportTargetChanged)) => Ok(Written::Changed),
+                (Code::NotFound, Some(ErrorReason::UsageExportTargetNotFound)) => Ok(Written::Gone),
+                _ => Err(iam_stop(USAGE_EXPORT_RESEAL, &status)),
             },
         }
     }
@@ -193,8 +235,11 @@ fn iam_stop(call: &str, status: &Status) -> Stop {
     let hint = match (status.code(), known_reason(status, &IAM_DOMAIN)) {
         (Code::Unimplemented, Some(ErrorReason::CapabilityDisabled)) => ": the capability iam.models is off in IAM",
         (Code::Unimplemented, _) if reason_quiet(status, &IAM_DOMAIN).is_none() => ": IAM is too old and does not have this call",
-        // Only this call sends a blob, so only here can the recipient key be the cause.
+        // Only a write sends a blob, so only there can the recipient key be the cause.
         (Code::InvalidArgument, Some(ErrorReason::ModelFieldInvalid)) if call == RESEAL => ": IAM can have another recipient key",
+        (Code::InvalidArgument, Some(ErrorReason::UsageExportFieldInvalid)) if call == USAGE_EXPORT_RESEAL => ": IAM can have another recipient key",
+        // The export calls need a role of their own (SMA-1178).
+        (Code::PermissionDenied, Some(ErrorReason::Forbidden)) if call == USAGE_EXPORT_LIST || call == USAGE_EXPORT_RESEAL => ": the account needs the role usage_export_resealer at Root",
         _ => "",
     };
     stop("IAM", call, status, &IAM_DOMAIN, hint)
@@ -243,6 +288,41 @@ fn page_of(answer: pb::ListResealCandidatesResponse) -> Result<Page<Candidate>, 
         next: cursor_of(MODEL_STORE.service, &answer.next_cursor)?,
         rows: answer.candidates.into_iter().map(row_of).collect(),
     })
+}
+
+fn usage_export_page_of(answer: pb::ListUsageExportResealCandidatesResponse) -> Result<Page<UsageExportCandidate>, Stop> {
+    Ok(Page {
+        recipient: Some(recipient_of(USAGE_EXPORT_STORE.service, &answer.recipient_key_id)?),
+        next: cursor_of(USAGE_EXPORT_STORE.service, &answer.next_cursor)?,
+        rows: answer.candidates.into_iter().map(usage_export_row_of).collect(),
+    })
+}
+
+/// The candidate of one usage export target. A row with an unset `backend` is a failed row, and
+/// never a skipped one: the command cannot build its AAD.
+fn usage_export_row_of(row: pb::UsageExportRoute) -> Result<UsageExportCandidate, BadRow> {
+    let settings = row.settings.and_then(|s| s.backend.map(|backend| (s.endpoint, backend)));
+    match (organization_of(&row.org_prn), Uuid::try_parse(&row.target_id), settings, row.sealed) {
+        (Some(org), Ok(target_id), Some((endpoint, pb::usage_export_settings::Backend::Langfuse(langfuse))), Some(sealed)) if !endpoint.is_empty() => Ok(UsageExportCandidate {
+            org_prn: row.org_prn,
+            org,
+            target_id,
+            endpoint,
+            kind: "langfuse",
+            public_ref: Some(langfuse.public_key),
+            generation: row.generation,
+            blob: sealed.blob.to_vec(),
+        }),
+        _ => Err(BadRow {
+            name: usage_export_row_name(&row.org_prn),
+        }),
+    }
+}
+
+/// The id of an organization PRN.
+fn organization_of(text: &str) -> Option<Uuid> {
+    let prn = Prn::parse(text).ok().filter(|p| p.service() == "iam" && p.resource_type() == "organization")?;
+    Some(prn.resource_id())
 }
 
 fn agent_page_of(answer: agents_pb::ListExternalAgentCredentialsToResealResponse) -> Result<Page<AgentCandidate>, Stop> {
@@ -322,7 +402,13 @@ pub async fn run(args: Vec<String>, stdin: impl AsyncRead + Unpin, out: &mut (dy
             return Exit::BadArgs;
         }
     };
-    let Connected { iam, agents, ring, target } = match connect(&args, stdin).await {
+    let Connected {
+        iam,
+        usage_exports,
+        agents,
+        ring,
+        target,
+    } = match connect(&args, stdin).await {
         Ok(parts) => parts,
         Err(text) => {
             let _ = writeln!(err, "error: {text}");
@@ -346,7 +432,9 @@ pub async fn run(args: Vec<String>, stdin: impl AsyncRead + Unpin, out: &mut (dy
             part
         }
     };
-    combined(model, part)
+    // The order of the output: model credentials, external agent credentials, usage export targets.
+    let exports = reseal_store(&usage_exports, &ring, &target, args.dry_run, out, err).await;
+    combined(model, exports, part)
 }
 
 /// Run over one store and print its output block.
@@ -359,6 +447,8 @@ async fn reseal_store<S: ResealStore>(store: &S, ring: &KeyRing, target: &Recipi
 /// All that a run needs.
 struct Connected {
     iam: IamReseal,
+    /// The usage export targets: the channel and the token of `iam`.
+    usage_exports: UsageExportReseal,
     /// `None` when the gateway has no `[agents.host]`.
     agents: Option<AgentReseal>,
     ring: KeyRing,
@@ -391,6 +481,11 @@ async fn connect(args: &ResealArgs, stdin: impl AsyncRead + Unpin) -> Result<Con
         check_ca("agents.host", &host.tls, host.call_timeout_ms)?;
     }
     let channel = build_channel(&config.iam).map_err(|_| "the connection settings of [iam] are not valid (the values are not shown)")?;
+    let usage_exports = Link {
+        client: UsageExportServiceClient::new(channel.clone()),
+        bearer: iam_bearer.clone(),
+        call_timeout: Duration::from_millis(config.iam.call_timeout_ms),
+    };
     let iam = Link {
         client: ModelServiceClient::new(channel),
         bearer: iam_bearer,
@@ -409,7 +504,13 @@ async fn connect(args: &ResealArgs, stdin: impl AsyncRead + Unpin) -> Result<Con
         }
         None => None,
     };
-    Ok(Connected { iam, agents, ring, target })
+    Ok(Connected {
+        iam,
+        usage_exports,
+        agents,
+        ring,
+        target,
+    })
 }
 
 /// Check the CA file of the link `table`. tonic takes a file with no certificate and then trusts nothing,

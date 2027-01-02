@@ -10,11 +10,14 @@ use std::collections::HashMap;
 use std::io::Write;
 use std::process::{Command, Stdio};
 
-use paigasus_model_seal::{AgentCredentialAad, CredentialAad, KeyId, KeyRing, ScopeRef, open, open_agent_credential, seal, seal_agent_credential};
+use paigasus_model_seal::{
+    AgentCredentialAad, CredentialAad, KeyId, KeyRing, ScopeRef, UsageExportAad, open, open_agent_credential, open_usage_export, seal, seal_agent_credential, seal_usage_export,
+};
 use paigasus_proto::paigasus::agents::v1 as agents_pb;
 use paigasus_proto::paigasus::iam::v1 as pb;
 use support::agent_host::{AgentResealCall, FakeAgentHost};
 use support::model_iam::{FakeModelIam, ResealCall, Scripted, org_prn, project_prn, team_prn};
+use support::usage_export_iam::FakeExportIam;
 use tempfile::TempDir;
 use tonic::{Code, Status};
 use tonic_types::{ErrorDetails, StatusExt};
@@ -32,6 +35,8 @@ const LONG_MS: u64 = 10_000;
 const OPERATOR: &str = "Bearer operator-token";
 const AGENT_OPERATOR: &str = "Bearer agent-operator-token";
 
+type ExportLists = Vec<Scripted<pb::ListUsageExportResealCandidatesResponse>>;
+type ExportWrites = Vec<Scripted<pb::ResealUsageExportTargetResponse>>;
 type Lists = Vec<Scripted<pb::ListResealCandidatesResponse>>;
 type Writes = Vec<Scripted<pb::ResealModelCredentialResponse>>;
 type AgentLists = Vec<Scripted<agents_pb::ListExternalAgentCredentialsToResealResponse>>;
@@ -125,6 +130,8 @@ struct Output {
 struct Env {
     dir: TempDir,
     iam: FakeModelIam,
+    /// The `UsageExportService` on the address of `iam`. It starts with an empty list.
+    exports: FakeExportIam,
     /// With it, the configuration has `[agents.host]`, and `[agents]` is off.
     host: Option<FakeAgentHost>,
     /// Holds the port of `http_addr`, so a command that opens the port fails.
@@ -149,9 +156,12 @@ impl Env {
     }
 
     async fn build(call_timeout_ms: u64, host: Option<FakeAgentHost>) -> Self {
+        let exports = FakeExportIam::default();
+        exports.script_lists(vec![export_list(vec![])]);
         let env = Self {
             dir: TempDir::new().expect("tempdir"),
-            iam: FakeModelIam::start().await,
+            iam: FakeModelIam::start_with(exports.routes()).await,
+            exports,
             host,
             _port: std::net::TcpListener::bind("127.0.0.1:0").expect("bind"),
         };
@@ -274,7 +284,7 @@ impl Env {
     /// The command ended with 1 before the first call, and stderr has `text`.
     fn assert_no_call(&self, out: &Output, text: &str) {
         assert_eq!((out.code, out.stdout.as_str()), (Some(1), ""), "{}", out.stderr);
-        assert_eq!((self.calls(), self.agent_calls()), ((0, 0), (0, 0)), "{}", out.stderr);
+        assert_eq!((self.calls(), self.agent_calls(), self.export_calls()), ((0, 0), (0, 0), (0, 0)), "{}", out.stderr);
         assert!(out.stderr.contains(text), "{}", out.stderr);
     }
 
@@ -289,6 +299,16 @@ impl Env {
     fn script(&self, lists: Lists, writes: Writes) {
         self.iam.script_reseal_lists(lists);
         self.iam.script_reseals(writes);
+    }
+
+    fn script_exports(&self, lists: ExportLists, writes: ExportWrites) {
+        self.exports.script_lists(lists);
+        self.exports.script_reseals(writes);
+    }
+
+    /// The numbers of list calls and write calls of the usage export targets.
+    fn export_calls(&self) -> (usize, usize) {
+        (self.exports.list_calls().len(), self.exports.reseal_calls().len())
     }
 
     /// The numbers of list calls and write calls.
@@ -317,14 +337,25 @@ fn old_keys(n: usize) -> String {
     format!("candidates at the start, for each old key id:\n  {}: {n}\n", key_id(OLD))
 }
 
-/// The stdout of a run with `--no-agent-host`: `model` is the summary of the model credentials.
-fn alone(model: &str) -> String {
-    format!("model credentials:\n{model}external agent credentials: not checked (--no-agent-host)\n")
+/// The third block of the stdout.
+fn export_block(summary: &str) -> String {
+    format!("usage export targets:\n{summary}")
 }
 
-/// The stdout of a run over the two stores.
+/// The third block of a write run with no export candidate.
+fn no_exports() -> String {
+    export_block(&summary(0, 0, 0, 0, "0"))
+}
+
+/// The stdout of a run with `--no-agent-host`: `model` is the summary of the model credentials,
+/// and no export target is a candidate.
+fn alone(model: &str) -> String {
+    format!("model credentials:\n{model}external agent credentials: not checked (--no-agent-host)\n{}", no_exports())
+}
+
+/// The stdout of a run over the stores with no export candidate.
 fn both(model: &str, agents: &str) -> String {
-    format!("model credentials:\n{model}external agent credentials:\n{agents}")
+    format!("model credentials:\n{model}external agent credentials:\n{agents}{}", no_exports())
 }
 
 const AGENT_URL: &str = "https://canary-agent.example/invocations";
@@ -419,7 +450,11 @@ async fn a_dry_run_over_grpc_writes_nothing() {
     env.script(vec![list(vec![org_row(1)])], vec![written(GENERATION + 1)]);
     let out = env.reseal(&["--dry-run"]).await;
     assert_eq!((out.code, out.stderr.as_str()), (Some(3), ""), "{}", out.stdout);
-    assert_eq!(out.stdout, alone(&format!("dry run: nothing was written\n{}{}", summary(0, 0, 0, 0, "1"), old_keys(1))));
+    let want = alone(&format!("dry run: nothing was written\n{}{}", summary(0, 0, 0, 0, "1"), old_keys(1)));
+    assert_eq!(
+        out.stdout,
+        want.replace(&no_exports(), &export_block(&format!("dry run: nothing was written\n{}", summary(0, 0, 0, 0, "0"))))
+    );
     assert_eq!(env.calls(), (1, 0));
 }
 
@@ -433,6 +468,12 @@ async fn the_summary_shows_the_target_key_of_a_run_to_the_old_key() {
         ..page(vec![], "")
     };
     env.script(vec![Scripted::Answer(old_iam)], vec![]);
+    let old_exports = pb::ListUsageExportResealCandidatesResponse {
+        recipient_key_id: key_id(OLD).as_bytes().to_vec().into(),
+        candidates: vec![],
+        next_cursor: String::new(),
+    };
+    env.script_exports(vec![Scripted::Answer(old_exports)], vec![]);
     let (to, token) = (key_id(OLD).to_hex(), env.path("token"));
     let args = ["model-credentials", "reseal", "--to-key-id", &to, "--iam-credential-file", &token, "--no-agent-host"];
     let out = env.command(&args, "").await;
@@ -992,7 +1033,12 @@ async fn without_an_agent_host_the_model_part_runs_and_the_exit_is_2() {
         assert_eq!((out.code, env.calls()), (Some(2), (2 * (n + 1), n + 1)), "{}", out.stderr);
         assert_eq!(
             out.stdout,
-            format!("model credentials:\n{}{}external agent credentials: not checked\n", summary(1, 0, 0, 0, "0"), old_keys(1))
+            format!(
+                "model credentials:\n{}{}external agent credentials: not checked\n{}",
+                summary(1, 0, 0, 0, "0"),
+                old_keys(1),
+                no_exports()
+            )
         );
         assert_eq!(
             out.stderr,
@@ -1139,7 +1185,8 @@ async fn a_dry_run_covers_both_stores() {
     assert_eq!((out.code, out.stderr.as_str()), (Some(3), ""), "{}", out.stdout);
     assert_eq!((env.calls(), env.agent_calls()), ((1, 0), (1, 0)));
     let (model, agents) = (summary(0, 0, 0, 0, "0"), summary(0, 0, 0, 0, "1") + &old_keys(1));
-    assert_eq!(out.stdout, both(&format!("{DRY}{model}"), &format!("{DRY}{agents}")));
+    let want = both(&format!("{DRY}{model}"), &format!("{DRY}{agents}"));
+    assert_eq!(out.stdout, want.replace(&no_exports(), &export_block(&format!("{DRY}{}", summary(0, 0, 0, 0, "0")))));
 }
 
 #[tokio::test]
@@ -1192,5 +1239,198 @@ async fn an_agent_answer_that_cannot_be_read_stops() {
         assert_eq!((out.code, env.agent_calls()), (Some(2), (1, 1)), "{}", out.stderr);
         assert!(out.stderr.contains("unexpected generation"), "{}", out.stderr);
         assert_eq!(out.stdout, both(&summary(0, 0, 0, 0, "0"), &(summary(0, 0, 0, 0, "unknown") + &old_keys(1))));
+    }
+}
+
+// --- the usage export targets (SMA-1178) ----------------------------------------------------------
+
+/// As received: the blob is bound to this text, with no change.
+const EXPORT_ENDPOINT: &str = "https://canary-lf.example/Base";
+const EXPORT_SECRET: &str = "canary-export-secret";
+const EXPORT_PUBLIC_KEY: &str = "pk-lf-1";
+
+fn export_aad(n: u128, generation: i64) -> UsageExportAad<'static> {
+    UsageExportAad {
+        org: Uuid::from_u128(n),
+        target_id: Uuid::from_u128(n + 1000),
+        generation,
+        kind: "langfuse",
+        endpoint: EXPORT_ENDPOINT,
+        public_ref: Some(EXPORT_PUBLIC_KEY),
+    }
+}
+
+/// The target of the organization `n`, sealed to the old key.
+fn export_row(n: u128) -> pb::UsageExportRoute {
+    let blob = seal_usage_export(ring(&[OLD]).public_key(&key_id(OLD)).expect("a key"), &export_aad(n, GENERATION), EXPORT_SECRET).expect("a seal");
+    pb::UsageExportRoute {
+        org_prn: org_prn(Uuid::from_u128(n)),
+        target_id: Uuid::from_u128(n + 1000).to_string(),
+        settings: Some(pb::UsageExportSettings {
+            endpoint: EXPORT_ENDPOINT.to_owned(),
+            backend: Some(pb::usage_export_settings::Backend::Langfuse(pb::LangfuseExportSettings {
+                public_key: EXPORT_PUBLIC_KEY.to_owned(),
+            })),
+        }),
+        generation: GENERATION,
+        sealed: Some(pb::SealedUsageExportSecret { blob: blob.into() }),
+    }
+}
+
+fn export_list(candidates: Vec<pb::UsageExportRoute>) -> Scripted<pb::ListUsageExportResealCandidatesResponse> {
+    Scripted::Answer(pb::ListUsageExportResealCandidatesResponse {
+        recipient_key_id: key_id(NEW).as_bytes().to_vec().into(),
+        candidates,
+        next_cursor: String::new(),
+    })
+}
+
+fn export_written(generation: i64) -> Scripted<pb::ResealUsageExportTargetResponse> {
+    Scripted::Answer(pb::ResealUsageExportTargetResponse { generation })
+}
+
+#[tokio::test]
+async fn a_run_reseals_the_export_targets() {
+    let env = Env::with_host().await;
+    env.script_exports(vec![export_list(vec![export_row(1), export_row(2)]), export_list(vec![])], vec![export_written(GENERATION + 1)]);
+    let out = env.reseal_both(&[]).await;
+    assert_eq!((out.code, out.stderr.as_str()), (Some(0), ""), "{}", out.stdout);
+    let zero = summary(0, 0, 0, 0, "0");
+    assert_eq!(
+        out.stdout,
+        format!(
+            "model credentials:\n{zero}external agent credentials:\n{zero}{}",
+            export_block(&(summary(2, 0, 0, 0, "0") + &old_keys(2)))
+        )
+    );
+    let flags = env.iam.reseals_usage_export();
+    assert!(!flags.is_empty() && flags.iter().all(|f| *f), "{flags:?}");
+
+    let authorizations = env.exports.list_calls().into_iter().map(|c| c.authorization);
+    let writes = env.exports.reseal_calls();
+    assert!(authorizations.chain(writes.iter().map(|c| c.authorization.clone())).all(|a| a.as_deref() == Some(OPERATOR)));
+    assert_eq!(writes.len(), 2);
+    for (n, call) in [1_u128, 2].into_iter().zip(&writes) {
+        let request = &call.request;
+        assert_eq!(request.org_prn, org_prn(Uuid::from_u128(n)));
+        assert_eq!(request.target_id, Uuid::from_u128(n + 1000).to_string());
+        assert_eq!(request.expected_generation, GENERATION);
+        assert_eq!(request.expected_key_id.as_ref(), key_id(OLD).as_bytes());
+        // Only the new key opens the new blob, with the generation plus 1 and the endpoint as received.
+        let secret = open_usage_export(&ring(&[NEW]), &export_aad(n, GENERATION + 1), &request.sealed_blob).expect("opens");
+        assert_eq!(secret.as_str(), EXPORT_SECRET);
+    }
+}
+
+#[tokio::test]
+async fn a_dry_run_writes_no_export_target() {
+    let env = Env::new().await;
+    env.script(vec![list(vec![])], vec![]);
+    env.script_exports(vec![export_list(vec![export_row(1)])], vec![export_written(GENERATION + 1)]);
+    let out = env.reseal(&["--dry-run"]).await;
+    assert_eq!((out.code, out.stderr.as_str()), (Some(3), ""), "{}", out.stdout);
+    let block = export_block(&format!("dry run: nothing was written\n{}{}", summary(0, 0, 0, 0, "1"), old_keys(1)));
+    assert!(out.stdout.ends_with(&block), "{}", out.stdout);
+    assert_eq!(env.export_calls(), (1, 0));
+}
+
+#[tokio::test]
+async fn a_missing_export_role_is_a_failure() {
+    let env = Env::with_host().await;
+    env.script(vec![list(vec![org_row(1)]), list(vec![])], vec![written(GENERATION + 1)]);
+    env.script_agents(vec![agent_list(vec![agent_row(11)]), agent_list(vec![])], vec![agent_written(GENERATION + 1)]);
+    env.script_exports(vec![fail(Code::PermissionDenied, Some("forbidden"))], vec![]);
+    let out = env.reseal_both(&[]).await;
+    assert_eq!((out.code, env.calls(), env.agent_calls(), env.export_calls()), (Some(2), (2, 1), (2, 1), (1, 0)), "{}", out.stderr);
+    assert!(out.stdout.ends_with(&export_block(&summary(0, 0, 0, 0, "unknown"))), "{}", out.stdout);
+    assert!(out.stderr.contains("the account needs the role usage_export_resealer at Root"), "{}", out.stderr);
+    assert!(out.stderr.contains("ListUsageExportResealCandidates failed with PermissionDenied (forbidden)"), "{}", out.stderr);
+}
+
+#[tokio::test]
+async fn an_iam_without_the_service_is_too_old() {
+    let env = Env::new().await;
+    env.script(vec![list(vec![])], vec![]);
+    // tonic answers `Unimplemented` with no reason for a service that it does not have.
+    env.script_exports(vec![Scripted::Fail(Status::unimplemented("canary-message"))], vec![]);
+    let out = env.reseal(&[]).await;
+    assert_eq!(out.code, Some(2), "{}", out.stderr);
+    assert!(out.stderr.contains("IAM is too old and does not have this call"), "{}", out.stderr);
+    assert!(out.stdout.ends_with(&export_block(&summary(0, 0, 0, 0, "unknown"))), "{}", out.stdout);
+}
+
+#[tokio::test]
+async fn an_export_row_with_no_backend_counts_as_failed() {
+    let env = Env::new().await;
+    env.script(vec![list(vec![])], vec![]);
+    let mut bad = export_row(1);
+    bad.settings.as_mut().expect("settings").backend = None;
+    env.script_exports(vec![export_list(vec![bad.clone()])], vec![]);
+    let out = env.reseal(&[]).await;
+    assert_eq!((out.code, env.export_calls()), (Some(3), (2, 0)), "{}", out.stderr);
+    assert!(out.stdout.ends_with(&export_block(&summary(0, 0, 0, 1, "1"))), "{}", out.stdout);
+    assert_eq!(out.stderr, format!("cannot read the usage export target of {}\n", bad.org_prn));
+}
+
+#[tokio::test]
+async fn another_recipient_key_gives_a_hint() {
+    let env = Env::new().await;
+    env.script(vec![list(vec![])], vec![]);
+    env.script_exports(vec![export_list(vec![export_row(1)])], vec![fail(Code::InvalidArgument, Some("usage-export-field-invalid"))]);
+    let out = env.reseal(&[]).await;
+    assert_eq!(out.code, Some(2), "{}", out.stderr);
+    assert!(out.stderr.contains("(usage-export-field-invalid): IAM can have another recipient key"), "{}", out.stderr);
+}
+
+#[tokio::test]
+async fn a_changed_and_a_removed_target_are_counted() {
+    let env = Env::new().await;
+    env.script(vec![list(vec![])], vec![]);
+    env.script_exports(
+        vec![export_list(vec![export_row(1), export_row(2)]), export_list(vec![])],
+        vec![fail(Code::Aborted, Some("usage-export-target-changed")), fail(Code::NotFound, Some("usage-export-target-not-found"))],
+    );
+    let out = env.reseal(&[]).await;
+    assert_eq!((out.code, env.export_calls()), (Some(0), (2, 2)), "{}", out.stderr);
+    assert!(out.stdout.ends_with(&export_block(&(summary(0, 1, 1, 0, "0") + &old_keys(2)))), "{}", out.stdout);
+}
+
+/// The marker row of IAM (SMA-1178) is no credential. The code that reads a model row did not
+/// change, so this is also what a command of an older release does.
+#[tokio::test]
+async fn the_marker_row_gives_exit_code_3() {
+    let marker = pb::ResealCandidate {
+        credential_id: "usage-export-targets".to_owned(),
+        scope_prn: "prn:pgs:iam:::root/00000000-0000-0000-0000-000000000000".to_owned(),
+        provider: pb::ModelProvider::Unspecified as i32,
+        base_url: None,
+        generation: 0,
+        sealed: None,
+    };
+    for more in [&["--dry-run"][..], &[]] {
+        let env = Env::new().await;
+        env.script(vec![list(vec![marker.clone()])], vec![]);
+        let out = env.reseal(more).await;
+        assert_eq!((out.code, env.calls().1), (Some(3), 0), "{}", out.stderr);
+        assert!(out.stderr.contains("cannot read the model credential usage-export-targets"), "{}", out.stderr);
+    }
+}
+
+#[tokio::test]
+async fn no_output_has_a_secret_an_endpoint_or_a_token() {
+    let env = Env::new().await;
+    env.script(vec![list(vec![])], vec![]);
+    let mut unopenable = export_row(2);
+    unopenable.generation = GENERATION + 3;
+    // `Env::command` refuses each output with "canary": the secret, the endpoint and the message
+    // of a status all have that word, and the tokens are on its list.
+    for (lists, writes) in [
+        (vec![export_list(vec![export_row(1), unopenable])], vec![export_written(GENERATION + 9)]),
+        (vec![export_list(vec![export_row(1)])], vec![fail(Code::Internal, None)]),
+    ] {
+        env.script_exports(lists, writes);
+        let out = env.reseal(&[]).await;
+        assert_eq!(out.code, Some(2), "{}", out.stderr);
+        assert!(!out.stderr.contains(EXPORT_PUBLIC_KEY), "{}", out.stderr);
     }
 }
