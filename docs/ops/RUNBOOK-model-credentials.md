@@ -1367,13 +1367,24 @@ of these are true:
 4. No run of step 6 used `--no-agent-host`. The only exception: no agent host exists. Then the
    second block is `external agent credentials: not checked (--no-agent-host)`.
 5. The IAM key check directly before this step showed `<new key id>`.
-6. 300 s passed after the last time that you wrote down in step 6. Then no gateway uses an old route
-   from its cache.
+6. 300 s passed after the last time that you wrote down in step 6, **and after that**, on **each**
+   gateway replica, `gateway_agent_routes_behind{kind="reseal"}` is 0 and
+   `gateway_agent_routes_verified_age_seconds` is below 90. Then no gateway uses an old route from
+   its cache. The 300 s are for the vendor keys. The first gauge counts the organizations whose agent
+   credentials the gateway must still load again. That has no time limit (SMA-1175). The second gauge
+   shows that the first one is current. Only the 300 s apply in these cases:
+   - The gateway has `[agents]` off, or it is too old to have the first gauge.
+   - The agent host has no change feed: `gateway_agent_route_pulls_total{result="unsupported"}`
+     increases.
 
 If one of them is not true, or if you are not sure, **stop** and keep the old key. The gateways work
 with the two keys. Then do this:
 
-- **Only condition 6 is not true:** wait until the 300 s are over.
+- **Only condition 6 is not true:** wait until the 300 s are over and the first gauge is 0. With many
+  organizations, this can take longer than 300 s. If the gauge does not go to 0, the gateway log line
+  `the agent routes could not be loaded` has the organization and the cause. If the second gauge is
+  too high, see [`RUNBOOK-external-agents.md`, "The metrics of the route
+  cache"](RUNBOOK-external-agents.md#the-metrics-of-the-route-cache).
 - **Condition 1 is not true:** give the new private key to this gateway. Do ["Add a missing private
   key to a gateway"](#add-a-missing-private-key-to-a-gateway) for the new key. Do not run the command
   of step 4 now: step 7 removed its accounts. If the boot log is no longer available, restart the
@@ -1383,7 +1394,7 @@ with the two keys. Then do this:
   precondition of step 2. If an agent host exists, also do the agent host pod check. Then do steps 3
   to 7 again, and look at this list again.
 
-Do step 8 directly after step 7 and after the wait of 300 s. If you stopped for longer, do the last
+Do step 8 directly after step 7, when condition 6 is true. If you stopped for longer, do the last
 point of this list first.
 
 `<old entry>` is the name of an **old** private key in the Secret and in the mount. In the example

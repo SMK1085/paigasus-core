@@ -950,6 +950,13 @@ For each agent that it leaves out, the host logs a warning and adds 1 to
 `agent_host_agent_routes_skipped_total`. A route with a credential holds the sealed blob and its
 generation. The host cannot open the blob.
 
+**Route changes for the gateway.** The gRPC call `ListAgentRouteChanges` of the same service returns the
+organizations whose routes changed after a cursor, over all organizations (SMA-1175). It has no REST route and
+needs the same IAM action at Root. One answer has at most 5000 organizations. A gateway calls it each 30 s and
+then loads only these organizations. With a `[nats]` section, the host also publishes the event
+`agents.route.changed` after each write. The event is a hint: a lost one costs only time. The times and the limits
+are in `docs/ops/RUNBOOK-external-agents.md`, section 6.
+
 **Probe work for the gateway.** The same service has two more gRPC calls (SMA-1047). They have no REST
 route. Each one needs the IAM action `ReportAgentObservations` at Root, which the role `agent_gateway`
 holds. The calls work over all organizations, and the scope of the API key is not a rule for them.
@@ -1008,8 +1015,9 @@ one, and no field says nothing. In gRPC, the fields are `new_credential` and `re
 | yes or no | no, but the request holds a `url` | new credential or remove | The host sets or removes the credential. |
 | yes or no | the request holds no `url` | new credential or remove | Refused with `invalid-agent-field` for the field `credential`. Use `PUT` or `DELETE` on the credential route. |
 
-**A write reaches the gateway with a delay.** The gateway uses the new state at the latest after 30 s.
-When it cannot load the routes, it uses the old state for at most 300 s. Then it answers 503
+**A write reaches the gateway with a delay.** The gateway uses the new state in about 1 s when the
+route change event arrives, and in a little more than 30 s without it. When it cannot load the routes, it
+uses the old state for at most 300 s. Then it answers 503
 (`agent-registry-unavailable`) until a load is successful. While it uses the old state, it can call the
 agent with the state before the write. So keep an old credential valid at the agent for 300 s after the
 write.
@@ -2516,7 +2524,7 @@ each replica reports the same value. A dashboard must use `max()`, not `sum()`. 
 2. Deploy the agent host with no `[approvals]` section. The boot runs all migrations.
    The egress sidecar waits for the last one, `m0019_create_agent_route_feed`. Deploy the host first,
    and the sidecar after it or together with it (see the runbook, "Upgrade order for migration
-   m0014" and the four sections after it).
+   m0014" and the five sections after it).
 3. Deploy the gateway-console confirmation page of the second release (PR 2). Set `grpc_addr` and
    point `PAIGASUS_AGENTS_GRPC_URL` of gateway-console at it. The host serves
    `ApprovalService` only when `[approvals]` is on. First check the console env. It must hold

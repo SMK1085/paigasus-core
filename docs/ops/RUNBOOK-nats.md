@@ -468,7 +468,8 @@ subscribes to it with the identity `gateway-consumer`. Both are in the account `
 
 **The grants of users that exist.** A run of `ops/nats/provision.sh` adds them: it runs
 `nsc edit user` for `gateway-consumer` and for `agent-host-consumer`. To add them by hand, run these
-commands from the repository root. `OUT_DIR` and `umask 077` are as in §9.
+commands from the repository root. `OUT_DIR` and `umask 077` are as in §9. The changed script
+and the two `nsc edit user` commands were not run against `nsc` in this change (SMA-1175).
 
 ```bash
 OUT_DIR="${OUT_DIR:-ops/nats/out}"
@@ -496,4 +497,5 @@ next pull, at most 30 s later. The signs are:
   the connection. No event arrives.
 
 A deployment where the agent host has no `[nats]` section, or the gateway has no `[iam_events.nats]`
-section, has no event. It does not need these grants.
+section, has no event. It does not need these grants. The times with and without the event are in
+[`RUNBOOK-external-agents.md` section 6](RUNBOOK-external-agents.md#how-a-change-reaches-the-gateway).

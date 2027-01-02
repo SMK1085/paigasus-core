@@ -1224,7 +1224,7 @@ timers. Run the m0015 block before the m0014 block.
 
 Migration `m0016_create_external_agent` adds a column to `agent` and to `inbox`, and three tables for
 the external agents (SMA-1039). Each hosted agent and each inbox keeps its values. The egress sidecar
-of this release waits for the last migration, `m0018_add_agent_probe_work` (see the second section
+of this release waits for the last migration, `m0019_create_agent_route_feed` (see the third section
 after this one). Do
 the upgrade in this order:
 
@@ -1247,8 +1247,8 @@ external agents and their change record. Run the m0016 block before the m0015 bl
 
 Migration `m0017_add_agent_credential` adds the columns for the credential of an external agent to
 `agent_external` (SMA-1045). Each existing external agent has no credential. The egress sidecar waits
-for the last migration, `m0018_add_agent_probe_work` (see the next section). Do the upgrade in this
-order:
+for the last migration, `m0019_create_agent_route_feed` (see the second section after this one). Do the
+upgrade in this order:
 
 1. Deploy the IAM that knows the action `ResealAgentCredentials` before the host. With an older IAM, only
    the two reseal calls fail: `ListExternalAgentCredentialsToReseal` and
@@ -1268,8 +1268,8 @@ block.
 #### Upgrade order for migration m0018
 
 Migration `m0018_add_agent_probe_work` adds five columns to `agent_observation` for the health probes
-and the credential result of an external agent (SMA-1047). The egress sidecar waits for this
-migration, because it is the last one. Do the upgrade in this order:
+and the credential result of an external agent (SMA-1047). The egress sidecar waits for the
+last migration, `m0019_create_agent_route_feed` (see the next section). Do the upgrade in this order:
 
 1. Deploy the new agent host. Its boot applies the migration.
 2. Deploy the new egress sidecar after the host, or together with it.
@@ -1280,12 +1280,37 @@ migration, because it is the last one. Do the upgrade in this order:
 credential results and the probe schedule. It loses no value that an admin set. Run the m0018 block
 before the m0017 block.
 
+#### Upgrade order for migration m0019 (the change feed of the agent routes)
+
+Migration `m0019_create_agent_route_feed` adds the tables `agent_route_head` and `agent_route_org`
+(SMA-1175). They hold the change numbers of the external agents. A gateway reads them each 30 s to find
+the organizations that changed. The egress sidecar waits for this migration, because it is the last one.
+Do the upgrade in this order:
+
+1. If the deployment uses the route change event, give the new NATS grants and credentials first. See
+   [`RUNBOOK-nats.md` section 12](RUNBOOK-nats.md#12-the-route-change-event-of-the-external-agents-sma-1175).
+2. Deploy the new agent host. Its boot applies the migration.
+3. Deploy the new egress sidecar after the host, or together with it. A new sidecar next to an old
+   host waits with no time limit.
+4. Replace ALL replicas before you deploy the new gateway. An old replica that still runs gives its
+   writes no number, so the change feed does not show them. An old replica that restarts after m0019
+   does not start.
+5. Deploy the new gateway. A new gateway with an old agent host works, but only in the polled mode. See
+   [`RUNBOOK-external-agents.md`, "The rollout order of the change feed"](RUNBOOK-external-agents.md#the-rollout-order-of-the-change-feed).
+
+**Rollback.** See the README of the agent host, section "Rollback", `#### m0019`. The block loses the
+change numbers. It loses no value that an admin set. Run the m0019 block before the m0018 block. A
+later upgrade makes a new epoch. Each gateway then loads the routes of each organization in memory again.
+
+**After a restore or a failover of the database,** set a new epoch. The step is in
+[`RUNBOOK-external-agents.md`](RUNBOOK-external-agents.md#after-a-restore-or-a-failover-of-the-agent-host-database).
+
 #### The credentials of external agents
 
 The README of the agent host, "The credential of an external agent", holds the routes, the rules of a
 write and the reseal calls. Turn the credentials on in this order:
 
-1. Deploy IAM, and then the agent host on ALL replicas (see the section before this one).
+1. Deploy IAM, and then the agent host on ALL replicas (see "Upgrade order for migration m0017").
 2. Deploy a gateway later than 0.12.0 on ALL replicas. It sends the credential. An older gateway answers
    404 `agent-not-found` for each agent with a credential.
 3. Set the public key of the gateway: `external_agents.recipient_public_key_file`, or
@@ -1304,7 +1329,9 @@ log line.
 | `agent-credential-sealing-failed` (503) | Read the `error` lines of the host. `cannot read the recipient public key file of the agent credentials` has the `path` and the `kind`. `io` means that the host cannot read the file. `length` means that the file does not hold exactly 32 bytes. `the seal of an agent credential failed` has the `key_id`. | Correct the file or the Secret. Then do the write again. The host reads the file on each seal, so a restart is not necessary. |
 | `agent-credential-changed` (409) | For a set: the state changed in each of 3 tries. A reseal ran, or the host read a new public key. `GET /v1/external-agents/{agent}/changes` shows `reseal_credential` rows. For the reseal call: the stored generation or key id is not the expected one. | Do the write again after the reseal ends. For the reseal call, read the list again. |
 
-**Replace a credential at the agent.** A write reaches the gateway at the latest after 30 s. When the
+**Replace a credential at the agent.** A write reaches the gateway in about 1 s with the route
+change event, and in a little more than 30 s without it (see [`RUNBOOK-external-agents.md`, "How a change
+reaches the gateway"](RUNBOOK-external-agents.md#how-a-change-reaches-the-gateway)). When the
 gateway cannot load the routes, it uses the old state for at most 300 s. Then it answers 503
 (`agent-registry-unavailable`) until a load is successful. Do these steps:
 
@@ -1480,7 +1507,7 @@ credential to the old key after the command found nothing.
 1. Deploy IAM and the gateway first. An older IAM makes every Defer a Deny. This is safe. An older
    IAM also sends an empty `authorized_party` (SMA-954), so every approval is 403.
 2. Deploy the agent host with no `[approvals]` section. The boot runs all migrations.
-   The egress sidecar of the same release waits for the last migration, `m0018_add_agent_probe_work`. Deploy
+   The egress sidecar of the same release waits for the last migration, `m0019_create_agent_route_feed`. Deploy
    the sidecar and the host together. A new sidecar next to an old host waits with no time limit.
 3. Deploy the gateway-console confirmation page of the second release (PR 2). With the Helm chart,
    set `agentHost.grpcPort` and put `grpc_addr` with the same port in `configToml`. The chart then
@@ -1721,15 +1748,16 @@ organization in the agents console. It does not show that a user may read an inb
 
 #### Upgrade order for the operator API
 
-Do the upgrade in this order. Section 5, "Upgrade order for migration m0014" and the four sections after it, give the order for
+Do the upgrade in this order. Section 5, "Upgrade order for migration m0014" and the five sections after it, give the order for
 the migration and the sidecar. Follow it.
 
-1. Deploy the new agent host. Its boot applies m0014, m0015, m0016, m0017 and m0018. The new capabilities appear on
-   `/v1/service-info`.
+1. Deploy the new agent host. Its boot applies m0014, m0015, m0016, m0017, m0018 and m0019. The new
+   capabilities appear on `/v1/service-info`.
 2. Deploy the new egress sidecar after the host, or together with it.
 3. Check the host after the upgrade. `GET /v1/service-info` must list `agents.operations`. The
    table `agent_host_migrations` must hold the rows `m0014_add_replay`, `m0015_add_timer_paused`,
-   `m0016_create_external_agent`, `m0017_add_agent_credential` and `m0018_add_agent_probe_work`.
+   `m0016_create_external_agent`, `m0017_add_agent_credential`, `m0018_add_agent_probe_work` and
+   `m0019_create_agent_route_feed`.
    No pod may wait for them.
 4. Deploy the new agents console after the host. An older host has no `agents.operations`, and the
    console hides the inbox pages for it.
