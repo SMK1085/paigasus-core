@@ -10,7 +10,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ZoneProvider } from '@paigasus/app-shell';
 import { organizationPrn, resetDiscoveryForTest } from '@paigasus/console-core';
-import { AgentCredentialResult, AgentReachability } from '@paigasus/sdk/agents';
+import { AgentCredentialResult, AgentFrameworkConfidence, AgentFrameworkSignal, AgentReachability } from '@paigasus/sdk/agents';
 import { ToastProvider } from '@paigasus/ui';
 import { agentsError, createFakeExternalAgents, type FakeAgentsHandlers, type FakeExternalAgentSeed, type FakeExternalAgentsOptions } from '@paigasus/console-core/testing';
 import { agentPrn } from '../../lib/agent-prn';
@@ -455,7 +455,8 @@ describe('the observed state on the page of an external agent', () => {
     expect(labelled(html, 'Last check')).toContain(`<time dateTime="${CHECK_ISO}"`);
     expect(labelled(html, 'Last success')).toContain('<time dateTime="2026-12-31T07:00:00Z"');
     expect(row(html, 'external-agent-credential-result')).toContain('<time dateTime="2026-12-31T07:59:00Z"');
-    expect(labelled(html, 'Framework')).toBe('unknown');
+    // The host has framework values, so the framework has a card of its own (SMA-1054).
+    expect(html).toContain('data-testid="external-agent-framework"');
   });
 
   it('shows the two facts, also when the status shows only one', async () => {
@@ -818,5 +819,220 @@ describe('the credential of an external agent', () => {
     env.agentsHttp.setServiceInfo({ service: 'agents', version: '1', capabilities: capability ? [...CAPS, 'agents.external.credential'] : CAPS });
     stored({ mayManage });
     expect(await loadExternalAgent({ orgId: ORG, agentId: AGENT })).toMatchObject({ kind: 'ok', canSetCredential: expected, agent: { credentialSet: true } });
+  });
+});
+
+// SMA-1054. The framework of an external agent: detected, declared and unknown.
+const NOTE = 'The detected value is a hint from signals of the agent. It is not verified.';
+const HOSTILE = '<img src=x onerror=alert(1)><script>alert(2)</script>';
+/** 2026-12-30T08:00:00Z. */
+const FIRST_REPORT = 1_798_617_600n;
+const DETECTION = {
+  framework: 'strands',
+  version: '1.2.3',
+  confidence: AgentFrameworkConfidence.HIGH,
+  firstTime: FIRST_REPORT,
+  lastTime: CHECK,
+  evidence: [{ signal: AgentFrameworkSignal.PROBE, ruleId: 'strands.ping-body', value: 'Strands/1.2', observeTime: CHECK }],
+};
+const framework = (over: Partial<FakeExternalAgentSeed> = {}, options: Partial<FakeExternalAgentsOptions> = {}): void =>
+  world({ seeds: [{ id: AGENT, label: 'planner', url: 'https://agent.example.com/run', detection: DETECTION, ...over }], ...options });
+const declare = (name: string, version = '1') => actions.setExternalAgentFrameworkAction({ agentPrn: PRN, version, change: { kind: 'set', name } });
+const undeclare = (version: string) => actions.setExternalAgentFrameworkAction({ agentPrn: PRN, version, change: { kind: 'clear' } });
+const card = (html: string): string => html.slice(html.indexOf('data-testid="external-agent-framework"'));
+const text = (html: string): string => html.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ');
+
+describe('the framework of an external agent', () => {
+  it('shows the detected value with "detected" and the confidence in the table', async () => {
+    framework();
+    const external = text(section(await list()));
+    expect(external).toContain('Strands');
+    expect(external).toContain('detected, high confidence');
+    expect(external).toContain(NOTE);
+  });
+
+  it('shows the detected value, the version, the confidence, the evidence and the note on the page', async () => {
+    framework();
+    const html = text(card(await detail()));
+    for (const part of [
+      'Strands',
+      'detected, high confidence',
+      '1.2.3',
+      'High',
+      'Answer of a fixed path of the agent',
+      'strands.ping-body',
+      'Strands/1.2',
+      '31 Dec 2026, 08:00 UTC',
+      '30 Dec 2026, 08:00 UTC',
+      NOTE,
+    ]) {
+      expect(html).toContain(part);
+    }
+    expect(html).toContain('No earlier value.');
+  });
+
+  it('shows the earlier detected values', async () => {
+    framework({ history: [{ framework: 'langgraph', version: '0.4', confidence: AgentFrameworkConfidence.LOW, firstTime: FIRST_REPORT, lastTime: FIRST_REPORT }] });
+    const html = text(card(await detail()));
+    expect(html).toContain('LangGraph');
+    expect(html).toContain('0.4');
+    expect(html).toContain('Low');
+    expect(html).not.toContain('No earlier value.');
+  });
+
+  it('shows the declared value as "set by an admin", and keeps the detected value on the page; a clear shows the detected value again', async () => {
+    framework();
+    expect(await declare('LangGraph fork')).toEqual({ kind: 'done' });
+    expect(lastRequest()).toMatchObject({ agentPrn: PRN, version: 1n, framework: 'LangGraph fork' });
+
+    let external = text(section(await list()));
+    expect(external).toContain('LangGraph fork');
+    expect(external).toContain('set by an admin');
+    expect(external).not.toContain('detected, high');
+    let html = text(card(await detail()));
+    expect(html).toContain('LangGraph fork');
+    expect(html).toContain('set by an admin');
+    expect(html).toContain('Strands');
+    expect(html).toContain('strands.ping-body');
+
+    expect(await undeclare('2')).toEqual({ kind: 'done' });
+    expect(lastRequest()).toMatchObject({ version: 2n, framework: '' });
+    external = text(section(await list()));
+    expect(external).toContain('detected, high confidence');
+    expect(external).not.toContain('set by an admin');
+    html = text(card(await detail()));
+    expect(html).not.toContain('LangGraph fork');
+    expect(html).not.toContain('set by an admin');
+  });
+
+  it('shows each evidence value, rule and version of the agent side as plain text', async () => {
+    framework({
+      detection: { ...DETECTION, version: HOSTILE, evidence: [{ signal: AgentFrameworkSignal.USER_AGENT, ruleId: HOSTILE, value: HOSTILE }] },
+      history: [{ framework: HOSTILE, version: HOSTILE }],
+    });
+    const html = await detail();
+    expect(html).not.toContain('<img');
+    expect(html).not.toContain('<script');
+    expect(card(html)).toContain('<bdi>&lt;img src=x onerror=alert(1)&gt;&lt;script&gt;alert(2)&lt;/script&gt;</bdi>');
+    expect(html).not.toContain('href="http');
+  });
+
+  it('shows a declared value with HTML as plain text, in the table and on the page', async () => {
+    framework({ declaredFramework: HOSTILE });
+    for (const html of [await list(), await detail()]) {
+      expect(html).not.toContain('<img');
+      expect(html).not.toContain('<script');
+      expect(html).toContain('&lt;img src=x onerror=alert(1)&gt;');
+    }
+  });
+
+  it('says why a value is unknown with no report, and what a person can do', async () => {
+    framework({ detection: undefined });
+    expect(text(section(await list()))).toContain('unknown');
+    const html = text(card(await detail()));
+    expect(html).toContain('The agent host has no detection result for this agent since its registration or its last change of the URL.');
+    expect(html).toContain('A user who can manage external agents can set the value by hand.');
+    expect(html).toContain(NOTE);
+    // Detection from model calls does not exist (SMA-1053), so the page promises none.
+    expect(html).not.toMatch(/model call|through the gateway/i);
+  });
+
+  it('says why a value is unknown when the last report identified no framework', async () => {
+    framework({ detection: { framework: 'unknown', lastTime: CHECK } });
+    const html = text(card(await detail()));
+    expect(html).toContain('The last detection report did not identify a framework.');
+    expect(html).toContain('A user who can manage external agents can set the value by hand.');
+    expect(html).not.toContain('detected,');
+  });
+
+  it('offers set and clear to a caller who can manage', async () => {
+    framework();
+    let html = await detail();
+    expect(html).toContain('data-testid="external-framework-set"');
+    expect(html).not.toContain('data-testid="external-framework-clear"');
+    framework({ declaredFramework: 'helikon' });
+    html = await detail();
+    expect(html).toContain('data-testid="external-framework-clear"');
+    expect(text(card(html))).toContain('Helikon');
+  });
+
+  it('has no override control for a caller without ManageExternalAgents', async () => {
+    framework({ declaredFramework: 'helikon' }, { mayManage: false });
+    const html = await detail();
+    expect(text(card(html))).toContain('set by an admin');
+    expect(html).not.toMatch(/data-testid="external-framework-(set|clear)"/);
+    expect(await declare('strands')).toMatchObject({ kind: 'failure', failure: 'forbidden' });
+  });
+
+  it('has no override control for an archived agent', async () => {
+    framework({ archived: true, detection: undefined });
+    const html = await detail();
+    expect(html).not.toMatch(/data-testid="external-framework-(set|clear)"/);
+    expect(text(card(html))).not.toContain('set the value by hand');
+  });
+
+  it('works with an older agent host: the framework is unknown, with no card and no control', async () => {
+    framework({}, { frameworks: false });
+    const external = text(section(await list()));
+    expect(external).toContain('unknown');
+    expect(external).not.toContain(NOTE);
+    const html = await detail();
+    expect(html).toContain('data-testid="external-agent-observed"');
+    expect(html).toContain('>unknown<');
+    expect(html).not.toContain('external-agent-framework');
+    expect(html).not.toMatch(/external-framework-(set|clear)/);
+  });
+
+  it('gives a clear result when a host has no SetDeclaredFramework', async () => {
+    framework({}, { frameworks: false });
+    expect(await declare('strands')).toMatchObject({ kind: 'failure', failure: 'framework-not-supported' });
+  });
+
+  it('gives `version-mismatch` after a change of another admin, and `archived`', async () => {
+    framework();
+    expect(await declare('helikon')).toEqual({ kind: 'done' });
+    expect(await declare('strands', '1')).toMatchObject({ failure: 'version-mismatch' });
+    expect(await undeclare('1')).toMatchObject({ failure: 'version-mismatch' });
+    await actions.archiveExternalAgentAction(PRN);
+    expect(await declare('strands', '2')).toMatchObject({ failure: 'archived' });
+  });
+
+  it('trims a name, and refuses a wrong name with no call', async () => {
+    framework();
+    const refused = { kind: 'invalid', field: 'framework' };
+    for (const name of ['', '   ', 'x'.repeat(65), 'a\nb']) expect(await declare(name), JSON.stringify(name)).toEqual(refused);
+    expect(methods()).toEqual([]);
+    expect(await declare(`  ${'\u{1F600}'.repeat(64)} `)).toEqual({ kind: 'done' });
+    expect(lastRequest()).toMatchObject({ framework: '\u{1F600}'.repeat(64) });
+  });
+
+  it('refuses input of another shape with no call', async () => {
+    const wrong = { kind: 'invalid', field: null };
+    expect(await actions.setExternalAgentFrameworkAction({ agentPrn: PRN, version: '1', change: { kind: 'x' } } as never)).toEqual(wrong);
+    expect(await actions.setExternalAgentFrameworkAction({ agentPrn: 'no', version: '1', change: { kind: 'clear' } })).toEqual(wrong);
+    expect(await undeclare('x')).toEqual(wrong);
+    expect(methods()).toEqual([]);
+  });
+
+  it('shows the name with no source mark for a source of a newer host', async () => {
+    world(
+      {},
+      {
+        getExternalAgent: () => ({
+          agent: { agentPrn: PRN, orgPrn: organizationPrn(ORG), label: 'planner', url: 'https://a.example.com/', effectiveFramework: { framework: 'strands', source: 99 as never } },
+        }),
+      },
+    );
+    const html = text(card(await detail()));
+    expect(html).toContain('Strands');
+    expect(html).not.toContain('set by an admin');
+    expect(html).not.toContain('detected,');
+  });
+
+  it('shows "Unknown" for a confidence of a newer host, not "None"', async () => {
+    framework({ detection: { ...DETECTION, confidence: 99 as never } });
+    const html = text(card(await detail()));
+    expect(html).toContain('Confidence Unknown');
+    expect(html).not.toContain('confidence');
   });
 });

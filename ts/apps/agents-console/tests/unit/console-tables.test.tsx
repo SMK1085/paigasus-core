@@ -75,6 +75,7 @@ describe('ExternalAgentTable', () => {
     archived: false,
     status: 'not-checked',
     checked: null,
+    framework: null,
   };
   const wide = { ...EXTERNAL, address: { url: 'https://agent.example.com:8443/private-name/run', healthPath: '/ping' } };
   const unknown = { ...EXTERNAL, id: '0190a100-0000-7000-8000-0000000000b2', label: 'old', origin: null, enabled: false, archived: true };

@@ -48,6 +48,7 @@ describe('no zone hand-rolls the session cookie name', () => {
         'lib/config.ts',
         'lib/console.ts',
         'lib/crumbs.ts',
+        'lib/external-framework.ts',
         'lib/external-status.ts',
         'lib/external-view.ts',
         'lib/inbox-prn.ts',

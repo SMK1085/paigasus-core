@@ -15,6 +15,7 @@ export const EXTERNAL_FIELD_IDS: Readonly<Record<ExternalField, string>> = {
   healthPath: 'external-agent-health-path',
   credential: 'external-agent-credential',
   credentialChoice: 'external-agent-credential-choice',
+  framework: 'external-framework-custom',
 };
 export const EXTERNAL_MESSAGE_ID = 'external-agent-message';
 

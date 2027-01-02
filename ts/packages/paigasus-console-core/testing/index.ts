@@ -33,6 +33,8 @@ export {
 export {
   AgentCredentialResult,
   AgentEntryPath,
+  AgentFrameworkConfidence,
+  AgentFrameworkSignal,
   AgentReachability,
   ApprovalDecisionKind,
   ApprovalState,
@@ -56,7 +58,14 @@ export {
   type FakeAgentsOperatorCall,
   type FakeAgentsRegistryCall,
 } from './fake-agents';
-export { createFakeExternalAgents, type FakeExternalAgentSeed, type FakeExternalAgentsHandlers, type FakeExternalAgentsOptions } from './fake-external-agents';
+export {
+  createFakeExternalAgents,
+  type FakeDetectedFramework,
+  type FakeExternalAgentSeed,
+  type FakePastFramework,
+  type FakeExternalAgentsHandlers,
+  type FakeExternalAgentsOptions,
+} from './fake-external-agents';
 export { createFakeMemory, DEFAULT_MEMORY_LIMITS, isValidMemoryPath, type FakeMemory, type FakeMemoryExpected, type FakeMemoryFile, type FakeMemoryLimits } from './fake-memory';
 export { createFakeTimers, timerFor, type FakeTimers, type FakeTimerSeed } from './fake-timers';
 export { startFakeIdp, type FakeIdp, type FakeUser } from './fake-idp';

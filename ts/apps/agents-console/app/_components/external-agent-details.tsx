@@ -7,7 +7,8 @@ import type { ReactElement, ReactNode } from 'react';
 import { DateTime, SectionCard } from '@paigasus/ui';
 import type { EntryPathName } from '../(console)/orgs/[org]/agents/external/external-state';
 import type { ExternalAgentView } from '../../lib/external-view';
-import { ExternalAgentState, ExternalAgentStatus, UNKNOWN_FRAMEWORK } from './external-agent-state';
+import { ExternalFrameworkCard } from './external-agent-framework-card';
+import { ExternalAgentFramework, ExternalAgentState, ExternalAgentStatus } from './external-agent-state';
 import { externalCredentialResultText, externalReasonText } from './external-copy';
 import { Untrusted } from './untrusted';
 
@@ -33,9 +34,11 @@ export type ExternalAgentDetailsProps = {
   readonly credential?: ReactElement | undefined;
   /** The card that shows who can call the agent, below the credential. */
   readonly access?: ReactElement | undefined;
+  /** The controls of the declared framework. */
+  readonly frameworkControl?: ReactElement | undefined;
 };
 
-export function ExternalAgentDetails({ agent, actions, credential, access }: ExternalAgentDetailsProps): ReactElement {
+export function ExternalAgentDetails({ agent, actions, credential, access, frameworkControl }: ExternalAgentDetailsProps): ReactElement {
   const reason = externalReasonText(agent.reason);
   return (
     <>
@@ -112,9 +115,15 @@ export function ExternalAgentDetails({ agent, actions, credential, access }: Ext
               </p>
             )}
           </Row>
-          <Row label="Framework">{UNKNOWN_FRAMEWORK}</Row>
+          {/* An older agent host has no framework value, so the page has no card for it. */}
+          {agent.frameworkDetail === null ? (
+            <Row label="Framework">
+              <ExternalAgentFramework framework={null} />
+            </Row>
+          ) : null}
         </dl>
       </SectionCard>
+      {agent.frameworkDetail === null ? null : <ExternalFrameworkCard framework={agent.frameworkDetail} archived={agent.archived} control={frameworkControl} />}
     </>
   );
 }

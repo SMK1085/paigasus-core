@@ -13,6 +13,7 @@ import { isUuid, organizationPrn, parseAgentPrn, resultUnknown } from '@paigasus
 import { AgentEntryPath, ExternalAgentProtocol, type ExternalAgentServiceClient } from '@paigasus/sdk/agents';
 import { ErrorReason, type PaigasusError } from '@paigasus/sdk/errors';
 import { callAgents } from '../../../../../../lib/agents';
+import { isFrameworkName } from '../../../../../../lib/external-framework';
 import type { ChangeExternalResult, EntryPathName, ExternalAgentFields, ExternalFailure, ExternalField, ExternalRefusal, RegisterExternalResult } from './external-state';
 
 const DESCRIPTION_MAX_CODE_POINTS = 512;
@@ -38,6 +39,12 @@ const enabledInput = z.object({ agentPrn: AGENT_PRN, enabled: z.boolean(), versi
 const setCredentialInput = z.object({ agentPrn: AGENT_PRN, version: VERSION, credential: z.string() });
 const clearCredentialInput = z.object({ agentPrn: AGENT_PRN, version: VERSION });
 
+const frameworkInput = z.object({
+  agentPrn: AGENT_PRN,
+  version: VERSION,
+  change: z.discriminatedUnion('kind', [z.object({ kind: z.literal('set'), name: z.string() }), z.object({ kind: z.literal('clear') })]),
+});
+
 const ENTRY_PATHS: Readonly<Record<EntryPathName, AgentEntryPath>> = {
   interactive: AgentEntryPath.INTERACTIVE,
   'agent-call': AgentEntryPath.AGENT_CALL,
@@ -52,11 +59,12 @@ const FIELDS: ReadonlyMap<string, ExternalField> = new Map([
   ['entry_paths', 'entryPaths'],
   ['health_path', 'healthPath'],
   ['credential', 'credential'],
+  ['framework', 'framework'],
 ]);
 
 type Client = Pick<
   ExternalAgentServiceClient,
-  'registerExternalAgent' | 'updateExternalAgent' | 'setExternalAgentEnabled' | 'archiveExternalAgent' | 'setExternalAgentCredential' | 'clearExternalAgentCredential'
+  'registerExternalAgent' | 'updateExternalAgent' | 'setExternalAgentEnabled' | 'archiveExternalAgent' | 'setExternalAgentCredential' | 'clearExternalAgentCredential' | 'setDeclaredFramework'
 >;
 type Deps = { readonly external: Client };
 
@@ -206,4 +214,21 @@ export async function clearExternalCredential(deps: Deps, input: unknown): Promi
   const { agentPrn, version } = parsed.data;
   const result = await callAgents('ClearExternalAgentCredential', () => deps.external.clearExternalAgentCredential({ agentPrn, version: BigInt(version) }));
   return result.ok ? { kind: 'done' } : refusalOf(result.error);
+}
+
+/** Sets or clears the declared framework (SMA-1054). The host decides on ManageExternalAgents. */
+export async function setExternalFramework(deps: Deps, input: unknown): Promise<ChangeExternalResult> {
+  const parsed = frameworkInput.safeParse(input);
+  if (!parsed.success) return invalid(null);
+  const { agentPrn, version, change } = parsed.data;
+  // An empty text clears the value at the host, so a "set" never sends one.
+  const framework = change.kind === 'set' ? change.name.trim() : '';
+  if (change.kind === 'set' && !isFrameworkName(framework)) return invalid('framework');
+  const result = await callAgents('SetDeclaredFramework', () => deps.external.setDeclaredFramework({ agentPrn, version: BigInt(version), framework }));
+  if (result.ok) return { kind: 'done' };
+  const { error } = result;
+  if (error.transport.kind === 'grpc' && error.transport.codeName === 'Unimplemented') {
+    return { kind: 'failure', failure: 'framework-not-supported', presentation: error.presentation, correlationId: error.correlationId };
+  }
+  return refusalOf(error);
 }

@@ -48,6 +48,7 @@ const HOST_METHODS: ReadonlySet<string> = new Set([
   'updateExternalAgent',
   'setExternalAgentEnabled',
   'archiveExternalAgent',
+  'setDeclaredFramework',
 ]);
 
 function sourceFiles(dir: string): string[] {
