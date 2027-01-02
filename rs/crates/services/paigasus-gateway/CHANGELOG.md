@@ -8,6 +8,42 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 A maintainer writes this file by hand. release-plz does not process this crate, because its Cargo
 manifest sets `publish = false` (SMA-658, spec § 3.1).
 
+## [0.17.0] - 2027-01-02
+
+### Added
+
+- The health probe of the external agents (SMA-1047, #852). With `[agents]` on, each replica gets the agents that are due
+  from the agent host, sends one `GET` to each and reports the result. The request has no credential and no header of a
+  caller, and the gateway follows no redirect and reads no body. The address rules of a call apply to it too.
+- The gateway reports to the agent host whether an agent accepted or refused the credential at a real call (#852). It does
+  so also with the probe off.
+- The block `[agents.probe]` with `enabled` (default `true`), `max_parallel` (16) and `timeout_ms` (5000) (#852). See
+  `docs/ops/RUNBOOK-external-agents.md`, section 6.
+- With usage on, one usage record of the kind `judge` for each request to the tool policy judge that left the gateway
+  (SMA-1173, #855; SMA-1171, #854). It has the reported or estimated tokens, when there are any. It has no price, and it
+  names no person. See `docs/ops/RUNBOOK-gateway-usage.md`, "Judge calls".
+- Metrics `gateway_agent_probe*` and `gateway_agent_observation_reports_total`.
+
+### Upgrade notes
+
+- No setting must change, and there is no migration.
+- **With `[agents]` on, the health probe starts with the update.** Each external agent that is not archived gets the
+  requests, also a disabled agent. To prevent this, set `enabled = false` in `[agents.probe]` before the update.
+- A health path must need no credential and must answer with a 2xx status. Otherwise the gateway reports the agent as not
+  reachable. Calls to that agent continue to work. An agent with no health path gets `GET /`, and each HTTP answer counts
+  as reachable.
+- Update the agent host to 0.13.0 first. With an older agent host, the gateway makes no probe, and calls work as before.
+- With usage on, there is no setting to turn the judge records off. One judge call each second adds about 3.3 GB of records
+  each month. The judge runs only for an organization that turns it on.
+- When the queue of the usage store is at least half full, it takes no new judge records, as for the records of refused
+  requests. The alert `GatewayUsageStoreDrops` can then fire with the reason `system_shed`.
+- Use gateway console 0.14.0 or later. An older one shows a wrong price note for a judge call.
+- The procedure to erase the usage data of one principal has new steps for the judge records. Use the new text of
+  `docs/ops/RUNBOOK-gateway-usage.md`.
+- Before a rollback to 0.16.0, remove `[agents.probe]` and each variable `GATEWAY_AGENTS__PROBE__*`. Version 0.16.0
+  refuses the block. After the rollback, the last probe results stay and get old. Version 0.16.0 can read the judge records
+  that are in the store. The new erase procedure stays necessary for them.
+
 ## [0.16.0] - 2027-01-01
 
 ### Added
@@ -17,7 +53,7 @@ manifest sets `publish = false` (SMA-658, spec § 3.1).
   agent URL. By default the gateway writes it as the log line `agent call record`.
 - The block `[agents.call_log]`, **off by default**. With it, the gateway sends the records through Redis to the
   JetStream stream `GATEWAY_AGENT_CALLS` in place of the log line. An operator makes the stream and the NATS user. See
-  `docs/ops/RUNBOOK-external-agents.md`, section 8.
+  `docs/ops/RUNBOOK-external-agents.md`, "The call record".
 - Metrics `gateway_agent_call_log_*` and four alert rules for the record path.
 
 ### Upgrade notes

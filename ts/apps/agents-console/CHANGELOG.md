@@ -8,6 +8,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 A maintainer writes this file by hand. The version source is the `version` field of this app's
 `package.json`. release-plz does not process this app (SMA-688, spec D1).
 
+## [0.13.0] - 2027-01-02
+
+### Added
+
+- One status for each external agent: "Reachable", "Not reachable", "Not authorized" or "Not checked" (SMA-1047, #852). It
+  comes from the last health probe of the gateway and from the last call.
+- The list of the external agents has the column "Last check". The page of an agent also shows the cause, the last success
+  and the credential result.
+
+### Changed
+
+- The column and the row "Health" have the name "Status".
+
+### Upgrade notes
+
+- No setting must change. The status needs agent host 0.13.0 and gateway 0.17.0. With an older version of one of them, an
+  agent with no earlier result stays "Not checked".
+- An old probe result stays when no gateway probes the agent. Read the status with the time of the last check. A call can
+  still change the status.
+
 ## [0.12.0] - 2026-12-31
 
 The credential of an external agent needs agent host 0.12.0 with the public key of the gateway (capability
