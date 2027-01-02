@@ -18,7 +18,7 @@ use paigasus_gateway::application::tool_policy::Invalidate;
 use paigasus_gateway::config::GatewayConfig;
 use paigasus_gateway::domain::limits::SystemClock;
 use paigasus_gateway::domain::model_routes::ScopeKey;
-use paigasus_gateway::runtime::build_policy_events;
+use paigasus_gateway::runtime::build_iam_events;
 use paigasus_iam_core::model_registry::CallerScope;
 use support::model_iam::FakeModelIam;
 use testcontainers_modules::nats::{Nats, NatsServerCmd};
@@ -98,7 +98,8 @@ impl Invalidate for Invalidations {
 async fn events(url: &str, cache: &Arc<ModelRouteCache>, shutdown: watch::Receiver<()>) -> (async_nats::Client, Arc<Invalidations>) {
     let count = Arc::new(Invalidations::default());
     let target: Arc<dyn Invalidate> = Arc::new(FanOut(vec![Arc::clone(cache) as Arc<dyn Invalidate>, Arc::clone(&count) as Arc<dyn Invalidate>]));
-    let subscriber = build_policy_events(&config(url), target).await.expect("builds").expect("the nats table is set");
+    let (subscriber, _) = build_iam_events(&config(url), target, None).await.expect("builds");
+    let subscriber = subscriber.expect("the nats table is set");
     let client = subscriber.client().clone();
     tokio::spawn(subscriber.run(shutdown));
     (client, count)

@@ -5,6 +5,7 @@
 pub mod agent_policy_events;
 pub mod channels;
 pub mod consumer;
+pub mod route_events;
 pub mod tenancy;
 
 /// The inbox prefix of the `agent-host-consumer` identity. `ops/nats/subjects.env` holds the same value.

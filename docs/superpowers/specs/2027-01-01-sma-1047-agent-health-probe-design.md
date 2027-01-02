@@ -472,8 +472,12 @@ none, it is the `credential_result` of the route that the call used:
 
 - When the value differs from the known value, the gateway makes a report with the
   `route_generation` of that route **[ADR]**. The last sent value is first, because the cached route
-  can be 30 s old. With a route value "accepted", the sequence refused, accepted in that time must
-  give two reports. A compare with the route value only loses the second one.
+  can be old: about 1 s with the route event, and a little more than 30 s without it. The limit
+  comes from the change feed of SMA-1175, not from a poll: a report that changes the stored value
+  gets a change number, and each gateway then loads the routes of the organization again (changed
+  on 2027-01-02 with SMA-1175, spec 5.2 of that issue). With a route value "accepted", the sequence
+  refused, accepted in that time must give two reports. A compare with the route value only loses
+  the second one.
 - An agent with no stored credential that answers 200 gets "accepted". The value says that the
   agent accepted the call, with or without a credential.
 - **The holdback [ADR].** A replica compares a value with the last value that it sent for the same
@@ -634,7 +638,7 @@ one in earlier work. Check the state of SMA-1047 after pull request 1 is merged.
 |---|---|---|
 | 1, 2 | The test agent stops: the next claimed probe reports "not reachable", and the stored state changes. It starts again: "reachable". The limit is the formula of 7.2 (93 s). One gateway test with a paused clock has 50 agents, 49 of them time out, and one stops and starts again: the report of that one leaves the gateway at most `timeout_ms` + 1 s after its claim. One agent host test proves that the next due time counts from the claim and is at most 66 s later. | Gateway test with the fake agent host; agent host test |
 | 3 | A call with a 401 answer stores "refused", and the reachability does not change. A later probe result "reachable" keeps "refused". | Gateway, agent host |
-| 4, 13 | A report of each kind changes no `version`, `updated_at`, `route_generation` and no row of `agent_change`. A refresh that shows only a new credential result sends no "route changed" signal and ends no stream. | Agent host, gateway |
+| 4, 13 | A report of each kind changes no `version`, `updated_at`, `route_generation` and no row of `agent_change`. A reload of the routes that shows only a new credential result sends no "route changed" signal and ends no stream (SMA-1175, 2027-01-02: a reload after the change number of the report, in place of the refresh of the poll). | Agent host, gateway |
 | 5 | A key without the action gets `PERMISSION_DENIED` on the two RPCs. A key with only `agent_gateway` cannot update or disable an agent. | Agent host, `paigasus-iam/tests/agent_gateway_authz.rs` |
 | 6 | A probe of a refused address makes no connection and reports `ADDRESS_REFUSED`. A 3xx answer is not followed: the test agent counts the requests on the redirect target. The probe of a URL is refused exactly when a call to it is refused. | Gateway |
 | 7 | 50 agents that hold each request: the largest number of open requests that the test agent sees is exactly `max_parallel`. A value below it fails the test too, so a worker with one probe at a time does not pass. | Gateway |

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
-//! SMA-1063: a fake agent host on a loopback port. It serves `AgentRouteService.ListAgentRoutes` and the two
-//! reseal calls of `ExternalAgentService` (SMA-1045), with scripted answers, and records each call. The real
-//! server is in the crate `paigasus-agent-host`.
+//! SMA-1063: a fake agent host on a loopback port. It serves `AgentRouteService.ListAgentRoutes`,
+//! `ListAgentRouteChanges` (SMA-1175) and the two reseal calls of `ExternalAgentService` (SMA-1045), with
+//! scripted answers, and records each call, by its kind. The real server is in the crate `paigasus-agent-host`.
 #![allow(dead_code)]
 
 use std::net::SocketAddr;
@@ -21,6 +21,14 @@ use super::model_iam::{ResealListCall, Script, Scripted, play};
 pub struct RoutesCall {
     pub org_prn: String,
     pub accepts_sealed_credentials: bool,
+    pub authorization: Option<String>,
+}
+
+/// One recorded `ListAgentRouteChanges` call.
+#[derive(Clone, Debug)]
+pub struct ChangesCall {
+    pub epoch: String,
+    pub after_seq: i64,
     pub authorization: Option<String>,
 }
 
@@ -77,6 +85,11 @@ enum Answer {
 struct Fake {
     answer: Arc<Mutex<Answer>>,
     calls: Arc<Mutex<Vec<RoutesCall>>>,
+    /// The `epoch` and `as_of_seq` of each routes answer.
+    numbers: Arc<Mutex<(String, i64)>>,
+    /// At the start, the fake is an agent host that has no `ListAgentRouteChanges`.
+    changes_answer: Arc<Mutex<Result<pb::ListAgentRouteChangesResponse, Status>>>,
+    changes_calls: Arc<Mutex<Vec<ChangesCall>>>,
     reseal_lists: Arc<Script<pb::ListExternalAgentCredentialsToResealResponse>>,
     reseals: Arc<Script<pb::ResealExternalAgentCredentialResponse>>,
     reseal_list_calls: Arc<Mutex<Vec<ResealListCall>>>,
@@ -100,10 +113,25 @@ impl AgentRouteService for Fake {
         });
         let answer = self.answer.lock().unwrap().clone();
         match answer {
-            Answer::Routes(routes) => Ok(Response::new(pb::ListAgentRoutesResponse { routes })),
+            Answer::Routes(routes) => {
+                let (epoch, as_of_seq) = self.numbers.lock().unwrap().clone();
+                Ok(Response::new(pb::ListAgentRoutesResponse { routes, epoch, as_of_seq }))
+            }
             Answer::Fail(status) => Err(status),
             Answer::Hang => std::future::pending().await,
         }
+    }
+
+    async fn list_agent_route_changes(&self, request: Request<pb::ListAgentRouteChangesRequest>) -> Result<Response<pb::ListAgentRouteChangesResponse>, Status> {
+        let authorization = authorization_of(&request);
+        let message = request.into_inner();
+        self.changes_calls.lock().unwrap().push(ChangesCall {
+            epoch: message.epoch,
+            after_seq: message.after_seq,
+            authorization,
+        });
+        let answer = self.changes_answer.lock().unwrap().clone();
+        answer.map(Response::new)
     }
 
     async fn claim_agent_probes(&self, request: Request<pb::ClaimAgentProbesRequest>) -> Result<Response<pb::ClaimAgentProbesResponse>, Status> {
@@ -229,6 +257,9 @@ impl FakeAgentHost {
         let fake = Fake {
             answer: Arc::new(Mutex::new(Answer::Routes(Vec::new()))),
             calls: Arc::default(),
+            numbers: Arc::default(),
+            changes_answer: Arc::new(Mutex::new(Err(Status::unimplemented("no change numbers")))),
+            changes_calls: Arc::default(),
             reseal_lists: Arc::default(),
             reseals: Arc::default(),
             reseal_list_calls: Arc::default(),
@@ -263,6 +294,46 @@ impl FakeAgentHost {
         *self.fake.answer.lock().unwrap() = Answer::Hang;
     }
 
+    /// Set the `epoch` and the `as_of_seq` of the routes answers.
+    pub fn number_routes(&self, epoch: &str, as_of_seq: i64) {
+        *self.fake.numbers.lock().unwrap() = (epoch.to_owned(), as_of_seq);
+    }
+
+    /// Write a change as the registry does: `routes` replace the routes of `org`, and the change feed names the org
+    /// with the number 1. Call [`FakeAgentHost::number_routes`] with the number 0 before the first load.
+    pub fn commit(&self, org: Uuid, routes: Vec<pb::AgentRoute>, route_changed: bool) {
+        let epoch = self.fake.numbers.lock().unwrap().0.clone();
+        self.serve(routes);
+        self.number_routes(&epoch, 1);
+        self.serve_changes(pb::ListAgentRouteChangesResponse {
+            epoch,
+            next_seq: 1,
+            changes: vec![pb::AgentRouteOrgChange {
+                org_prn: format!("prn:pgs:iam:::organization/{org}"),
+                seq: 1,
+                route_seq: i64::from(route_changed),
+            }],
+            complete: true,
+            reset: false,
+        });
+    }
+
+    /// Serve `ListAgentRouteChanges` with `answer`. Before this call, the fake does not have the RPC.
+    pub fn serve_changes(&self, answer: pb::ListAgentRouteChangesResponse) {
+        *self.fake.changes_answer.lock().unwrap() = Ok(answer);
+    }
+
+    /// Fail each `ListAgentRouteChanges` call with `status`.
+    pub fn fail_changes_with(&self, status: Status) {
+        *self.fake.changes_answer.lock().unwrap() = Err(status);
+    }
+
+    /// The `ListAgentRouteChanges` calls so far, oldest first.
+    pub fn changes_calls(&self) -> Vec<ChangesCall> {
+        self.fake.changes_calls.lock().unwrap().clone()
+    }
+
+    /// The `ListAgentRoutes` calls so far, oldest first.
     pub fn calls(&self) -> Vec<RoutesCall> {
         self.fake.calls.lock().unwrap().clone()
     }

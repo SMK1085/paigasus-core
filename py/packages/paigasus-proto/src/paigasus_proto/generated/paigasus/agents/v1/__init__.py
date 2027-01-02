@@ -20,6 +20,7 @@ __all__ = (
     "AgentProbeKind",
     "AgentReachability",
     "AgentRoute",
+    "AgentRouteOrgChange",
     "AgentRouteServiceStub",
     "AgentServiceStub",
     "AgentUrlChange",
@@ -106,6 +107,8 @@ __all__ = (
     "InboxEventSummary",
     "ListAgentChangesRequest",
     "ListAgentChangesResponse",
+    "ListAgentRouteChangesRequest",
+    "ListAgentRouteChangesResponse",
     "ListAgentRoutesRequest",
     "ListAgentRoutesResponse",
     "ListAgentsRequest",
@@ -1357,6 +1360,20 @@ class AgentRoute(betterproto2.Message):
 
 
 default_message_pool.register_message("paigasus.agents.v1", "AgentRoute", AgentRoute)
+
+
+@dataclass(eq=False, repr=False)
+class AgentRouteOrgChange(betterproto2.Message):
+    org_prn: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
+
+    seq: "int" = betterproto2.field(2, betterproto2.TYPE_INT64)
+
+    route_seq: "int" = betterproto2.field(3, betterproto2.TYPE_INT64)
+
+
+default_message_pool.register_message(
+    "paigasus.agents.v1", "AgentRouteOrgChange", AgentRouteOrgChange
+)
 
 
 @dataclass(eq=False, repr=False)
@@ -2925,6 +2942,54 @@ default_message_pool.register_message(
 
 
 @dataclass(eq=False, repr=False)
+class ListAgentRouteChangesRequest(betterproto2.Message):
+    epoch: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
+    """
+    The cursor: the `epoch` and the `next_seq` that the caller holds. Empty and 0: no cursor.
+    """
+
+    after_seq: "int" = betterproto2.field(2, betterproto2.TYPE_INT64)
+
+
+default_message_pool.register_message(
+    "paigasus.agents.v1", "ListAgentRouteChangesRequest", ListAgentRouteChangesRequest
+)
+
+
+@dataclass(eq=False, repr=False)
+class ListAgentRouteChangesResponse(betterproto2.Message):
+    epoch: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
+
+    next_seq: "int" = betterproto2.field(2, betterproto2.TYPE_INT64)
+    """
+    The cursor for the next call.
+    """
+
+    changes: "list[AgentRouteOrgChange]" = betterproto2.field(
+        3, betterproto2.TYPE_MESSAGE, repeated=True
+    )
+    """
+    In the order of `seq`. At most 5000.
+    """
+
+    complete: "bool" = betterproto2.field(4, betterproto2.TYPE_BOOL)
+    """
+    False: the caller must call again with `next_seq` now, because more rows exist.
+    """
+
+    reset: "bool" = betterproto2.field(5, betterproto2.TYPE_BOOL)
+    """
+    True: the request had no cursor, a different epoch, or a cursor above the head. The answer has
+    no changes, `next_seq` is the head number, and `complete` is true.
+    """
+
+
+default_message_pool.register_message(
+    "paigasus.agents.v1", "ListAgentRouteChangesResponse", ListAgentRouteChangesResponse
+)
+
+
+@dataclass(eq=False, repr=False)
 class ListAgentRoutesRequest(betterproto2.Message):
     org_prn: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
 
@@ -2932,7 +2997,9 @@ class ListAgentRoutesRequest(betterproto2.Message):
     """
     True when the caller can open a sealed credential and send it. When it is false, the answer has
     no agent with a credential. After a write, a gateway can use its old route until it loads the
-    routes again. This takes at most 30 s, or 300 s when it cannot load them.
+    routes again. See the limits of SMA-1175: this takes about 1 s when the gateway gets the event
+    of the change, at most 30 s and the time of the calls when the event is lost, and at most 300 s
+    when the gateway cannot load the routes.
     """
 
 
@@ -2949,6 +3016,14 @@ class ListAgentRoutesResponse(betterproto2.Message):
     """
     In the order of the labels.
     """
+
+    epoch: "str" = betterproto2.field(2, betterproto2.TYPE_STRING)
+    """
+    The epoch and the head number of the snapshot of this answer. An empty epoch: an agent host
+    that has no change numbers. The number 0 has no special meaning.
+    """
+
+    as_of_seq: "int" = betterproto2.field(3, betterproto2.TYPE_INT64)
 
 
 default_message_pool.register_message(
@@ -4717,6 +4792,28 @@ class AgentRouteServiceStub(betterproto2_grpclib.ServiceStub):
             "/paigasus.agents.v1.AgentRouteService/ListAgentRoutes",
             message,
             ListAgentRoutesResponse,
+            timeout=timeout,
+            deadline=deadline,
+            metadata=metadata,
+        )
+
+    async def list_agent_route_changes(
+        self,
+        message: "ListAgentRouteChangesRequest",
+        *,
+        timeout: "float | None" = None,
+        deadline: "Deadline | None" = None,
+        metadata: "MetadataLike | None" = None,
+    ) -> "ListAgentRouteChangesResponse":
+        """
+        The organizations whose routes changed after a cursor, over all organizations. The caller needs
+        the IAM action `ReadAgentRoutes` at Root.
+        """
+
+        return await self._unary_unary(
+            "/paigasus.agents.v1.AgentRouteService/ListAgentRouteChanges",
+            message,
+            ListAgentRouteChangesResponse,
             timeout=timeout,
             deadline=deadline,
             metadata=metadata,

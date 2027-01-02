@@ -782,7 +782,7 @@ mod tests {
     use crate::application::agent_call::CallFacts;
     use crate::application::agent_routes::AgentRouteSettings;
     use crate::domain::agent_call::CredentialType;
-    use crate::domain::agent_routes::{AgentRouteSource, AgentSourceError, CredentialResult, OrgAgentRoutes, SealedAgentCredential};
+    use crate::domain::agent_routes::{AgentRouteSource, AgentSourceError, CredentialResult, OrgAgentRoutes, OrgRouteChange, OrgRouteLoad, RouteChanges, RouteCursor, SealedAgentCredential};
     use crate::domain::decision_log::OsEntropy;
     use crate::domain::limits::SystemClock;
     use crate::domain::model_routes::SealedSecret;
@@ -823,7 +823,10 @@ mod tests {
         Down,
     }
 
-    struct Source(Mutex<Registry>);
+    /// The registry, its head number and the number of the last change of the routes. Each new state gets a
+    /// number, as the writes of the agent host do. A state with only a new credential result is no change of
+    /// the routes: it keeps the second number, as a credential report at the agent host does.
+    struct Source(Mutex<(Registry, i64, i64)>);
 
     fn bot(generation: i64) -> AgentRoute {
         AgentRoute {
@@ -851,9 +854,10 @@ mod tests {
 
     #[async_trait::async_trait]
     impl AgentRouteSource for Source {
-        async fn routes(&self, _: Uuid) -> Result<OrgAgentRoutes, AgentSourceError> {
+        async fn routes(&self, _: Uuid) -> Result<OrgRouteLoad, AgentSourceError> {
             let mut routes = OrgAgentRoutes::default();
-            match &*self.0.lock().unwrap() {
+            let (registry, head, _) = &*self.0.lock().unwrap();
+            match registry {
                 Registry::Down => return Err(AgentSourceError::Unavailable("down".to_owned())),
                 Registry::Bot(generation) => {
                     generation.map(|g| routes.insert(bot(g)));
@@ -862,7 +866,30 @@ mod tests {
                     routes.insert(AgentRoute::clone(route));
                 }
             };
-            Ok(routes)
+            Ok(OrgRouteLoad {
+                routes,
+                epoch: "e".to_owned(),
+                as_of_seq: *head,
+            })
+        }
+
+        async fn changes(&self, cursor: Option<&RouteCursor>) -> Result<RouteChanges, AgentSourceError> {
+            let (registry, head, route_seq) = &*self.0.lock().unwrap();
+            if matches!(registry, Registry::Down) {
+                return Err(AgentSourceError::Unavailable("down".to_owned()));
+            }
+            let change = OrgRouteChange {
+                org: ORG,
+                seq: *head,
+                route_seq: *route_seq,
+            };
+            Ok(RouteChanges {
+                epoch: "e".to_owned(),
+                next_seq: *head,
+                changes: cursor.filter(|c| c.seq < *head).map(|_| change).into_iter().collect(),
+                complete: true,
+                reset: cursor.is_none(),
+            })
         }
     }
 
@@ -886,8 +913,14 @@ mod tests {
         /// [`Running::start`] with a registry that has a different route at the start.
         async fn start_with(registry: Registry, steps: impl IntoIterator<Item = (u64, &'static str), IntoIter: Send + 'static>) -> Self {
             let (logs, guard) = paigasus_logging::test_support::capture_logs();
-            let source = Arc::new(Source(Mutex::new(registry)));
-            let routes = AgentRouteCache::new(Arc::clone(&source) as Arc<dyn AgentRouteSource>, AgentRouteSettings::default());
+            let source = Arc::new(Source(Mutex::new((registry, 0, 0))));
+            // The times of these tests are the times of the change feed. With one org in memory, the repair read would find
+            // each change in 2 s.
+            let settings = AgentRouteSettings {
+                repair_period: Duration::from_secs(1_000_000),
+                ..AgentRouteSettings::default()
+            };
+            let routes = AgentRouteCache::new(Arc::clone(&source) as Arc<dyn AgentRouteSource>, settings);
             let route = routes.route(ORG, "bot").await.expect("available").expect("a route");
             let (stop, stopped) = watch::channel(());
             let refresh = Arc::clone(&routes);
@@ -953,7 +986,18 @@ mod tests {
         }
 
         fn registry(&self, state: Registry) {
-            *self.source.0.lock().unwrap() = state;
+            let mut source = self.source.0.lock().unwrap();
+            let head = source.1 + 1;
+            let only_the_credential_result = match (&source.0, &state) {
+                (Registry::Route(old), Registry::Route(new)) => {
+                    let mut with_the_new_result = AgentRoute::clone(old);
+                    with_the_new_result.credential_result = new.credential_result;
+                    **new == with_the_new_result
+                }
+                _ => false,
+            };
+            let route_seq = if only_the_credential_result { source.2 } else { head };
+            *source = (state, head, route_seq);
         }
 
         /// Read to the end: the events, the number of comments, the seconds and the outcome. The record has the same end.

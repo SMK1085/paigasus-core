@@ -38,14 +38,18 @@ impl AgentLink {
     }
 
     /// Wait for one call. The timer covers the complete call: the connection, the headers, the message and
-    /// the trailers.
+    /// the trailers. The errors say if the link failed or only this call (SMA-1175).
     pub(super) async fn answer<T>(&self, call: impl Future<Output = Result<Response<T>, Status>> + Send) -> Result<T, AgentSourceError> {
         match tokio::time::timeout(self.call_timeout, call).await {
-            Err(_) => Err(AgentSourceError::Unavailable("the call timed out".to_owned())),
+            Err(_) => Err(AgentSourceError::Timeout),
             Ok(Ok(response)) => Ok(response.into_inner()),
-            Ok(Err(status)) if status.code() == Code::Unimplemented => Err(AgentSourceError::Unsupported),
             // The message of the status can hold text of the peer. The code is sufficient.
-            Ok(Err(status)) => Err(AgentSourceError::Unavailable(format!("agent host {:?}", status.code()))),
+            Ok(Err(status)) => Err(match status.code() {
+                Code::Unimplemented => AgentSourceError::Unsupported,
+                // tonic also gives `Unavailable` when it gets no connection.
+                code @ (Code::Unavailable | Code::Unauthenticated | Code::PermissionDenied) => AgentSourceError::Unavailable(format!("agent host {code:?}")),
+                code => AgentSourceError::Rejected(code.description()),
+            }),
         }
     }
 }

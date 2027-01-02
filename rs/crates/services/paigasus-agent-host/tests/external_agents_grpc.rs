@@ -13,12 +13,13 @@ use async_trait::async_trait;
 use metrics_util::debugging::{DebugValue, DebuggingRecorder};
 use paigasus_agent_host::adapters::agent_credential::{FileSealer, UnconfiguredSealer};
 use paigasus_agent_host::adapters::grpc::{AgentRouteGrpcSlot, ExternalAgentGrpcSlot};
+use paigasus_agent_host::adapters::nats::route_events::NoRouteEvents;
 use paigasus_agent_host::adapters::persistence::external_agents::PgExternalAgentRegistry;
 use paigasus_agent_host::application::external_agents::sealer::{AgentCredentialSealer, SealerError};
 use paigasus_agent_host::application::external_agents::{AgentRoutes, ExternalAgentAdmin};
 use paigasus_agent_host_core::external_agent::{
     ChangeAction, ChangeAuthor, ChangeCredential, ChangeRecord, CredentialChange, CredentialReport, CredentialResult, ExternalAgentFields, ExternalAgentPatch, ExternalAgentRecord, HealthReport,
-    NewCredential, ProbeClaim, ProbeTiming, ResealCandidate, ResealWrite, SealedBlob,
+    NewCredential, ProbeClaim, ProbeTiming, ResealCandidate, ResealWrite, RouteChanges, RouteCursor, RouteSnapshot, RouteStamp, SealedBlob, StoredCredentialReport, WrittenAgent,
 };
 use paigasus_agent_host_core::ids::AgentId;
 use paigasus_agent_host_core::ports::{ExternalAgentRegistry, IdSource};
@@ -84,12 +85,21 @@ async fn serve_with(db: &DatabaseConnection, iam: StubIam, sealer: Arc<dyn Agent
 async fn serve_registry(registry: Arc<dyn ExternalAgentRegistry>, iam: StubIam, sealer: Arc<dyn AgentCredentialSealer>) -> Clients {
     let iam = Arc::new(iam);
     let (admin, routes) = (ExternalAgentGrpcSlot::default(), AgentRouteGrpcSlot::default());
-    admin.install(Arc::new(ExternalAgentAdmin::new(registry.clone(), iam.clone(), Arc::new(RandomIds), sealer, 2))).unwrap();
+    admin
+        .install(Arc::new(ExternalAgentAdmin::new(
+            registry.clone(),
+            iam.clone(),
+            Arc::new(RandomIds),
+            sealer,
+            2,
+            Arc::new(NoRouteEvents),
+        )))
+        .unwrap();
     let timing = ProbeTiming {
         period: Duration::from_secs(60),
         claim: Duration::from_secs(60),
     };
-    routes.install(Arc::new(AgentRoutes::new(registry, iam.clone(), timing))).unwrap();
+    routes.install(Arc::new(AgentRoutes::new(registry, iam.clone(), timing, Arc::new(NoRouteEvents)))).unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(async move {
@@ -583,6 +593,103 @@ async fn the_routes_need_read_agent_routes_and_no_key_scope() {
     assert_eq!(status.code(), Code::Unavailable);
 }
 
+async fn route_changes(c: &mut Clients, epoch: &str, after_seq: i64) -> Result<pb::ListAgentRouteChangesResponse, Status> {
+    let request = pb::ListAgentRouteChangesRequest { epoch: epoch.to_owned(), after_seq };
+    Ok(c.routes.list_agent_route_changes(req(request)).await?.into_inner())
+}
+
+/// The gateway for the change feed. The scope of the key is one organization, because no API key has
+/// the Root scope.
+fn feed_reader() -> StubIam {
+    StubIam::api_key(u(0x20)).granting_at_root(ROUTES).with_key_scope(&org_prn(org()))
+}
+
+/// SMA-1175: the routes carry the epoch and the last change number of their snapshot.
+#[tokio::test]
+async fn list_agent_routes_returns_the_epoch_and_the_head() {
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    let mut c = serve(&db, key(ROUTES)).await;
+    let list = || pb::ListAgentRoutesRequest {
+        org_prn: org_prn(org()),
+        accepts_sealed_credentials: false,
+    };
+    let empty = c.routes.list_agent_routes(req(list())).await.expect("the routes").into_inner();
+    assert_eq!((empty.routes.len(), empty.as_of_seq), (0, 0));
+    assert!(Uuid::parse_str(&empty.epoch).is_ok(), "{}", empty.epoch);
+
+    register_external(&db, &AgentId::new(org(), u(1)), "a").await;
+    register_external(&db, &AgentId::new(u(0x600), u(2)), "other").await;
+    let found = c.routes.list_agent_routes(req(list())).await.expect("the routes").into_inner();
+    assert_eq!((found.routes.len(), found.as_of_seq, found.epoch), (1, 2, empty.epoch), "the head is over all organizations");
+}
+
+/// SMA-1175: the change feed is over all organizations, so only the grant at Root permits it.
+#[tokio::test]
+async fn list_agent_route_changes_needs_the_grant_at_root() {
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    let mut c = serve(&db, feed_reader()).await;
+    route_changes(&mut c, "", 0).await.expect("the grant at Root");
+    assert_eq!(c.iam.self_query_args(), [(principal_prn(u(0x20)), "ReadAgentRoutes".to_owned(), ROOT_PRN.to_owned())]);
+
+    let others = StubIam::api_key(u(0x20)).granting_at_root(&["ManageExternalAgents", "ReadAgents", "ReportAgentObservations"]);
+    for iam in [key(ROUTES), others] {
+        let status = route_changes(&mut serve(&db, iam).await, "", 0).await.expect_err("no right");
+        assert_eq!(status.code(), Code::PermissionDenied);
+    }
+    let status = route_changes(&mut serve(&db, feed_reader().self_query_outage()).await, "", 0).await.unwrap_err();
+    assert_eq!(status.code(), Code::Unavailable);
+}
+
+/// SMA-1175: after a cursor, the answer names each organization that changed, with its numbers.
+#[tokio::test]
+async fn list_agent_route_changes_returns_the_changed_orgs_after_the_cursor() {
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    register_external(&db, &AgentId::new(u(0x700), u(1)), "before").await;
+    let mut c = serve(&db, feed_reader()).await;
+
+    // No cursor: a reset with the head, and no changes.
+    let first = route_changes(&mut c, "", 0).await.expect("no cursor");
+    assert_eq!((first.next_seq, first.changes.clone(), first.complete, first.reset), (1, Vec::new(), true, true));
+
+    register_external(&db, &AgentId::new(org(), u(2)), "a").await;
+    register_external(&db, &AgentId::new(u(0x600), u(3)), "b").await;
+    let next = route_changes(&mut c, &first.epoch, first.next_seq).await.expect("the changes");
+    let row = |org, seq| pb::AgentRouteOrgChange {
+        org_prn: org_prn(org),
+        seq,
+        route_seq: seq,
+    };
+    assert_eq!(
+        next,
+        pb::ListAgentRouteChangesResponse {
+            epoch: first.epoch,
+            next_seq: 3,
+            changes: vec![row(org(), 2), row(u(0x600), 3)],
+            complete: true,
+            reset: false,
+        }
+    );
+}
+
+#[tokio::test]
+async fn a_cursor_that_is_no_uuid_is_invalid() {
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    let mut c = serve(&db, feed_reader()).await;
+    let status = route_changes(&mut c, "not-a-uuid", 0).await.expect_err("a bad epoch");
+    assert_eq!(status.code(), Code::InvalidArgument);
+    assert_eq!(info(&status, "field"), (reason(ErrorReason::InvalidAgentField), Some("epoch".to_owned())));
+}
+
+/// `ListAgentRouteChanges` is not a call of a sandbox. The refusal comes before IAM.
+#[tokio::test]
+async fn the_changes_call_is_refused_for_a_caller_with_the_egress_marker() {
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    let mut c = serve(&db, feed_reader()).await;
+    let status = c.routes.list_agent_route_changes(marked(pb::ListAgentRouteChangesRequest::default())).await.expect_err("a marked call");
+    assert_eq!(status.code(), Code::PermissionDenied);
+    assert!(c.iam.calls().is_empty(), "{:?}", c.iam.calls());
+}
+
 /// SMA-1047: the answers of the admin and of the gateway show the stored credential result.
 #[tokio::test]
 async fn an_answer_holds_the_credential_result() {
@@ -837,7 +944,7 @@ impl SpyRegistry {
         }
     }
 
-    async fn after_write(&self, version: Option<u64>, result: Result<ExternalAgentRecord, RegistryError>) -> Result<ExternalAgentRecord, RegistryError> {
+    async fn after_write(&self, version: Option<u64>, result: Result<WrittenAgent, RegistryError>) -> Result<WrittenAgent, RegistryError> {
         self.versions.lock().unwrap().push(version);
         if self.second_admin && result == Err(RegistryError::AgentCredentialChanged) {
             self.db.execute_unprepared(SECOND_ADMIN).await.expect("the write of the second admin");
@@ -848,15 +955,7 @@ impl SpyRegistry {
 
 #[async_trait]
 impl ExternalAgentRegistry for SpyRegistry {
-    async fn register(
-        &self,
-        id: &AgentId,
-        label: &str,
-        fields: &ExternalAgentFields,
-        credential: Option<&SealedBlob>,
-        max_active: u32,
-        author: &ChangeAuthor,
-    ) -> Result<ExternalAgentRecord, RegistryError> {
+    async fn register(&self, id: &AgentId, label: &str, fields: &ExternalAgentFields, credential: Option<&SealedBlob>, max_active: u32, author: &ChangeAuthor) -> Result<WrittenAgent, RegistryError> {
         self.inner.register(id, label, fields, credential, max_active, author).await
     }
 
@@ -871,19 +970,19 @@ impl ExternalAgentRegistry for SpyRegistry {
         self.inner.list(org, include_archived, page).await
     }
 
-    async fn update(&self, id: &AgentId, version: Option<u64>, patch: &ExternalAgentPatch, credential: &CredentialChange, author: &ChangeAuthor) -> Result<ExternalAgentRecord, RegistryError> {
+    async fn update(&self, id: &AgentId, version: Option<u64>, patch: &ExternalAgentPatch, credential: &CredentialChange, author: &ChangeAuthor) -> Result<WrittenAgent, RegistryError> {
         self.after_write(version, self.inner.update(id, version, patch, credential, author).await).await
     }
 
-    async fn set_credential(&self, id: &AgentId, version: u64, credential: &NewCredential, author: &ChangeAuthor) -> Result<ExternalAgentRecord, RegistryError> {
+    async fn set_credential(&self, id: &AgentId, version: u64, credential: &NewCredential, author: &ChangeAuthor) -> Result<WrittenAgent, RegistryError> {
         self.after_write(Some(version), self.inner.set_credential(id, version, credential, author).await).await
     }
 
-    async fn clear_credential(&self, id: &AgentId, version: u64, author: &ChangeAuthor) -> Result<ExternalAgentRecord, RegistryError> {
+    async fn clear_credential(&self, id: &AgentId, version: u64, author: &ChangeAuthor) -> Result<WrittenAgent, RegistryError> {
         self.inner.clear_credential(id, version, author).await
     }
 
-    async fn archive(&self, id: &AgentId, author: &ChangeAuthor) -> Result<ExternalAgentRecord, RegistryError> {
+    async fn archive(&self, id: &AgentId, author: &ChangeAuthor) -> Result<WrittenAgent, RegistryError> {
         self.inner.archive(id, author).await
     }
 
@@ -891,15 +990,19 @@ impl ExternalAgentRegistry for SpyRegistry {
         self.inner.changes(id, page).await
     }
 
-    async fn routes(&self, org: Uuid) -> Result<Vec<ExternalAgentRecord>, RegistryError> {
+    async fn routes(&self, org: Uuid) -> Result<RouteSnapshot, RegistryError> {
         self.inner.routes(org).await
+    }
+
+    async fn route_changes(&self, cursor: Option<RouteCursor>, limit: u32) -> Result<RouteChanges, RegistryError> {
+        self.inner.route_changes(cursor, limit).await
     }
 
     async fn reseal_candidates(&self, header: Option<[u8; 9]>, after: Option<Uuid>, limit: u32) -> Result<Vec<ResealCandidate>, RegistryError> {
         self.inner.reseal_candidates(header, after, limit).await
     }
 
-    async fn reseal_credential(&self, write: &ResealWrite, author: &ChangeAuthor) -> Result<i64, RegistryError> {
+    async fn reseal_credential(&self, write: &ResealWrite, author: &ChangeAuthor) -> Result<(i64, RouteStamp), RegistryError> {
         self.inner.reseal_credential(write, author).await
     }
 
@@ -911,7 +1014,7 @@ impl ExternalAgentRegistry for SpyRegistry {
         self.inner.report_health(report).await
     }
 
-    async fn report_credential(&self, report: &CredentialReport) -> Result<bool, RegistryError> {
+    async fn report_credential(&self, report: &CredentialReport) -> Result<StoredCredentialReport, RegistryError> {
         self.inner.report_credential(report).await
     }
 }
@@ -1534,6 +1637,7 @@ async fn with_blob(db: &DatabaseConnection, id: &AgentId, blob: Option<Vec<u8>>)
         )
         .await
         .expect("register an agent")
+        .record
 }
 
 /// As [`with_blob`], with a blob for the old key.

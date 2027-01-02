@@ -16,7 +16,7 @@ use uuid::Uuid;
 use crate::claim::{Claim, ClaimConfig};
 use crate::external_agent::{
     ChangeAuthor, ChangeRecord, CredentialChange, CredentialReport, ExternalAgentFields, ExternalAgentPatch, ExternalAgentRecord, HealthReport, NewCredential, ProbeClaim, ProbeTiming,
-    ResealCandidate, ResealWrite, SealedBlob,
+    ResealCandidate, ResealWrite, RouteChanges, RouteCursor, RouteSnapshot, RouteStamp, SealedBlob, StoredCredentialReport, WrittenAgent,
 };
 pub use crate::fault::FaultPoint;
 use crate::ids::{AgentId, EventId, InboxId, PrincipalId, ThreadId, TimerId};
@@ -289,7 +289,8 @@ pub trait AgentRegistry: Send + Sync {
 ///
 /// Every method sees external agents only. A hosted agent is [`RegistryError::NotFound`] or `None`.
 /// Each write that changes a value adds one row to the change record, in the transaction of the
-/// write. A write that changes no value writes nothing and returns the stored agent.
+/// write. It also gives the write the next change number, and the answer has it as the `stamp`. A
+/// write that changes no value writes nothing and returns the stored agent with no stamp.
 ///
 /// A write that can change the credential checks in this order: archived, version, credential.
 #[async_trait]
@@ -298,15 +299,7 @@ pub trait ExternalAgentRegistry: Send + Sync {
     /// external agents of the organization. At the limit the answer is
     /// [`RegistryError::ExternalAgentLimit`], also when two registrations run at the same time. A
     /// `credential` gets the generation 1.
-    async fn register(
-        &self,
-        id: &AgentId,
-        label: &str,
-        fields: &ExternalAgentFields,
-        credential: Option<&SealedBlob>,
-        max_active: u32,
-        author: &ChangeAuthor,
-    ) -> Result<ExternalAgentRecord, RegistryError>;
+    async fn register(&self, id: &AgentId, label: &str, fields: &ExternalAgentFields, credential: Option<&SealedBlob>, max_active: u32, author: &ChangeAuthor) -> Result<WrittenAgent, RegistryError>;
     /// Read an agent by id. It returns `None` when no external agent has the id.
     async fn get(&self, id: Uuid) -> Result<Option<ExternalAgentRecord>, RegistryError>;
     /// List the agents of an organization, in order of id.
@@ -321,20 +314,25 @@ pub trait ExternalAgentRegistry: Send + Sync {
     /// A new URL with a stored credential and [`CredentialChange::Keep`] is
     /// [`RegistryError::AgentCredentialDecisionRequired`]. A new credential with a wrong expected
     /// generation is [`RegistryError::AgentCredentialChanged`].
-    async fn update(&self, id: &AgentId, version: Option<u64>, patch: &ExternalAgentPatch, credential: &CredentialChange, author: &ChangeAuthor) -> Result<ExternalAgentRecord, RegistryError>;
+    async fn update(&self, id: &AgentId, version: Option<u64>, patch: &ExternalAgentPatch, credential: &CredentialChange, author: &ChangeAuthor) -> Result<WrittenAgent, RegistryError>;
     /// Store or replace the credential. A wrong expected generation is
     /// [`RegistryError::AgentCredentialChanged`]. The credential result goes back to not known. The
     /// reachability stays.
-    async fn set_credential(&self, id: &AgentId, version: u64, credential: &NewCredential, author: &ChangeAuthor) -> Result<ExternalAgentRecord, RegistryError>;
+    async fn set_credential(&self, id: &AgentId, version: u64, credential: &NewCredential, author: &ChangeAuthor) -> Result<WrittenAgent, RegistryError>;
     /// Remove the credential. With no stored credential it changes nothing. The
     /// credential result goes back to not known. The reachability stays.
-    async fn clear_credential(&self, id: &AgentId, version: u64, author: &ChangeAuthor) -> Result<ExternalAgentRecord, RegistryError>;
+    async fn clear_credential(&self, id: &AgentId, version: u64, author: &ChangeAuthor) -> Result<WrittenAgent, RegistryError>;
     /// Archive an agent and remove its credential. A second archive changes nothing.
-    async fn archive(&self, id: &AgentId, author: &ChangeAuthor) -> Result<ExternalAgentRecord, RegistryError>;
+    async fn archive(&self, id: &AgentId, author: &ChangeAuthor) -> Result<WrittenAgent, RegistryError>;
     /// List the change record of an agent, newest first. The caller of the port checks the agent.
     async fn changes(&self, id: &AgentId, page: PageRequest) -> Result<Page<ChangeRecord>, RegistryError>;
-    /// The active and enabled agents of an organization, in order of the label.
-    async fn routes(&self, org: Uuid) -> Result<Vec<ExternalAgentRecord>, RegistryError>;
+    /// The active and enabled agents of an organization, in order of the label, with the last change
+    /// number of the same snapshot.
+    async fn routes(&self, org: Uuid) -> Result<RouteSnapshot, RegistryError>;
+    /// The organizations of all changes after `cursor`, in order of their last number. It gives at most
+    /// `limit` rows, and each organization one time. A `limit` of 0 is a limit of 1. No cursor, a
+    /// cursor of another epoch and a cursor above the last number give a reset.
+    async fn route_changes(&self, cursor: Option<RouteCursor>, limit: u32) -> Result<RouteChanges, RegistryError>;
     /// The stored blobs of all organizations whose first 9 bytes are not `header`, in order of the
     /// agent id, after the agent `after`. `header` is the version byte and the current key id. `None`
     /// selects each blob. It gives at most `limit` rows.
@@ -342,10 +340,11 @@ pub trait ExternalAgentRegistry: Send + Sync {
     /// An operator removes the old key when this list is empty. So a row that cannot be read is an
     /// error, and never a row that the list leaves out.
     async fn reseal_candidates(&self, header: Option<[u8; 9]>, after: Option<Uuid>, limit: u32) -> Result<Vec<ResealCandidate>, RegistryError>;
-    /// Replace the stored blob, and return the new generation. It changes no version, no route
+    /// Replace the stored blob, and return the new generation and the change numbers. `route_seq` of
+    /// the organization stays. It changes no version, no route
     /// generation and no time of the agent. An unknown agent, no stored blob, and a stored generation
     /// or key id that is not the expected one are all [`RegistryError::AgentCredentialChanged`].
-    async fn reseal_credential(&self, write: &ResealWrite, author: &ChangeAuthor) -> Result<i64, RegistryError>;
+    async fn reseal_credential(&self, write: &ResealWrite, author: &ChangeAuthor) -> Result<(i64, RouteStamp), RegistryError>;
     /// Claim at most `max` active agents of all organizations whose health probe is due, the oldest
     /// due time first. A disabled agent is included. The probes of the answer have no order. The
     /// claim sets the next due time. It never waits for another claim or for a write of an admin: it
@@ -358,10 +357,20 @@ pub trait ExternalAgentRegistry: Send + Sync {
     /// is due again at once. A stored report keeps the due time, the credential result and each value
     /// of an admin. No report adds a change row.
     async fn report_health(&self, report: &HealthReport) -> Result<bool, RegistryError>;
-    /// Store what an agent did with its credential at a real call. `false` means that the report is
-    /// ignored: the route generation changed, or no active external agent has the id. A report
-    /// changes only the credential result and its time. It adds no change row.
-    async fn report_credential(&self, report: &CredentialReport) -> Result<bool, RegistryError>;
+    /// Store what an agent did with its credential at a real call. The report is ignored when the
+    /// route generation changed, or no active external agent has the id. A report changes only the
+    /// credential result and its time. It adds no change row. A report that changes the stored result
+    /// takes a change number for the routes of the organization, as a reseal does (SMA-1175 spec 5.2):
+    /// the gateways read the result with the routes.
+    async fn report_credential(&self, report: &CredentialReport) -> Result<StoredCredentialReport, RegistryError>;
+}
+
+/// Where the application layer hands each committed change of the routes, after its commit
+/// (SMA-1175 spec 7). It is a hint only, so the call does not wait and never fails: a write never
+/// depends on it. Owner: SMA-1175.
+pub trait RouteEventSink: Send + Sync {
+    /// Take one change. An implementation that cannot take it drops it.
+    fn route_changed(&self, stamp: &RouteStamp);
 }
 
 /// What this host can run. The registry checks the model and the tools of an agent against it.

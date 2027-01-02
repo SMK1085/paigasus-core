@@ -20,8 +20,9 @@ use async_nats::jetstream;
 use axum::http::StatusCode;
 use paigasus_gateway::adapters::history::HmacHistoryDigester;
 use paigasus_gateway::adapters::http::interception::ToolInterception;
-use paigasus_gateway::adapters::nats::{PolicyEvents, connect};
+use paigasus_gateway::adapters::nats::connect_iam_events;
 use paigasus_gateway::adapters::policy_source::file::FilePolicySource;
+use paigasus_gateway::application::agent_routes::{RouteEventTarget, RouteNotice};
 use paigasus_gateway::application::tool_policy::{CacheSettings, CedarDecider, Invalidate, PolicyCache, RequestToolPolicy};
 use paigasus_gateway::config::{ToolPolicyNatsConfig, ToolPolicySettings};
 use paigasus_gateway_core::{Limits as CoreLimits, OnUnavailable, TenantMode};
@@ -93,12 +94,12 @@ async fn reach(counter: &Counting, want: usize, what: &str) -> usize {
 
 /// Connect a subscriber, start its `run` loop, and wait until the server has its subscription.
 ///
-/// The first invalidation is the one of the first connect. `connect` registers the subscription
+/// The first invalidation is the one of the first connect. `connect_iam_events` registers the subscription
 /// before it returns, so the flush (a PING/PONG round trip queued after the SUB) returns only when
 /// the server has the SUB.
 async fn subscriber(url: &str, shutdown: watch::Receiver<()>) -> (Arc<Counting>, async_nats::Client, tokio::task::JoinHandle<anyhow::Result<()>>) {
     let counter = Arc::new(Counting::default());
-    let events: PolicyEvents = connect(&cfg(url), Arc::clone(&counter) as Arc<dyn Invalidate>).await.expect("connect");
+    let (events, _) = connect_iam_events(&cfg(url), Arc::clone(&counter) as Arc<dyn Invalidate>, None).await.expect("connect");
     let client = events.client().clone();
     let task = tokio::spawn(events.run(shutdown));
     reach(&counter, 1, "the first connect invalidates").await;
@@ -165,7 +166,7 @@ async fn a_resubscribe_invalidates_and_delivers() {
     let Some((_node, url)) = start_nats().await else { return };
     let (_tx, rx) = watch::channel(());
     let counter = Arc::new(Counting::default());
-    let mut events: PolicyEvents = connect(&cfg(&url), Arc::clone(&counter) as Arc<dyn Invalidate>).await.expect("connect");
+    let (mut events, _) = connect_iam_events(&cfg(&url), Arc::clone(&counter) as Arc<dyn Invalidate>, None).await.expect("connect");
     let client = events.client().clone();
     reach(&counter, 1, "the first connect invalidates").await;
     let base = counter.get();
@@ -203,7 +204,7 @@ async fn a_non_policy_subject_does_not_invalidate() {
     assert_eq!(counter.get(), base + 1, "iam.role.granted must not invalidate");
 }
 
-/// § 6.3.5: "A NATS outage never blocks a request." `connect` to a closed port returns at once
+/// § 6.3.5: "A NATS outage never blocks a request." `connect_iam_events` to a closed port returns at once
 /// (`retry_on_initial_connect`), and a request with the tool policy on is answered. No Docker.
 #[tokio::test]
 async fn nats_down_never_blocks_a_request() {
@@ -233,10 +234,13 @@ async fn nats_down_never_blocks_a_request() {
         Arc::new(HmacHistoryDigester::keyless()),
     );
 
-    let events = tokio::time::timeout(Duration::from_secs(5), connect(&cfg(&format!("nats://127.0.0.1:{closed}")), Arc::clone(&cache) as Arc<dyn Invalidate>))
-        .await
-        .expect("connect does not wait for the broker")
-        .expect("connect returns a client while the broker is down");
+    let (events, _) = tokio::time::timeout(
+        Duration::from_secs(5),
+        connect_iam_events(&cfg(&format!("nats://127.0.0.1:{closed}")), Arc::clone(&cache) as Arc<dyn Invalidate>, None),
+    )
+    .await
+    .expect("connect does not wait for the broker")
+    .expect("connect returns a client while the broker is down");
     let (_tx, rx) = watch::channel(());
     let _task = tokio::spawn(events.run(rx));
 
@@ -318,7 +322,7 @@ async fn mcp_servers_changed_clears_the_cache() {
 
     let (_tx, rx) = watch::channel(());
     let counting = Arc::new(Counting::default());
-    let events: PolicyEvents = connect(&cfg(&url), Arc::new(Both(Arc::clone(&cache), Arc::clone(&counting))) as Arc<dyn Invalidate>)
+    let (events, _) = connect_iam_events(&cfg(&url), Arc::new(Both(Arc::clone(&cache), Arc::clone(&counting))) as Arc<dyn Invalidate>, None)
         .await
         .expect("connect");
     let client = events.client().clone();
@@ -346,5 +350,85 @@ impl Invalidate for Both {
     fn invalidate_all(&self) {
         self.0.invalidate_all();
         self.1.invalidate_all();
+    }
+}
+
+/// Records what the route subscription gives to the route cache.
+#[derive(Default)]
+struct RouteRecording {
+    notices: std::sync::Mutex<Vec<RouteNotice>>,
+    pulls: AtomicUsize,
+}
+
+impl RouteEventTarget for RouteRecording {
+    fn notice(&self, notice: &RouteNotice) -> bool {
+        self.notices.lock().expect("notices").push(notice.clone());
+        true
+    }
+
+    fn request_pull(&self) {
+        self.pulls.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+/// SMA-1175: the event that the agent host publishes (`route_changed_event`) gives one notice, and it does not
+/// clear the policy caches. Both loops run, as in the composition root.
+#[tokio::test]
+async fn a_route_changed_event_reaches_the_cache() {
+    let Some((_node, url)) = start_nats().await else { return };
+    let policy = Arc::new(Counting::default());
+    let routes = Arc::new(RouteRecording::default());
+    let (policy_events, route_events) = connect_iam_events(&cfg(&url), policy.clone(), Some(routes.clone() as Arc<dyn RouteEventTarget>))
+        .await
+        .expect("connect");
+    let route_events = route_events.expect("a route subscription");
+    let client = route_events.client().clone();
+    let (_tx, rx) = watch::channel(());
+    tokio::spawn(policy_events.run(rx.clone()));
+    tokio::spawn(route_events.run(rx));
+    wait_until("the connect asks for a pull", || routes.pulls.load(Ordering::SeqCst) >= 1).await;
+    assert_eq!(reach(&policy, 1, "the connect clears the policy caches").await, 1);
+    let mut barrier = client.subscribe("test.barrier").await.expect("the barrier subscription");
+
+    let org = uuid::Uuid::from_u128(0x500);
+    let epoch = uuid::Uuid::from_u128(0xe);
+    let event = paigasus_cloudevents::CloudEvent::new_text_id(&format!("{epoch}:7"), "urn:paigasus:agents:routes", "agents.route.changed", jiff::Timestamp::now())
+        .expect("valid")
+        .with_data(serde_json::json!({"org_id": org, "epoch": epoch, "seq": 7, "route_seq": 0}));
+    // All on the connection of the subscriptions, so the server reads the subscriptions first and gives the
+    // messages back in this order. When the barrier is here, the client has put each message before it into the
+    // queue of its subscription.
+    client.publish("agents.route.changed", event.to_bytes().into()).await.expect("publish the route event");
+    client.publish("iam.policy.put", "{}".into()).await.expect("publish the policy event");
+    client.publish("test.barrier", "".into()).await.expect("publish the barrier");
+    tokio::time::timeout(BUDGET, futures::StreamExt::next(&mut barrier))
+        .await
+        .expect("the barrier arrives")
+        .expect("the barrier subscription is open");
+
+    wait_until("the notice arrives", || !routes.notices.lock().expect("notices").is_empty()).await;
+    assert_eq!(
+        *routes.notices.lock().expect("notices"),
+        [RouteNotice {
+            org,
+            epoch: epoch.to_string(),
+            seq: 7,
+            route_seq: 0,
+        }]
+    );
+    // The queue of the policy loop is complete now, and this runtime has one thread: the loop empties the queue in
+    // one turn, so no message can come after the count that `reach` gives.
+    assert_eq!(
+        reach(&policy, 2, "the policy event").await,
+        2,
+        "the connect and the policy event clear the policy caches, the route event does not"
+    );
+}
+
+async fn wait_until(what: &str, done: impl Fn() -> bool) {
+    let deadline = tokio::time::Instant::now() + BUDGET;
+    while !done() {
+        assert!(tokio::time::Instant::now() < deadline, "{what}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
     }
 }

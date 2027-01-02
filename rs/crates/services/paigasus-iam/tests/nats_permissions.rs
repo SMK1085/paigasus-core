@@ -465,9 +465,10 @@ async fn the_consumer_grant_covers_pulling_and_acking_from_the_provisioned_durab
 
 /// The control that makes D5's filter binding. The consumer's PULL path is narrowed by the
 /// PRE-PROVISIONED durable's `filter_subjects`, not by any subject permission — pull deliveries
-/// arrive on its inbox, never on `iam.*`. (Its one subject-level subscribe grant, the SMA-752 core
-/// subscription on `iam.policy.>`, is a separate path and does not narrow this one; it is the only
-/// subscribe grant outside the inbox.) So that narrowing is only binding while the consumer cannot run a CREATE verb
+/// arrive on its inbox, never on `iam.*`. (Its two subject-level subscribe grants, the SMA-752 core
+/// subscription on `iam.policy.>` and the SMA-1175 core subscription on `agents.route.changed`, are
+/// separate paths and do not narrow this one; they are the only subscribe grants outside the
+/// inbox.) So that narrowing is only binding while the consumer cannot run a CREATE verb
 /// against the stream. nats-server 2.10 lets CREATE **update** an existing consumer's
 /// `filter_subjects`, so a consumer that can CREATE can rewrite its own filter to `iam.>` and read
 /// the entire authorization change graph using nothing but the `MSG.NEXT` grant it already holds.
@@ -749,6 +750,52 @@ async fn neither_consumer_identity_can_subscribe_to_the_others_inbox() {
     let _gw_sub = gw_client.subscribe("_INBOX_AGH.>").await.expect("accepted locally, refused by the server");
     gw_client.flush().await.expect("flush");
     expect_permissions_violation(&mut gw_events, "_INBOX_AGH.>").await;
+}
+
+/// SMA-1175 spec 7: the hint that the external agent routes of an organization changed goes from
+/// the agent host to the gateway on one core subject. A denied subscribe gives no error to the
+/// client, so only a delivery proves the two grants.
+#[tokio::test]
+async fn the_gateway_consumer_receives_a_route_changed_event_of_the_agent_host() {
+    let Some(fixture) = start_fixture("nats-server.conf", Vec::new()).await else { return };
+
+    let (gateway, mut gateway_events) = client_for(&fixture, &fixture.consumer, CONSUMER_INBOX).await;
+    let mut sub = gateway.subscribe("agents.route.changed").await.expect("subscribe is accepted locally");
+    gateway.flush().await.expect("flush");
+
+    let (agent_host, mut agent_events) = client_for(&fixture, &fixture.agent_host, AGENT_HOST_INBOX).await;
+    agent_host.publish("agents.route.changed", "{}".into()).await.expect("publish is accepted locally");
+    agent_host.flush().await.expect("flush");
+
+    match tokio::time::timeout(VIOLATION_BUDGET, sub.next()).await {
+        Ok(Some(msg)) => assert_eq!(msg.subject.as_str(), "agents.route.changed"),
+        Ok(None) => panic!("the subscription closed; events: {:?}", drain(&mut gateway_events)),
+        Err(_) => panic!(
+            "no delivery of agents.route.changed within {VIOLATION_BUDGET:?}; gateway: {:?}; agent host: {:?}",
+            drain(&mut gateway_events),
+            drain(&mut agent_events)
+        ),
+    }
+}
+
+/// The agent host grant is the one subject, not the `agents.` space.
+#[tokio::test]
+async fn the_agent_host_consumer_cannot_publish_another_agents_subject() {
+    let Some(fixture) = start_fixture("nats-server.conf", Vec::new()).await else { return };
+    let (client, mut events) = client_for(&fixture, &fixture.agent_host, AGENT_HOST_INBOX).await;
+
+    for subject in ["agents.route.other", "agents.>"] {
+        expect_publish_denied(&client, &mut events, subject).await;
+    }
+}
+
+/// The gateway only reads the hint. It cannot forge one for another replica.
+#[tokio::test]
+async fn the_gateway_consumer_cannot_publish_a_route_changed_event() {
+    let Some(fixture) = start_fixture("nats-server.conf", Vec::new()).await else { return };
+    let (client, mut events) = client_for(&fixture, &fixture.consumer, CONSUMER_INBOX).await;
+
+    expect_publish_denied(&client, &mut events, "agents.route.changed").await;
 }
 
 /// Mints a CA and a server certificate signed by it, with an IP SAN for 127.0.0.1 (the tests dial

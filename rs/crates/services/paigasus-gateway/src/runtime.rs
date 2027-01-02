@@ -41,7 +41,7 @@ use crate::adapters::iam::client::{build_channel, build_link_channel};
 use crate::adapters::judge::{JudgeBuildError, OpenAiJudge};
 use crate::adapters::mcp::McpClients;
 use crate::adapters::model_source::iam::IamModelRouteSource;
-use crate::adapters::nats::PolicyEvents;
+use crate::adapters::nats::{PolicyEvents, RouteEvents};
 use crate::adapters::policy_source::file::FilePolicySource;
 use crate::adapters::policy_source::iam::IamPolicySource;
 use crate::adapters::upstream::{ExtraCaError, build_extra_ca_client};
@@ -50,7 +50,7 @@ use crate::application::agent_call::AgentCallRecorder;
 use crate::application::agent_credential::{AgentCredentialOpener, prime_agent_credential_metrics};
 use crate::application::agent_probe::{ProbeWorker, ProbeWorkerSettings, count_task_ended};
 use crate::application::agent_reports::{CallReports, ReportQueue, ReportTimes, prime_agent_observation_metrics, report_queue, run_reports};
-use crate::application::agent_routes::{AgentRouteCache, AgentRouteSettings};
+use crate::application::agent_routes::{AgentRouteCache, AgentRouteSettings, RouteEventTarget};
 use crate::application::agent_run::{AgentProxy, AgentProxyParts, AgentRunSettings, prime_agent_run_metrics};
 use crate::application::agent_screen::{AgentScreen, OptIns, ScreenSettings};
 use crate::application::decision_log::DecisionRecorder;
@@ -1116,7 +1116,11 @@ fn judge_build_error(e: JudgeBuildError) -> anyhow::Error {
 
 /// SMA-752 § 6.3.5, SMA-986: the NATS invalidation subscription for `target`, only with an
 /// `[iam_events.nats]` table (or the deprecated `[tool_policy.nats]`). It does not depend on
-/// `[tool_policy] enabled`. Otherwise `None`: the refresh alone keeps the caches current. The caller spawns [`PolicyEvents::run`] on the server `JoinSet`.
+/// `[tool_policy] enabled`. Otherwise `None`: the refresh alone keeps the caches current.
+///
+/// With `routes`, also the subscription on the route change events on the same client (SMA-1175).
+/// `routes` is the route cache, which exists only with `[agents] enabled = true`. The caller spawns
+/// [`PolicyEvents::run`] and [`RouteEvents::run`] on the server `JoinSet`.
 ///
 /// A broker that is down is not an error: the client connects in the background.
 ///
@@ -1124,11 +1128,12 @@ fn judge_build_error(e: JudgeBuildError) -> anyhow::Error {
 ///
 /// [`crate::adapters::nats::NatsError`] (a creds file that cannot be read or parsed, or options
 /// that the client refuses).
-pub async fn build_policy_events(config: &GatewayConfig, target: Arc<dyn Invalidate>) -> anyhow::Result<Option<PolicyEvents>> {
+pub async fn build_iam_events(config: &GatewayConfig, target: Arc<dyn Invalidate>, routes: Option<Arc<dyn RouteEventTarget>>) -> anyhow::Result<(Option<PolicyEvents>, Option<RouteEvents>)> {
     let Some(nats) = config.iam_events_nats() else {
-        return Ok(None);
+        return Ok((None, None));
     };
-    Ok(Some(crate::adapters::nats::connect(nats, target).await?))
+    let (policy, routes) = crate::adapters::nats::connect_iam_events(nats, target, routes).await?;
+    Ok((Some(policy), routes))
 }
 
 /// SMA-756: the MCP proxy, only with `[mcp] enabled = true`. The addresses of the gateway's own
@@ -2257,6 +2262,30 @@ mod tool_policy_tests {
         std::net::TcpListener::bind("127.0.0.1:0").expect("bind").local_addr().expect("addr").port()
     }
 
+    /// SMA-1175: the route subscription needs both the NATS table and a route cache, which exists only with
+    /// `[agents] enabled = true`.
+    #[tokio::test]
+    async fn the_route_subscription_needs_a_nats_table_and_a_route_cache() {
+        struct NoRoutes;
+        impl RouteEventTarget for NoRoutes {
+            fn notice(&self, _notice: &crate::application::agent_routes::RouteNotice) -> bool {
+                false
+            }
+            fn request_pull(&self) {}
+        }
+        let url = format!("nats://127.0.0.1:{}", closed_port());
+        let cache = Arc::new(crate::application::model_routes::FanOut(Vec::new())) as Arc<dyn Invalidate>;
+        let target = || Some(Arc::new(NoRoutes) as Arc<dyn RouteEventTarget>);
+        for (nats, routes, want) in [
+            (None, target(), (false, false)),
+            (Some(url.as_str()), None, (true, false)),
+            (Some(url.as_str()), target(), (true, true)),
+        ] {
+            let (policy, route_events) = build_iam_events(&tp_config(false, nats), Arc::clone(&cache), routes).await.expect("no error");
+            assert_eq!((policy.is_some(), route_events.is_some()), want, "nats table: {}", nats.is_some());
+        }
+    }
+
     /// SMA-752 § 6.3.5, Task 18: the subscription exists only with a `[tool_policy.nats]` or
     /// `[iam_events.nats]` table (SMA-986). A broker that is down is not a boot error.
     #[tokio::test]
@@ -2265,9 +2294,10 @@ mod tool_policy_tests {
         let cache = build_tool_policy(&tp_config(true, None), rec(), None).expect("builds").policy.expect("on").0;
 
         assert!(
-            build_policy_events(&tp_config(true, None), Arc::clone(&cache) as Arc<dyn Invalidate>)
+            build_iam_events(&tp_config(true, None), Arc::clone(&cache) as Arc<dyn Invalidate>, None)
                 .await
                 .expect("no error")
+                .0
                 .is_none(),
             "no nats table: refresh only"
         );
@@ -2278,12 +2308,12 @@ mod tool_policy_tests {
             ),
             true,
         );
-        let events = tokio::time::timeout(Duration::from_secs(5), build_policy_events(&iam_events_cfg, Arc::clone(&cache) as Arc<dyn Invalidate>))
+        let (events, _) = tokio::time::timeout(Duration::from_secs(5), build_iam_events(&iam_events_cfg, Arc::clone(&cache) as Arc<dyn Invalidate>, None))
             .await
             .expect("the broker is not waited for")
             .expect("a down broker is not an error");
         assert!(events.is_some(), "[iam_events.nats] builds the subscription too");
-        let events = tokio::time::timeout(Duration::from_secs(5), build_policy_events(&tp_config(true, Some(&url)), Arc::clone(&cache) as Arc<dyn Invalidate>))
+        let (events, _) = tokio::time::timeout(Duration::from_secs(5), build_iam_events(&tp_config(true, Some(&url)), Arc::clone(&cache) as Arc<dyn Invalidate>, None))
             .await
             .expect("the broker is not waited for")
             .expect("a down broker is not an error");
@@ -2349,7 +2379,7 @@ mod tool_policy_tests {
         let mut cfg = tp_config(true, Some("nats://user:hunter2@127.0.0.1:1"));
         cfg.tool_policy.nats.as_mut().expect("nats").creds_file = Some("/nonexistent/gw.creds".to_string());
         let cache = build_tool_policy(&cfg, rec(), None).expect("builds").policy.expect("on").0;
-        let err = build_policy_events(&cfg, Arc::clone(&cache) as Arc<dyn Invalidate>).await.err().expect("an error");
+        let err = build_iam_events(&cfg, Arc::clone(&cache) as Arc<dyn Invalidate>, None).await.err().expect("an error");
         let text = format!("{err:#}");
         assert!(text.contains("/nonexistent/gw.creds"), "{text}");
         assert!(!text.contains("hunter2"), "{text}");

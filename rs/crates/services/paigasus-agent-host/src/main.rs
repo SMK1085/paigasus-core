@@ -52,6 +52,7 @@ use paigasus_agent_host::adapters::id::MintIds;
 use paigasus_agent_host::adapters::memory_commit::MemoryCommit;
 use paigasus_agent_host::adapters::nats::agent_policy_events::run_invalidation;
 use paigasus_agent_host::adapters::nats::consumer::{NatsSource, bind_channels, connect_and_check};
+use paigasus_agent_host::adapters::nats::route_events::{NatsRouteEvents, NoRouteEvents, prime_route_event_metrics};
 use paigasus_agent_host::adapters::outbox::email::EmailChannel;
 use paigasus_agent_host::adapters::outbox::secret_box::SecretBox;
 use paigasus_agent_host::adapters::outbox::webhook::{WebhookChannel, WebhookSettings, read_extra_roots};
@@ -106,7 +107,7 @@ use paigasus_agent_host::config::{Config, ScreenAdapter};
 use paigasus_agent_host_core::fault::FaultPoint;
 use paigasus_agent_host_core::ids::AgentId;
 use paigasus_agent_host_core::outbox::{Channel, WebhookSecrets};
-use paigasus_agent_host_core::ports::{InboxRepository, LeaseRepository, PrincipalCheck, Scheduler};
+use paigasus_agent_host_core::ports::{InboxRepository, LeaseRepository, PrincipalCheck, RouteEventSink, Scheduler};
 use paigasus_agent_host_core::registry::{GatewayModels, ServedModels};
 use paigasus_agent_host_core::timer::{BundledTzResolver, TimerCaps};
 use paigasus_net_guard::SystemLookup;
@@ -255,6 +256,7 @@ async fn run(config: Config) -> anyhow::Result<()> {
         prime_outbox_metrics();
         prime_approval_metrics();
         prime_agent_observation_metrics();
+        prime_route_event_metrics();
         prime_trace_metrics(&config.telemetry.traces.exporter_names());
     }
 
@@ -397,7 +399,7 @@ async fn run(config: Config) -> anyhow::Result<()> {
     // One signal registration for the whole life of the process. A second registration can lose a
     // signal that arrives in the gap between the two.
     let outcome: anyhow::Result<BootTasks> = tokio::select! {
-        r = boot(&db, lease_db, &config, served, &slot, (&grpc_slot, &delivery_slot, &credential_slot, &approval_slot, &operator_slot, &external_slot, &route_slot), models, sandbox_boot.as_ref().and_then(|b| b.roots.clone())) => r,
+        r = boot(&db, lease_db, &config, served, &slot, (&grpc_slot, &delivery_slot, &credential_slot, &approval_slot, &operator_slot, &external_slot, &route_slot), models, sandbox_boot.as_ref().and_then(|b| b.roots.clone()), rx.clone()) => r,
         () = &mut shutdown => {
             tracing::info!("shutdown signal received during boot");
             interrupted = true;
@@ -926,6 +928,7 @@ async fn boot(
     ),
     models: Arc<ModelRegistry>,
     sandbox_roots: Option<Arc<[u8]>>,
+    shutdown: tokio::sync::watch::Receiver<()>,
 ) -> anyhow::Result<BootTasks> {
     let migration = migrate_under_lock(db, config.migration.lock_wait()).await?;
     tracing::info!(
@@ -1052,13 +1055,24 @@ async fn boot(
     let external_agents = match &iam {
         Some(iam) => {
             let registry = Arc::new(PgExternalAgentRegistry::new(db.clone()));
-            route_slot.install(Arc::new(AgentRoutes::new(registry.clone(), Arc::clone(iam), config.external_agents.probe_timing())))?;
+            // SMA-1175: the hint of each change goes out on the `[nats]` connection.
+            let events: Arc<dyn RouteEventSink> = match &nats {
+                Some(task) => NatsRouteEvents::spawn(task.source.client(), shutdown),
+                None => Arc::new(NoRouteEvents),
+            };
+            route_slot.install(Arc::new(AgentRoutes::new(
+                registry.clone(),
+                Arc::clone(iam),
+                config.external_agents.probe_timing(),
+                Arc::clone(&events),
+            )))?;
             let admin = Arc::new(ExternalAgentAdmin::new(
                 registry,
                 Arc::clone(iam),
                 Arc::new(MintIds),
                 sealer_of(&config.external_agents),
                 config.external_agents.max_per_org,
+                events,
             ));
             external_slot.install(Arc::clone(&admin))?;
             Some(admin)
@@ -1394,6 +1408,10 @@ fn describe_agent_host_metrics() {
     describe_gauge!(
         names::AGENT_HOST_OUTBOX_LAST_DEAD_TIMESTAMP_SECONDS,
         "The Unix time in seconds of the last outbox delivery that went to dead (a permanent result or an expiry)."
+    );
+    describe_counter!(
+        names::AGENT_HOST_AGENT_ROUTE_EVENTS_TOTAL,
+        "Route change events of external agent writes and of new credential results, labeled by result (published, dropped or off)."
     );
     describe_counter!(names::AGENT_HOST_RUN_REPORTS_TOTAL, "Committed full run commits, labeled by report (message or silent).");
     describe_counter!(names::AGENT_HOST_COMMIT_MEMORY_CONFLICTS_TOTAL, "Run commits that the memory store refused with a version conflict.");
