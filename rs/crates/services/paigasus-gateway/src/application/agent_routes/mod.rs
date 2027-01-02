@@ -11,7 +11,8 @@
 //! - A changed org is loaded again through the reload queue (`queue.rs`). Until then its entry is frozen: it
 //!   serves for the rest of its `max_stale`, and a good read of the feed does not make that time longer.
 //! - After a reset of the change numbers, for example a restore of the database of the agent host, nobody knows
-//!   what changed. So each entry is frozen and loaded again.
+//!   what changed. So each entry is frozen and loaded again. A pull finds a reset, and so does a load whose head
+//!   number is below the cursor of its start.
 //! - An agent host with no change feed is polled: each entry is loaded again when it is older than `refresh`.
 //! - Each `repair_period`, the queue loads the oldest entry again. So a change with no number, for example with SQL
 //!   by hand, does not stay hidden.
@@ -237,11 +238,13 @@ struct Pulls {
 }
 
 /// What a load must know of its start.
-#[derive(Clone, Copy)]
 struct LoadStart {
     at: Instant,
     /// The number of resets at that time.
     resets: u64,
+    /// The cursor at that time. The agent host gave its number before the load, so the answer of the load cannot
+    /// have a lower one, unless the head went back.
+    cursor: Option<RouteCursor>,
 }
 
 /// The result of one first load: the routes, or `None` after a failure.
@@ -269,6 +272,7 @@ impl State {
         LoadStart {
             at: Instant::now(),
             resets: self.feed.resets,
+            cursor: self.feed.cursor.clone(),
         }
     }
 
@@ -512,10 +516,24 @@ impl Inner {
     /// between them. So a load with a lower number moves the cursor back, and the next pull names the change.
     ///
     /// The number of a load that ran across a reset can be from before it, so that entry is frozen and loaded again.
+    ///
+    /// A number below the cursor of the start of the load is different: the head of the agent host went back, for
+    /// example after a restore of its database. That is a reset. Without it, this load would lower the cursor to the
+    /// new head, and the next pull would not see that the numbers are new. The cursor of now is not the measure: a
+    /// pull can move it up while the load runs, and then a lower number is normal.
     fn store(&self, state: &mut State, org: Uuid, routes: &Arc<OrgAgentRoutes>, epoch: String, as_of: i64, start: LoadStart) {
         let mut ask_pull = false;
         let mut other_epoch = false;
-        if !epoch.is_empty() {
+        let across_reset = !epoch.is_empty() && start.resets != state.feed.resets;
+        // After a reset that a pull or another load applied, the cursor of the start is from the old numbers.
+        let head_went_back = !across_reset && start.cursor.as_ref().is_some_and(|c| !epoch.is_empty() && c.epoch == epoch && as_of < c.seq);
+        if head_went_back {
+            tracing::warn!(%org, head = as_of, "a load of agent routes gave a head number below the cursor of the gateway: each agent route is loaded again");
+            state.reset();
+            // The answer is from after the reset, so its entry is not frozen and its number is the new cursor.
+            state.feed.cursor = Some(RouteCursor { epoch: epoch.clone(), seq: as_of });
+            ask_pull = true;
+        } else if !epoch.is_empty() {
             match &mut state.feed.cursor {
                 None => state.feed.cursor = Some(RouteCursor { epoch: epoch.clone(), seq: as_of }),
                 Some(cursor) if cursor.epoch != epoch => (other_epoch, ask_pull) = (true, true),
@@ -523,7 +541,6 @@ impl Inner {
                 Some(_) => {}
             }
         }
-        let across_reset = !epoch.is_empty() && start.resets != state.feed.resets;
         ask_pull |= across_reset;
 
         let mut wake_streams = false;
@@ -556,7 +573,7 @@ impl Inner {
         if ask_pull {
             self.ask_pull(state);
         }
-        if behind || across_reset {
+        if behind || across_reset || head_went_back {
             self.work.notify_one();
         }
         if wake_streams {

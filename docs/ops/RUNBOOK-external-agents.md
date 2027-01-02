@@ -313,12 +313,20 @@ Run it in the database of the agent host, on the primary. After a restore, run i
 table does not exist, the backup is older than migration m0019. Then start the agent host: the migration makes a new
 epoch.
 
-**Why.** The restored database gives numbers again that a gateway already knows. When the new numbers pass the old ones
-before the next read of the change feed, the gateway does not see that changes are missing. Then only the repair read
-finds them: 2.8 hours at 5000 organizations. A new epoch makes each gateway see the difference at its next read.
+**Why.** The restored database gives numbers again that a gateway already knows. Without this step, a gateway finds
+the restore in two ways: its next read of the change feed has a number above the new head, or one of its loads gives a
+head number below the number that the gateway already had. But when the new numbers pass the old ones before that read
+and that load, the gateway does not see that changes are missing. Then only the repair read finds them: 2.8 hours at
+5000 organizations. A new epoch makes each gateway see the difference at its next read.
 
-**The cost.** Each gateway replica loads each organization in memory again, 4 at the same time
-(`gateway_agent_route_pulls_total{result="reset"}` increases by 1). With more than about 1200 / (answer time in seconds)
+**What you see.** The gateway calls this a reset. When a read of the change feed finds it, as after this step,
+`gateway_agent_route_pulls_total{result="reset"}` increases by 1, and the log has the line `the cursor of the gateway
+does not fit the change numbers of the agent host: each agent route is loaded again`. When a load finds it, the counter
+does not increase. The log then has the line `a load of agent routes gave a head number below the cursor of the
+gateway: each agent route is loaded again`. That line means that the head went back and nobody set a new epoch: do the
+step now.
+
+**The cost.** Each gateway replica loads each organization in memory again, 4 at the same time. With more than about 1200 / (answer time in seconds)
 organizations, the open streams of the others end with `agent-registry-unavailable`, and their new calls get the 503
 until the load is done. A restart of the gateway is no better: it ends each stream.
 
@@ -355,7 +363,7 @@ The catalog rows, with each label value, are in `RUNBOOK-observability.md` (the 
 |---|---|---|
 | `gateway_agent_routes_verified_age_seconds` is above 90 | The gateway cannot read the change feed. At 300 s, the agent calls fail closed. Exception: in the polled mode the value also grows, but the calls work. | Look at the `result` of `gateway_agent_route_pulls_total`. |
 | `gateway_agent_route_pulls_total` does not increase for `ok` | Another `result` increases. `unsupported`: the agent host has no change feed. `unavailable`, `unresolved`, `timeout` or `decode`: the read failed. | For `unsupported`, upgrade the agent host. Else check the agent host, the network and the role `agent_gateway`. The log line `the changes of the agent routes could not be read` has the cause. For `unresolved`, look for `the name in agents.host.grpc_addr does not resolve`. |
-| `gateway_agent_route_pulls_total{result="reset"}` increases | The change numbers of the agent host do not fit. The gateway loads each organization again. | This is normal after a restore, or after a new epoch. If nobody did one, look for a failover of the database, and do the SQL step above. |
+| `gateway_agent_route_pulls_total{result="reset"}` increases | The change numbers of the agent host do not fit. The gateway loads each organization again. | This is normal after a restore, or after a new epoch. If nobody did one, look for a failover of the database, and do the SQL step above. A reset that a load found does not count here. It has the log line `a load of agent routes gave a head number below the cursor of the gateway`: the head went back and the epoch is the old one, so do the SQL step above. |
 | `gateway_agent_route_pulls_total{result="stale"}` increases | The gateway dropped one answer and asked again at once. | Nothing. |
 | `gateway_agent_routes_behind{kind="route"}` stays above 0 | Changed organizations wait for a load. Each one fails closed 300 s after its routes were last known to be current. | Find the organization and the cause in the log line `the agent routes could not be loaded`. When the link to the agent host fails, there is one line with the cause and no organization: `the agent host refused a reload of agent routes: the reloads pause and try again`. If there are many organizations, wait. |
 | `gateway_agent_routes_behind{kind="reseal"}` is above 0 | The gateway still has old sealed credentials in memory. They work while it has the old private key. | Do not remove the old private key yet. This value at 0 is not sufficient: an organization that also has a route change counts in `route`. All conditions are in the list ([step 8 of the key rotation](RUNBOOK-model-credentials.md#step-8-remove-the-old-private-key-from-the-gateways)). |

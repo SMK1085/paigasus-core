@@ -151,6 +151,12 @@ impl FakeSource {
         self.held.send_modify(|held| held.extend(orgs));
     }
 
+    fn release(&self, org: Uuid) {
+        self.held.send_modify(|held| {
+            held.remove(&org);
+        });
+    }
+
     fn open(&self) {
         self.held.send_modify(HashSet::clear);
     }
@@ -353,6 +359,10 @@ impl Rig {
 
     fn cursor(&self) -> Option<i64> {
         lock(&self.cache.inner.state).feed.cursor.as_ref().map(|c| c.seq)
+    }
+
+    fn resets(&self) -> u64 {
+        lock(&self.cache.inner.state).feed.resets
     }
 
     fn frozen(&self, org: Uuid) -> bool {
@@ -813,6 +823,134 @@ async fn a_load_that_runs_across_a_reset_is_stored_frozen_and_loaded_again() {
         assert_eq!(rig.source.loads_of(ORG), loads + 1, "one more load, with no pause before it");
         assert!(rig.source.pulls() >= 3, "the load asked for a pull");
     }
+}
+
+/// The repair read runs more often than the pull. It must not hide the restore from the cache: each entry from
+/// before the restore has a number above the new head, and ignores each notice below that number.
+#[tokio::test(start_paused = true)]
+async fn after_a_restore_to_a_lower_head_a_disable_applies_in_the_time_of_the_spec() {
+    let (snapshotter, _guard) = record();
+    let (logs, _logs_guard) = paigasus_logging::test_support::capture_logs();
+    let (cache, source) = idle_cache();
+    source.registry().head = 100;
+    let rig = first_pull(start(cache, source)).await;
+    for i in 0..200 {
+        rig.cache.org(nth(i)).await.expect("available");
+    }
+    // The repair read loads one entry each 2 s, so it can come to these two after 400 s.
+    let with_event = rig.stream(OTHER).await;
+    let without_event = rig.stream(ORG).await;
+    rig.until(11.0).await;
+    let loads = rig.source.loads();
+    let _ = Seen::read(&snapshotter);
+    rig.source.registry().head = 80;
+    rig.until(13.0).await;
+    assert_eq!((rig.cursor(), rig.resets()), (Some(80), 1), "the repair read at 12 s found the lower head");
+    assert_eq!(rig.source.loads(), loads + 202, "each entry one time, and no load again for the entry of the repair read");
+    assert!(!rig.frozen(ORG) && !rig.frozen(OTHER));
+    assert_eq!(logs.text().matches("a head number below the cursor").count(), 1, "{}", logs.text());
+    assert_eq!(logs.text().matches("does not fit the change numbers").count(), 0, "{}", logs.text());
+
+    // Two disables with numbers below the numbers of the old entries.
+    rig.until(20.0).await;
+    rig.cache.notice(&rig.source.commit(OTHER, &[]));
+    rig.source.commit(ORG, &[]);
+    let (_, end, at) = with_event.await.unwrap();
+    assert!(end == RouteEnd::Changed && between(at, 20.0, 20.0), "{end:?} at {at:?}");
+    let (_, end, at) = without_event.await.unwrap();
+    // The reset asked for a pull at 12 s, so the next one is at 42 s. A repair read can come to the org before it.
+    assert!(end == RouteEnd::Changed && between(at, 20.0, 42.0), "{end:?} at {at:?}");
+    rig.until(75.0).await;
+    assert_eq!((rig.cursor(), rig.resets()), (Some(82), 1), "no second reset");
+    let seen = Seen::read(&snapshotter);
+    assert_eq!(seen.pulls("reset"), 0.0, "the counter is for a reset that a pull found");
+}
+
+/// Rule 3 of spec 8.4: the snapshot of the load is older than the cursor. Nothing went back.
+#[tokio::test(start_paused = true)]
+async fn a_load_from_before_a_move_of_the_cursor_lowers_it_and_resets_nothing() {
+    let rig = rig_without_repair().await;
+    rig.source.registry().head = 50;
+    rig.cache.org(ORG).await.expect("available");
+    rig.cache.org(OTHER).await.expect("available");
+    rig.until(28.0).await;
+    // The reload of ORG reads at 51 and waits. The pull moves the cursor to 52 in that time.
+    rig.source.hold([ORG]);
+    rig.cache.notice(&rig.source.reseal(ORG));
+    rig.until(28.5).await;
+    rig.source.reseal(OTHER);
+    rig.until(30.5).await;
+    assert_eq!(rig.cursor(), Some(52));
+    let loads = rig.source.loads_of(OTHER);
+    rig.source.open();
+    rig.until(30.6).await;
+    assert_eq!((rig.cursor(), rig.resets()), (Some(51), 0));
+    assert!(!rig.frozen(ORG) && !rig.frozen(OTHER));
+    rig.until(32.0).await;
+    assert_eq!((rig.cursor(), rig.resets()), (Some(52), 0), "the pull on request");
+    assert_eq!(rig.source.loads_of(OTHER), loads, "its reseal was loaded before");
+}
+
+/// Two loads read the restored database, and a change commits between them. Only the first answer is a reset.
+#[tokio::test(start_paused = true)]
+async fn two_loads_after_a_restore_give_one_reset_in_each_order() {
+    for higher_first in [true, false] {
+        let (cache, source) = idle_cache_with(without_repair());
+        source.registry().head = 100;
+        let rig = first_pull(start(cache, source)).await;
+        rig.cache.org(nth(0)).await.expect("available");
+        rig.until(10.0).await;
+        rig.source.registry().head = 80;
+        rig.source.hold([ORG, OTHER]);
+        let lookups = [ORG, OTHER].map(|org| {
+            let cache = Arc::clone(&rig.cache);
+            let source = Arc::clone(&rig.source);
+            tokio::spawn(async move {
+                // OTHER reads at 81.
+                if org == OTHER {
+                    tokio::time::sleep(secs(0.5)).await;
+                    source.commit(nth(1), &["bot"]);
+                }
+                cache.org(org).await
+            })
+        });
+        rig.until(11.0).await;
+        let (first, second) = if higher_first { (OTHER, ORG) } else { (ORG, OTHER) };
+        rig.source.release(first);
+        rig.until(11.1).await;
+        assert_eq!(rig.resets(), 1);
+        assert_eq!(rig.source.loads_of(nth(0)), 2, "the old entry is loaded again");
+        rig.source.release(second);
+        for lookup in lookups {
+            assert!(lookup.await.unwrap().is_ok());
+        }
+        rig.until(20.0).await;
+        assert_eq!((rig.cursor(), rig.resets()), (Some(81), 1), "higher first: {higher_first}");
+        assert!([ORG, OTHER, nth(0)].into_iter().all(|org| !rig.frozen(org)));
+        assert_eq!(rig.source.loads_of(first), 1);
+        assert_eq!(rig.source.loads_of(second), 2, "it ran across the reset");
+        assert_eq!(rig.source.loads_of(nth(0)), 2);
+    }
+}
+
+/// The polled mode has no pull that can find the lower head, and its loads must not reset again and again.
+#[tokio::test(start_paused = true)]
+async fn a_lower_head_in_the_polled_mode_is_one_reset() {
+    let (cache, source) = idle_cache_with(without_repair());
+    source.registry().head = 100;
+    let rig = first_pull(start(cache, source)).await;
+    for i in 0..10 {
+        rig.cache.org(nth(i)).await.expect("available");
+    }
+    rig.source.registry().changes = Mode::Fail(AgentSourceError::Unsupported);
+    rig.until(40.0).await;
+    assert_eq!((rig.covered(), rig.resets()), (0, 0));
+    let loads = rig.source.loads();
+    rig.source.registry().head = 80;
+    rig.until(100.0).await;
+    assert_eq!((rig.cursor(), rig.resets()), (Some(80), 1));
+    assert!((0..10).all(|i| !rig.frozen(nth(i))));
+    assert_eq!(rig.source.loads(), loads + 10 + 10, "the poll at 60 s and at 90 s, and no load more for the reset");
 }
 
 #[tokio::test(start_paused = true)]

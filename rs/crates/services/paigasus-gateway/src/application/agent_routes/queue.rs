@@ -138,13 +138,14 @@ impl Inner {
         // A dropped answer counts as a page, and a new pass does not start the count again. So each pull ends, also
         // when the agent host always has more changes. The applied pages stay applied, and the next pull goes on.
         let mut pages = 0;
-        let resets = lock(&self.state).feed.resets;
+        // Only a reset of an answer of this pull. A load can find one too, and that is not a result of the pull.
+        let mut reset = false;
         let result = loop {
             if pages == MAX_PAGES {
                 break Err(Failure::new("decode", "the changes have too many pages"));
             }
             pages += 1;
-            match self.read_page(started).await {
+            match self.read_page(started, &mut reset).await {
                 Ok(Page::Last) => break Ok(()),
                 Ok(Page::More) => {}
                 Ok(Page::Stale) => {
@@ -154,7 +155,6 @@ impl Inner {
                 Err(failure) => break Err(failure),
             }
         };
-        let reset = lock(&self.state).feed.resets != resets;
         count_pull(match &result {
             Err(failure) => failure.kind,
             Ok(()) if reset => "reset",
@@ -182,16 +182,21 @@ impl Inner {
         Instant::now()
     }
 
-    /// Read one page of the feed and apply it. `started` is the start of the pass.
-    async fn read_page(&self, started: Instant) -> Result<Page, Failure> {
-        let cursor = lock(&self.state).feed.cursor.clone();
+    /// Read one page of the feed and apply it. `started` is the start of the pass. It sets `reset` when the answer is
+    /// a reset of the cache.
+    async fn read_page(&self, started: Instant, reset: &mut bool) -> Result<Page, Failure> {
+        let (cursor, resets) = {
+            let state = lock(&self.state);
+            (state.feed.cursor.clone(), state.feed.resets)
+        };
         let answer = tokio::time::timeout(self.settings.load_timeout, self.source.changes(cursor.as_ref()))
             .await
             .map_err(|_| Failure::timeout())??;
 
         let state = &mut *lock(&self.state);
-        // A load moved the cursor during the call. This answer does not name the changes below its own cursor.
-        if state.feed.cursor != cursor {
+        // A load moved the cursor during the call. This answer does not name the changes below its own cursor. After a
+        // reset that a load found, the answer can be from the old numbers, also when the cursor has the same value.
+        if state.feed.cursor != cursor || state.feed.resets != resets {
             return Ok(Page::Stale);
         }
         check(cursor.as_ref(), &answer)?;
@@ -202,6 +207,7 @@ impl Inner {
         let mut work = answer.reset && cursor.is_some();
         if work {
             state.reset();
+            *reset = true;
         }
         for change in &answer.changes {
             work |= state.name(change.org, change.seq, change.route_seq);

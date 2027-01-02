@@ -302,8 +302,9 @@ At the start of the gateway, then every `refresh` (30 s), and on a request (8.8)
 
 1. Drop the idle entries (`idle_evict`, as today) and the `failed` rows of orgs with no entry.
 2. Call `changes(cursor)` with the timeout `load_timeout`. Repeat while `complete` is false.
-3. **Apply an answer only when the cursor is still the cursor of its request.** Else drop the answer
-   and start the pass again.
+3. **Apply an answer only when the cursor is still the cursor of its request**, and `resets` did not
+   change during the call (a load can find a reset, 8.4 rule 3). Else drop the answer and start the
+   pass again.
 4. Each good answer clears `polled` first. An answer with changes: apply a notice (8.3) for each row,
    then set the cursor to `next_seq`.
 5. A reset answer to a request **with** a cursor: add 1 to `resets`. For each entry: set `frozen_at`
@@ -391,6 +392,13 @@ waits for the queue, so the queue must load its org before the orgs that nobody 
 2. There is no cursor: set the cursor to (`epoch`, `as_of`).
 3. The epoch is the epoch of the cursor and `as_of` is below the number of the cursor: lower the
    number of the cursor to `as_of`, and ask for a pull.
+   **But a number below the cursor of the start of the load is a reset.** A load keeps the cursor of
+   its start. When that cursor has the epoch of the answer, `as_of` is below its number, and `resets`
+   did not change after the start: the head of the agent host went back, for example after a restore.
+   Then do what rule 5 of 8.2 does (add 1 to `resets`, freeze each entry, clear `named`), set the
+   cursor to `as_of`, ask for a pull and write one log line. The entry of this answer is stored by
+   rule 5 below: its snapshot is from after the reset. `gateway_agent_route_pulls_total` does not
+   count this reset: no pull found it.
 4. The epoch is not the epoch of the cursor, or `resets` changed after the start of the load: store
    the entry as frozen (`frozen_at` stays, or becomes the start time of the load), and ask for a
    pull. Stop.
@@ -417,6 +425,14 @@ a number above `entry.as_of` and at or below the cursor is in `named`. Let a cha
   rule 3 above). So for a < n, the number n is above the cursor and the next pass names the org.
 - A reset names nothing. So it freezes each entry, and rule 4 above freezes the result of each load
   that ran across it. A frozen entry is loaded again, and that load started after the reset.
+- The head goes back (a restore). Each number of the cursor is a head that the agent host gave. So a
+  load that starts with the cursor c reads a head of at least c, unless the head went back. A lower
+  number proves it, and rule 3 makes it a reset. Without that, the load lowers the cursor to the new
+  head, the next pull has a valid cursor and gets no reset, and each entry from before the restore
+  ignores the notices with a number at or below its old `as_of`. The rule reads the cursor of the
+  start, not the cursor of the end: a pull can move the cursor up while the load runs, and a lower
+  number is then normal (a < n above). After the reset the cursor is the head of that answer, and
+  each later load reads a head of at least that number, so the reset does not repeat.
 - An agent host with no numbers gives entries that are not covered. The 30 s poll of class 2 keeps
   them current, as today.
 
@@ -505,9 +521,9 @@ The gateway still makes at most 8 route calls at the same time, plus one changes
 | NATS is down, or an event is lost | The pull finds the change in 30 s. |
 | The gateway starts | The first pull has no cursor and sets it, or the first load sets it. Nothing is frozen. |
 | A changes answer is not complete | The task calls again at once. `verified_at` moves only after the last page. |
-| The database of the agent host is restored, and the head is now below the cursor | The answer is a reset. Each entry is frozen and loaded again through 4 places. With more than about 1200 / (answer time) orgs, the other streams end. A restart of the gateway, the simple way to do the same, ends each stream. |
-| A restore, and then more new changes than the restore lost, before the next pull | The head is above the cursor again, and the gateway sees no reset. So the runbook step of a restore sets a new epoch: `UPDATE agent_route_head SET epoch = gen_random_uuid()`. |
-| A failover to a database replica that lost commits, with no operator | As the two rows above, but nobody sets the epoch. When new changes pass the cursor before the next pull, the repair read is the only control: 2.8 hours at 5000 orgs. The runbook says: after such a failover, set a new epoch. |
+| The database of the agent host is restored, and the head is now below the cursor | The next pull gets a reset answer, or the next load gives a number below the cursor of its start (8.4, rule 3). The first of the two is the reset. In the covered mode a repair read starts each 2 s, so normally a load is first. Each entry is frozen and loaded again through 4 places. With more than about 1200 / (answer time) orgs, the other streams end. A restart of the gateway, the simple way to do the same, ends each stream. |
+| A restore, and then more new changes than the restore lost, before the next pull and the next load | The head is above the cursor again, and the gateway sees no reset. So the runbook step of a restore sets a new epoch: `UPDATE agent_route_head SET epoch = gen_random_uuid()`. |
+| A failover to a database replica that lost commits, with no operator | As the two rows above, but nobody sets the epoch. When new changes pass the cursor before the next pull and the next load, the repair read is the only control: 2.8 hours at 5000 orgs. The runbook says: after such a failover, set a new epoch. |
 | One org cannot be loaded (a decode error) and it has a route change | Its entry is frozen and serves for the rest of its 300 s. Then it fails closed. The other orgs are not affected. |
 | Polled or frozen entries whose loads fail at once, and not because of the link | Known limit: the queue tries each such org again each 5 s, so 5000 such orgs give up to 1000 calls each second (calculated, not measured). |
 | The cache is full and drops an entry | As today. |
@@ -710,3 +726,8 @@ the polled mode, one hanging org that nobody uses held the turn and stopped each
 Implementation (Task 10, review): the removal of an old gateway key also waits for `kind="route"` at 0 and
 for a current read of the feed (13); found by the review: a route change or a reset moves an org that
 waits for a reseal to `route`, so `reseal` was 0 while the gateway still used the old blob.
+
+Implementation (final review): a load that gives a number below the cursor of its start is a reset (8.2,
+8.4 rule 3, 9); found by the final review: the repair read lowered the cursor to the restored head before
+the next pull, so the pull got no reset, and each entry from before the restore ignored the notices with a
+number at or below its old one.
