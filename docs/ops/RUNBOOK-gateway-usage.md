@@ -433,6 +433,96 @@ When a person sees `The usage query took too long`:
 2. Look at `gateway_usage_reads_total{result="too_slow"}` for the method.
 3. The page of one request has no range. There the person tries again.
 
+## Set an export target
+
+An organization can have one export target (SMA-1178). It is a Langfuse server that receives the
+usage records of the organization. IAM stores the target, with its secret sealed to the key of the
+gateway.
+
+**Nothing is sent yet.** The gateway does not send records to a target in this release. A later
+release adds the export. Until then, the two gateway calls `GetUsageExportStatus` and
+`TestUsageExport` answer `capability-disabled`.
+
+**IAM needs the recipient public key** (`RUNBOOK-model-credentials.md`, section 3.1). Without it,
+each call of the target answers `capability-disabled` with `capability = iam.models`, also Delete.
+
+### Who has the right
+
+| Call of `UsageExportService` | Right | Roles |
+|---|---|---|
+| `GetUsageExportTarget`, `PutUsageExportTarget`, `DeleteUsageExportTarget` | `ManageUsageExport` at the organization | `org_admin`, `platform_admin` |
+| `GetUsageExportRoute` | `ReadUsageExportRoutes` at Root | `tool_policy_reader` (the gateway), `platform_admin` |
+| `ListUsageExportResealCandidates`, `ResealUsageExportTarget` | `ResealUsageExportTargets` at Root | `usage_export_resealer`, `platform_admin` |
+
+IAM refuses each of these for a request of an agent. The three calls of the target are refused for an
+archived organization, also for `platform_admin`.
+
+### The address rules
+
+- `https` or `http`, with a host. No user name or password, no query and no fragment. At most 2048
+  bytes. IAM stores the normal form: a lower-case host, and `/` for an empty path.
+- The path must not end in `/api/public/otel` or `/v1/traces`. The gateway adds that path.
+- IAM does not resolve the host. The gateway will apply its address rules when it sends. It refuses
+  `http` for a target that is not a private target of the gateway.
+- The public key has 1 to 200 bytes of visible ASCII with no space. The secret key has 1 to 8192.
+- The lowest supported own Langfuse server is **v3.24.0**.
+- **Use a project API key.** A key for several projects is not supported.
+
+### The calls
+
+The request with the secret comes from stdin. Never put a secret key into an argument. The file
+`admin-header` holds the line `Authorization: Bearer <token>` with mode 0600. `<IAM gRPC URL>` is, for
+example, `http://127.0.0.1:50051` for a port forward.
+
+```bash
+ORG_PRN="prn:pgs:iam:::organization/<organization id>"
+IAM_GRPC="<IAM gRPC URL>"
+
+# Read the target.
+buf curl --schema contracts --protocol grpc --http2-prior-knowledge -H @admin-header \
+  -d "{\"orgPrn\": \"$ORG_PRN\"}" \
+  "$IAM_GRPC/paigasus.iam.v1.UsageExportService/GetUsageExportTarget"
+
+# Set the target. Paste the secret key at the prompt. jq makes the request, and buf reads it from stdin.
+stty -icanon && printf 'Secret key: ' && IFS= read -rs LF_SECRET && stty icanon && echo
+printf '%s' "$LF_SECRET" | jq -Rsc --arg org "$ORG_PRN" '{
+    orgPrn: $org,
+    settings: {endpoint: "https://<langfuse host>", langfuse: {publicKey: "<public key>"}},
+    state: "USAGE_EXPORT_STATE_ACTIVE",
+    secret: {value: .}
+  }' |
+  buf curl --schema contracts --protocol grpc --http2-prior-knowledge -H @admin-header -d @- \
+    "$IAM_GRPC/paigasus.iam.v1.UsageExportService/PutUsageExportTarget"
+unset LF_SECRET
+
+# Remove the target and its secret.
+buf curl --schema contracts --protocol grpc --http2-prior-knowledge -H @admin-header \
+  -d "{\"orgPrn\": \"$ORG_PRN\"}" \
+  "$IAM_GRPC/paigasus.iam.v1.UsageExportService/DeleteUsageExportTarget"
+```
+
+- Run these commands in the repository root, because `--schema contracts` reads the proto files.
+- For an `https` address, remove `--http2-prior-knowledge`.
+- A Put with no `secret` keeps the stored secret. Then only the state can change. Another endpoint,
+  public key or kind needs the secret again.
+- The answers never hold the secret. They show the last four characters of a secret of at least 8.
+
+### What leaves the platform
+
+Nothing leaves the platform until the gateway supports the export. The planned export sends the ids of
+teams, projects, keys and people, the model names, tokens, cost and times. It sends no prompt,
+no answer, no name and no e-mail address. Check the release notes of that gateway version for the exact
+fields.
+
+### Good to know
+
+- A restore of an archived organization starts the export again. The target stays through an archive.
+- To make a key useless, **revoke it in Langfuse.** Delete only removes it from Paigasus.
+- Known limit: a Put from an old form can turn a disabled target on again.
+- Known limit: with no recipient public key file in IAM, Delete does not work.
+- A rotation of the gateway key reseals the stored secrets (`RUNBOOK-model-credentials.md`,
+  section 5).
+
 ## When the database is down
 
 Requests are not affected, except as in "The store address is a refused address" above. The gateway

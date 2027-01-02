@@ -455,15 +455,68 @@ the old IAM tag and the replica count.
 - Before you upgrade IAM, look for a policy of your own with the id `usage_export_resealer`. IAM does
   not start when it finds one. See `operator_collision` in `RUNBOOK-observability.md`.
 
+### 4.9 Roll back IAM over m0029
+
+IAM adds the migration `m0029_usage_export_target`. It adds the table `usage_export_target`, which
+holds the usage export targets of the organizations. An older IAM does not start on a database that
+holds this migration. The error is `Migration file of version 'm0029_usage_export_target' is missing`.
+
+**All targets are lost.** After the next upgrade, each administrator types the endpoint, the public
+key and the secret again. The secret is not in the query result below, and nobody can recover it.
+
+**Open events, only for an IAM that is older than the usage export role (section 4.8).** That IAM
+does not know the event `iam.policy.usage_export.changed`. Its relay counts each try as a failure and
+then parks the row. Before step 1, wait until this query gives 0:
+
+```sql
+SELECT count(*) FROM event_outbox
+WHERE event_type = 'iam.policy.usage_export.changed' AND published_at IS NULL;
+```
+
+If it does not become 0, continue. A parked row blocks no other event. The gateway loses only an early
+refresh. Discard the parked rows with the dead-letter procedure.
+
+The gateway needs no rollback for this migration. Do these steps:
+
+1. Stop all IAM pods.
+2. Record the affected organizations. Run this query on the IAM database, and keep the result:
+
+   ```sql
+   SELECT org_id, kind, endpoint, public_ref, state FROM usage_export_target ORDER BY org_id;
+   ```
+
+3. Run this SQL on the IAM database:
+
+   ```sql
+   BEGIN;
+   DROP TABLE IF EXISTS usage_export_target;
+   DELETE FROM seaql_migrations WHERE version = 'm0029_usage_export_target';
+   COMMIT;
+   ```
+
+4. Start the old IAM.
+
+Do not delete only the `seaql_migrations` row and keep the table. The next upgrade then fails, because
+the migration adds a table that exists.
+
+With the Helm chart, do not use `helm rollback`. Do steps 2 to 5 of "The Helm chart" in section 4.5,
+and use the query and the SQL of this section at step 4. If you already ran `helm rollback`, do the
+paragraph for this case in section 4.6, with the query and the SQL of this section.
+
+**An older IAM can need more rollbacks.** Do this section first. Then do section 4.7 for
+`m0028_model_ask_stream_usage`, and the sections that section 4.7 names.
+
+---
+
 ## 5. Rotate the gateway key
 
 A rotation replaces the gateway key pair. Two databases hold blobs that are sealed to the old key:
-the database of IAM (the vendor keys) and the database of the agent host (the credentials of the
-external agents). The command `model-credentials reseal` opens each blob and seals the same value to
-the new key. The values do not change. Model calls and agent calls continue to work during the run.
+the database of IAM (the vendor keys and the secrets of the usage export targets) and the database of
+the agent host (the credentials of the external agents). The command `model-credentials reseal` opens
+each blob and seals the same value to the new key. The values do not change. Model calls and agent calls continue to work during the run.
 
-> **WARNING: a lost private key does not come back.** Each vendor key and each agent credential that
-> is still sealed to it is then lost. Do the 8 steps in their order. Do not skip a step. Never write
+> **WARNING: a lost private key does not come back.** Each vendor key, each usage export secret and
+> each agent credential that is still sealed to it is then lost. Do the 8 steps in their order. Do not skip a step. Never write
 > over a key file, and never use the name of an existing Secret entry again.
 
 > **WARNING: a rotation is not a repair for a stolen private key.** A person with the old private
@@ -507,6 +560,8 @@ Tell the admins this:
 
 - A reseal increases the generation of a vendor key and changes its update time. The field
   `updated_by` then has the first service account of step 3. The vendor key does not change.
+- A reseal of a usage export target increases its generation and changes its update time, as for a
+  vendor key. It adds an audit entry `ResealUsageExportTarget`. The secret does not change.
 - A reseal adds a row `reseal_credential` to the change record of an external agent. The row has the
   second service account of step 3. The version of the agent and the credential do not change. The
   open runs of the agent continue.
@@ -514,13 +569,15 @@ Tell the admins this:
 ### Before you start
 
 - Deploy the necessary releases in this order: IAM, the agent host, the gateways. If no agent host
-  exists, IAM 0.12.0 or later is sufficient.
+  exists, the row of the agent host does not apply.
+- Before you upgrade IAM, look for a policy of your own with the id `usage_export_resealer`. IAM does
+  not start when it finds one (`operator_collision`, section 4.8).
 
   | Service | Release | Why |
   |---|---|---|
-  | IAM | later than 0.13.0 | It has the role `agent_credential_resealer`. |
+  | IAM | later than 0.17.0 | It has the usage export targets and the role `usage_export_resealer`. |
   | Agent host | later than 0.11.1 | It has the two reseal calls. |
-  | Gateway | later than 0.12.0 | Its command covers the two databases. |
+  | Gateway | later than 0.17.0 | Its command reseals the vendor keys, the usage export secrets and the agent credentials. |
 
   This call shows if the gateway has the correct command. It changes nothing:
 
@@ -534,6 +591,10 @@ Tell the admins this:
   not start.** Gateway 0.12.0 shows the usage text without this argument. Gateway 0.10.0 and 0.11.0
   show `error: unknown argument` and an old usage text. An older gateway shows
   `unknown argument "model-credentials"`.
+
+  **This call does not show whether the command reseals the usage export secrets.** The usage text
+  did not change. So check the release of the gateway image. In steps 4, 6 and 8, **a missing block
+  `usage export targets` means stop, also with exit code 0.**
 - **IAM must have a public key setting** (section 3.1), also when no organization has a vendor key.
   Without it, the part of the command for the vendor keys stops with exit code 2. The command can
   then never give exit code 0, and you cannot do step 8. If IAM has no setting, set it in step 2 to
@@ -860,19 +921,22 @@ accounts:
 |---|---|---|
 | Label | `iam` | `agent-host` |
 | Name | `model-reseal-<date>` | `agent-reseal-<date>` |
-| Role at Root | `model_credential_resealer` | `agent_credential_resealer` |
-| Action of the role | `ResealModelCredentials` | `ResealAgentCredentials` |
-| What a holder can do | Replace each vendor key with a different one | Replace each agent credential with a different one |
+| Roles at Root | `model_credential_resealer` and `usage_export_resealer` | `agent_credential_resealer` |
+| Actions of the roles | `ResealModelCredentials`, `ResealUsageExportTargets` | `ResealAgentCredentials` |
+| What a holder can do | Replace each vendor key and each usage export secret with a different one | Replace each agent credential with a different one |
 
 If no agent host exists, make only the first account.
 
-**Never give the two roles to one account.** A role belongs to the account and not to the token. The
-agent host sees the second token. With the two roles, a person who controls the agent host could
-replace vendor keys. The command refuses two equal tokens, but **it cannot see that two tokens
+**Never give a role of IAM and the role of the agent host to one account.** The roles of IAM are
+`model_credential_resealer` and `usage_export_resealer`. The role of the agent host is
+`agent_credential_resealer`. A role belongs to the account and not to the token. The agent host sees
+the second token. With a role of IAM on the second account, a person who controls the agent host
+could replace vendor keys or usage export secrets. The command refuses two equal tokens, but **it cannot see that two tokens
 belong to one account.** You must check it (item 6).
 
 > **Never give one of these roles to the service account of a gateway.** A person who steals the
-> credential of a running gateway could then replace vendor keys or agent credentials. Make new
+> credential of a running gateway could then replace vendor keys, usage export secrets or agent
+> credentials. Make new
 > accounts for each rotation.
 
 The credentials of the command are **not** `iam.service_credential_file` and
@@ -905,7 +969,7 @@ are different. The commands use `IAM_URL` of step 2 and `admin-header`.
    ```bash
    LABEL="iam"
    SA_NAME="model-reseal-<date>"
-   ROLE="model_credential_resealer"
+   ROLES="model_credential_resealer usage_export_resealer"
    ```
 
    Second account:
@@ -913,7 +977,7 @@ are different. The commands use `IAM_URL` of step 2 and `admin-header`.
    ```bash
    LABEL="agent-host"
    SA_NAME="agent-reseal-<date>"
-   ROLE="agent_credential_resealer"
+   ROLES="agent_credential_resealer"
    ```
 
 3. Make the service account with a name that no account had before. Write down the `prn` of the
@@ -953,18 +1017,22 @@ are different. The commands use `IAM_URL` of step 2 and `admin-header`.
    If the file has an `api_key`, IAM made the key. Revoke that key with the first call of step 7,
    and then do this item again.
 
-5. Grant the role at Root. Write down the `id` of the response for step 7.
+5. Grant each role of `ROLES` at Root. The first account gets two grants. Write down the `id` of each
+   response for step 7.
 
    ```bash
    ROOT_PRN="prn:pgs:iam:::root/00000000-0000-0000-0000-000000000000"
-   curl -sS -X POST "$IAM_URL/v1/authz/role-grants" \
-     -H @admin-header -H "Content-Type: application/json" \
-     --data "{\"principal_prn\": \"$SA_PRN\",
-              \"role_key\": \"$ROLE\",
-              \"scope_prn\": \"$ROOT_PRN\"}"
+   for ROLE in $(echo "$ROLES"); do
+     curl -sS -X POST "$IAM_URL/v1/authz/role-grants" \
+       -H @admin-header -H "Content-Type: application/json" \
+       --data "{\"principal_prn\": \"$SA_PRN\",
+                \"role_key\": \"$ROLE\",
+                \"scope_prn\": \"$ROOT_PRN\"}"
+     echo
+   done
    ```
 
-6. Check the account. Do this item **after** the grant: IAM then refuses a new key from a person who
+6. Check the account. Do this item **after** the grants: IAM then refuses a new key from a person who
    cannot grant the role at Root.
 
    ```bash
@@ -976,8 +1044,10 @@ are different. The commands use `IAM_URL` of step 2 and `admin-header`.
    - The first list must have exactly one entry with the `status` `active`. Its `id` must be the key
      id of item 4. If the list has a different active key, do not start step 4. Do step 7 now, and
      find out who made the key. Then do step 3 again with new accounts.
-   - The second output must be one line: the role of this account in the table. If it shows the two
-     roles, you used one account two times. Do step 7 now. Then do step 3 again with new accounts.
+   - The second output must be the roles of this account in the table, one line for each: two lines
+     for the first account and one line for the second account. If it shows a role of the agent host
+     and a role of IAM, you used one account two times. Do step 7 now. Then do step 3 again with new
+     accounts.
 
    After the first account, go back to item 2 for the second account. After the second account, do
    item 7.
@@ -999,8 +1069,9 @@ are different. The commands use `IAM_URL` of step 2 and `admin-header`.
 
 The command runs in a gateway pod, because only the gateway has the private keys. It reads the
 configuration and the key files of that pod. It connects to IAM and to the agent host, and it opens
-no port. First it does the vendor keys in IAM, and then the agent credentials in the agent host. A
-stop in one part does not prevent the other part.
+no port. First it does the vendor keys in IAM, then the agent credentials in the agent host, and then
+the usage export secrets in IAM. A stop in one part does not prevent the other parts. The usage
+export part uses the IAM channel and the token of `--iam-credential-file`.
 
 `kubectl exec` with `deployment/<name>` selects **one** pod of the Deployment. One pod is
 sufficient, because each gateway has the old key and the new key after step 1. With more than one
@@ -1018,7 +1089,7 @@ paigasus-gateway model-credentials reseal --to-key-id <16 hex> --iam-credential-
 | `--iam-credential-file` | Required. The file with the first token of step 3. The value `-` reads the token from stdin. |
 | `--agent-host-credential-file` | Required when the gateway has `[agents.host]`. The file with the second token of step 3. The value `-` reads the token from stdin. |
 | `--no-agent-host` | You say that **no agent host exists**. The command then does not check the agent credentials. A gateway with `[agents.host]` refuses this option. |
-| `--dry-run` | Open each blob and write nothing. It applies to the two parts. |
+| `--dry-run` | Open each blob and write nothing. It applies to each part. |
 
 When the two files are `-`, stdin must hold the two lines of `reseal-tokens`. When only one file is
 `-`, stdin must hold only the token, with no label.
@@ -1095,7 +1166,7 @@ credentials, do not continue at once.** This is not usual. Do these checks:
 
 If the checks are correct, the result is correct. No stored blob names an old key. This occurs after
 an earlier write run, or when the admins replaced or deleted all old credentials after step 2. If
-the two blocks show `remaining: 0`, continue with step 6.
+the three blocks show `remaining: 0`, continue with step 6.
 
 Then run the same command without `--dry-run`:
 
@@ -1111,33 +1182,66 @@ You can stop the command and run it again at any time. Ctrl-C can stop only the 
 command in the pod can then continue. This loses no data. Step 7 ends its access to IAM and to the
 agent host.
 
-The two blocks go to stdout. The problems go to stderr.
+The three blocks go to stdout. The problems go to stderr. This is an example of a write run:
+
+```
+model credentials:
+target key: <new key id>
+resealed: 3
+changed: 0
+gone: 0
+failed: 0
+remaining: 0
+candidates at the start, for each old key id:
+  <old key id>: 3
+external agent credentials:
+target key: <new key id>
+resealed: 0
+changed: 0
+gone: 0
+failed: 0
+remaining: 0
+usage export targets:
+target key: <new key id>
+resealed: 2
+changed: 0
+gone: 0
+failed: 0
+remaining: 0
+candidates at the start, for each old key id:
+  <old key id>: 2
+```
+
+**A missing block `usage export targets` means stop, also with exit code 0.** The gateway is then too
+old, and its command did not look at the usage export secrets. Deploy the gateway of the necessary
+release ("Before you start"), and do this step again.
 
 | Line | Meaning |
 |---|---|
 | `target key` | The value of `--to-key-id`. All other lines are about this key. |
 | `resealed` | The blobs that the command replaced. |
-| `changed` | The credential changed after the command read it, for example because an admin changed the secret. For an agent, it can also mean that an admin removed the credential or archived the agent. It can also mean that a write of the command succeeded and its answer was lost. |
-| `gone` | An admin deleted the vendor key during the run. In the block of the agents, it is always 0. |
+| `changed` | The credential or the target changed after the command read it, for example because an admin changed the secret. For an agent, it can also mean that an admin removed the credential or archived the agent. It can also mean that a write of the command succeeded and its answer was lost. |
+| `gone` | An admin deleted the vendor key or the usage export target during the run. In the block of the agents, it is always 0. |
 | `failed` | The credentials that the command could not reseal. Each one has a line on stderr. |
 | `remaining` | The credentials that are not sealed to the target key. In a dry run, this is each credential that needs a reseal. `unknown` means that the command stopped before it knew the number. |
 | `candidates at the start, for each old key id` | The credentials of the first list, by the key id of their blob. `unreadable` is a blob with a bad header. After a write run, these numbers do **not** tell what remains: look at `remaining`. |
 
 | Exit code | Meaning | What you do |
 |---|---|---|
-| 0 | The last lists of IAM and of the agent host were empty: no stored blob names a key other than the target key. With `--dry-run`: the same. With `--no-agent-host`, it is true only for IAM. **Exit 0 does not prove that each blob opens.** It reads the key id of each blob only. It proves the state of that moment. | Compare `target key:` with `<new key id>`. If they are different, the result is for the wrong key: stop. After the first dry run, see the stop rule. After a write run, do step 6. After step 6, continue with step 7. |
+| 0 | The last lists of the three parts were empty: no stored blob names a key other than the target key. With `--dry-run`: the same. With `--no-agent-host`, it is true only for the two parts of IAM. **Exit 0 does not prove that each blob opens.** It reads the key id of each blob only. It proves the state of that moment. | Compare `target key:` with `<new key id>`. If they are different, the result is for the wrong key: stop. After the first dry run, see the stop rule. After a write run, do step 6. After step 6, continue with step 7. |
 | 1 | Bad arguments, a bad configuration, a bad token file, or the private keys of the pod do not include the target key. The command made no call and wrote nothing. | Correct the problem that stderr shows. |
 | 2 | One part stopped early, or nobody checked the agent credentials. The command can have resealed some credentials. | See the tables below. Then run the command again. |
-| 3 | The run ended and credentials remain in one or in the two databases. With `--dry-run`: credentials need a reseal. | After a dry run, do the write run. After a write run, do step 5. |
+| 3 | The run ended and credentials remain in one part or more. With `--dry-run`: credentials need a reseal. | After a dry run, do the write run. After a write run, do step 5. |
 
 Exit code 2 has priority over 3. So with exit code 2, credentials can also remain in the part that
-did not stop. Read the two blocks.
+did not stop. Read the three blocks.
 
 A different exit code, or a lost connection, means that you do not know the result. `kubectl` can
 also exit 1 when it cannot start the command. Read stderr, and run the command again.
 
 After a write run, `failed: 0` with a `remaining` of more than 0 means that something sealed to an
-old key during the run. For the vendor keys, do the hard precondition of step 2 again. For the agent
+old key during the run. For the vendor keys and the usage export secrets, do the hard precondition of
+step 2 again. For the agent
 credentials, do the [agent host pod check](RUNBOOK-agent-host.md#a-change-of-the-gateway-key) again.
 
 **Exit 1.** The command prints one line with `error:` and the cause. It prints no block. For a wrong
@@ -1157,17 +1261,18 @@ prints a fixed text with no reason. The boot log of the gateway has the reason.
 
 **Exit 2.** A message that names a call has the form `the IAM call <call> failed with <code>
 (<reason>)` or `the agent host call <call> failed with <code> (<reason>)`. This table is for the
-vendor keys in IAM:
+vendor keys and the usage export secrets in IAM:
 
 | Message contains | Cause | What you do |
 |---|---|---|
 | `Unauthenticated` | The token is wrong, expired or revoked. | Revoke the old API key: the first call of step 7. Then set `LABEL`, `SA_PRN` and `SA_ID` of the first account again. Do only items 4, 6 and 7 of step 3, for the **same** account. Do not make a new account. |
-| `PermissionDenied` | The first account does not have the role `model_credential_resealer` at Root. | Check the grant of step 3. |
+| `PermissionDenied`, call `ListResealCandidates` or `ResealModelCredential` | The first account does not have the role `model_credential_resealer` at Root. | Check the grants of step 3. |
+| `PermissionDenied`, `the account needs the role usage_export_resealer at Root` | The first account does not have the second role of IAM. The third block shows `remaining: unknown`. The other parts ran. | Grant `usage_export_resealer` to the first account (step 3, item 5). Then run the command again. |
 | `Unavailable` or `DeadlineExceeded`, `after 3 tries` | IAM did not answer. | Check IAM and the `[iam]` settings of the gateway. Run again. |
 | `Unimplemented`, `the capability iam.models is off in IAM` | IAM has no public key setting. | Set the new public key (section 3.1). Then do items 3 to 7 of step 2, and run the command again. |
-| `Unimplemented`, `IAM is too old` | IAM does not have the two calls. | Deploy the new IAM. |
+| `Unimplemented`, `IAM is too old` | IAM does not have the calls of this part. For `ListUsageExportResealCandidates`, IAM does not have the usage export targets. | Deploy the new IAM. |
 | `IAM seals to the key <a>, not to the target key <b>` | IAM uses a different public key, or `--to-key-id` is wrong. | Compare `<b>` with the new key id of step 1. Then do the IAM key check of step 2. |
-| `InvalidArgument`, `model-field-invalid`, `IAM can have another recipient key` | The public key of IAM changed during the run. | Do the IAM key check of step 2. |
+| `InvalidArgument`, `model-field-invalid` or `usage-export-field-invalid`, `IAM can have another recipient key` | The public key of IAM changed during the run. | Do the IAM key check of step 2. |
 | `Internal` | IAM failed. For example, it cannot read its public key file. | Read the IAM log (section 3.1). |
 | Any other text | An answer that the command cannot use. | Keep all private keys. Read the IAM log. |
 
@@ -1192,12 +1297,14 @@ This table is for the agent credentials in the agent host:
 If no credential failed, go to step 6. A line on stderr names each credential that failed:
 
 - A vendor key: `cannot reseal the model credential <id> of <scope PRN>: <reason>`.
+- A usage export secret: `cannot reseal the usage export target of <organization PRN>: <reason>`.
 - An agent credential: `cannot reseal the credential of the external agent <agent PRN>: <reason>`.
 
 "Replace the value" in this table means one of these:
 
 - A vendor key: "To replace a vendor key, or to delete it" below.
 - An agent credential: "To set an agent credential again" below.
+- A usage export secret: "To set a usage export secret again" below.
 
 | Reason | Meaning | What you do |
 |---|---|---|
@@ -1211,6 +1318,15 @@ If no credential failed, go to step 6. A line on stderr names each credential th
 A line `cannot read the model credential <id> of <scope PRN>` has no reason. The gateway does not
 understand the row, for example because it is older than IAM and does not know the provider. Deploy
 the gateway of the same release as IAM, and run again. Do not replace the vendor key for this.
+
+The line `cannot read the model credential usage-export-targets of <root PRN>` is not a vendor key.
+IAM adds it when a usage export secret still needs an old key and the command does not reseal these
+secrets. It means: **deploy the gateway of the same release as IAM**, and run again. The exit code is
+3.
+
+A line `cannot read the usage export target of <organization PRN>` has no reason. The gateway does
+not understand the row, for example a kind of target that it does not know. Deploy the gateway of the
+same release as IAM, and run again. If the line stays, keep all private keys and report the problem.
 
 A line `cannot read the credential of the external agent <agent PRN>` also has no reason. The
 gateway does not understand the row. Deploy the gateway of the same release as the agent host, and
@@ -1275,6 +1391,13 @@ The agent host refuses these changes in an archived organization, because IAM re
 first restore the organization, and archive it again after the change. See the two paragraphs before
 this one.
 
+**To set a usage export secret again.** The administrator of the organization saves the target with
+its secret again (`RUNBOOK-gateway-usage.md`, "Set an export target"). IAM seals it to the new key. If
+nobody uses the target, delete it. This removes the blob.
+
+IAM refuses both changes in an archived organization. So for an archived organization, do this:
+restore the organization, then do the Delete or the Put, and then archive the organization again.
+
 After each change, run the command of step 4 again.
 
 ### Step 6. Do a dry run again
@@ -1287,8 +1410,9 @@ no public key setting must still have none. Then run the `--dry-run` command of 
 
 - The exit code is 0.
 - The line `target key:` of each block shows the `<new key id>` that you wrote down in step 1.
-- The two blocks show `remaining: 0`. If no agent host exists, the second block is the line
+- The three blocks show `remaining: 0`. If no agent host exists, the second block is the line
   `external agent credentials: not checked (--no-agent-host)`.
+- The block `usage export targets` is there. **A missing block means stop, also with exit code 0.**
 
 Write down the time of this result. Step 8 needs it: `date -u +%Y-%m-%dT%H:%M:%SZ`. If you do this
 step more than one time, use the time of the last result.
@@ -1311,19 +1435,20 @@ section 11.
    SA_ID="<account id>"
    curl -sS --fail-with-body -X DELETE \
      "$IAM_URL/v1/service-accounts/$SA_ID/api-keys/<key id>" -H @admin-header
+   # The first account has two grants. Do this call for each of them.
    curl -sS --fail-with-body -X DELETE \
      "$IAM_URL/v1/authz/role-grants/<grant id>" -H @admin-header
    curl -sS --fail-with-body -X DELETE \
      "$IAM_URL/v1/service-accounts/$SA_ID" -H @admin-header
    ```
 
-   The three calls revoke the API key, revoke the role grant and archive the service account. A
+   The calls revoke the API key, revoke each role grant and archive the service account. A
    call that succeeds prints nothing. Do not archive the operator-owned organization.
 
-2. Make sure that no account has one of the two roles. Each of the two outputs must be `[]`:
+2. Make sure that no account has one of the three roles. Each of the three outputs must be `[]`:
 
    ```bash
-   for ROLE in model_credential_resealer agent_credential_resealer; do
+   for ROLE in model_credential_resealer usage_export_resealer agent_credential_resealer; do
      echo "$ROLE:"
      curl -sS -G "$IAM_URL/v1/authz/role-grants" -H @admin-header \
        --data-urlencode "scope_prn=prn:pgs:iam:::root/00000000-0000-0000-0000-000000000000" \
@@ -1367,7 +1492,8 @@ of these are true:
      no public key setting, and the command found no stored credential: step 6 gave `remaining: 0`
      for it.
 3. **After the change of the public keys**, step 6 gave exit code 0 for `<new key id>`, with
-   `remaining: 0` in the two blocks. This is true **for each agent host**. An empty list or exit
+   `remaining: 0` in the three blocks, and the block `usage export targets` was there. This is true
+   **for each agent host**. An empty list or exit
    code 0 from before the change is no proof.
 4. No run of step 6 used `--no-agent-host`. The only exception: no agent host exists. Then the
    second block is `external agent credentials: not checked (--no-agent-host)`.
@@ -1674,7 +1800,7 @@ client was refused` with the org, the credential id, the provider and the reason
 
 ## 7. Error codes
 
-### 7.1 IAM (`ModelService`)
+### 7.1 IAM (`ModelService` and `UsageExportService`)
 
 | Code | gRPC / HTTP | Cause | Action |
 |---|---|---|---|
@@ -1692,6 +1818,11 @@ client was refused` with the org, the credential id, the provider and the reason
 | `model-grant-limit-exceeded` | FailedPrecondition / 409 | The organization has the maximum number of model grants (`models.max_model_grants`, default 1000). | Delete a grant, or increase the limit. |
 | `model-credential-scope-mismatch` | InvalidArgument / 400 | The vendor key is not in the scope of the model. | Use a key of the same scope as the model. |
 | `model-field-invalid` | InvalidArgument / 400 | A field is not valid. The metadata `field` names the field. | Correct the field. For example, `max_output_tokens` is 1 to 128000. |
+| `usage-export-endpoint-invalid` | InvalidArgument | The endpoint of a usage export target breaks the URL rules, or it ends in the OTLP path. | Correct the endpoint. Remove `/api/public/otel` or `/v1/traces`: the gateway adds the path. |
+| `usage-export-field-invalid` | InvalidArgument | The backend, the public key, the state or the secret is not valid. At a reseal, the blob is not valid (`sealed_blob`). The metadata `field` names the field. | Correct the field. |
+| `usage-export-secret-required` | FailedPrecondition | A new target, or another kind, endpoint or public key, with no secret. | Send the secret again. |
+| `usage-export-target-changed` | Aborted | The target changed after the caller read it. Only `ResealUsageExportTarget` sends this code (section 5). | Run the command again. |
+| `usage-export-target-not-found` | NotFound | The organization has no target. Only `ResealUsageExportTarget` sends this code. | No action. Somebody deleted the target. |
 
 ### 7.2 Gateway
 
@@ -1826,6 +1957,10 @@ replaces a blob. These two roles have the action:
 
 A custom Cedar policy can also give this action to a caller. Each reseal writes one audit entry
 with the action `ResealModelCredential`.
+
+The two reseal calls of the usage export targets need the action `ResealUsageExportTargets` at Root.
+Only the role `usage_export_resealer` (only at Root) and `platform_admin` have it. The rights of the
+target itself are in `RUNBOOK-gateway-usage.md`, "Set an export target".
 
 The role `org_member` has `ReadModels`. So an organization member can read the models and the key
 metadata of the organization. The member can also read them for each team and each project of the
