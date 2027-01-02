@@ -6,11 +6,13 @@
 //! The result is for display only. No value of it reaches a route, a grant, a limit or a request to IAM.
 //!
 //! **One run makes at most one request for each path of [`PATHS`]**, one after the other. The first request
-//! with no final answer ends the run. So an agent that is down gets one request.
+//! with no final answer ends the run. So an agent that is down gets one request. Only [`OK`] and [`VERSION`]
+//! cannot end it, because no rule reads them yet.
 //!
 //! **An unclear run gives no report.** The agent host replaces its stored result with each report. So a short
 //! fault of the agent must not replace a good result with `unknown`. A run that did not end gives a report
-//! only when a signal with a high confidence came before the fault.
+//! only when a signal with a high confidence and a version came before the fault. Without the version, the
+//! report could remove a version that the agent host has.
 
 use std::sync::Arc;
 
@@ -72,7 +74,10 @@ impl AgentProber for FrameworkProber {
         let mut got: Vec<(&str, u16, Vec<u8>)> = Vec::with_capacity(PATHS.len());
         let mut fault = None;
         for (path, read_body) in PATHS {
+            let unread = matches!(path, OK | VERSION);
             match self.fetcher.fetch(work, path, read_body).await {
+                Fetched::Answer { status, .. } if unread && is_temporary(status) => {}
+                Fetched::Failed(_) if unread => {}
                 Fetched::Answer { status, .. } if is_temporary(status) => fault = Some("temporary-status"),
                 Fetched::Answer { status, body } => got.push((path, status, body)),
                 Fetched::Failed(failure) => fault = Some(failure.code()),
@@ -83,9 +88,9 @@ impl AgentProber for FrameworkProber {
             }
         }
         let found = classify_answers(&got);
-        let confidence = found.detected.as_ref().map(|d| d.confidence);
+        let strong = found.detected.as_ref().is_some_and(|d| d.confidence == Confidence::High && d.version.is_some());
         if let Some(code) = fault
-            && confidence != Some(Confidence::High)
+            && !strong
         {
             return ProbeEnd {
                 result: "incomplete",
@@ -108,9 +113,10 @@ impl AgentProber for FrameworkProber {
     }
 }
 
-/// A status that says "ask again later". It shows neither that a path exists nor that it does not exist.
+/// A status that can come from a short fault of the agent or of a proxy before it. It shows neither that a
+/// path exists nor that it does not exist. 501 is a final answer.
 fn is_temporary(status: u16) -> bool {
-    matches!(status, 408 | 429 | 502..=504)
+    matches!(status, 408 | 429 | 500 | 502..=599)
 }
 
 /// The one classification of a run, over all its signals.
@@ -242,7 +248,7 @@ mod tests {
 
     #[tokio::test]
     async fn final_answers_with_no_signal_are_unknown() {
-        for status in [200, 302, 401, 403, 404, 500] {
+        for status in [200, 302, 401, 403, 404, 501] {
             let (end, requests) = run(PATHS.map(|(path, _)| (path, Step::Status(status, "{}")))).await;
             assert_eq!((end.result, requests, found(&end)), ("unknown", 10, None), "{status}");
             assert!(end.observation.is_some(), "{status}");
@@ -252,27 +258,43 @@ mod tests {
     /// A short fault gives no report, so the agent host keeps its result. It also ends the run.
     #[tokio::test]
     async fn an_unclear_answer_ends_the_run_with_no_report() {
-        let faults = [408, 429, 502, 503, 504].map(|status| Step::Status(status, "")).into_iter();
+        let faults = [408, 429, 500, 502, 503, 504, 521, 529].map(|status| Step::Status(status, "")).into_iter();
         let faults = faults.chain([ProbeFailure::Connect, ProbeFailure::Timeout, ProbeFailure::AddressRefused].map(Step::Fail));
         for fault in faults {
             let (end, requests) = run([(HELIKON_MARKER, fault)]).await;
             assert_eq!((end.result, end.observation, requests), ("incomplete", None, 1));
         }
-        // A signal of a medium confidence needs each path of its rule, and the last paths can still change it.
+        // The answers so far are also the answers of a different framework.
+        let (end, requests) = run([(PING, Step::Status(200, "")), (OPENAPI, Step::Status(200, "{}")), (DOCS, Step::Fail(ProbeFailure::Timeout))]).await;
+        assert_eq!((end.result, end.code, end.observation, requests), ("incomplete", "timeout", None, 8));
+    }
+
+    /// No rule reads `/ok` and `/version`, so a fault there cannot hide a result.
+    #[tokio::test]
+    async fn a_fault_on_a_path_that_no_rule_reads_changes_nothing() {
         let (end, requests) = run([
             (PING, Step::Status(200, "")),
             (OPENAPI, Step::Status(200, "{}")),
             (DOCS, Step::Status(200, "")),
+            (OK, Step::Status(503, "")),
             (VERSION, Step::Fail(ProbeFailure::Timeout)),
         ])
         .await;
-        assert_eq!((end.result, end.code, end.observation, requests), ("incomplete", "timeout", None, 10));
+        assert_eq!((end.result, found(&end), requests), ("identified", Some((Framework::Strands, Confidence::Medium)), 10));
     }
 
     #[tokio::test]
     async fn a_strong_signal_before_a_fault_gives_a_report() {
         let (end, requests) = run([(HELIKON_MARKER, MARKER), (OPENAPI, Step::Fail(ProbeFailure::Timeout))]).await;
         assert_eq!((end.result, found(&end), requests), ("identified", Some((Framework::Helikon, Confidence::High)), 2));
+    }
+
+    /// The agent host replaces its result, so a report with no version would remove the stored version.
+    #[tokio::test]
+    async fn a_strong_signal_with_no_version_before_a_fault_gives_no_report() {
+        let title = Step::Status(200, r#"{"info":{"title":"LangSmith Agent Server"}}"#);
+        let (end, requests) = run([(OPENAPI, title), (INFO, Step::Fail(ProbeFailure::Timeout))]).await;
+        assert_eq!((end.result, end.observation, requests), ("incomplete", None, 3));
     }
 
     #[tokio::test]

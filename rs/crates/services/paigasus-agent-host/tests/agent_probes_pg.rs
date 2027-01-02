@@ -693,7 +693,7 @@ async fn a_new_agent_is_due_once_for_each_probe_kind() {
     assert_eq!(claim_detection(&db).await, [(id.clone(), 1)]);
     assert_eq!(claim_detection(&db).await, [], "the second replica gets no work");
     assert_eq!(observation_state(&db, &id).await, "not_checked not_known false true false false 0", "the health probe is still due");
-    assert_eq!(ids(&claim(&db, 10).await), [id.clone()]);
+    assert_eq!(ids(&claim(&db, 10).await), std::slice::from_ref(&id));
     assert_eq!(detection_state(&db, &id).await, "false false true 1", "the claim of the health probe changes nothing here");
 }
 

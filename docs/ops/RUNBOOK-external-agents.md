@@ -304,10 +304,11 @@ time in `external_agents.detection_period_secs` of the agent host (default 86400
 agent normally gets 10 detection requests in a day.
 
 **A short fault does not change a good result.** A connection fault, a time limit, a refused address or the status
-408, 429, 502, 503 or 504 ends the detection. The gateway then reports only a signal with a high confidence
-that came before the fault. Without one it sends no report, the stored result stays, and the agent is due again
-after about one hour. An agent that is down gets one detection request in each hour. An agent that always fails at
-one of the last paths gets up to about 270 detection requests in a day. Each other status is a final answer. So an
+408, 429 or 5xx (but not 501) ends the detection. The gateway then reports only a signal with a high confidence
+and a version that came before the fault. Without one it sends no report, the stored result stays, and the agent is
+due again after about one hour. An agent that is down gets one detection request in each hour. An agent that always
+fails at `/docs` gets up to about 220 detection requests in a day. A fault on `/ok` or `/version` changes nothing,
+because no rule reads these paths yet. Each other status is a final answer. So an
 agent that answers each path, and that matches no rule, gets the result "unknown" also when it had a different
 result before.
 
