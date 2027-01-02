@@ -20,7 +20,8 @@ manifest sets `publish = false`.
   URL, and one time in the new setting `external_agents.detection_period_secs` (default 86400, range 3600 to 604800).
 - The change feed of the external agent routes (SMA-1175, #857): the gRPC call `ListAgentRouteChanges`, and with `[nats]`
   the event `agents.route.changed` after each change. A lost event stops no write.
-- The metric `agent_host_agent_route_events_total` (#857).
+- The metric `agent_host_agent_route_events_total` (#857), and the new kind `framework` of
+  `agent_host_agent_observation_reports_total` (#862).
 
 ### Fixed
 
@@ -30,6 +31,8 @@ manifest sets `publish = false`.
 
 - **This version has three migrations:** `m0019_create_agent_route_feed`, `m0020_add_agent_framework` and
   `m0021_add_agent_detection_work`. Version 0.13.0 does not start after them. Make a backup of the database first.
+- From a version before 0.13.0, stop all old pods first.
+- If you set `external_agents.claim_secs`, use 53 or more. A lower value can end the claim of a detection too early.
 - The egress-proxy sidecar of this version waits for m0021. Update the agent host first, or both together.
 - Replace all replicas before you update the gateway, before an admin declares a framework and before an admin changes the
   URL of an external agent.
@@ -39,7 +42,8 @@ manifest sets `publish = false`.
   or a failover of the agent host database".
 - For a rollback to 0.13.0, stop the host and the sidecar, and run the SQL blocks of the README in this order: m0021, m0020,
   m0019. **The blocks delete the declared frameworks and the detection results.** Also remove
-  `external_agents.detection_period_secs` when you set it. Version 0.13.0 refuses it.
+  `external_agents.detection_period_secs` and `AGENT_HOST_EXTERNAL_AGENTS__DETECTION_PERIOD_SECS` when they are set.
+  Version 0.13.0 refuses them.
 
 ## [0.13.0] - 2027-01-01
 

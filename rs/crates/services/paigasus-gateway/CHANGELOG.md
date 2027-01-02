@@ -13,21 +13,26 @@ manifest sets `publish = false` (SMA-658, spec § 3.1).
 ### Added
 
 - The detection of the framework of the external agents (SMA-1052, #866). The gateway asks each agent that is due for a
-  fixed list of paths, and reports one result to the agent host. One detection sends at most 10 `GET` requests, one after
-  the other, with no credential. The gateway follows no redirect and calls no URL from an answer. The address rules of a
-  call apply. The result is for display only.
+  fixed list of paths, and reports at most one result to the agent host. After a fault of the agent, it normally sends no
+  report, and the stored result stays. One detection sends at most 10 `GET` requests, one after the other, with no
+  credential. The gateway follows no redirect and calls no URL from an answer. The address rules of a call apply. The
+  result is for display only.
 - The setting `agents.probe.detection` (default `true`) (#866). `agents.probe.enabled = false` also stops the detection.
 - The gateway follows a change feed of the external agent routes (SMA-1175, #857). It asks the agent host each 30 s which
-  organizations changed, and loads only these again. With `[iam_events.nats]` and the NATS grant for
-  `agents.route.changed`, a change normally applies in about 1 s. See `docs/ops/RUNBOOK-external-agents.md`, "How a change
-  reaches the gateway".
-- Metrics `gateway_agent_route_events_total`, `gateway_agent_route_pulls_total`, `gateway_agent_routes_behind`,
-  `gateway_agent_routes_oldest_entry_age_seconds` and `gateway_agent_routes_verified_age_seconds` (#857).
+  organizations changed, and loads these again. As a repair, it also loads one organization again each 2 s. With `[nats]`
+  in the agent host, `[iam_events.nats]` in the gateway and the NATS grants for `agents.route.changed`, a change normally
+  applies in about 1 s. Without the event, it applies in a little more than 30 s. See
+  `docs/ops/RUNBOOK-external-agents.md`, "How a change reaches the gateway".
+- Metrics `gateway_agent_route_events_total`, `gateway_agent_route_pulls_total`, `gateway_agent_routes_behind` and
+  `gateway_agent_routes_verified_age_seconds` (#857).
 
 ### Changed
 
 - `gateway_agent_probes_total`, `gateway_agent_probe_claims_total` and `gateway_agent_probe_duration_seconds` have the new
   label `kind` (`health` or `detection`) (#866). `gateway_agent_observation_reports_total` has the new kind `framework`.
+- `gateway_agent_probe_worker_pauses_total` counts the pauses of two workers, one for each kind of probe (#866).
+- `gateway_agent_routes_oldest_entry_age_seconds` shows the largest time since the gateway knew that an entry was current
+  (#857). Before, it showed the age of the oldest entry.
 
 ### Upgrade notes
 
@@ -41,9 +46,10 @@ manifest sets `publish = false` (SMA-658, spec § 3.1).
   detection never completes. To prevent this, set `detection = false` in `[agents.probe]`.
 - Change each query, dashboard and alert of your own that reads one of the three probe metrics: sum over `kind`, or select
   `kind="health"`.
-- The NATS event is optional. Its grants are in `docs/ops/RUNBOOK-nats.md`, section 12.
-- Before you remove an old private key after a key rotation, use the new step 8 of
-  `docs/ops/RUNBOOK-model-credentials.md`, section 5.
+- The NATS event is optional. Its grants are in `docs/ops/RUNBOOK-nats.md`, section 12. The `nsc` commands there are not
+  tested.
+- Before you remove an old private key after a key rotation, check the new condition 6 in step 8 of
+  `docs/ops/RUNBOOK-model-credentials.md`, section 5. It uses the new metrics.
 - Before a rollback to 0.17.0, remove the key `agents.probe.detection` and the variable `GATEWAY_AGENTS__PROBE__DETECTION`.
   Version 0.17.0 refuses them.
 
