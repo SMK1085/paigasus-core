@@ -17,10 +17,14 @@ groups:
         for: 0m
         labels: { severity: warning }
         annotations: { summary: "IAM outbox parked a poison event" }
-      # SMA-471: with a real broker, publish failures are the earliest signal that delivery is
-      # broken — earlier than parking (max_attempts × poll_interval, about 5 min) and earlier than
-      # backlog age. `main` primes the counter at zero when the relay is enabled (SMA-713), and
-      # relay.rs increments it by 0 on every tick, so `increase()` sees the first failure.
+      # SMA-471: with a real broker, publish failures are the earliest signal of a transient delivery
+      # failure — earlier than backlog age, and with one replica earlier than parking. A row parks
+      # after about max_attempts × poll_interval / replicas: at the defaults 5 min with one replica,
+      # 2.5 min with two. A permanent failure (SMA-490) parks on its first attempt, so there
+      # IamOutboxEventsParked is the early signal. `main` primes the counter at zero when the relay
+      # is enabled (SMA-713), and relay.rs increments it by 0 on every tick, so `increase()` sees
+      # the first failure after Prometheus has scraped a zero sample (not a park before the first
+      # scrape of a new process).
       #
       # SMA-713. `[2m]` with `for: 2m`, at the repo's 15s scrape interval: a failure spell of about
       # 90 s or more fires this alert about 2 to 3 minutes after onset. The 90 s figure needs that

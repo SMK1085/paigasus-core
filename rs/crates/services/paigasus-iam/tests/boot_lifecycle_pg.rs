@@ -284,6 +284,11 @@ async fn a_lock_blocked_replica_is_bound_and_reports_migrating() {
         Some("0"),
         "SMA-713 T1: main must prime the publish-failure counter at zero when the relay is enabled; /metrics:\n{metrics}"
     );
+    assert_eq!(
+        sample_value(&metrics, "iam_outbox_relay_parked_total"),
+        Some("0"),
+        "SMA-490: main must prime the parked counter at zero when the relay is enabled; /metrics:\n{metrics}"
+    );
 
     // An APP route, through the real binary. `/readyz` above keeps its `{"status":…}` body — it
     // is a probe, outside CorrelationLayer, and its three values ARE AC 1 — but `/v1/*` is the
@@ -382,10 +387,10 @@ async fn a_lock_blocked_replica_is_bound_and_reports_migrating() {
 }
 
 /// SMA-713 T2: the prime is gated like the relay. With `outbox.relay_enabled = false` no relay
-/// runs, so `main` must not make the publish-failure series. The lock is held, as in T1, so the
-/// assertion reads the state before any migration.
+/// runs, so `main` must not make the publish-failure or the parked series. The lock is held, as in
+/// T1, so the assertions read the state before any migration.
 #[tokio::test]
-async fn a_relay_disabled_replica_does_not_prime_the_publish_failure_counter() {
+async fn a_relay_disabled_replica_does_not_prime_the_relay_counters() {
     let Some((node, _pinned)) = support::start_raw_postgres().await else {
         eprintln!("skipping boot lifecycle test: Docker unavailable");
         return;
@@ -413,6 +418,11 @@ async fn a_relay_disabled_replica_does_not_prime_the_publish_failure_counter() {
         sample_value(&metrics, "iam_outbox_relay_publish_failures_total"),
         None,
         "SMA-713 T2: with the relay disabled, main must not prime the publish-failure counter; /metrics:\n{metrics}"
+    );
+    assert_eq!(
+        sample_value(&metrics, "iam_outbox_relay_parked_total"),
+        None,
+        "SMA-490: with the relay disabled, main must not prime the parked counter; /metrics:\n{metrics}"
     );
 
     assert!(

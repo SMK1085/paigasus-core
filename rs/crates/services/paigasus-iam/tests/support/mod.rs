@@ -75,6 +75,9 @@ pub mod race;
 /// The key pairs and the client side of a reseal — see `support/model_reseal.rs` (SMA-994).
 pub mod model_reseal;
 
+/// A publisher that fails by event id — see `support/selective_publisher.rs` (SMA-490).
+pub mod selective_publisher;
+
 use paigasus_test_docker::postgres::{Suite, postgres_image, start_container, url_of_port};
 #[allow(unused_imports)]
 pub use paigasus_test_docker::postgres::{TestPostgres, connect_when_ready};

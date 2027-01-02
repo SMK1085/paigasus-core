@@ -47,13 +47,17 @@ use crate::application::list_cursor::{decode_micros, decode_sorted, decode_uuid,
 ///    `NatsEventPublisher::connect` logs [`dedup_window_divergence_warning`] at WARN, computed
 ///    from the LIVE stream's window — the one JetStream applies — not from the config.
 /// 2. **`parked_at` is the wrong clock.** JetStream's window starts when it STORED the first
-///    publish; `parked_at` is stamped only once the relay exhausts `max_attempts`, i.e. about
-///    `max_attempts × poll_interval_secs` later (~5 min at defaults). So the elapsed time this
-///    measures is systematically SHORTER than the real one, and the label under-reports `"true"`
-///    by roughly that margin.
+///    publish. A row that parks at `max_attempts` gets its `parked_at` only after the retry
+///    budget, about `max_attempts × poll_interval_secs / replicas` later. So the elapsed time
+///    this measures is SHORTER than the real one, and the label under-reports `"true"` by roughly
+///    that margin. A row that parks at once for a permanent failure (SMA-490) usually has no such
+///    delay: its `parked_at` is close to its first attempt.
 /// 3. **A parked row may never have been stored at all.** If every attempt failed before
 ///    reaching the server there is no duplicate to create, yet a long-parked row still labels
-///    `"true"`. Harmless over-warning.
+///    `"true"`. Harmless over-warning, and the usual case for a permanent failure. But a
+///    `permanent: ` prefix in `last_error` does not prove "never delivered": an earlier attempt
+///    can time out after the broker stored the message, and a later attempt can then park as
+///    permanent when a size limit dropped in between.
 ///
 /// Making this exact needs a `first_attempt_at` column on `event_outbox` (a migration) plus the
 /// effective `duplicate_window_secs` plumbed in — deliberately deferred, because nothing branches

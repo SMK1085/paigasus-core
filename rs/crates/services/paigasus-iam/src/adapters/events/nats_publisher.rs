@@ -33,11 +33,24 @@
 //! error on the request that triggered it — without a callback logging `Event::ServerError` /
 //! `Event::ClientError`, a subject-permission misconfiguration (D9) is indistinguishable from a
 //! broker that is merely slow to ack.
+//!
+//! **Which failures are permanent** (SMA-490). `classify` holds an allowlist; the port gets
+//! [`PublishError::Permanent`] for these and [`PublishError::Backend`] for everything else:
+//!
+//! | Error | Class | Breaker |
+//! |---|---|---|
+//! | [`NatsPublisherError::Serialize`] | permanent | not touched: it fails before the breaker |
+//! | `Publish`, kind `MaxPayloadExceeded` (the server's `max_payload`) | permanent | the probe is given back |
+//! | `Publish`, kind `Other`, PubAck API error 10054 (the stream's `max_msg_size`) | permanent | success: the broker answered |
+//! | [`NatsPublisherError::Disconnected`] and every other `Publish` | transient | failure, unless the breaker itself refused |
+//!
+//! `StreamNotFound` is transient on purpose: a JetStream that is restarting answers
+//! NO_RESPONDERS, which `async-nats` maps to that kind.
 
 use std::future::Future;
 use std::time::Duration;
 
-use async_nats::jetstream::context::{CreateStreamError, PublishError as JetStreamPublishError};
+use async_nats::jetstream::context::{CreateStreamError, PublishError as JetStreamPublishError, PublishErrorKind};
 use async_nats::jetstream::message::PublishMessage;
 use async_nats::jetstream::{self, publish::PublishAck, stream::StorageType};
 use async_trait::async_trait;
@@ -88,6 +101,9 @@ struct Breaker {
 struct BreakerInner {
     consecutive_failures: u32,
     opened_at: Option<std::time::Instant>,
+    /// `opened_at` as it was before `admit` restamped it for the probe now in flight.
+    /// `None` when no probe is in flight.
+    opened_at_before_probe: Option<std::time::Instant>,
 }
 
 impl Breaker {
@@ -97,6 +113,7 @@ impl Breaker {
             inner: std::sync::Mutex::new(BreakerInner {
                 consecutive_failures: 0,
                 opened_at: None,
+                opened_at_before_probe: None,
             }),
         }
     }
@@ -108,6 +125,7 @@ impl Breaker {
         match inner.opened_at {
             None => true,
             Some(at) if at.elapsed() >= self.open_duration => {
+                inner.opened_at_before_probe = Some(at);
                 inner.opened_at = Some(std::time::Instant::now());
                 true
             }
@@ -115,15 +133,28 @@ impl Breaker {
         }
     }
 
+    /// Gives back a probe that ended without learning anything about the broker, so the next
+    /// `admit` is `true` again. Without it, an event that never reaches the wire uses up the one
+    /// probe of each window, and the breaker stays open while such events head the queue. Does
+    /// nothing on a closed breaker.
+    fn release_probe(&self) {
+        let mut inner = self.inner.lock().expect("breaker mutex poisoned");
+        if let Some(at) = inner.opened_at_before_probe.take() {
+            inner.opened_at = Some(at);
+        }
+    }
+
     fn on_success(&self) {
         let mut inner = self.inner.lock().expect("breaker mutex poisoned");
         inner.consecutive_failures = 0;
         inner.opened_at = None;
+        inner.opened_at_before_probe = None;
     }
 
     fn on_failure(&self) {
         let mut inner = self.inner.lock().expect("breaker mutex poisoned");
         inner.consecutive_failures = inner.consecutive_failures.saturating_add(1);
+        inner.opened_at_before_probe = None;
         if inner.consecutive_failures >= FAILURE_THRESHOLD {
             inner.opened_at = Some(std::time::Instant::now());
         }
@@ -185,6 +216,39 @@ pub enum NatsPublisherError {
     /// of burning a full `publish_timeout_secs` per outbox row in the batch.
     #[error("nats connection is down")]
     Disconnected,
+}
+
+/// What a publish failure says about the event and about the broker. Every class except
+/// [`Self::Transient`] is permanent: a retry of the same event gives the same result.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PublishClass {
+    /// The event was refused on this side of the wire, so the broker's health is unknown.
+    NotSendable,
+    /// The broker answered with a PubAck that refuses this event, so the broker is healthy.
+    RefusedByBroker,
+    /// Everything else.
+    Transient,
+}
+
+/// Classifies a publish failure (SMA-490; the table is in the module doc).
+///
+/// An allowlist: a transient error that is classified as permanent parks a healthy event, while
+/// the opposite mistake costs only retries. So anything not listed here is transient.
+fn classify(err: &NatsPublisherError) -> PublishClass {
+    match err {
+        NatsPublisherError::Serialize(_) => PublishClass::NotSendable,
+        NatsPublisherError::Publish(e) => match e.kind() {
+            PublishErrorKind::MaxPayloadExceeded => PublishClass::NotSendable,
+            PublishErrorKind::Other if api_error_code(e) == Some(jetstream::ErrorCode::STREAM_MESSAGE_EXCEEDS_MAXIMUM) => PublishClass::RefusedByBroker,
+            _ => PublishClass::Transient,
+        },
+        _ => PublishClass::Transient,
+    }
+}
+
+/// The JetStream API error code of a PubAck that refused the message, if `err` carries one.
+fn api_error_code(err: &JetStreamPublishError) -> Option<jetstream::ErrorCode> {
+    std::error::Error::source(err)?.downcast_ref::<jetstream::Error>().map(jetstream::Error::error_code)
 }
 
 /// The production outbox sink. The underlying `Context` holds a `Client`, which multiplexes one
@@ -404,12 +468,16 @@ impl NatsEventPublisher {
     ///
     /// # Errors
     ///
-    /// [`NatsPublisherError::Disconnected`] if the breaker is open or the client already
-    /// reports a down connection, [`NatsPublisherError::Serialize`] if the event will not
-    /// render as JSON, and [`NatsPublisherError::Publish`] for anything the broker refuses or
-    /// fails to ack in time — including "no stream found for given subject", which is what an
-    /// operator sees if the stream is deleted out from under a running service.
+    /// [`NatsPublisherError::Serialize`] if the event will not render as JSON (checked first, so
+    /// it is reported even while the broker is down), [`NatsPublisherError::Disconnected`] if the
+    /// breaker is open or the client already reports a down connection, and
+    /// [`NatsPublisherError::Publish`] for anything the client or the broker refuses or that is
+    /// not acked in time — including "no stream found for given subject", which is what an
+    /// operator sees if the stream is deleted out from under a running service. The module doc
+    /// says which of these are permanent and what each one does to the breaker.
     pub async fn publish_ack(&self, ev: &DomainEvent) -> Result<PublishAck, NatsPublisherError> {
+        let body = serde_json::to_vec(&CloudEvent::from_domain_event(ev, &self.source)).map_err(NatsPublisherError::Serialize)?;
+
         if !self.breaker.admit() {
             return Err(NatsPublisherError::Disconnected);
         }
@@ -422,7 +490,7 @@ impl NatsEventPublisher {
         }
 
         let started = std::time::Instant::now();
-        let result = self.send_and_await_ack(ev).await;
+        let result = self.send_and_await_ack(ev, body).await;
         histogram!(names::IAM_NATS_PUBLISH_DURATION_SECONDS).record(started.elapsed().as_secs_f64());
         if let Ok(ack) = &result
             && ack.duplicate
@@ -431,7 +499,11 @@ impl NatsEventPublisher {
         }
         match &result {
             Ok(_) => self.breaker.on_success(),
-            Err(_) => self.breaker.on_failure(),
+            Err(e) => match classify(e) {
+                PublishClass::NotSendable => self.breaker.release_probe(),
+                PublishClass::RefusedByBroker => self.breaker.on_success(),
+                PublishClass::Transient => self.breaker.on_failure(),
+            },
         }
         result
     }
@@ -446,11 +518,9 @@ impl NatsEventPublisher {
         self
     }
 
-    /// Serialize, publish, and await the persistence ack — the body `publish_ack` gates with
-    /// the breaker and connection-state checks above.
-    async fn send_and_await_ack(&self, ev: &DomainEvent) -> Result<PublishAck, NatsPublisherError> {
-        let body = serde_json::to_vec(&CloudEvent::from_domain_event(ev, &self.source)).map_err(NatsPublisherError::Serialize)?;
-
+    /// Publish the serialized event and await the persistence ack — the part `publish_ack` gates
+    /// with the breaker and connection-state checks above.
+    async fn send_and_await_ack(&self, ev: &DomainEvent, body: Vec<u8>) -> Result<PublishAck, NatsPublisherError> {
         let mut headers = async_nats::HeaderMap::new();
         headers.insert("Content-Type", CONTENT_TYPE);
 
@@ -530,10 +600,10 @@ fn verify_stream(name: &str, live: &jetstream::stream::Config, want_window: Dura
 #[async_trait]
 impl EventPublisher for NatsEventPublisher {
     async fn publish(&self, ev: &DomainEvent) -> Result<(), PublishError> {
-        self.publish_ack(ev)
-            .await
-            .map(|_ack| ())
-            .map_err(|e| PublishError::from(Box::new(e) as Box<dyn std::error::Error + Send + Sync>))
+        self.publish_ack(ev).await.map(|_ack| ()).map_err(|e| match classify(&e) {
+            PublishClass::NotSendable | PublishClass::RefusedByBroker => PublishError::Permanent(Box::new(e)),
+            PublishClass::Transient => PublishError::Backend(Box::new(e)),
+        })
     }
 }
 
@@ -545,6 +615,7 @@ mod tests {
     //! (that `connect` actually reaches this on an adopted stream) is
     //! `tests/nats_publisher.rs`.
     use super::*;
+    use paigasus_iam_core::EventType;
 
     const WANT_WINDOW: Duration = Duration::from_secs(3_600);
 
@@ -709,6 +780,139 @@ mod tests {
         assert!(!b.admit());
         std::thread::sleep(Duration::from_millis(40));
         assert!(b.admit(), "one probe must be admitted after the open window");
+    }
+
+    #[test]
+    fn a_closed_breaker_stays_closed_after_released_probes() {
+        let b = Breaker::with_durations(Duration::from_secs(2));
+        for _ in 0..3 {
+            assert!(b.admit());
+            b.release_probe();
+        }
+        assert!(b.admit());
+        b.on_failure();
+        b.on_failure();
+        assert!(b.admit(), "released probes must not count as failures");
+    }
+
+    #[test]
+    fn a_released_probe_is_admitted_again() {
+        let open = || {
+            let b = Breaker::with_durations(Duration::from_millis(200));
+            for _ in 0..FAILURE_THRESHOLD {
+                b.on_failure();
+            }
+            std::thread::sleep(Duration::from_millis(250));
+            b
+        };
+
+        let released = open();
+        assert!(released.admit());
+        released.release_probe();
+        assert!(released.admit(), "a released probe must be available at once");
+
+        let kept = open();
+        assert!(kept.admit());
+        assert!(!kept.admit(), "without the release the window admits one probe only");
+    }
+
+    // `classify` unit tests (SMA-490). No broker needed: each case is a hand-built error.
+
+    /// The error that the broker's PubAck body carries for `err_code`.
+    fn api_error(err_code: u64) -> jetstream::Error {
+        serde_json::from_value(serde_json::json!({"code": 400, "err_code": err_code, "description": "message size exceeds maximum allowed"})).expect("a PubAck error parses")
+    }
+
+    fn classify_kind(kind: PublishErrorKind) -> PublishClass {
+        classify(&NatsPublisherError::Publish(JetStreamPublishError::new(kind)))
+    }
+
+    fn classify_with_source(kind: PublishErrorKind, source: impl Into<async_nats::Error>) -> PublishClass {
+        classify(&NatsPublisherError::Publish(JetStreamPublishError::with_source(kind, source)))
+    }
+
+    #[test]
+    fn serialize_is_permanent() {
+        let source = serde_json::from_str::<u8>("not json").expect_err("invalid JSON");
+        assert_eq!(classify(&NatsPublisherError::Serialize(source)), PublishClass::NotSendable);
+    }
+
+    #[test]
+    fn max_payload_exceeded_is_permanent() {
+        assert_eq!(classify_kind(PublishErrorKind::MaxPayloadExceeded), PublishClass::NotSendable);
+    }
+
+    #[test]
+    fn puback_10054_is_permanent() {
+        assert_eq!(classify_with_source(PublishErrorKind::Other, api_error(10054)), PublishClass::RefusedByBroker);
+    }
+
+    #[test]
+    fn disconnected_is_transient() {
+        assert_eq!(classify(&NatsPublisherError::Disconnected), PublishClass::Transient);
+    }
+
+    #[test]
+    fn timed_out_is_transient() {
+        assert_eq!(classify_kind(PublishErrorKind::TimedOut), PublishClass::Transient);
+    }
+
+    #[test]
+    fn broken_pipe_is_transient() {
+        assert_eq!(classify_kind(PublishErrorKind::BrokenPipe), PublishClass::Transient);
+    }
+
+    /// A JetStream that is restarting answers NO_RESPONDERS, which arrives as this kind.
+    #[test]
+    fn stream_not_found_is_transient() {
+        assert_eq!(classify_kind(PublishErrorKind::StreamNotFound), PublishClass::Transient);
+    }
+
+    #[test]
+    fn max_ack_pending_is_transient() {
+        assert_eq!(classify_kind(PublishErrorKind::MaxAckPending), PublishClass::Transient);
+    }
+
+    #[test]
+    fn wrong_last_message_id_is_transient() {
+        assert_eq!(classify_kind(PublishErrorKind::WrongLastMessageId), PublishClass::Transient);
+    }
+
+    #[test]
+    fn wrong_last_sequence_is_transient() {
+        assert_eq!(classify_kind(PublishErrorKind::WrongLastSequence), PublishClass::Transient);
+    }
+
+    #[test]
+    fn other_with_another_api_code_is_transient() {
+        assert_eq!(classify_with_source(PublishErrorKind::Other, api_error(10077)), PublishClass::Transient);
+    }
+
+    #[test]
+    fn other_without_a_source_is_transient() {
+        assert_eq!(classify_kind(PublishErrorKind::Other), PublishClass::Transient);
+    }
+
+    #[test]
+    fn other_with_a_non_api_source_is_transient() {
+        assert_eq!(classify_with_source(PublishErrorKind::Other, std::io::Error::other("invalid subject")), PublishClass::Transient);
+    }
+
+    /// The code counts only under kind `Other`, where `async-nats` puts a PubAck error.
+    #[test]
+    fn timed_out_with_a_10054_source_is_transient() {
+        assert_eq!(classify_with_source(PublishErrorKind::TimedOut, api_error(10054)), PublishClass::Transient);
+    }
+
+    /// `classify` has no case for a malformed subject because no `EventType` can produce one.
+    #[test]
+    fn every_wire_subject_is_a_valid_nats_subject() {
+        for et in EventType::ALL {
+            let subject = et.as_wire();
+            assert!(!subject.contains(|c: char| c.is_whitespace() || c == '*' || c == '>'), "{subject:?}");
+            // An empty subject is one empty token, so this covers it too.
+            assert!(subject.split('.').all(|token| !token.is_empty()), "{subject:?}");
+        }
     }
 
     /// The D8 pre-flight: a bad credential path fails boot with a typed error naming the path,

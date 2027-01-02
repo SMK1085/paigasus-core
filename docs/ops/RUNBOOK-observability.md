@@ -113,12 +113,12 @@ own bounded `route` template) so scrape/health traffic doesn't dominate the RED 
 | `iam_outbox_relay_drained_total` | counter | — | Rows locked and processed in a tick (published + failed, including newly-parked), summed from `TickReport.drained`. |
 | `iam_outbox_relay_published_total` | counter | — | Rows successfully published in a tick (`drained − failures`). |
 | `iam_outbox_relay_publish_failures_total` | counter | — | Rows whose `EventPublisher::publish` call failed in a tick (a subset of `drained`, superset of `parked`). |
-| `iam_outbox_relay_parked_total` | counter | — | Rows that hit `[outbox].max_attempts` and were **parked** (poison) in a tick — a **counter of newly-parked rows this tick**, deliberately not a gauge (a gauge summed per-tick would read `0` on every tick that parks nothing new, hiding a growing parked backlog behind a flat-looking panel). See §4 "Outbox parked events". |
+| `iam_outbox_relay_parked_total` | counter | — | Rows that were **parked** (poison) in a tick: at `[outbox].max_attempts`, or at once for a permanent failure (SMA-490; `last_error` starts with `permanent: `). `main` primes it at zero when `outbox.relay_enabled` is true. It is a **counter of newly-parked rows this tick**, deliberately not a gauge (a gauge summed per-tick would read `0` on every tick that parks nothing new, hiding a growing parked backlog behind a flat-looking panel). See §4 "Outbox parked events". |
 | `iam_outbox_oldest_unpublished_age_seconds` | gauge | — | Age (seconds) of the oldest unpublished-and-unparked row seen in the most recent **poll** tick's batch (`None` → reported as `0`). **Refreshed by poll ticks only** (SMA-489): nudge- and backlog-driven ticks run in `TickMode::Fresh`, which excludes rows with `attempts > 0`, so their batch is not representative of the backlog and they deliberately leave this gauge alone — otherwise, the moment a publisher started failing, every nudged tick would overwrite the real backlog age with `0` or a fresh row's age, resetting `IamOutboxBacklogAgeHigh`'s `for: 5m` pending state on each scrape and (under steady commit traffic) possibly stopping it firing at all. Its refresh rate is therefore exactly `[outbox].poll_interval_secs`, regardless of commit rate. **Freezes at its last value if the relay task wedges while the process stays alive** — it is a backlog-lag signal, not a liveness signal (see §4). |
 | `iam_outbox_retention_ticks_total` | counter | `result` (`ok`/`error`) | One increment per `PgOutboxMaintainer` sweep tick (SMA-469), regardless of whether the tick deleted anything. **This is the retention sweep's liveness signal, and it fires on every tick even when `[outbox.retention].enabled = false`** — unlike the audit-retention task, the outbox maintainer is spawned unconditionally and its tick always runs the gauge refresh below, so `enabled = false` never explains silence here. See §4 "IamOutboxRetentionStalled". |
 | `iam_outbox_rows_deleted_total` | counter | `reason` (`published`/`parked`) | Rows deleted by a sweep, split by which cutoff (`[outbox.retention].published_days` vs. `parked_days`) triggered the delete. `reason="parked"` staying at `0` is expected in steady state (`parked_days` defaults to `0` = never). |
 | `iam_outbox_parked_rows` | gauge | — | The **current** count of parked (dead-letter) rows (`SELECT count(*) … WHERE parked = true`), refreshed on every retention tick — including when `[outbox.retention].enabled = false`, so this gauge (and the alert below) never goes stale just because deletion is paused. **Per-replica, not global-unique**: every IAM replica's maintainer queries the same table and sets the identical count on its own gauge, so N replicas emit N identical series for one fact. **Aggregate with `max by (job)`, never `sum`** — summing reports N× the real backlog. See §4 "IamOutboxDeadLetterBacklog". |
-| `iam_outbox_dead_letters_replayed_total` | counter | `scope` (`one`/`bulk`), `beyond_dedup_window` (`true`/`false`/`unknown`) | Parked rows returned to the live queue. `scope="one"` increments by 1 per `POST /v1/outbox/dead-letters/{id}/replay` call; `scope="bulk"` increments by the **number of rows replayed** (not calls) per `POST /v1/outbox/dead-letters/replay` call — counted only after the enclosing transaction commits, so a rolled-back replay is never counted. `beyond_dedup_window` (SMA-471 D4) flags replays that JetStream's `duplicate_window` will **not** collapse, because replay keeps the row's id and therefore its `Nats-Msg-Id`: `"true"` = the row parked longer ago than the assumed window (3600s) so a consumer will very likely see the event twice; `"false"` = parked recently enough that dedup should still absorb it; `"unknown"` = the bulk path, which returns a row count rather than rows and so cannot answer per-row (it is therefore **always** `"unknown"` for `scope="bulk"`). Read it as an exposure estimate, not a verdict — it measures from `parked_at`, which is `max_attempts × poll_interval_secs` (~5 min at defaults) AFTER the first publish attempt JetStream would have deduplicated against, so it under-reports `"true"` by roughly that margin. The 3600s is a constant, not the stream's real window: if the live stream's `duplicate_window` is below 3600s, `"false"` is not reliable, and IAM logs a WARN when it connects to NATS (SMA-488); above 7200s it logs a WARN that `"true"` over-reports. |
+| `iam_outbox_dead_letters_replayed_total` | counter | `scope` (`one`/`bulk`), `beyond_dedup_window` (`true`/`false`/`unknown`) | Parked rows returned to the live queue. `scope="one"` increments by 1 per `POST /v1/outbox/dead-letters/{id}/replay` call; `scope="bulk"` increments by the **number of rows replayed** (not calls) per `POST /v1/outbox/dead-letters/replay` call — counted only after the enclosing transaction commits, so a rolled-back replay is never counted. `beyond_dedup_window` (SMA-471 D4) flags replays that JetStream's `duplicate_window` will **not** collapse, because replay keeps the row's id and therefore its `Nats-Msg-Id`: `"true"` = the row parked longer ago than the assumed window (3600s) so a consumer will very likely see the event twice; `"false"` = parked recently enough that dedup should still absorb it; `"unknown"` = the bulk path, which returns a row count rather than rows and so cannot answer per-row (it is therefore **always** `"unknown"` for `scope="bulk"`). Read it as an exposure estimate, not a verdict — it measures from `parked_at`, not from the first publish attempt that JetStream would have deduplicated against. For a row that parked at `max_attempts`, `parked_at` is about `max_attempts × poll_interval_secs / replicas` later, so the label under-reports `"true"` by roughly that margin. For a row that parked at once (`permanent: `), `parked_at` is close to the first attempt and the event was usually never stored, so `"true"` usually over-warns. The 3600s is a constant, not the stream's real window: if the live stream's `duplicate_window` is below 3600s, `"false"` is not reliable, and IAM logs a WARN when it connects to NATS (SMA-488); above 7200s it logs a WARN that `"true"` over-reports. |
 | `iam_outbox_dead_letters_discarded_total` | counter | — | Parked rows permanently discarded via `POST /v1/outbox/dead-letters/{id}/discard`. Counted only after commit, same as the replay counters. |
 | `iam_outbox_relay_wakeups_total` | counter | `source` (`notify`/`poll`/`backlog`) | SMA-489: one increment per relay wakeup, labelled by what woke it — a Postgres `LISTEN` notification, the `[outbox].poll_interval_secs` timer, or a backlog continuation after a full batch made progress. **One increment per tick, not per wakeup**, so `sum without (source) (…)` equals `sum without (result) (iam_outbox_relay_ticks_total)`. All three label values are primed at zero at relay start, so `increase()` can fire on the first occurrence of any source. |
 | `iam_outbox_publish_lag_seconds` | histogram | — | SMA-489: end-to-end outbox latency (`now - occurred_at`) at the moment a row is successfully published. **This is the only signal that proves the SMA-489 nudge is working in production** — `iam_outbox_oldest_unpublished_age_seconds` cannot, because it resets to `0` on every empty tick and the nudge makes empty ticks far more frequent. |
@@ -472,54 +472,59 @@ check that alert too).
 ### `IamOutboxEventsParked` — a poison event was parked
 
 **Meaning.** `iam_outbox_relay_parked_total` increased in the last 15 minutes — at least one
-`event_outbox` row hit `[outbox].max_attempts` (default **`60`**, raised from `5` by SMA-471 —
-see the arithmetic and the "why" below) consecutive publish failures and was
-marked `parked = true`, permanently excluded from future relay batches (the relay's poll
-predicate is `published_at IS NULL AND parked = false`). This is deliberately a **counter of
-newly-parked rows**, not a gauge of the current parked-row count — a gauge summed per-tick would
+`event_outbox` row was marked `parked = true`. The relay never selects a parked row again (its poll
+predicate is `published_at IS NULL AND parked = false`). A row parks in one of two ways:
+- **At once, for a permanent failure** (SMA-490). A retry cannot succeed, so the row parks on that
+  attempt, usually its first (`attempts = 1`). Its `last_error` starts with `permanent: `.
+- **At `[outbox].max_attempts`** (default **`60`**), for a transient failure that did not stop. Its
+  `last_error` has no `permanent: ` prefix.
+
+The metric is deliberately a **counter of newly-parked rows**, not a gauge of the current
+parked-row count — a gauge summed per-tick would
 read `0` on every tick that parks nothing new and hide a slowly-growing parked backlog behind a
 flat panel; `iam_outbox_parked_rows` (§2.2, refreshed on every retention tick) is the exact answer
 to "how many rows are parked right now" if needed, or a direct SQL count (below).
 
-**Likely causes:** two distinct shapes, and telling them apart matters for what you do next.
-- **A single bad payload.** One event's payload is fundamentally unpublishable (malformed for the
-  specific `EventPublisher` backend, or an event type the consumer rejects deterministically) —
-  retrying it forever would never succeed, hence the attempt cap.
-- **Mass parking — bounded by `[outbox].batch_size`, not "the whole backlog" — is still the
-  expected outage signature, not just a poison-message symptom.** The relay drains at most
-  `batch_size` (default `100`) rows per tick (`ORDER BY id LIMIT batch_size`), so within any single
-  poll interval only up to `batch_size` distinct rows can even be attempted, let alone parked — on
-  a backlog larger than `batch_size`, most of it is never selected during a short outage, so it
-  cannot possibly park. A row parks after `[outbox].max_attempts` (default **`60`**, see below)
-  consecutive failed attempts; because the relay re-selects the same still-unpublished row on
-  every subsequent tick, that spans **59** poll intervals between its first and sixtieth attempt
-  (295s at the default `poll_interval_secs = 5`), plus up to one further interval for that first
-  attempt to happen at all — so **~300 seconds (5 minutes) is the worst case for the first
-  `batch_size` rows to park**, not for the whole backlog to park at once. If the outage continues
-  past that, the relay moves on to the next `batch_size` rows (the previous batch is now excluded,
-  `parked = true`) and repeats the same ~5-minute cycle, so a longer outage parks proportionally
-  more rows in `batch_size`-sized waves rather than parking an unbounded backlog instantly. Many
-  rows parking in a short window is still the signal to suspect a resolved-or-ongoing outage before
-  suspecting a payload bug — that conclusion doesn't change, only the blast-radius number does;
-  `IamOutboxDeadLetterBacklog` (below) is the complementary alert for "a parked backlog nobody has
-  dealt with yet."
+**Likely causes.** Read `last_error` first. The `permanent: ` prefix and the number of rows tell you
+which case you have.
+- **One or a few rows with `permanent: `: a bad event.** The relay parks these at once:
+  - an event that is larger than the server's `max_payload` or the stream's `max_msg_size`;
+  - an event that cannot be serialized;
+  - a row with invalid payload JSON, or with a `schema_version` that is out of range.
+- **Many rows with `permanent: ` in seconds: a broker size limit, not an outage.** The server's
+  `max_payload` or the stream's `max_msg_size` is below the size of ordinary events. The relay parks
+  the whole never-attempted backlog in one run, with one ERROR log line for each row. The circuit
+  breaker does not open, and `iam_nats_connected` stays at `1`. Each later event that is too large
+  parks on its own first attempt. Use the procedure "Recovery from a wrong broker size limit" below.
+  A defect that makes every event of one type fail to serialize looks the same, but its
+  `last_error` does not name a size.
+- **Many rows without the prefix: an outage.** Suspect an outage, over or still in progress, before
+  you suspect a bad event. Only a poll tick retries a row, and it takes at most `batch_size`
+  (default `100`) rows in `id` order. So the first `batch_size` rows use their retry budget
+  together and park together. If the outage continues, the next `batch_size` rows follow. A longer
+  outage parks more rows in waves of `batch_size`, not the whole backlog at once.
+- **One or a few rows without the prefix: a rejection that is not on the permanent list.** The list
+  is short on purpose. An unknown `event_type` is transient, because in a rollout a newer replica can
+  still publish the row. A rejection by the broker that is not about size is transient too. Such a
+  row parks only at `max_attempts`.
 
-  **This window used to be ~25 seconds** (`max_attempts = 5`) before SMA-471. It was widened
-  deliberately, not relaxed carelessly: with a real broker-backed `EventPublisher`, a routine
-  broker restart is now a realistic multi-second outage, and 25 seconds of tolerance dead-lettered
-  the *entire in-flight backlog* into the dead-letter surface for something as ordinary as a NATS
-  rolling restart, forcing an operator to manually replay it afterward (itself a
-  duplicate-delivery event — see the NATS section below). ~5 minutes of tolerance absorbs that
-  routine case; the accepted cost is that a *genuinely* poison row — one that will never succeed no
-  matter how many times it's retried — now burns 60 attempts and up to `batch_size` other rows
-  behind it head-of-line block for ~5 minutes instead of ~25 seconds before the relay parks it and
-  moves on. See `rs/crates/services/paigasus-iam/src/config.rs`'s doc comment on
-  `OutboxConfig::max_attempts` for the full rationale.
+`IamOutboxDeadLetterBacklog` (below) is the complementary alert for "a parked backlog nobody has
+dealt with yet."
+
+**The retry budget.** A transient failure parks after about
+`max_attempts × poll_interval_secs / replicas`. The division is there because the poll tick of each
+replica selects the same rows and adds 1 to the shared `attempts`. At the defaults (`60` and `5`)
+that is about 5 minutes with one replica and about 2.5 minutes with two. SMA-471 raised
+`max_attempts` from `5` to `60`, because a routine NATS restart must not dead-letter the in-flight
+backlog. If you run more replicas, or lower `poll_interval_secs`, the budget gets shorter: check
+that it still covers a broker restart. See the doc comment on `OutboxConfig::max_attempts` in
+`rs/crates/services/paigasus-iam/src/config.rs`.
 
 **Confirm:**
 1. IAM logs around the parked event's `id` — the relay emits `tracing::error!` with
-   `id`/`event_type`/`attempts`/`reason` at the parking site, which usually explains *why* every
-   attempt failed.
+   `id`/`event_type`/`attempts`/`reason` at the parking site, which usually explains *why* the
+   publish failed. The message is `outbox event parked at once (permanent publish error)` or
+   `outbox event parked after max attempts (poison)`.
 2. **The API is the primary way to inspect parked rows.** `GET /v1/outbox/dead-letters?event_type=&parked_from=&parked_to=&cursor=&limit=`
    (Root-only — enforced inside `DeadLetterService`, not by the Cedar action schema itself; in
    practice this means the caller needs a `platform_admin` grant scoped at Root) returns each
@@ -563,7 +568,7 @@ upgrade for a low-traffic window if the count is large.
 **Remediation.** The API is the primary recovery path — reach for the SQL fallback at the very
 end of this section only when the API itself is unreachable.
 - **Replay one row:** `POST /v1/outbox/dead-letters/{id}/replay` returns the named row to the live
-  queue; the relay picks it up on its next poll. **Discard one row permanently:**
+  queue; the relay normally picks it up at its next poll at the latest (see step 3 of the size-limit recovery below for the exception). **Discard one row permanently:**
   `POST /v1/outbox/dead-letters/{id}/discard`. Both are Root-only, the same posture as the `GET`
   listed under Confirm above.
 - **In the IAM console:** a Root user can also list, replay and discard single entries at
@@ -585,24 +590,43 @@ end of this section only when the API itself is unreachable.
   `capped_max_rows`, so a request over the cap is auditable rather than silently truncated-looking.
   **There is deliberately no bulk-discard endpoint** — see the `parked_days` bullet below for the
   supported way to retire a backlog in bulk.
-- **Confirm the root cause is actually fixed before any bulk replay.** Mass parking is usually an
-  outage (see Likely causes above); replaying into a still-broken publisher just re-parks the same
-  rows on their very next failed attempt.
-- **A 10k-row replay adds roughly 8 minutes of low-id backlog for a relay to work through — an
-  idealized aggregate-capacity estimate, not a guaranteed delay before live traffic is touched.** A
-  replayed row keeps its original — older, lower — `id`, and the relay drains strictly
-  `ORDER BY id ASCENDING` at `[outbox].batch_size = 100` rows every
-  `[outbox].poll_interval_secs = 5` seconds (10,000 / 100 × 5s = 500s ≈ 8m for a single relay, if
-  it did nothing else the whole time). It is **not** true that the replay is drained to completion,
-  in full, before a relay touches any newer/live row: `FOR UPDATE SKIP LOCKED` means a relay that
-  finds the next lower-id replayed rows already locked by a peer (or mid-transaction) simply moves
-  on to the next available rows in the batch, which can include newer, live-traffic rows, rather
-  than blocking behind them — there is no strict global ordering guarantee here, only the relay's
-  poll predicate and `ORDER BY`. With N IAM replicas each running their own relay and partitioning
-  the work this way, the aggregate capacity consumed by the replay is roughly **8/N minutes' worth**
-  spread across the fleet, not a flat 8 charged to any one relay — schedule a large bulk replay for
-  a low-traffic window, or replay in smaller batches, if even that capacity hit to live traffic is
-  unacceptable.
+- **Recovery from a wrong broker size limit** (many rows with `permanent: ` in seconds). Keep
+  `[outbox.retention].parked_days = 0` (the default) until you finish. With a value above 0, the
+  retention sweep deletes parked rows that are older than that, and those events are lost.
+  1. Raise the limit. `last_error` names it: `max payload size exceeded` is the server's
+     `max_payload`, and `message size exceeds maximum allowed` is the stream's `max_msg_size`.
+  2. For `max_payload`, restart **every** IAM replica. The NATS client checks the size against a
+     value that it caches for each connection. Do not rely on a NATS config reload to update that
+     value. The server checks `max_msg_size`, so that limit needs no restart.
+  3. Replay ONE row. The relay normally tries it at the next poll tick (`poll_interval_secs`)
+     at the latest. It can take longer: the relay drains in `id` order, so if `batch_size` or more older rows keep failing transiently, they fill each poll batch first.
+     Confirm that the row is not in the dead-letter list again and that it is published
+     (`SELECT published_at FROM event_outbox WHERE id = '<row-id>'`). If it parked again, its new
+     `last_error` names the limit that is still in use. A replay keeps the old `last_error`, so read
+     it together with a new `parked_at`.
+  4. Bulk replay with `parked_from` and `parked_to` set to the incident. One call replays at most
+     10,000 rows, so repeat the call until it returns `"replayed": 0`. Bulk replay cannot select by
+     cause: without the time window it also replays unrelated dead letters.
+  5. Only now set `parked_days` back to a value above 0, if you use one.
+
+  With more than one replica, each replica has its own cached `max_payload`. One replica with the
+  old value can park a row that another replica can publish. Steps 2 and 3 recover that row too.
+- **Confirm the root cause is actually fixed before any bulk replay.** A replay sets `attempts` to
+  0. If the cause is a permanent failure and is still there, each row parks again on its next
+  attempt. If the cause is an outage and is still there, each row uses a full retry budget again
+  before it parks.
+- **A large replay drains in one run, not in one batch for each poll interval.** The drain
+  normally starts at the next poll tick at the latest (later if `batch_size` or more older rows
+  keep failing transiently and fill the poll batches). A replay sends no notification itself, but replayed
+  rows have `attempts = 0`, so a notification from another commit can start it earlier. After a
+  full batch that made progress, the relay starts the next batch at once, and it continues until a
+  batch is not full or makes no progress. The time is about the number of rows × the time of one
+  publish (`iam_nats_publish_duration_seconds`), because the relay publishes one row at a time.
+  Replayed rows keep their old, low `id`, and the relay drains in `id` order. So new events usually
+  wait behind the replay. This is not a strict order: `FOR UPDATE SKIP LOCKED` lets the relay of
+  another replica take the next rows, which can include new events. Schedule a large replay for a
+  low-traffic window, or replay in smaller calls. If every row of a batch fails with a transient
+  failure, the run stops and the rest of the rows wait for a later tick.
 - **`404` on any of the three replay/discard endpoints conflates several distinct states**: no row
   exists with that id, a row that was never parked (still live, or already published), a row
   another actor (or another attempt of the *same* retry) already replayed or discarded, and —
@@ -640,8 +664,8 @@ end of this section only when the API itself is unreachable.
   and reserve `parked_days` for backlogs you're confident are safe to lose without a trace.
 - If a row's payload is genuinely malformed (a bug in the writer, not a downstream outage), it will
   never publish successfully no matter how many times it's replayed; leave it parked (or discard it
-  with a recorded reconciliation plan) and open a follow-up to fix the writer, rather than looping
-  it through more failed attempts.
+  with a recorded reconciliation plan) and open a follow-up to fix the writer. If you replay a row
+  that fails permanently, it is normally in the dead-letter list again after the next poll tick.
 
 **Break-glass fallback (API unreachable only).** If the HTTP API itself is down, a row can still
 be un-parked directly in Postgres — this mirrors the API's own `REPLAY_ONE_SQL` exactly, including
@@ -670,11 +694,16 @@ two true evaluations and not fire. One isolated failure does
 NOT fire it, on purpose: SMA-471 D9 absorbs a short broker restart with no operator action. The
 alert resolves about 2 to 3 minutes after the last failure (SMA-713).
 
-This is the **earliest** outbox signal. It can fire before `IamOutboxBacklogAgeHigh` (which needs
-the backlog to age past 5 minutes) and before `IamOutboxEventsParked` (which needs a row to exhaust
-`[outbox].max_attempts`, about 5 minutes at the default `poll_interval_secs`, see above). `main`
-primes the counter at zero when `outbox.relay_enabled` is true, and `relay.rs` increments it by 0
-on every tick. So `increase()` has a zero baseline before the first failure.
+This is the **earliest** outbox signal for a transient failure. It can fire before
+`IamOutboxBacklogAgeHigh` (which needs the backlog to age past 5 minutes). With one replica it also
+fires before `IamOutboxEventsParked`, which for a transient failure needs a row to use its retry
+budget: about `max_attempts × poll_interval_secs / replicas`, so about 5 minutes at the defaults
+with one replica and about 2.5 minutes with two (see above). For a permanent failure,
+`IamOutboxEventsParked` is the early signal: the row parks on its first attempt. `main` primes the
+counter at zero when `outbox.relay_enabled` is true, and `relay.rs` increments it by 0 on every
+tick. So `increase()` sees the first failure once Prometheus has scraped a zero sample. A row
+that parks before the first scrape of a new process (a backlog drained at startup) is not seen by
+`increase()`; the dead-letter list still shows it.
 
 **Scrape interval.** This rule **needs a scrape interval of 1 m or less** for reliable detection.
 At that interval, the 2-minute window holds at least 2 samples at every evaluation. At a longer
@@ -689,6 +718,8 @@ notification for each replica.
 
 **When the alert is silent:**
 - one isolated failure, or a failure spell shorter than about 45 s (by design);
+- one event that fails permanently, for example an oversized payload: it counts one failure and
+  parks at once, so `IamOutboxEventsParked` fires instead;
 - a failure spell of about 45 to 75 s, for some phases against the 1-minute evaluation tick;
 - a scrape interval longer than 1 minute, for some phases (detection is phase-dependent);
 - `outbox.relay_enabled = false` (no relay runs, and `main` does not prime the series);
@@ -708,18 +739,21 @@ parks a row, `IamOutboxEventsParked` fires.
 `TracingEventPublisher::publish` only errors on serialization-adjacent bugs. With
 `backend = "nats"` (SMA-471) the far more common cause is the broker itself: unreachable
 (`NatsPublisherError::Disconnected`, `::Connect`, or a tripped [D11] breaker short-circuiting
-before dialling), refusing the write (stream deleted out from under a running service, subject
-permission revoked), or an oversized payload past NATS's `max_payload`.
+before dialling), or refusing the write (stream deleted out from under a running service, subject
+permission revoked). An oversized payload shows on `IamOutboxEventsParked`, not here: the row parks
+on its first attempt, so it does not fail again and again. This alert can fire too if oversized
+events keep coming.
 
 **Confirm:**
 1. `iam_nats_connected` (§2.2) — is the NATS client's own view of the connection down? A flat `0`
    points straight at broker connectivity; a `1` alongside failing publishes points at something
-   more specific (permissions, a deleted stream, an oversized payload).
+   more specific (permissions, a deleted stream).
 2. IAM logs / `event_outbox.last_error` on the affected rows — `relay.rs`'s `describe_error` walks
    the full `source()` chain of `NatsPublisherError`, so the row's `last_error` names which
    `NatsPublisherError` variant fired, not just "backend error".
 3. `rate(iam_outbox_relay_publish_failures_total[5m])` vs. `rate(iam_outbox_relay_drained_total[5m])`
-   — is this every row failing (broker down) or a subset (one bad payload)?
+   — is this every row failing (broker down) or a subset (a rejection of some rows that is not
+   permanent, for example an unknown `event_type`)?
 4. `histogram_quantile(0.99, rate(iam_nats_publish_duration_seconds_bucket[5m]))` (§2.2) — publishes
    consistently near `[outbox.publisher].publish_timeout_secs` point at a slow/blackholed broker
    rather than a fast, clean rejection.
@@ -736,11 +770,10 @@ permission revoked), or an oversized payload past NATS's `max_payload`.
   recreates or re-authenticates a stream after boot (D7 is boot-time only). Restore the stream
   (or the permission) and, if the stream itself was recreated from scratch, restart IAM so
   `connect`'s D7 verification runs again against the new stream's config.
-- Oversized payload: `NatsPublisherError::Publish`'s message should name the size problem
-  directly (D9's guard test asserts this). This is treated as a permanently-failing row today
-  (`PublishError::Permanent` — immediate parking instead of retrying — is a documented follow-up,
-  spec §7); it will keep failing every attempt until parked, at which point `IamOutboxEventsParked`
-  is the relevant playbook.
+- Oversized payload: this is a permanent failure. The row parks on its first attempt, `last_error`
+  starts with `permanent: ` and names the size problem, and the circuit breaker does not open. The
+  guard test `an_event_above_max_payload_is_permanent_and_does_not_open_the_breaker` asserts this.
+  Use the `IamOutboxEventsParked` playbook above.
 - If failures stop but the backlog is still elevated, check `IamOutboxBacklogAgeHigh` next — a
   resolved publish-failure spell can still leave a backlog that needs `batch_size`/
   `poll_interval_secs` tuning to drain promptly.
@@ -750,18 +783,18 @@ permission revoked), or an oversized payload past NATS's `max_payload`.
 **What happens.** IAM boots in this order (SMA-571; the line numbers are for
 `rs/crates/services/paigasus-iam/src/main.rs`):
 
-1. Validate the config, load the gRPC certificate and connect to Postgres (`:71`, `:133-141`).
+1. Validate the config, load the gRPC certificate and connect to Postgres (`:71`, `:136-144`).
 2. Bind the HTTP and gRPC listeners, and the metrics listener if metrics are enabled and
-   `metrics.addr` is set (`:158-173`). The log line is `paigasus-iam listeners bound; migrating`
-   (`:283`).
-3. Migrate the database (`boot_deferred`, `:460`) and build the application state (`:478`).
+   `metrics.addr` is set (`:161-176`). The log line is `paigasus-iam listeners bound; migrating`
+   (`:286`).
+3. Migrate the database (`boot_deferred`, `:463`) and build the application state (`:481`).
 4. With `[outbox.publisher].backend = "nats"`, call `NatsEventPublisher::connect` (D7,
-   `:563-565`).
-5. Start the outbox relay (`:645-669`), then install the application routes (`:799`). Only then
+   `:566-568`).
+5. Start the outbox relay (`:648-672`), then install the application routes (`:802`). Only then
    can `/readyz` answer `200`.
 
 If step 4 fails, IAM logs `boot failed after the listeners were bound; draining`, drains the
-listeners for at most 10 s (`:313-326`), and exits nonzero (`:33-41`). Under an orchestrator this
+listeners for at most 10 s (`:316-329`), and exits nonzero (`:33-41`). Under an orchestrator this
 presents as **`CrashLoopBackOff`**, not a degraded-but-serving pod. Every failure in steps 3 to 5
 writes the same log line, so read its `error` field. If the log has no `listeners bound; migrating`
 line, the failure is in step 1 or 2, before NATS.

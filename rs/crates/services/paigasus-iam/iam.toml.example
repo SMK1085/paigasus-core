@@ -238,8 +238,11 @@
 # poll_interval_secs  = 5             # sleep between drain ticks — default shown; must be >= 1
 # batch_size          = 100           # rows locked (`FOR UPDATE SKIP LOCKED`) + processed per
 #                                      # tick — default shown; must be >= 1
-# max_attempts        = 5             # publish failures before a row is parked (excluded from
-#                                      # future ticks) — default shown; must be >= 1
+# max_attempts        = 60            # publish failures before a row is parked (excluded from
+#                                      # future ticks) — default shown; must be >= 1. The retry
+#                                      # budget is about max_attempts * poll_interval_secs /
+#                                      # replicas. A permanent failure (for example an event over
+#                                      # the broker's size limit) parks at once instead.
 
 # --- Outbox retention + dead letters (SMA-469) ---
 
