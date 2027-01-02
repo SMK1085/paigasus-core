@@ -299,6 +299,23 @@ pub enum TenancyError {
     /// SMA-994. A compare-and-swap of a vendor key failed: another write changed it.
     #[error("the vendor key changed after it was read")]
     ModelCredentialChanged,
+    /// SMA-1178. The endpoint of a usage export target is not valid. `reason` is a fixed text,
+    /// never a value of the request.
+    #[error("the usage export endpoint is not valid: {reason}")]
+    UsageExportEndpointInvalid { reason: &'static str },
+    /// SMA-1178. A field of a usage export target is not valid. `field` names it, for
+    /// `ErrorInfo.metadata["field"]`. The message never holds the value.
+    #[error("the field {field} is not valid")]
+    UsageExportFieldInvalid { field: &'static str },
+    /// SMA-1178. A new target, or another kind, endpoint or public key, needs the secret.
+    #[error("this change needs the secret of the usage export target")]
+    UsageExportSecretRequired,
+    /// SMA-1178. A compare-and-swap of a reseal failed: another write changed the target.
+    #[error("the usage export target changed after it was read")]
+    UsageExportTargetChanged,
+    /// SMA-1178. A reseal of a target that does not exist.
+    #[error("the organization has no usage export target")]
+    UsageExportTargetNotFound,
     /// SMA-1073. A grant at one agent, while `authz.agent_grants_enabled` is off.
     #[error("role grants at one agent are turned off (authz.agent_grants_enabled); grant the role at the organization, or ask the platform operator")]
     AgentGrantsDisabled,
@@ -427,6 +444,11 @@ impl TenancyError {
             Self::ModelCredentialScopeMismatch => "model-credential-scope-mismatch",
             Self::ModelFieldInvalid { .. } => "model-field-invalid",
             Self::ModelCredentialChanged => "model-credential-changed",
+            Self::UsageExportEndpointInvalid { .. } => "usage-export-endpoint-invalid",
+            Self::UsageExportFieldInvalid { .. } => "usage-export-field-invalid",
+            Self::UsageExportSecretRequired => "usage-export-secret-required",
+            Self::UsageExportTargetChanged => "usage-export-target-changed",
+            Self::UsageExportTargetNotFound => "usage-export-target-not-found",
             Self::AgentGrantsDisabled => "agent-grants-disabled",
             Self::LastAdmin | Self::LastPlatformAdmin => "last-admin",
             Self::PolicySelfLockout => "policy-self-lockout",
@@ -481,8 +503,10 @@ impl TenancyError {
             | Self::ModelSecretTooLarge
             | Self::ModelGrantInvalid
             | Self::ModelCredentialScopeMismatch
-            | Self::ModelFieldInvalid { .. } => ErrorClass::Validation,
-            Self::NotFound | Self::ToolPolicyVersionNotFound | Self::ModelCredentialNotFound => ErrorClass::NotFound,
+            | Self::ModelFieldInvalid { .. }
+            | Self::UsageExportEndpointInvalid { .. }
+            | Self::UsageExportFieldInvalid { .. } => ErrorClass::Validation,
+            Self::NotFound | Self::ToolPolicyVersionNotFound | Self::ModelCredentialNotFound | Self::UsageExportTargetNotFound => ErrorClass::NotFound,
             Self::SlugConflict
             | Self::DuplicateMembership
             | Self::EmailConflict
@@ -515,11 +539,12 @@ impl TenancyError {
             | Self::LastPlatformAdmin
             | Self::PolicySelfLockout
             | Self::InvitationsUnavailable
-            | Self::InvitationNodeArchived => ErrorClass::Precondition,
+            | Self::InvitationNodeArchived
+            | Self::UsageExportSecretRequired => ErrorClass::Precondition,
             Self::InvitationInvalid => ErrorClass::NotFound,
             Self::InvitationExpired => ErrorClass::Gone,
             Self::InvitationEmailMismatch | Self::InvitationEmailNotVerified | Self::InvitationInviterNotPermitted | Self::InvitationOrgMembershipRequired => ErrorClass::Forbidden,
-            Self::ToolPolicyVersionConflict | Self::ModelCredentialChanged => ErrorClass::Aborted,
+            Self::ToolPolicyVersionConflict | Self::ModelCredentialChanged | Self::UsageExportTargetChanged => ErrorClass::Aborted,
             Self::ToolPolicyCompilerUnavailable | Self::AuditStoreUnavailable | Self::PlatformAccessBusy => ErrorClass::Unavailable,
             Self::ToolPolicyCompilerBusy => ErrorClass::Exhausted,
             Self::Forbidden => ErrorClass::Forbidden,
@@ -564,7 +589,7 @@ impl TenancyError {
             Self::ModelNameInvalid => Some("name"),
             Self::ModelBaseUrlInvalid { .. } => Some("base_url"),
             Self::ModelCredentialSourceUnsupported | Self::ModelSecretTooLarge => Some("secret"),
-            Self::ModelFieldInvalid { field } => Some(field),
+            Self::ModelFieldInvalid { field } | Self::UsageExportFieldInvalid { field } => Some(field),
             Self::SlugConflict
             | Self::DuplicateMembership
             | Self::EmailConflict
@@ -614,6 +639,10 @@ impl TenancyError {
             | Self::ModelGrantLimitExceeded
             | Self::ModelCredentialScopeMismatch
             | Self::ModelCredentialChanged
+            | Self::UsageExportEndpointInvalid { .. }
+            | Self::UsageExportSecretRequired
+            | Self::UsageExportTargetChanged
+            | Self::UsageExportTargetNotFound
             | Self::AgentGrantsDisabled
             | Self::LastAdmin
             | Self::LastPlatformAdmin
@@ -846,6 +875,27 @@ mod tests {
             models: vec!["secret-model-name".to_owned()],
         };
         assert!(!in_use.to_string().contains("secret-model-name"), "the names go into the metadata, not into the message");
+    }
+
+    /// SMA-1178: the five usage export errors: their codes, their classes and their fields.
+    #[test]
+    fn the_usage_export_errors_have_their_codes_classes_and_fields() {
+        for (err, code, class, field) in [
+            (TenancyError::UsageExportEndpointInvalid { reason: "x" }, "usage-export-endpoint-invalid", ErrorClass::Validation, None),
+            (
+                TenancyError::UsageExportFieldInvalid { field: "secret" },
+                "usage-export-field-invalid",
+                ErrorClass::Validation,
+                Some("secret"),
+            ),
+            (TenancyError::UsageExportSecretRequired, "usage-export-secret-required", ErrorClass::Precondition, None),
+            (TenancyError::UsageExportTargetChanged, "usage-export-target-changed", ErrorClass::Aborted, None),
+            (TenancyError::UsageExportTargetNotFound, "usage-export-target-not-found", ErrorClass::NotFound, None),
+        ] {
+            assert_eq!(err.code(), code);
+            assert_eq!(err.class(), class, "{code}");
+            assert_eq!(err.field(), field, "{code}");
+        }
     }
 
     /// SMA-930: the three invitation errors.
