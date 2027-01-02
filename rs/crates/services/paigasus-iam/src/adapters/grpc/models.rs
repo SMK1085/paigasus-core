@@ -90,7 +90,7 @@ fn prn_from_wire(text: &str, field: &'static str) -> Result<Prn, Status> {
     Prn::parse(text).map_err(|e| invalid(TenancyError::InvalidPrn(e.kind().to_owned())))
 }
 
-fn uuid_from_wire(text: &str, field: &'static str) -> Result<Uuid, Status> {
+pub(super) fn uuid_from_wire(text: &str, field: &'static str) -> Result<Uuid, Status> {
     if text.is_empty() {
         return Err(invalid(TenancyError::MissingRequiredField(field)));
     }

@@ -92,9 +92,10 @@ fn decisions(args: &[String]) -> std::process::ExitCode {
     }
 }
 
-/// `model-credentials reseal` (SMA-994 § 5.5, SMA-1045 § 8.1): seal the vendor keys and the usage export secrets
-/// (SMA-1178) in IAM and the credentials of the external agents in the agent host to a new gateway key. Exit codes: 0 the last list of each store was empty, or the
-/// operator said that no agent host exists; 1 bad arguments or bad configuration; 2 the run over a store stopped early,
+/// `model-credentials reseal` (SMA-994 § 5.5, SMA-1045 § 8.1, SMA-1178): seal the vendor keys and
+/// the usage export secrets in IAM and the credentials of the external agents in the agent host to a
+/// new gateway key. Exit codes: 0 the last list of each store was empty, or the operator said that
+/// no agent host exists; 1 bad arguments or bad configuration; 2 the run over a store stopped early,
 /// or nobody checked the agent host; 3 credentials remain. `--help` alone prints the usage with 0.
 fn model_credentials(args: &[String]) -> std::process::ExitCode {
     use paigasus_gateway::application::model_reseal::{Exit, USAGE};

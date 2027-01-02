@@ -141,15 +141,7 @@ fn route(org_prn: &str) -> pb::GetUsageExportRouteRequest {
 /// to the new key with the next generation.
 fn reseal_request(c: &pb::UsageExportRoute) -> pb::ResealUsageExportTargetRequest {
     let secret = open(c, org_of(&c.org_prn), &c.sealed.as_ref().unwrap().blob, c.generation, OLD_SK).expect("the old key opens the blob");
-    let new_pk = paigasus_model_seal::RecipientPublicKey::from_bytes(NEW_PK);
-    let sealed = paigasus_model_seal::seal_usage_export(&new_pk, &aad(c, org_of(&c.org_prn), c.generation + 1), &secret).unwrap();
-    pb::ResealUsageExportTargetRequest {
-        org_prn: c.org_prn.clone(),
-        target_id: c.target_id.clone(),
-        expected_generation: c.generation,
-        expected_key_id: old_key_id().to_vec().into(),
-        sealed_blob: sealed.into(),
-    }
+    reseal_request_with(c, &secret)
 }
 
 fn org_of(org_prn: &str) -> Uuid {
@@ -227,15 +219,14 @@ impl Env {
     }
 
     /// The status of each of the six RPCs for `token`, in the order Get, Put, Delete, Route, List,
-    /// Reseal. `None` is a permitted call. The reseal request names no stored target, so a
+    /// Reseal. `true` is a call that IAM refuses as `forbidden`. The reseal request names no stored target, so a
     /// permitted reseal is `not found` or `field invalid`, and not `forbidden`.
     async fn refusals(&self, token: &str, mark: bool) -> [bool; 6] {
-        let m = |on: bool| on;
         let mut c = self.client();
         macro_rules! call {
             ($method:ident, $msg:expr) => {{
                 let request = authed($msg, token);
-                let request = if m(mark) { marked(request) } else { request };
+                let request = if mark { marked(request) } else { request };
                 match c.$method(request).await {
                     Ok(_) => false,
                     Err(status) if status.code() == Code::PermissionDenied => {

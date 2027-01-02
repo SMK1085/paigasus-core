@@ -11,6 +11,7 @@
 //! a `Zeroizing<String>` at once. This file logs no request. Only `GetUsageExportRoute` and
 //! `ListUsageExportResealCandidates` return the sealed blob.
 
+use super::models::uuid_from_wire;
 use std::time::Instant;
 
 use paigasus_iam_core::model_registry::RecordState;
@@ -21,7 +22,6 @@ use paigasus_observability::record_grpc;
 use paigasus_proto::paigasus::iam::v1 as pb;
 use paigasus_proto::paigasus::iam::v1::usage_export_service_server::UsageExportService;
 use tonic::{Request, Response, Status};
-use uuid::Uuid;
 use zeroize::Zeroizing;
 
 use super::convert;
@@ -72,13 +72,6 @@ fn org_from_wire(text: &str) -> Result<Prn, Status> {
         return Err(invalid(TenancyError::MissingRequiredField("org_prn")));
     }
     Prn::parse(text).map_err(|e| invalid(TenancyError::InvalidPrn(e.kind().to_owned())))
-}
-
-fn uuid_from_wire(text: &str, field: &'static str) -> Result<Uuid, Status> {
-    if text.is_empty() {
-        return Err(invalid(TenancyError::MissingRequiredField(field)));
-    }
-    Uuid::parse_str(text).map_err(|_| invalid(TenancyError::InvalidUuid(field)))
 }
 
 /// The input of a Put. The clear secret moves out of the request with no copy.

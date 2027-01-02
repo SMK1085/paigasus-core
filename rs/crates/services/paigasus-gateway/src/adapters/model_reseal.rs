@@ -302,7 +302,11 @@ fn usage_export_page_of(answer: pb::ListUsageExportResealCandidatesResponse) -> 
 /// never a skipped one: the command cannot build its AAD.
 fn usage_export_row_of(row: pb::UsageExportRoute) -> Result<UsageExportCandidate, BadRow> {
     let settings = row.settings.and_then(|s| s.backend.map(|backend| (s.endpoint, backend)));
-    match (organization_of(&row.org_prn), Uuid::try_parse(&row.target_id), settings, row.sealed) {
+    let org = match owner_of(&row.org_prn) {
+        Some((id, ScopeRef::Org)) => Some(id),
+        _ => None,
+    };
+    match (org, Uuid::try_parse(&row.target_id), settings, row.sealed) {
         (Some(org), Ok(target_id), Some((endpoint, pb::usage_export_settings::Backend::Langfuse(langfuse))), Some(sealed)) if !endpoint.is_empty() => Ok(UsageExportCandidate {
             org_prn: row.org_prn,
             org,
@@ -317,12 +321,6 @@ fn usage_export_row_of(row: pb::UsageExportRoute) -> Result<UsageExportCandidate
             name: usage_export_row_name(&row.org_prn),
         }),
     }
-}
-
-/// The id of an organization PRN.
-fn organization_of(text: &str) -> Option<Uuid> {
-    let prn = Prn::parse(text).ok().filter(|p| p.service() == "iam" && p.resource_type() == "organization")?;
-    Some(prn.resource_id())
 }
 
 fn agent_page_of(answer: agents_pb::ListExternalAgentCredentialsToResealResponse) -> Result<Page<AgentCandidate>, Stop> {

@@ -24,7 +24,7 @@ mod testing;
 use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
-use paigasus_iam_core::{AuditEntry, AuditLog, AuditOutcome, Clock, IdGenerator, Outbox, TenancyNodeRef, Transaction, UnitOfWork, UsageExportRepository};
+use paigasus_iam_core::{AuditEntry, AuditLog, AuditOutcome, Clock, IdGenerator, OrganizationId, Outbox, TenancyNodeRef, Transaction, UnitOfWork, UsageExportRepository};
 use paigasus_kernel::Prn;
 use uuid::Uuid;
 
@@ -61,12 +61,17 @@ pub struct UsageExportService<I: IdGenerator, C: Clock> {
     clock: C,
 }
 
-/// The organization id of an organization PRN. Another resource is `invalid-prn`.
-fn org_uuid(org: &Prn) -> Result<Uuid, TenancyError> {
+/// The organization that `org` claims to be. A PRN of another resource is `invalid-prn`.
+fn claimed_org(org: &Prn) -> Result<OrganizationId, TenancyError> {
     match TenancyNodeRef::from_prn(org.clone())? {
-        TenancyNodeRef::Organization(id) => Ok(id.uuid()),
+        TenancyNodeRef::Organization(id) => Ok(id),
         TenancyNodeRef::Team(_) | TenancyNodeRef::Project(_) => Err(TenancyError::InvalidPrn(org.canonical())),
     }
+}
+
+/// The organization id of an organization PRN. Another resource is `invalid-prn`.
+fn org_uuid(org: &Prn) -> Result<Uuid, TenancyError> {
+    claimed_org(org).map(|id| id.uuid())
 }
 
 impl<I: IdGenerator, C: Clock> UsageExportService<I, C> {

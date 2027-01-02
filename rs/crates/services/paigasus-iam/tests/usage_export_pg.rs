@@ -7,6 +7,7 @@ mod support;
 
 use std::sync::Arc;
 use std::time::Duration;
+use support::model_reseal::{NEW_PK, OLD_PK};
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
@@ -387,14 +388,9 @@ impl AuditLog for FailingAudit {
 
 type Service = UsageExportService<KernelIdGenerator, SystemClock>;
 
-// RFC 7748 section 6.1 public key (Alice).
-const PK: [u8; 32] = [
-    0x85, 0x20, 0xf0, 0x09, 0x89, 0x30, 0xa7, 0x54, 0x74, 0x8b, 0x7d, 0xdc, 0xb4, 0x3e, 0xf7, 0x5a, 0x0d, 0xbf, 0x3a, 0x0d, 0x26, 0x38, 0x1a, 0xf4, 0xeb, 0xa4, 0xa9, 0x8e, 0xaa, 0x9b, 0x4e, 0x6a,
-];
-
 fn service(db: &DatabaseConnection, dir: &TempDir, authorizer: AllowAll, audit: Arc<dyn AuditLog>) -> Service {
     let key = dir.path().join("model.pub");
-    std::fs::write(&key, PK).unwrap();
+    std::fs::write(&key, OLD_PK).unwrap();
     let gens = Generations::memory();
     UsageExportService::new(UsageExportDeps {
         repo: Arc::new(PgUsageExportRepository::new(db.clone())),
@@ -454,11 +450,6 @@ async fn wait_for_a_blocked_lock(db: &DatabaseConnection) {
     }
     panic!("no session waits for a lock");
 }
-
-// RFC 7748 section 6.1 public key (Bob).
-const NEW_PK: [u8; 32] = [
-    0xde, 0x9e, 0xdb, 0x7d, 0x7b, 0x7d, 0xc1, 0xb4, 0xd3, 0x5b, 0x61, 0xc2, 0xec, 0xe4, 0x35, 0x37, 0x3f, 0x83, 0x43, 0xc8, 0x5b, 0x78, 0x67, 0x4d, 0xad, 0xfc, 0x7e, 0x14, 0x6f, 0x88, 0x2b, 0x4f,
-];
 
 fn aad_of(row: &UsageExportRow, generation: i64) -> UsageExportAad<'_> {
     UsageExportAad {

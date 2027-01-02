@@ -9,7 +9,7 @@ use paigasus_model_seal::UsageExportAad;
 use serde_json::json;
 
 use super::input::{PutTarget, validate};
-use super::{UsageExportService, events};
+use super::{UsageExportService, claimed_org, events};
 use crate::application::error::TenancyError;
 use crate::application::models::credentials::secret_hint;
 use crate::application::tool_policies::mcp_servers::audit_url;
@@ -45,10 +45,7 @@ impl<I: IdGenerator, C: Clock> UsageExportService<I, C> {
     /// returns it. A PRN of another resource is `invalid-prn`. An unknown organization is
     /// `NotFound`.
     async fn managed_org(&self, actor: &Prn, org: &Prn, operation: &'static str) -> Result<OrganizationId, TenancyError> {
-        let claimed = TenancyNodeRef::from_prn(org.clone())?;
-        if !matches!(claimed, TenancyNodeRef::Organization(_)) {
-            return Err(TenancyError::InvalidPrn(org.canonical()));
-        }
+        let claimed = TenancyNodeRef::Organization(claimed_org(org)?);
         match self.scopes.resolve_and_authorize(&self.authorize, actor, Action::ManageUsageExport, &claimed, operation).await? {
             TenancyNodeRef::Organization(id) => Ok(id),
             TenancyNodeRef::Team(_) | TenancyNodeRef::Project(_) => Err(TenancyError::Internal),
@@ -151,87 +148,23 @@ impl<I: IdGenerator, C: Clock> UsageExportService<I, C> {
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
-    use std::sync::Arc;
-
     use chrono::DateTime;
     use paigasus_iam_core::model_registry::RecordState;
-    use paigasus_iam_core::{Action, EventType, ExportBackend, OrganizationId, UsageExportRow};
+    use paigasus_iam_core::{Action, EventType, ExportBackend, UsageExportRow};
     use paigasus_kernel::Prn;
-    use paigasus_model_seal::{KeyRing, UsageExportAad, open_usage_export};
+    use paigasus_model_seal::open_usage_export;
     use uuid::Uuid;
     use zeroize::Zeroizing;
 
     use super::*;
-    use crate::application::authorize::Authorize;
-    use crate::application::fakes::{FakeAuditLog, FakeAuthorizer, FakeOutbox, FakeUnitOfWork, FixedClock, InMemoryUsageExports, SeqIds, TenancyStore, seed_org, seed_team, tenancy_nodes};
-    use crate::application::models::FileSealer;
-    use crate::application::usage_export::UsageExportDeps;
+    use crate::application::fakes::{seed_org, seed_team};
+    use crate::application::usage_export::testing::{self, H, OLD_SK, SECRET, aad, ring};
 
-    // RFC 7748 section 6.1 key pair (Alice).
-    const SK: &str = "77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a";
-    const PK: &str = "8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a";
-    const SECRET: &str = "sk-lf-TOPSECRET-0123456789-WXYZ";
-
-    fn key(s: &str) -> [u8; 32] {
-        let v: Vec<u8> = (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap()).collect();
-        v.try_into().unwrap()
-    }
-
-    struct H {
-        svc: UsageExportService<SeqIds, FixedClock>,
-        repo: InMemoryUsageExports,
-        store: TenancyStore,
-        authz: FakeAuthorizer,
-        audit: FakeAuditLog,
-        outbox: FakeOutbox,
-        uow: FakeUnitOfWork,
-        clock: FixedClock,
-        org: OrganizationId,
-        actor: Prn,
-        _path: PathBuf,
-        _dir: tempfile::TempDir,
-    }
-
+    /// The shared harness, where the operator may manage the target of the organization.
     fn harness() -> H {
-        let store = TenancyStore::default();
-        let org = seed_org(&store, 100);
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("model.pub");
-        std::fs::write(&path, key(PK)).unwrap();
-        let repo = InMemoryUsageExports::new(&store);
-        let authz = FakeAuthorizer::default();
-        let audit = FakeAuditLog::default();
-        let outbox = FakeOutbox::default();
-        let uow = FakeUnitOfWork::default();
-        let clock = FixedClock::default();
-        let svc = UsageExportService::new(UsageExportDeps {
-            repo: Arc::new(repo.clone()),
-            scopes: tenancy_nodes(&store),
-            authorize: Authorize::new(Arc::new(authz.clone())),
-            uow: Arc::new(uow.clone()),
-            audit: Arc::new(audit.clone()),
-            outbox: Arc::new(outbox.clone()),
-            sealer: Arc::new(FileSealer::new(path.clone())),
-            ids: SeqIds::default(),
-            clock: clock.clone(),
-        });
-        authz.allow(Action::ManageUsageExport, org.prn());
-        let actor = Prn::build("iam", "", None, "principal", Uuid::from_u128(9)).unwrap();
-        H {
-            svc,
-            repo,
-            store,
-            authz,
-            audit,
-            outbox,
-            uow,
-            clock,
-            org,
-            actor,
-            _path: path,
-            _dir: dir,
-        }
+        let h = testing::harness();
+        h.authz.allow(Action::ManageUsageExport, h.org.prn());
+        h
     }
 
     fn input(endpoint: &str, public_key: &str, secret: Option<&str>) -> PutTarget {
@@ -253,11 +186,11 @@ mod tests {
 
     impl H {
         async fn put(&self, input: PutTarget) -> Result<UsageExportRow, TenancyError> {
-            self.svc.put(&self.actor, self.org.prn(), input).await
+            self.svc.put(&self.operator, self.org.prn(), input).await
         }
 
         async fn delete(&self) -> Result<bool, TenancyError> {
-            self.svc.delete(&self.actor, self.org.prn()).await
+            self.svc.delete(&self.operator, self.org.prn()).await
         }
 
         fn forget(&self) {
@@ -274,19 +207,9 @@ mod tests {
         }
     }
 
-    /// Opens the blob of a row with an AAD that this test builds on its own.
+    /// Opens the blob of a row with the old key and with an AAD that the service did not build.
     fn open(row: &UsageExportRow) -> String {
-        let ExportBackend::Langfuse { public_key } = &row.backend;
-        let aad = UsageExportAad {
-            org: row.org,
-            target_id: row.target_id,
-            generation: row.generation,
-            kind: "langfuse",
-            endpoint: &row.endpoint,
-            public_ref: Some(public_key),
-        };
-        let ring = KeyRing::new(vec![Zeroizing::new(key(SK))]).unwrap();
-        open_usage_export(&ring, &aad, &row.sealed).unwrap().as_str().to_owned()
+        open_usage_export(&ring(OLD_SK), &aad(row, row.generation), &row.sealed).unwrap().as_str().to_owned()
     }
 
     #[tokio::test]
@@ -300,7 +223,10 @@ mod tests {
         assert_eq!((created.generation, created.secret_hint.as_deref()), (1, Some("WXYZ")));
         assert_eq!(created.org, h.org.uuid());
         assert_eq!(created.endpoint, "https://lf.example.com/base");
-        assert_eq!((created.created_by.as_str(), created.updated_by.as_str()), (h.actor.canonical().as_str(), h.actor.canonical().as_str()));
+        assert_eq!(
+            (created.created_by.as_str(), created.updated_by.as_str()),
+            (h.operator.canonical().as_str(), h.operator.canonical().as_str())
+        );
         assert_eq!(open(&created), SECRET);
         // A row and a secret: a new blob and hint, the same target id.
         h.clock.set(DateTime::from_timestamp(100, 0).unwrap());
@@ -378,11 +304,11 @@ mod tests {
         let h = harness();
         let old = h.put(first()).await.unwrap();
         assert_eq!(h.delete().await, Ok(true));
-        assert_eq!(h.svc.get(&h.actor, h.org.prn()).await, Ok(None));
+        assert_eq!(h.svc.get(&h.operator, h.org.prn()).await, Ok(None));
         let new = h.put(first()).await.unwrap();
         assert_eq!(new.generation, 1);
         assert_ne!(new.target_id, old.target_id);
-        assert_eq!(h.svc.get(&h.actor, h.org.prn()).await, Ok(Some(new)));
+        assert_eq!(h.svc.get(&h.operator, h.org.prn()).await, Ok(Some(new)));
     }
 
     #[tokio::test]
@@ -429,7 +355,7 @@ mod tests {
         assert_eq!(audit[1].detail["endpoint"], "https://lf.example.com:8443");
         for entry in &audit {
             assert_eq!(entry.resource_prn.as_deref(), Some(h.org.prn().canonical().as_str()));
-            assert_eq!(entry.actor_prn.as_deref(), Some(h.actor.canonical().as_str()));
+            assert_eq!(entry.actor_prn.as_deref(), Some(h.operator.canonical().as_str()));
             let text = entry.detail.to_string();
             assert!(!text.contains("TOPSECRET") && !text.contains("WXYZ") && !text.contains("tenant"), "{text}");
         }
@@ -466,12 +392,12 @@ mod tests {
     async fn a_project_prn_is_refused() {
         let h = harness();
         let team = seed_team(&h.store, &h.org, 200);
-        let error = h.svc.get(&h.actor, team.prn()).await.unwrap_err();
+        let error = h.svc.get(&h.operator, team.prn()).await.unwrap_err();
         assert!(matches!(error, TenancyError::InvalidPrn(_)), "{error:?}");
         // The id of the organization in a PRN that is not the stored one, after the right check.
         let forged = Prn::build("iam", "eu-west-1", None, "organization", h.org.uuid()).unwrap();
-        assert_eq!(h.svc.get(&h.actor, &forged).await, Err(TenancyError::PrnMismatch));
+        assert_eq!(h.svc.get(&h.operator, &forged).await, Err(TenancyError::PrnMismatch));
         let unknown = Prn::build("iam", "", None, "organization", Uuid::from_u128(999)).unwrap();
-        assert_eq!(h.svc.get(&h.actor, &unknown).await, Err(TenancyError::NotFound));
+        assert_eq!(h.svc.get(&h.operator, &unknown).await, Err(TenancyError::NotFound));
     }
 }

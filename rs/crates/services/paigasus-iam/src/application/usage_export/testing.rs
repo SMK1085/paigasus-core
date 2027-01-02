@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! The harness of the route and reseal tests of the usage export targets.
+//! The harness of the tests of the usage export targets.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -85,6 +85,7 @@ pub(super) struct H {
     pub outbox: FakeOutbox,
     pub uow: FakeUnitOfWork,
     pub org: OrganizationId,
+    pub clock: FixedClock,
     /// The gateway account.
     pub gateway: Prn,
     /// The operator that reseals.
@@ -116,7 +117,7 @@ pub(super) fn harness() -> H {
         outbox: Arc::new(outbox.clone()),
         sealer: Arc::new(FileSealer::new(key_path.clone())),
         ids: SeqIds::default(),
-        clock,
+        clock: clock.clone(),
     });
     let principal = |n: u128| Prn::build("iam", "", None, "principal", Uuid::from_u128(n)).unwrap();
     H {
@@ -128,6 +129,7 @@ pub(super) fn harness() -> H {
         outbox,
         uow,
         org,
+        clock,
         gateway: principal(11),
         operator: principal(10),
         key_path,
