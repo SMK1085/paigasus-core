@@ -138,7 +138,9 @@ a builder decision **[Call]**: add one with `paigasus_logging::test_support::cap
 existing Docker-backed `connect` test can take a non-default window with a few lines; otherwise
 leave it out and say so in the PR.
 
-Verification before the PR: `cargo nextest run -p paigasus-iam --no-tests=pass`,
+Verification before the PR, in a shell that ran
+`export PATH="$HOME/.proto/shims:$HOME/.proto/bin:$PATH"` first (the pinned tools):
+`cargo nextest run -p paigasus-iam --no-tests=pass`,
 `cargo clippy --workspace -- -D warnings`, `cargo fmt --check`, and the gates that the changed
 files select: `repo:observability-drift` (runbook and `names.rs`) and `repo:nats-permissions`
 (`adapters/events/**`, needs Docker).

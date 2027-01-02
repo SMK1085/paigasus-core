@@ -79,7 +79,7 @@ fn assumed_dedup_window_mirrors_the_shipped_default() {
 }
 ```
 
-- [ ] **Step 2: Run** `cargo nextest run -p paigasus-iam --lib dedup_window` from `rs/`.
+- [ ] **Step 2: Run** `export PATH="$HOME/.proto/shims:$HOME/.proto/bin:$PATH"; cargo nextest run -p paigasus-iam --lib dedup_window` from `rs/`.
   Expected: compile error, `dedup_window_divergence_warning` not found.
 
 - [ ] **Step 3: Implement** the function directly below the constant, with a private
@@ -131,7 +131,7 @@ async fn a_narrow_live_duplicate_window_warns_at_connect() {
   the config is still legal for `connect` (only `validate` checks it); keep JetStream's own rule
   `duplicate_window <= max_age`.
 
-- [ ] **Step 2: Run** `PAIGASUS_REQUIRE_DOCKER=1 cargo nextest run -p paigasus-iam --test nats_publisher a_narrow_live` from `rs/`.
+- [ ] **Step 2: Run** `export PATH="$HOME/.proto/shims:$HOME/.proto/bin:$PATH"; PAIGASUS_REQUIRE_DOCKER=1 cargo nextest run -p paigasus-iam --test nats_publisher a_narrow_live` from `rs/`.
   Expected: FAIL on the assertion.
 
 - [ ] **Step 3: Implement** the call:
@@ -143,11 +143,11 @@ if let Some(warning) = dedup_window_divergence_warning(info.config.duplicate_win
 ```
 
 - [ ] **Step 4: Run** the same command. Expected: PASS. Then the whole binary:
-  `PAIGASUS_REQUIRE_DOCKER=1 cargo nextest run -p paigasus-iam --test nats_publisher`. Expected: all pass.
+  `export PATH="$HOME/.proto/shims:$HOME/.proto/bin:$PATH"; PAIGASUS_REQUIRE_DOCKER=1 cargo nextest run -p paigasus-iam --test nats_publisher`. Expected: all pass.
 
 - [ ] **Step 5: Verify the branch** from `rs/`: `cargo fmt --check`,
   `cargo clippy --workspace --locked -- -D warnings`,
-  `cargo nextest run -p paigasus-iam --lib --locked`; from the root:
-  `moon run repo:observability-drift repo:nats-permissions`. Expected: all green.
+  `export PATH="$HOME/.proto/shims:$HOME/.proto/bin:$PATH"; cargo nextest run -p paigasus-iam --lib --locked`; from the root:
+  `export PATH="$HOME/.proto/shims:$HOME/.proto/bin:$PATH"; moon run repo:observability-drift repo:nats-permissions`. Expected: all green.
 
 - [ ] **Step 6: Commit** `feat(rs): warn at connect when the live dedup window diverges (SMA-488)`.
