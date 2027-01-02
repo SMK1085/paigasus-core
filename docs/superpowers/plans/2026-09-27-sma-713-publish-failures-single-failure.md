@@ -336,7 +336,7 @@ After `a_lock_blocked_replica_is_bound_and_reports_migrating`, add:
 /// runs, so `main` must not make the publish-failure series. The lock is held, as in T1, so the
 /// assertion reads the state before any migration.
 #[tokio::test]
-async fn a_relay_disabled_replica_does_not_prime_the_relay_counters() {
+async fn a_relay_disabled_replica_does_not_prime_the_publish_failure_counter() {
     let Some((node, _pinned)) = support::start_raw_postgres().await else {
         eprintln!("skipping boot lifecycle test: Docker unavailable");
         return;
@@ -417,7 +417,7 @@ the failing test names, restore with an edit, and `touch` the file again.
 | Mutant | Must fail |
 |---|---|
 | delete the `metrics::counter!(names::IAM_OUTBOX_RELAY_PUBLISH_FAILURES_TOTAL).increment(0);` line (keep the `if` with an empty body) | T1 (`a_lock_blocked_replica_is_bound_and_reports_migrating`) |
-| remove the gate: the counter line alone, outside any `if` | T2 (`a_relay_disabled_replica_does_not_prime_the_relay_counters`) |
+| remove the gate: the counter line alone, outside any `if` | T2 (`a_relay_disabled_replica_does_not_prime_the_publish_failure_counter`) |
 | invert the gate: `if !config.outbox.relay_enabled` | T1 and T2 |
 
 The build must reach the test run for each mutant. If rustc rejects a mutant, the row proves

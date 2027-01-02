@@ -98,19 +98,21 @@ impl EventPublisher for CountingAlwaysFailingPublisher {
 }
 
 /// A publisher that parks inside `publish` until released: it signals `entered` (the tick is now
-/// mid-flight, inside the relay's open transaction) and then awaits `gate`. That is what lets the
-/// D10 test signal shutdown at a moment when a tick is provably in progress, instead of racing it.
+/// mid-flight, inside the relay's open transaction), awaits `gate`, and then publishes to `inner`.
+/// That is what lets a test act at a moment when a tick is provably in progress, instead of racing
+/// it: the D10 test signals shutdown, and the two-relay test ticks a second relay.
 struct BlockingPublisher {
+    inner: Arc<dyn EventPublisher>,
     gate: Arc<Notify>,
     entered: Arc<Notify>,
 }
 
 #[async_trait]
 impl EventPublisher for BlockingPublisher {
-    async fn publish(&self, _ev: &DomainEvent) -> Result<(), PublishError> {
+    async fn publish(&self, ev: &DomainEvent) -> Result<(), PublishError> {
         self.entered.notify_one();
         self.gate.notified().await;
-        Ok(())
+        self.inner.publish(ev).await
     }
 }
 
@@ -547,7 +549,8 @@ async fn max_attempts_of_one_does_not_let_an_outage_park_the_backlog() {
 // --- Two relays on one database ---------------------------------------------------------------
 
 /// Two relays that tick at the same time park each poison row once and publish each healthy row
-/// once.
+/// once. The first round forces the overlap: the second relay runs its whole tick while the first
+/// one is inside `publish`, with its rows locked. In the later rounds the overlap is only likely.
 #[tokio::test]
 async fn two_relays_park_and_publish_each_row_once() {
     let Some((_pg, db)) = support::start_migrated_postgres().await else { return };
@@ -556,14 +559,36 @@ async fn two_relays_park_and_publish_each_row_once() {
 
     let first = OutboxRelay::new(db.clone(), Duration::from_secs(600), 2, 60);
     let second = OutboxRelay::new(db.clone(), Duration::from_secs(600), 2, 60);
-    let publisher = SelectivePublisher {
+    let publisher = Arc::new(SelectivePublisher {
         permanent: poison.iter().copied().collect(),
         ..SelectivePublisher::default()
-    };
+    });
 
-    let (mut drained, mut parked) = (0, 0);
+    let held = BlockingPublisher {
+        inner: publisher.clone(),
+        gate: Arc::new(Notify::new()),
+        entered: Arc::new(Notify::new()),
+    };
+    let second_while_first_is_held = async {
+        held.entered.notified().await;
+        // Bounded: a second relay that waits for the first one's row locks would wait forever.
+        let report = tokio::time::timeout(Duration::from_secs(10), second.tick_with(publisher.as_ref(), TickMode::All))
+            .await
+            .expect("the second relay must not wait for the rows that the first one holds")
+            .expect("second relay's tick");
+        // The first relay's batch has two rows, so it enters `publish` twice.
+        held.gate.notify_one();
+        held.entered.notified().await;
+        held.gate.notify_one();
+        report
+    };
+    let (a, b) = tokio::join!(first.tick_with(&held, TickMode::All), second_while_first_is_held);
+    let a = a.expect("first relay's tick");
+    assert_eq!((a.drained, b.drained), (2, 2), "each relay must drain a full batch");
+
+    let (mut drained, mut parked) = (a.drained + b.drained, a.parked + b.parked);
     loop {
-        let (a, b) = tokio::join!(first.tick_with(&publisher, TickMode::All), second.tick_with(&publisher, TickMode::All));
+        let (a, b) = tokio::join!(first.tick_with(publisher.as_ref(), TickMode::All), second.tick_with(publisher.as_ref(), TickMode::All));
         let (a, b) = (a.expect("first relay's tick"), b.expect("second relay's tick"));
         if a.drained + b.drained == 0 {
             break;
@@ -861,6 +886,7 @@ async fn shutdown_during_a_tick_does_not_cancel_it() {
     let gate = Arc::new(Notify::new());
     let entered = Arc::new(Notify::new());
     let publisher = Arc::new(BlockingPublisher {
+        inner: Arc::new(CountingPublisher::default()),
         gate: gate.clone(),
         entered: entered.clone(),
     });

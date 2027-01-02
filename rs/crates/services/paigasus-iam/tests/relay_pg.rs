@@ -282,7 +282,7 @@ async fn a_poison_row_does_not_block_the_healthy_row_behind_it() {
     let row = load_row(&db, healthy).await;
     assert!(row.published_at.is_some(), "the healthy row must be published in the same tick");
     assert!(!row.parked);
-    assert_eq!(*publisher.published.lock().unwrap(), vec![healthy]);
+    assert_eq!(publisher.published(), vec![healthy]);
 }
 
 /// A payload that is not JSON does not decode under any version of the binary, so it parks at once.
@@ -310,7 +310,7 @@ async fn a_row_with_invalid_payload_json_parks_on_the_first_tick() {
     assert_eq!(row.attempts, 1);
     let err = row.last_error.expect("a parked row must record last_error");
     assert!(err.starts_with("permanent: invalid payload json: "), "got: {err}");
-    assert!(publisher.published.lock().unwrap().is_empty(), "a row that does not decode never reaches the publisher");
+    assert!(publisher.published().is_empty(), "a row that does not decode never reaches the publisher");
 }
 
 /// In a rollout an old replica can lock a row whose `event_type` only the new binary knows, so
