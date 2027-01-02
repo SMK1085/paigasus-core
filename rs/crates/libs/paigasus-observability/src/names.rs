@@ -320,7 +320,7 @@ pub const AGENT_HOST_TIMER_CANCEL_NOT_ACTIVE_TOTAL: &str = "agent_host_timer_can
 pub const AGENT_HOST_AGENT_ROUTES_SKIPPED_TOTAL: &str = "agent_host_agent_routes_skipped_total";
 /// Route change events of the writes of external agents (SMA-1175), one for each committed change and one for each credential report that changed the stored result. Label: `result` (`published`: handed to the NATS client; `dropped`: the queue was full or the client refused it; `off`: no `[nats]` section).
 pub const AGENT_HOST_AGENT_ROUTE_EVENTS_TOTAL: &str = "agent_host_agent_route_events_total";
-/// Report entries of a gateway about external agents (SMA-1047). Labels: `kind` (`health` or `credential`), `result` (`applied` or `ignored`). An entry with no kind is not counted.
+/// Report entries of a gateway about external agents (SMA-1047). Labels: `kind` (`health`, `credential` or `framework`), `result` (`applied` or `ignored`). An entry with no kind is not counted.
 pub const AGENT_HOST_AGENT_OBSERVATION_REPORTS_TOTAL: &str = "agent_host_agent_observation_reports_total";
 /// The age in seconds of the oldest due time of the last probe claim that returned a row (SMA-1047). No label.
 pub const AGENT_HOST_AGENT_PROBE_LAG_SECONDS: &str = "agent_host_agent_probe_lag_seconds";

@@ -13,6 +13,7 @@ use jiff::Timestamp;
 use paigasus_agent_host_core::external_agent::{
     CredentialReport, CredentialResult, ExternalAgentProtocol, HealthReport, Observation, ProbeClaim, Reachability, ResealCandidate, ResealWrite, RouteStamp, SealedBlob, StoredCredentialReport,
 };
+use paigasus_agent_host_core::framework::{DetectedFramework, FrameworkDetection, FrameworkReport, UNKNOWN};
 use paigasus_agent_host_core::ids::PrincipalId;
 use paigasus_agent_host_core::permission::PrincipalStanding;
 use paigasus_agent_host_core::registry::{Page, RegistryError};
@@ -77,6 +78,7 @@ impl FakeRegistry {
             created_at: Timestamp::UNIX_EPOCH,
             updated_at: Timestamp::UNIX_EPOCH,
             archived_at: None,
+            declared_framework: None,
             observation: Observation {
                 reachability: Reachability::NotChecked,
                 reason: String::new(),
@@ -84,6 +86,7 @@ impl FakeRegistry {
                 last_success_at: None,
                 credential_result: CredentialResult::NotKnown,
                 credential_checked_at: None,
+                framework: FrameworkDetection::default(),
             },
         }
     }
@@ -132,6 +135,9 @@ impl ExternalAgentRegistry for FakeRegistry {
     async fn clear_credential(&self, _: &AgentId, _: u64, _: &ChangeAuthor) -> Result<WrittenAgent, RegistryError> {
         self.write()
     }
+    async fn set_declared_framework(&self, _: &AgentId, _: u64, _: Option<&str>, _: &ChangeAuthor) -> Result<ExternalAgentRecord, RegistryError> {
+        Ok(Self::record())
+    }
     async fn archive(&self, _: &AgentId, _: &ChangeAuthor) -> Result<WrittenAgent, RegistryError> {
         self.write()
     }
@@ -159,6 +165,9 @@ impl ExternalAgentRegistry for FakeRegistry {
     }
     async fn report_credential(&self, _: &CredentialReport) -> Result<StoredCredentialReport, RegistryError> {
         Ok(StoredCredentialReport { applied: true, stamp: self.stamp()? })
+    }
+    async fn report_framework(&self, _: &FrameworkReport) -> Result<bool, RegistryError> {
+        Ok(true)
     }
 }
 
@@ -305,6 +314,29 @@ async fn a_write_that_changed_nothing_hands_nothing_to_the_sink() {
         assert!(ok, "{write}");
         assert_eq!(stamps, [], "{write}");
     }
+}
+
+/// SMA-1050: a framework value is no part of a route.
+#[tokio::test]
+async fn a_framework_value_hands_nothing_to_the_sink() {
+    let (admin, _, sink) = admin();
+    admin.set_declared_framework(&caller(), KEY, 1, "strands").await.expect("the write");
+    assert_eq!(sink.take(), []);
+
+    let (routes, _, sink) = routes();
+    let report = FrameworkReport {
+        agent: AgentId::new(ORG, AGENT),
+        route_generation: 1,
+        detected: DetectedFramework {
+            framework: UNKNOWN.to_owned(),
+            version: None,
+            confidence: None,
+        },
+        evidence: Vec::new(),
+    };
+    let counts = routes.report_observations(&caller(), vec![ObservationReport::Framework(Some(report))]).await.expect("the report");
+    assert_eq!(counts, ReportCounts { applied: 1, ignored: 0 });
+    assert_eq!(sink.take(), []);
 }
 
 // ---- The credential report of a gateway ----

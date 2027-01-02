@@ -21,6 +21,7 @@ mod m0016_create_external_agent;
 mod m0017_add_agent_credential;
 mod m0018_add_agent_probe_work;
 mod m0019_create_agent_route_feed;
+mod m0020_add_agent_framework;
 
 /// The migration bookkeeping table. It differs from the default so that the agent host does not
 /// share state with another service on the same server.
@@ -51,6 +52,7 @@ impl MigratorTrait for Migrator {
             Box::new(m0017_add_agent_credential::Migration),
             Box::new(m0018_add_agent_probe_work::Migration),
             Box::new(m0019_create_agent_route_feed::Migration),
+            Box::new(m0020_add_agent_framework::Migration),
         ]
     }
 

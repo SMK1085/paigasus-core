@@ -8,7 +8,8 @@
 //! was before the wait.
 //!
 //! **The change number (SMA-1175 spec 5.2).** Each write that adds a change row locks the one row of
-//! `agent_route_head` as its last step, and keeps the lock until the commit. A credential report that
+//! `agent_route_head` as its last step, and keeps the lock until the commit. One write does not: a
+//! declared framework is no part of a route, so it takes no number (SMA-1050). A credential report that
 //! changes the stored result does the same, with no change row. So the order of the numbers is the
 //! order of the commits, and a reader that sees a number sees each change before it.
 //!
@@ -19,7 +20,8 @@
 //! row lock (SMA-1047). It reads the values of the agents in a new statement after the lock.
 //!
 //! **A report** locks the row of `agent_observation`, and it waits for that lock. A health report locks
-//! nothing else. A credential report that changes the stored result then locks the head row.
+//! nothing else, and a framework report locks nothing else. A credential report that changes the stored
+//! result then locks the head row.
 //!
 //! **The order of the locks.** An admin write: the `agent` row, then the row of `agent_observation`
 //! (only a registration, an archive, and a write that resets a result), then the head row. A report: the
@@ -35,17 +37,19 @@ use jiff::Timestamp;
 use paigasus_agent_host_core::external_agent::{
     ChangeAction, ChangeAuthor, ChangeCredential, ChangeRecord, ClaimedProbe, CredentialChange, CredentialReport, CredentialResult, EntryPath, ExternalAgentFields, ExternalAgentPatch,
     ExternalAgentProtocol, ExternalAgentRecord, HealthReport, HealthResult, NewCredential, Observation, OrgRouteChange, ProbeClaim, ProbeTiming, Reachability, ResealCandidate, ResealWrite,
-    RouteChanges, RouteCursor, RouteSnapshot, RouteStamp, SealedBlob, StoredCredentialReport, UrlChange, UrlMark, WrittenAgent,
+    RouteChanges, RouteCursor, RouteRecord, RouteSnapshot, RouteStamp, SealedBlob, StoredCredentialReport, UrlChange, UrlMark, WrittenAgent,
 };
+use paigasus_agent_host_core::framework::{DetectedFramework, FrameworkConfidence, FrameworkDetection, FrameworkEvidence, FrameworkPeriod, FrameworkReport, FrameworkSignal};
 use paigasus_agent_host_core::ids::{AgentId, PrincipalId};
 use paigasus_agent_host_core::ports::ExternalAgentRegistry;
 use paigasus_agent_host_core::registry::{Page, PageRequest, RegistryError};
 use paigasus_model_seal::{KeyId, blob_key_id};
 use sea_orm::{ConnectionTrait, DatabaseConnection, DatabaseTransaction, QueryResult, TransactionTrait};
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::agent_registry::{NAME_INDEX, finish_page, is_unique_violation, opt_time, page_limit, stmt, store};
-use super::time::from_micros;
+use super::time::{from_micros, to_micros};
 use crate::application::external_agents::rules::url_mark;
 
 /// The unique index on the label of an active external agent, with no regard to case.
@@ -65,22 +69,50 @@ const REGISTER_LOCK_SQL: &str = "SELECT pg_advisory_xact_lock($1, hashtext($2::t
 /// `$1` = org.
 const COUNT_ACTIVE_SQL: &str = "SELECT count(*) AS n FROM agent WHERE org_id = $1 AND kind = 'external' AND archived_at IS NULL";
 
+/// The columns of `row_to_route`.
+macro_rules! route_columns {
+    () => {
+        "a.id, a.org_id, a.name, \
+         x.description, x.url, x.protocol, x.protocol_version, x.enabled, x.entry_paths, x.allow_system_messages, x.health_path, x.route_generation, \
+         x.credential_blob, x.credential_generation, o.credential_result"
+    };
+}
+
+/// The joins of an external agent.
+macro_rules! external_from {
+    () => {
+        " FROM agent a JOIN agent_external x ON x.org_id = a.org_id AND x.agent_id = a.id \
+         JOIN agent_observation o ON o.org_id = a.org_id AND o.agent_id = a.id WHERE a.kind = 'external' "
+    };
+}
+
+/// The columns of `row_to_detection`. The JSON columns are text, and the times are microseconds.
+macro_rules! detection_columns {
+    () => {
+        "o.detected_framework, o.detected_version, o.detected_confidence, \
+         (EXTRACT(EPOCH FROM o.detected_first_at) * 1000000)::bigint AS detected_first_us, \
+         (EXTRACT(EPOCH FROM o.detected_last_at) * 1000000)::bigint AS detected_last_us, \
+         o.detected_evidence::text AS detected_evidence, o.detected_history::text AS detected_history"
+    };
+}
+
 /// The columns and the joins of `row_to_record`.
 macro_rules! external_select {
     () => {
-        "SELECT a.id, a.org_id, a.name, a.version, \
+        concat!(
+            "SELECT ",
+            route_columns!(),
+            ", a.version, \
          (EXTRACT(EPOCH FROM a.created_at) * 1000000)::bigint AS created_us, \
          (EXTRACT(EPOCH FROM a.updated_at) * 1000000)::bigint AS updated_us, \
          (EXTRACT(EPOCH FROM a.archived_at) * 1000000)::bigint AS archived_us, \
-         x.description, x.url, x.protocol, x.protocol_version, x.enabled, x.entry_paths, x.allow_system_messages, x.health_path, x.route_generation, \
-         x.credential_blob, x.credential_generation, \
-         o.reachability, o.reachability_reason, \
+         x.declared_framework, o.reachability, o.reachability_reason, \
          (EXTRACT(EPOCH FROM o.last_check_at) * 1000000)::bigint AS last_check_us, \
          (EXTRACT(EPOCH FROM o.last_success_at) * 1000000)::bigint AS last_success_us, \
-         o.credential_result, \
-         (EXTRACT(EPOCH FROM o.credential_checked_at) * 1000000)::bigint AS credential_checked_us \
-         FROM agent a JOIN agent_external x ON x.org_id = a.org_id AND x.agent_id = a.id \
-         JOIN agent_observation o ON o.org_id = a.org_id AND o.agent_id = a.id WHERE a.kind = 'external' "
+         (EXTRACT(EPOCH FROM o.credential_checked_at) * 1000000)::bigint AS credential_checked_us, ",
+            detection_columns!(),
+            external_from!()
+        )
     };
 }
 
@@ -92,10 +124,11 @@ const LIST_SQL: &str = concat!(
 );
 
 /// The head row and the routes come from one statement, so from one snapshot. An org with no route
-/// gives one row, with a NULL `id`.
+/// gives one row, with a NULL `id`. It reads no column of the detection and no declared framework.
 const ROUTES_SQL: &str = concat!(
-    "SELECT h.epoch AS head_epoch, h.seq AS head_seq, r.* FROM agent_route_head h LEFT JOIN (",
-    external_select!(),
+    "SELECT h.epoch AS head_epoch, h.seq AS head_seq, r.* FROM agent_route_head h LEFT JOIN (SELECT ",
+    route_columns!(),
+    external_from!(),
     "AND a.org_id = $1 AND a.archived_at IS NULL AND x.enabled) r ON true ORDER BY lower(r.name)"
 );
 
@@ -144,6 +177,13 @@ const RESET_PROBE_SQL: &str = "UPDATE agent_observation SET reachability = 'not_
 
 /// A new URL, a new credential and a removed credential: the last call says nothing about them.
 const RESET_CREDENTIAL_RESULT_SQL: &str = "UPDATE agent_observation SET credential_result = 'not_known', credential_checked_at = NULL WHERE org_id = $1 AND agent_id = $2";
+
+/// A new URL can be a different service.
+const RESET_DETECTION_SQL: &str = "UPDATE agent_observation SET detected_framework = NULL, detected_version = NULL, detected_confidence = NULL, detected_first_at = NULL, \
+     detected_last_at = NULL, detected_evidence = '[]', detected_history = '[]' WHERE org_id = $1 AND agent_id = $2";
+
+/// `$3` = the value, or NULL to clear it.
+const DECLARE_FRAMEWORK_SQL: &str = "UPDATE agent_external SET declared_framework = $3 WHERE org_id = $1 AND agent_id = $2";
 
 /// An archived agent is never due.
 const STOP_PROBES_SQL: &str = "UPDATE agent_observation SET health_due_at = 'infinity', health_claim_expires_at = NULL WHERE org_id = $1 AND agent_id = $2";
@@ -233,6 +273,40 @@ pub const APPLY_CREDENTIAL_SQL: &str = concat!(
     "AND x.route_generation = $3"
 );
 
+/// `$1` = org, `$2` = agent, `$3` = generation. The state before a framework report, and the time of the
+/// report. It is a new statement after the lock of the row. No row: the report is ignored.
+pub const READ_DETECTION_SQL: &str = concat!(
+    "SELECT (EXTRACT(EPOCH FROM statement_timestamp()) * 1000000)::bigint AS now_us, ",
+    detection_columns!(),
+    " FROM agent_observation o, agent_external x, agent a \
+     WHERE o.org_id = $1 AND o.agent_id = $2 AND x.org_id = o.org_id AND x.agent_id = o.agent_id AND a.org_id = o.org_id AND a.id = o.agent_id \
+     AND a.kind = 'external' AND a.archived_at IS NULL AND x.route_generation = $3"
+);
+
+/// `$1` = org, `$2` = agent. `$6` and `$7` are microseconds. The row is locked, and
+/// [`READ_DETECTION_SQL`] made the checks.
+const WRITE_DETECTION_SQL: &str = "UPDATE agent_observation SET detected_framework = $3, detected_version = $4, detected_confidence = $5, \
+     detected_first_at = 'epoch'::timestamptz + $6::bigint * interval '1 microsecond', detected_last_at = 'epoch'::timestamptz + $7::bigint * interval '1 microsecond', \
+     detected_evidence = $8::jsonb, detected_history = $9::jsonb WHERE org_id = $1 AND agent_id = $2";
+
+/// One item of `detected_evidence`.
+#[derive(Serialize, Deserialize)]
+struct EvidenceJson {
+    signal: String,
+    rule: String,
+    value: String,
+}
+
+/// One item of `detected_history`. The times are microseconds.
+#[derive(Serialize, Deserialize)]
+struct PastJson {
+    framework: String,
+    version: Option<String>,
+    confidence: Option<String>,
+    first_us: i64,
+    last_us: i64,
+}
+
 /// The registry of external agents on a Postgres pool.
 #[derive(Debug, Clone)]
 pub struct PgExternalAgentRegistry {
@@ -283,33 +357,112 @@ fn time(row: &QueryResult, column: &'static str) -> Result<Timestamp, RegistryEr
     from_micros(row.try_get("", column).map_err(store)?).map_err(store)
 }
 
-fn row_to_record(row: &QueryResult) -> Result<ExternalAgentRecord, RowError> {
-    let id: Uuid = row.try_get("", "id").map_err(store)?;
-    let org: Uuid = row.try_get("", "org_id").map_err(store)?;
+/// A stored confidence. A word that this binary does not know reads as no confidence, and not as an
+/// error: a value that is only for display must not stop a write of an admin.
+fn confidence_of(word: Option<&str>) -> Option<FrameworkConfidence> {
+    word.and_then(FrameworkConfidence::parse)
+}
+
+/// The detection of a row with the columns of `detection_columns!`.
+fn row_to_detection(row: &QueryResult) -> Result<FrameworkDetection, RegistryError> {
+    let text = |column: &'static str| row.try_get::<Option<String>>("", column).map_err(store);
+    let first = opt_time(row.try_get("", "detected_first_us").map_err(store)?)?;
+    let last = opt_time(row.try_get("", "detected_last_us").map_err(store)?)?;
+    let current = match (text("detected_framework")?, first, last) {
+        (Some(framework), Some(first_at), Some(last_at)) => Some(FrameworkPeriod {
+            detected: DetectedFramework {
+                framework,
+                version: text("detected_version")?,
+                confidence: confidence_of(text("detected_confidence")?.as_deref()),
+            },
+            first_at,
+            last_at,
+        }),
+        _ => None,
+    };
+    let evidence: Vec<EvidenceJson> = serde_json::from_str(&row.try_get::<String>("", "detected_evidence").map_err(store)?).map_err(store)?;
+    let history: Vec<PastJson> = serde_json::from_str(&row.try_get::<String>("", "detected_history").map_err(store)?).map_err(store)?;
+    Ok(FrameworkDetection {
+        current,
+        // An item with a signal of a newer release is left out, for the reason of `confidence_of`.
+        evidence: evidence
+            .into_iter()
+            .filter_map(|e| {
+                Some(FrameworkEvidence {
+                    signal: FrameworkSignal::parse(&e.signal)?,
+                    rule_id: e.rule,
+                    value: e.value,
+                })
+            })
+            .collect(),
+        history: history
+            .into_iter()
+            .map(|p| {
+                Ok(FrameworkPeriod {
+                    detected: DetectedFramework {
+                        framework: p.framework,
+                        version: p.version,
+                        confidence: confidence_of(p.confidence.as_deref()),
+                    },
+                    first_at: from_micros(p.first_us).map_err(store)?,
+                    last_at: from_micros(p.last_us).map_err(store)?,
+                })
+            })
+            .collect::<Result<_, RegistryError>>()?,
+    })
+}
+
+/// The values that an admin can change, of a row with the columns of `route_columns!`.
+fn row_to_fields(row: &QueryResult) -> Result<ExternalAgentFields, RowError> {
     let paths: Vec<String> = row.try_get("", "entry_paths").map_err(store)?;
-    Ok(ExternalAgentRecord {
-        id: AgentId::new(org, id),
+    Ok(ExternalAgentFields {
+        description: row.try_get("", "description").map_err(store)?,
+        url: row.try_get("", "url").map_err(store)?,
+        protocol: word(row, "protocol", ExternalAgentProtocol::parse)?,
+        protocol_version: row.try_get("", "protocol_version").map_err(store)?,
+        enabled: row.try_get("", "enabled").map_err(store)?,
+        entry_paths: paths
+            .iter()
+            .map(|p| EntryPath::parse(p).ok_or_else(|| RowError::UnknownWord(format!("unknown entry path: {p}"))))
+            .collect::<Result<_, _>>()?,
+        allow_system_messages: row.try_get("", "allow_system_messages").map_err(store)?,
+        health_path: row.try_get("", "health_path").map_err(store)?,
+    })
+}
+
+fn row_to_blob(row: &QueryResult) -> Result<Option<SealedBlob>, RegistryError> {
+    Ok(row.try_get::<Option<Vec<u8>>>("", "credential_blob").map_err(store)?.map(SealedBlob::new))
+}
+
+fn row_to_id(row: &QueryResult) -> Result<AgentId, RegistryError> {
+    Ok(AgentId::new(row.try_get("", "org_id").map_err(store)?, row.try_get("", "id").map_err(store)?))
+}
+
+fn row_to_route(row: &QueryResult) -> Result<RouteRecord, RowError> {
+    Ok(RouteRecord {
+        id: row_to_id(row)?,
         label: row.try_get("", "name").map_err(store)?,
-        fields: ExternalAgentFields {
-            description: row.try_get("", "description").map_err(store)?,
-            url: row.try_get("", "url").map_err(store)?,
-            protocol: word(row, "protocol", ExternalAgentProtocol::parse)?,
-            protocol_version: row.try_get("", "protocol_version").map_err(store)?,
-            enabled: row.try_get("", "enabled").map_err(store)?,
-            entry_paths: paths
-                .iter()
-                .map(|p| EntryPath::parse(p).ok_or_else(|| RowError::UnknownWord(format!("unknown entry path: {p}"))))
-                .collect::<Result<_, _>>()?,
-            allow_system_messages: row.try_get("", "allow_system_messages").map_err(store)?,
-            health_path: row.try_get("", "health_path").map_err(store)?,
-        },
+        fields: row_to_fields(row)?,
+        route_generation: counter(row, "route_generation")?,
+        credential_blob: row_to_blob(row)?,
+        credential_generation: row.try_get("", "credential_generation").map_err(store)?,
+        credential_result: word(row, "credential_result", CredentialResult::parse)?,
+    })
+}
+
+fn row_to_record(row: &QueryResult) -> Result<ExternalAgentRecord, RowError> {
+    Ok(ExternalAgentRecord {
+        id: row_to_id(row)?,
+        label: row.try_get("", "name").map_err(store)?,
+        fields: row_to_fields(row)?,
         version: counter(row, "version")?,
         route_generation: counter(row, "route_generation")?,
-        credential_blob: row.try_get::<Option<Vec<u8>>>("", "credential_blob").map_err(store)?.map(SealedBlob::new),
+        credential_blob: row_to_blob(row)?,
         credential_generation: row.try_get("", "credential_generation").map_err(store)?,
         created_at: time(row, "created_us")?,
         updated_at: time(row, "updated_us")?,
         archived_at: opt_time(row.try_get("", "archived_us").map_err(store)?)?,
+        declared_framework: row.try_get("", "declared_framework").map_err(store)?,
         observation: Observation {
             reachability: word(row, "reachability", Reachability::parse)?,
             reason: row.try_get("", "reachability_reason").map_err(store)?,
@@ -317,6 +470,7 @@ fn row_to_record(row: &QueryResult) -> Result<ExternalAgentRecord, RowError> {
             last_success_at: opt_time(row.try_get("", "last_success_us").map_err(store)?)?,
             credential_result: word(row, "credential_result", CredentialResult::parse)?,
             credential_checked_at: opt_time(row.try_get("", "credential_checked_us").map_err(store)?)?,
+            framework: row_to_detection(row)?,
         },
     })
 }
@@ -462,6 +616,21 @@ async fn record_change(
     url: Option<UrlChange>,
     author: &ChangeAuthor,
 ) -> Result<RouteStamp, RegistryError> {
+    insert_change(tx, id, version, action, changed, url, author).await?;
+    bump_route_numbers(tx, id, action != ChangeAction::ResealCredential).await
+}
+
+/// Add one row to the change record, and take no change number. Only [`record_change`] and the write of
+/// a declared framework call it.
+async fn insert_change(
+    tx: &DatabaseTransaction,
+    id: &AgentId,
+    version: u64,
+    action: ChangeAction,
+    changed: &[&'static str],
+    url: Option<UrlChange>,
+    author: &ChangeAuthor,
+) -> Result<(), RegistryError> {
     let (credential_type, key_id) = match &author.credential {
         ChangeCredential::ApiKey { key_id } => ("api_key", Some(key_id.clone())),
         ChangeCredential::Oidc => ("oidc", None),
@@ -484,7 +653,7 @@ async fn record_change(
         new_sha256.into(),
     ];
     tx.execute_raw(stmt(INSERT_CHANGE_SQL, values)).await.map_err(store)?;
-    bump_route_numbers(tx, id, action != ChangeAction::ResealCredential).await
+    Ok(())
 }
 
 /// Take the next change number for the org of an agent. With `for_streams` false, the change is nothing
@@ -627,6 +796,9 @@ impl ExternalAgentRegistry for PgExternalAgentRegistry {
         if url_changes || new.health_path != current.fields.health_path {
             tx.execute_raw(stmt(RESET_PROBE_SQL, key())).await.map_err(store)?;
         }
+        if url_changes {
+            tx.execute_raw(stmt(RESET_DETECTION_SQL, key())).await.map_err(store)?;
+        }
         if url_changes || new_blob.is_some() {
             tx.execute_raw(stmt(RESET_CREDENTIAL_RESULT_SQL, key())).await.map_err(store)?;
         }
@@ -661,6 +833,28 @@ impl ExternalAgentRegistry for PgExternalAgentRegistry {
         Ok(written)
     }
 
+    async fn set_declared_framework(&self, id: &AgentId, version: u64, framework: Option<&str>, author: &ChangeAuthor) -> Result<ExternalAgentRecord, RegistryError> {
+        let tx = self.db.begin().await.map_err(store)?;
+        let current = lock_active(&tx, id, Some(version)).await?;
+        if current.declared_framework.as_deref() == framework {
+            return Ok(current);
+        }
+        let key = || vec![id.org().into(), id.uuid().into()];
+        tx.execute_raw(stmt(BUMP_VERSION_SQL, key())).await.map_err(store)?;
+        let mut values = key();
+        values.push(framework.map(str::to_owned).into());
+        tx.execute_raw(stmt(DECLARE_FRAMEWORK_SQL, values)).await.map_err(store)?;
+        let record = read_locked(&tx, id).await?;
+        let action = if framework.is_some() {
+            ChangeAction::SetDeclaredFramework
+        } else {
+            ChangeAction::ClearDeclaredFramework
+        };
+        insert_change(&tx, id, record.version, action, &["declared_framework"], None, author).await?;
+        tx.commit().await.map_err(store)?;
+        Ok(record)
+    }
+
     async fn archive(&self, id: &AgentId, author: &ChangeAuthor) -> Result<WrittenAgent, RegistryError> {
         let tx = self.db.begin().await.map_err(store)?;
         let current = lock(&tx, id).await?;
@@ -692,8 +886,8 @@ impl ExternalAgentRegistry for PgExternalAgentRegistry {
             if row.try_get::<Option<Uuid>>("", "id").map_err(store)?.is_none() {
                 continue;
             }
-            match row_to_record(row) {
-                Ok(record) => routes.push(record),
+            match row_to_route(row) {
+                Ok(route) => routes.push(route),
                 // One such row must not stop the routes of the whole org.
                 Err(RowError::UnknownWord(what)) => {
                     let agent: Uuid = row.try_get("", "id").map_err(store)?;
@@ -860,5 +1054,53 @@ impl ExternalAgentRegistry for PgExternalAgentRegistry {
         };
         tx.commit().await.map_err(store)?;
         Ok(StoredCredentialReport { applied, stamp })
+    }
+
+    async fn report_framework(&self, report: &FrameworkReport) -> Result<bool, RegistryError> {
+        let key = || vec![report.agent.org().into(), report.agent.uuid().into()];
+        let tx = self.db.begin().await.map_err(store)?;
+        if tx.query_one_raw(stmt(LOCK_OBSERVATION_SQL, key())).await.map_err(store)?.is_none() {
+            return Ok(false);
+        }
+        let mut fence = key();
+        fence.push(report.route_generation.into());
+        let Some(row) = tx.query_one_raw(stmt(READ_DETECTION_SQL, fence)).await.map_err(store)? else {
+            return Ok(false);
+        };
+        let now = time(&row, "now_us")?;
+        let after = row_to_detection(&row)?.after(report.detected.clone(), report.evidence.clone(), now);
+        let evidence: Vec<_> = after
+            .evidence
+            .into_iter()
+            .map(|e| EvidenceJson {
+                signal: e.signal.as_str().to_owned(),
+                rule: e.rule_id,
+                value: e.value,
+            })
+            .collect();
+        let history: Vec<_> = after
+            .history
+            .into_iter()
+            .map(|p| PastJson {
+                framework: p.detected.framework,
+                version: p.detected.version,
+                confidence: p.detected.confidence.map(|c| c.as_str().to_owned()),
+                first_us: to_micros(p.first_at),
+                last_us: to_micros(p.last_at),
+            })
+            .collect();
+        let mut values = key();
+        values.extend([
+            report.detected.framework.clone().into(),
+            report.detected.version.clone().into(),
+            report.detected.confidence.map(FrameworkConfidence::as_str).into(),
+            to_micros(after.current.map_or(now, |c| c.first_at)).into(),
+            to_micros(now).into(),
+            serde_json::to_string(&evidence).map_err(store)?.into(),
+            serde_json::to_string(&history).map_err(store)?.into(),
+        ]);
+        tx.execute_raw(stmt(WRITE_DETECTION_SQL, values)).await.map_err(store)?;
+        tx.commit().await.map_err(store)?;
+        Ok(true)
     }
 }

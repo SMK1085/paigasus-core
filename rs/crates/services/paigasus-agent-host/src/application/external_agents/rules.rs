@@ -5,6 +5,7 @@
 
 use aws_lc_rs::digest::{SHA256, digest};
 use paigasus_agent_host_core::external_agent::{EntryPath, ExternalAgentFields, ExternalAgentPatch, UrlMark};
+use paigasus_agent_host_core::framework::{FrameworkReport, KNOWN_FRAMEWORKS, UNKNOWN};
 use paigasus_kernel::tool_policy::{NameGrammar, is_valid_name_part};
 use url::Url;
 
@@ -16,6 +17,16 @@ const DESCRIPTION_MAX_CHARS: usize = 512;
 const URL_MAX_BYTES: usize = 2048;
 /// The longest health path, in bytes.
 const HEALTH_PATH_MAX_BYTES: usize = 256;
+/// The longest declared framework, in characters.
+const DECLARED_FRAMEWORK_MAX_CHARS: usize = 64;
+/// The longest detected version, in bytes.
+const FRAMEWORK_VERSION_MAX_BYTES: usize = 64;
+/// The longest id of a detection rule, in bytes.
+const RULE_ID_MAX_BYTES: usize = 64;
+/// The longest value of an evidence item, in bytes.
+const EVIDENCE_VALUE_MAX_BYTES: usize = 128;
+/// The most evidence items of one report.
+const EVIDENCE_MAX: usize = 32;
 /// The labels that a later path of the gateway below `/agents` uses. They are refused in each case.
 const RESERVED_LABELS: [&str; 3] = ["mcp", "inbox-run", "approvals"];
 
@@ -61,6 +72,45 @@ fn checked_description(description: String) -> Result<String, AdminError> {
         return Err(AdminError::InvalidField("description"));
     }
     Ok(description)
+}
+
+/// A declared framework: a known id or a custom name. An empty text clears the value (`None`).
+pub(super) fn checked_declared_framework(raw: &str) -> Result<Option<&str>, AdminError> {
+    if raw.chars().count() > DECLARED_FRAMEWORK_MAX_CHARS || raw.chars().any(char::is_control) || raw.trim() != raw {
+        return Err(AdminError::InvalidField("framework"));
+    }
+    Ok((!raw.is_empty()).then_some(raw))
+}
+
+/// Check a framework report (SMA-1050). The text comes from the agent side, so the rules permit only
+/// short printable ASCII. The error is the name of the first field that breaks its rule.
+pub(super) fn check_framework_report(report: &FrameworkReport) -> Result<(), &'static str> {
+    let detected = &report.detected;
+    if !KNOWN_FRAMEWORKS.contains(&detected.framework.as_str()) {
+        return Err("framework");
+    }
+    let unknown = detected.framework == UNKNOWN;
+    let version_char = |b: u8| b.is_ascii_alphanumeric() || b".+_-".contains(&b);
+    let version_ok = |v: &String| !unknown && (1..=FRAMEWORK_VERSION_MAX_BYTES).contains(&v.len()) && v.bytes().all(version_char);
+    if !detected.version.as_ref().is_none_or(version_ok) {
+        return Err("version");
+    }
+    if detected.confidence.is_none() != unknown {
+        return Err("confidence");
+    }
+    if report.evidence.len() > EVIDENCE_MAX {
+        return Err("evidence");
+    }
+    let rule_char = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b"._-".contains(&b);
+    for item in &report.evidence {
+        if !(1..=RULE_ID_MAX_BYTES).contains(&item.rule_id.len()) || !item.rule_id.bytes().all(rule_char) {
+            return Err("evidence.rule_id");
+        }
+        if item.value.len() > EVIDENCE_VALUE_MAX_BYTES || !item.value.bytes().all(|b| (b' '..=b'~').contains(&b)) {
+            return Err("evidence.value");
+        }
+    }
+    Ok(())
 }
 
 /// The URL rule of an MCP server (`paigasus-iam`, `application/tool_policies/mcp_servers.rs`): the
@@ -137,9 +187,112 @@ pub fn url_mark(url: &str) -> UrlMark {
 
 #[cfg(test)]
 mod tests {
+    use paigasus_agent_host_core::framework::{DetectedFramework, FrameworkConfidence, FrameworkEvidence, FrameworkSignal};
+    use paigasus_agent_host_core::ids::AgentId;
+    use uuid::Uuid;
+
     use super::*;
 
     const URL: AdminError = AdminError::InvalidField("url");
+
+    #[test]
+    fn a_declared_framework_is_a_short_name_and_an_empty_text_clears_it() {
+        assert_eq!(checked_declared_framework(""), Ok(None));
+        for ok in ["helikon", "unknown", "My framework 2.0", "é", &"é".repeat(64)] {
+            assert_eq!(checked_declared_framework(ok), Ok(Some(ok)), "{ok}");
+        }
+        for bad in [" ", " a", "a ", "a\nb", "a\u{0}", "\u{1b}[0m", "a\u{85}b", &"é".repeat(65)] {
+            assert_eq!(checked_declared_framework(bad), Err(AdminError::InvalidField("framework")), "{bad:?}");
+        }
+    }
+
+    fn framework_report() -> FrameworkReport {
+        FrameworkReport {
+            agent: AgentId::new(Uuid::from_u128(1), Uuid::from_u128(2)),
+            route_generation: 1,
+            detected: DetectedFramework {
+                framework: "strands".to_owned(),
+                version: Some("1.2.3-rc.1+b_4".to_owned()),
+                confidence: Some(FrameworkConfidence::High),
+            },
+            evidence: vec![FrameworkEvidence {
+                signal: FrameworkSignal::Probe,
+                rule_id: "strands.ping-body_2".to_owned(),
+                value: "Strands/1.2 ~".to_owned(),
+            }],
+        }
+    }
+
+    /// Criterion 4 of SMA-1050: a value that is too long or has other characters is refused.
+    #[test]
+    fn a_framework_report_within_the_limits_is_accepted_and_each_limit_is_a_rule() {
+        type Edit = fn(&mut FrameworkReport);
+        let ok: [Edit; 5] = [
+            |_| (),
+            |r| r.detected.version = None,
+            |r| r.detected.version = Some("9".repeat(64)),
+            |r| r.evidence[0].value = "x".repeat(128),
+            |r| {
+                r.detected = DetectedFramework {
+                    framework: UNKNOWN.to_owned(),
+                    version: None,
+                    confidence: None,
+                };
+                r.evidence = vec![r.evidence[0].clone(); 32];
+            },
+        ];
+        for (n, edit) in ok.into_iter().enumerate() {
+            let mut report = framework_report();
+            edit(&mut report);
+            assert_eq!(check_framework_report(&report), Ok(()), "{n}");
+        }
+        let bad: [(&str, Edit); 19] = [
+            ("framework", |r| r.detected.framework = String::new()),
+            ("framework", |r| r.detected.framework = "Strands".to_owned()),
+            ("framework", |r| r.detected.framework = "other".to_owned()),
+            ("version", |r| r.detected.version = Some(String::new())),
+            ("version", |r| r.detected.version = Some("9".repeat(65))),
+            ("version", |r| r.detected.version = Some("1 2".to_owned())),
+            ("version", |r| r.detected.version = Some("1\n".to_owned())),
+            ("version", |r| r.detected.framework = UNKNOWN.to_owned()),
+            ("confidence", |r| r.detected.confidence = None),
+            ("confidence", |r| {
+                r.detected.framework = UNKNOWN.to_owned();
+                r.detected.version = None;
+            }),
+            ("evidence", |r| r.evidence = vec![r.evidence[0].clone(); 33]),
+            ("evidence.rule_id", |r| r.evidence[0].rule_id = String::new()),
+            ("evidence.rule_id", |r| r.evidence[0].rule_id = "x".repeat(65)),
+            ("evidence.rule_id", |r| r.evidence[0].rule_id = "A".to_owned()),
+            ("evidence.value", |r| r.evidence[0].value = "x".repeat(129)),
+            ("evidence.value", |r| r.evidence[0].value = "a\tb".to_owned()),
+            ("evidence.value", |r| r.evidence[0].value = "\u{1b}[31m".to_owned()),
+            ("evidence.value", |r| r.evidence[0].value = "\u{7f}".to_owned()),
+            ("evidence.value", |r| r.evidence[0].value = "é".to_owned()),
+        ];
+        for (n, (field, edit)) in bad.into_iter().enumerate() {
+            let mut report = framework_report();
+            edit(&mut report);
+            assert_eq!(check_framework_report(&report), Err(field), "{n}");
+        }
+    }
+
+    /// The host accepts each result that the classifier of the gateway can give (SMA-1051).
+    #[test]
+    fn the_host_knows_each_framework_and_each_rule_of_the_classifier() {
+        use paigasus_gateway_core::framework::{Framework, MAX_VERSION_BYTES, RULES};
+        let classifier = [Framework::Helikon, Framework::Strands, Framework::LangGraph, Framework::LangChain].map(Framework::id);
+        assert_eq!(KNOWN_FRAMEWORKS[..4], classifier);
+        assert_eq!(FRAMEWORK_VERSION_MAX_BYTES, MAX_VERSION_BYTES);
+        assert!(RULES.len() <= EVIDENCE_MAX, "the classifier gives at most one item for each rule");
+        for rule in RULES {
+            let mut report = framework_report();
+            report.detected.framework = rule.framework.id().to_owned();
+            report.evidence[0].rule_id = rule.id.to_owned();
+            report.evidence[0].value = rule.note.to_owned();
+            assert_eq!(check_framework_report(&report), Ok(()), "{}", rule.id);
+        }
+    }
 
     #[test]
     fn a_label_has_the_grammar_of_an_mcp_label() {

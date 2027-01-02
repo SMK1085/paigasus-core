@@ -14,6 +14,7 @@ use paigasus_agent_host_core::external_agent::{
     ChangeAction, ChangeAuthor, ChangeCredential, CredentialChange, CredentialReport, EntryPath, ExternalAgentPatch, ExternalAgentRecord, HealthReport, HealthResult, NewCredential, OrgRouteChange,
     ProbeTiming, Reachability, ResealWrite, RouteChanges, RouteCursor, RouteStamp, StoredCredentialReport, WrittenAgent,
 };
+use paigasus_agent_host_core::framework::{DetectedFramework, FrameworkConfidence, FrameworkDetection, FrameworkEvidence, FrameworkReport, FrameworkSignal, HISTORY_MAX, UNKNOWN};
 use paigasus_agent_host_core::ids::AgentId;
 use paigasus_agent_host_core::ports::{AgentRegistry, ExternalAgentRegistry};
 use paigasus_agent_host_core::registry::{AgentFields, AgentWrite, PageRequest, RegistryError};
@@ -1069,4 +1070,221 @@ async fn route_changes_pages_and_resets() {
     assert_eq!(from(last, 2).await, page(last, Vec::new(), true), "the cursor is at the head");
     assert_eq!(from(0, 3).await, page(last, vec![row(&b, 2), row(&c, 3), row(&a, 4)], true), "a full last page");
     assert_eq!(from(0, 0).await, page(2, vec![row(&b, 2)], false), "a limit of 0 is a limit of 1");
+}
+
+// SMA-1050: the framework of an external agent.
+
+/// A report of `strands` in `version` for the route generation of `record`.
+fn framework_report(record: &ExternalAgentRecord, version: &str) -> FrameworkReport {
+    FrameworkReport {
+        agent: record.id.clone(),
+        route_generation: i64::try_from(record.route_generation).expect("a small number"),
+        detected: DetectedFramework {
+            framework: "strands".to_owned(),
+            version: Some(version.to_owned()),
+            confidence: Some(FrameworkConfidence::Medium),
+        },
+        evidence: vec![
+            FrameworkEvidence {
+                signal: FrameworkSignal::UserAgent,
+                rule_id: "strands.user-agent".to_owned(),
+                value: "a \"quoted\" \\ value".to_owned(),
+            },
+            FrameworkEvidence {
+                signal: FrameworkSignal::Probe,
+                rule_id: "strands.ping".to_owned(),
+                value: String::new(),
+            },
+        ],
+    }
+}
+
+async fn read(registry: &PgExternalAgentRegistry, id: &AgentId) -> ExternalAgentRecord {
+    registry.get(id.uuid()).await.expect("get").expect("the agent")
+}
+
+/// Criterion 2 at the store. A report changes the detection and nothing else of the record.
+#[tokio::test]
+async fn a_framework_report_is_stored_and_is_no_registry_change() {
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    let made = register(&db, &agent(1), "a").await;
+    let other = register(&db, &agent(2), "b").await;
+    assert_eq!(made.observation.framework, FrameworkDetection::default());
+    let registry = PgExternalAgentRegistry::new(db.clone());
+    let before = (head(&db).await, registry.routes(org()).await.expect("routes"));
+
+    let report = framework_report(&made, "1.0");
+    assert_eq!(registry.report_framework(&report).await, Ok(true));
+    let first = read(&registry, &made.id).await;
+    let found = &first.observation.framework;
+    let current = found.current.clone().expect("a value");
+    assert_eq!((&current.detected, &found.evidence), (&report.detected, &report.evidence));
+    assert_eq!((current.first_at, found.history.len()), (current.last_at, 0));
+
+    // The same value: a later time. A new version: the old value goes into the history.
+    assert_eq!(registry.report_framework(&report).await, Ok(true));
+    let again = read(&registry, &made.id).await.observation.framework;
+    let again = (again.current.expect("a value"), again.history);
+    assert_eq!((again.0.first_at, again.1.len()), (current.first_at, 0));
+    assert!(again.0.last_at > current.last_at);
+    let mut next = framework_report(&made, "1.1");
+    next.evidence.clear();
+    assert_eq!(registry.report_framework(&next).await, Ok(true));
+    let last = read(&registry, &made.id).await;
+    assert_eq!(last.observation.framework.history, [again.0]);
+    assert_eq!(last.observation.framework.evidence, [], "the evidence is of the last report");
+
+    let mut rest = last;
+    rest.observation.framework = FrameworkDetection::default();
+    assert_eq!(rest, made, "the version, the generation and the times of the record stay");
+    assert_eq!(read(&registry, &other.id).await, other, "only one agent changes");
+    assert_eq!(change_count(&registry, &made.id).await, 1);
+    assert_eq!((head(&db).await, registry.routes(org()).await.expect("routes")), before);
+}
+
+#[tokio::test]
+async fn the_stored_history_has_a_limit() {
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    let made = register(&db, &agent(1), "a").await;
+    let registry = PgExternalAgentRegistry::new(db.clone());
+    for n in 0..HISTORY_MAX + 3 {
+        assert_eq!(registry.report_framework(&framework_report(&made, &n.to_string())).await, Ok(true));
+    }
+    let history = read(&registry, &made.id).await.observation.framework.history;
+    let versions: Vec<_> = history.iter().map(|p| p.detected.version.clone().expect("a version")).collect();
+    let want: Vec<_> = (2..HISTORY_MAX + 2).rev().map(|n| n.to_string()).collect();
+    assert_eq!(versions, want, "the newest {HISTORY_MAX}, newest first");
+}
+
+/// The fence: a report for an old address, for an archived agent or for an unknown id is ignored. A
+/// disabled agent takes a report.
+#[tokio::test]
+async fn a_late_framework_report_is_ignored() {
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    let made = register(&db, &agent(1), "a").await;
+    let registry = PgExternalAgentRegistry::new(db.clone());
+    let report = framework_report(&made, "1.0");
+    for (generation, org_id, id) in [(0, org(), 1), (2, org(), 1), (1, org(), 9), (1, u(0x600), 1)] {
+        let late = FrameworkReport {
+            agent: AgentId::new(org_id, u(id)),
+            route_generation: generation,
+            ..report.clone()
+        };
+        assert_eq!(registry.report_framework(&late).await, Ok(false), "{generation} {org_id} {id}");
+    }
+    assert_eq!(read(&registry, &made.id).await, made);
+
+    let off = registry
+        .update(&made.id, None, &patch(|p| p.enabled = Some(false)), &CredentialChange::Keep, &key_author())
+        .await
+        .expect("disable")
+        .record;
+    assert_eq!(registry.report_framework(&report).await, Ok(false), "the generation of before");
+    assert_eq!(registry.report_framework(&framework_report(&off, "1.0")).await, Ok(true));
+    let gone = registry.archive(&made.id, &key_author()).await.expect("archive").record;
+    assert_eq!(registry.report_framework(&framework_report(&gone, "2.0")).await, Ok(false), "an archived agent");
+}
+
+/// A new URL can be a different service, so the detection and its history go. The declared value stays.
+/// Another change keeps the two.
+#[tokio::test]
+async fn only_a_change_of_the_url_clears_the_detection() {
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    let made = register(&db, &agent(1), "a").await;
+    let registry = PgExternalAgentRegistry::new(db.clone());
+    registry.set_declared_framework(&made.id, 1, Some("My own"), &key_author()).await.expect("declare");
+    for version in ["1", "2"] {
+        assert_eq!(registry.report_framework(&framework_report(&made, version)).await, Ok(true));
+    }
+    let detected = read(&registry, &made.id).await.observation.framework;
+    assert_eq!(detected.history.len(), 1);
+    let change = async |p: ExternalAgentPatch| registry.update(&made.id, None, &p, &CredentialChange::Keep, &key_author()).await.expect("update").record;
+    for other in [
+        patch(|p| p.health_path = Some(Some("/up".to_owned()))),
+        patch(|p| p.description = Some("new".to_owned())),
+        patch(|p| p.allow_system_messages = Some(true)),
+        patch(|p| p.url = Some(URL.to_owned())),
+    ] {
+        assert_eq!(change(other).await.observation.framework, detected);
+    }
+    let moved = change(patch(|p| p.url = Some("https://b.example.com/".to_owned()))).await;
+    assert_eq!(moved.observation.framework, FrameworkDetection::default());
+    assert_eq!(moved.declared_framework.as_deref(), Some("My own"));
+}
+
+/// The declared value counts the version and has a change row. It is no change of a route.
+#[tokio::test]
+async fn a_declared_framework_is_a_registry_change_and_no_route_change() {
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    let made = register(&db, &agent(1), "a").await;
+    let registry = PgExternalAgentRegistry::new(db.clone());
+    let before = (head(&db).await, registry.routes(org()).await.expect("routes"));
+    let by = key_author();
+    let declare = async |version, value| registry.set_declared_framework(&made.id, version, value, &by).await;
+
+    assert_eq!(declare(1, None).await, Ok(made.clone()), "no value is stored, so a clear changes nothing");
+    let set = declare(1, Some("My own")).await.expect("set");
+    assert_eq!((set.version, set.route_generation, set.declared_framework.as_deref()), (2, 1, Some("My own")));
+    assert_eq!(declare(2, Some("My own")).await, Ok(set.clone()), "the same value");
+    assert_eq!(declare(1, Some("other")).await, Err(RegistryError::VersionMismatch { current: 2 }));
+    assert_eq!(declare(2, Some(UNKNOWN)).await.expect("replace").version, 3);
+    let clear = declare(3, None).await.expect("clear");
+    assert_eq!((clear.version, clear.declared_framework), (4, None));
+
+    let rows = registry.changes(&made.id, page(10, None)).await.expect("changes").items;
+    let seen: Vec<_> = rows.iter().map(|c| (c.action.as_str(), c.version, c.changed_fields.join(","))).collect();
+    let field = || "declared_framework".to_owned();
+    let want = [
+        ("clear_declared_framework", 4, field()),
+        ("set_declared_framework", 3, field()),
+        ("set_declared_framework", 2, field()),
+        ("register", 1, String::new()),
+    ];
+    assert_eq!(seen, want);
+    assert!(rows.iter().all(|c| c.author == by));
+    assert_eq!((head(&db).await, registry.routes(org()).await.expect("routes")), before, "no change number and the same routes");
+
+    registry.archive(&made.id, &by).await.expect("archive");
+    assert_eq!(declare(4, Some("x")).await, Err(RegistryError::Archived));
+}
+
+/// A report that waits for the write of a new URL reads the new generation, so it stores nothing.
+#[tokio::test]
+async fn a_report_that_waits_for_a_new_url_is_ignored() {
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    let made = register(&db, &agent(1), "a").await;
+    let registry = PgExternalAgentRegistry::new(db.clone());
+    let writer = db.begin().await.expect("begin");
+    writer
+        .execute_unprepared("UPDATE agent_external SET route_generation = 2; UPDATE agent_observation SET detected_history = '[]'")
+        .await
+        .expect("the locks of a new URL");
+    let report = framework_report(&made, "1.0");
+    let waits = tokio::spawn({
+        let registry = registry.clone();
+        async move { registry.report_framework(&report).await }
+    });
+    wait_for_lock_waits(&db, 1).await;
+    writer.commit().await.expect("commit");
+    assert_eq!(waits.await.expect("the task"), Ok(false));
+    assert_eq!(read(&registry, &made.id).await.observation.framework, FrameworkDetection::default());
+}
+
+/// A newer host can store a framework, a signal or a rule that this binary does not know. The values are
+/// only for display, so the record stays readable and an admin can still write.
+#[tokio::test]
+async fn framework_values_of_a_newer_host_stop_no_read_and_no_write() {
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    let made = register(&db, &agent(1), "a").await;
+    db.execute_unprepared(
+        "UPDATE agent_observation SET detected_framework = 'future', detected_confidence = 'low', detected_first_at = now(), detected_last_at = now(), \
+         detected_evidence = '[{\"signal\":\"future\",\"rule\":\"r\",\"value\":\"v\"},{\"signal\":\"card\",\"rule\":\"r\",\"value\":\"v\",\"more\":1}]'",
+    )
+    .await
+    .expect("a newer host");
+    let registry = PgExternalAgentRegistry::new(db.clone());
+    let found = read(&registry, &made.id).await.observation.framework;
+    assert_eq!(found.current.map(|c| c.detected.framework).as_deref(), Some("future"));
+    assert_eq!(found.evidence.len(), 1, "the item with an unknown signal is left out");
+    describe(&registry, &made.id, "new").await.expect("a write");
 }
