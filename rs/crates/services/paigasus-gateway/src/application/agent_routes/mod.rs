@@ -309,11 +309,17 @@ fn insert_bounded<V>(map: &mut HashMap<Uuid, V>, org: Uuid, value: V, age: impl 
 struct Failure {
     kind: &'static str,
     cause: String,
+    /// The link to the agent host does not work, so a call for a different org would fail too.
+    link: bool,
 }
 
 impl Failure {
     fn new(kind: &'static str, cause: &str) -> Self {
-        Self { kind, cause: cause.to_owned() }
+        Self {
+            kind,
+            cause: cause.to_owned(),
+            link: false,
+        }
     }
 
     fn timeout() -> Self {
@@ -324,13 +330,14 @@ impl Failure {
 impl From<AgentSourceError> for Failure {
     fn from(e: AgentSourceError) -> Self {
         let kind = match e {
-            AgentSourceError::Unavailable(_) => "unavailable",
+            AgentSourceError::Unavailable(_) | AgentSourceError::Rejected(_) => "unavailable",
             AgentSourceError::Timeout => "timeout",
             AgentSourceError::Unresolved => "unresolved",
             AgentSourceError::Decode(_) => "decode",
             AgentSourceError::Unsupported => "unsupported",
         };
-        Self { kind, cause: e.to_string() }
+        let link = matches!(e, AgentSourceError::Unavailable(_) | AgentSourceError::Unresolved);
+        Self { kind, cause: e.to_string(), link }
     }
 }
 
@@ -433,7 +440,7 @@ impl Inner {
     }
 
     fn log_failed_load(&self, org: Uuid, failure: &Failure) {
-        let Failure { kind, cause } = failure;
+        let Failure { kind, cause, .. } = failure;
         if *kind != "unsupported" {
             tracing::warn!(%org, kind, cause, "the agent routes could not be loaded");
         } else if !self.unsupported.swap(true, Ordering::SeqCst) {

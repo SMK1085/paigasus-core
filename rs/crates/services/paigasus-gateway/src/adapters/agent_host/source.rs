@@ -105,9 +105,13 @@ impl GrpcAgentRouteSource {
         let answer = tokio::time::timeout(self.call_timeout, rpc(self.client.clone(), req)).await.map_err(|_| AgentSourceError::Timeout)?;
         match answer {
             Ok(resp) => Ok(resp.into_inner()),
-            Err(status) if status.code() == Code::Unimplemented => Err(AgentSourceError::Unsupported),
             // The message of the status can hold text of the peer. The code is sufficient.
-            Err(status) => Err(AgentSourceError::Unavailable(format!("agent host {:?}", status.code()))),
+            Err(status) => Err(match status.code() {
+                Code::Unimplemented => AgentSourceError::Unsupported,
+                // tonic also gives `Unavailable` when it gets no connection.
+                code @ (Code::Unavailable | Code::Unauthenticated | Code::PermissionDenied) => AgentSourceError::Unavailable(format!("agent host {code:?}")),
+                code => AgentSourceError::Rejected(code.description()),
+            }),
         }
     }
 }

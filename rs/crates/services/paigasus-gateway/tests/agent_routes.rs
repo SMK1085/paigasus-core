@@ -332,6 +332,33 @@ async fn a_routes_call_that_hangs_gives_a_timeout() {
     assert_eq!(source_of(dir.path(), &host).await.routes(ORG).await, Err(AgentSourceError::Timeout));
 }
 
+/// A failure of the link stops all reloads of the cache for a time. A failure of one call must not do that.
+#[tokio::test]
+async fn a_failed_call_is_not_a_failure_of_the_link() {
+    use tonic::Code;
+    let host = FakeAgentHost::start().await;
+    let dir = TempDir::new().expect("a directory");
+    let source = source_of(dir.path(), &host).await;
+    let link = |code: Code| AgentSourceError::Unavailable(format!("agent host {code:?}"));
+    for (code, want) in [
+        (Code::Internal, AgentSourceError::Rejected("Internal error")),
+        (Code::ResourceExhausted, AgentSourceError::Rejected(Code::ResourceExhausted.description())),
+        (Code::Unavailable, link(Code::Unavailable)),
+        (Code::Unauthenticated, link(Code::Unauthenticated)),
+        (Code::PermissionDenied, link(Code::PermissionDenied)),
+    ] {
+        let status = tonic::Status::new(code, "a text of the peer");
+        host.fail_with(status.clone());
+        host.fail_changes_with(status);
+        let (routes, changes) = (source.routes(ORG).await.unwrap_err(), source.changes(None).await.unwrap_err());
+        assert!(!format!("{routes} {routes:?}").contains("peer"), "{routes:?}");
+        assert_eq!((&routes, &changes), (&want, &want), "{code:?}");
+    }
+    // No connection.
+    host.stop().await;
+    assert!(matches!(source.routes(ORG).await, Err(AgentSourceError::Unavailable(_))));
+}
+
 #[tokio::test]
 async fn an_agent_host_that_hangs_gives_unavailable_in_time() {
     let host = FakeAgentHost::start().await;

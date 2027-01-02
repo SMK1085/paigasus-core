@@ -126,9 +126,14 @@ impl OrgAgentRoutes {
 /// Why the routes of an organization could not be read. No text holds a credential or an address.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum AgentSourceError {
-    /// The agent host could not be reached, or it refused or failed the call.
+    /// The link to the agent host does not work, so each call fails: no connection, the agent host is not ready, or
+    /// it refuses the credential.
     #[error("the agent host is unavailable: {0}")]
     Unavailable(String),
+    /// The agent host failed this call, or the gateway could not take the answer. A call for a different
+    /// organization can work. The text is the name of the gRPC code.
+    #[error("the agent host failed the call: {0}")]
+    Rejected(&'static str),
     /// The agent host gave no answer in the time limit of the link. It can be slow for one organization only.
     #[error("the agent host gave no answer in time")]
     Timeout,

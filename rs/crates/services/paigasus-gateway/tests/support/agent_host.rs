@@ -53,8 +53,8 @@ struct Fake {
     calls: Arc<Mutex<Vec<RoutesCall>>>,
     /// The `epoch` and `as_of_seq` of each routes answer.
     numbers: Arc<Mutex<(String, i64)>>,
-    /// `None`: the fake is an agent host that has no `ListAgentRouteChanges`.
-    changes_answer: Arc<Mutex<Option<pb::ListAgentRouteChangesResponse>>>,
+    /// At the start, the fake is an agent host that has no `ListAgentRouteChanges`.
+    changes_answer: Arc<Mutex<Result<pb::ListAgentRouteChangesResponse, Status>>>,
     changes_calls: Arc<Mutex<Vec<ChangesCall>>>,
     reseal_lists: Arc<Script<pb::ListExternalAgentCredentialsToResealResponse>>,
     reseals: Arc<Script<pb::ResealExternalAgentCredentialResponse>>,
@@ -96,7 +96,7 @@ impl AgentRouteService for Fake {
             authorization,
         });
         let answer = self.changes_answer.lock().unwrap().clone();
-        answer.map(Response::new).ok_or_else(|| Status::unimplemented("no change numbers"))
+        answer.map(Response::new)
     }
 
     async fn claim_agent_probes(&self, _: Request<pb::ClaimAgentProbesRequest>) -> Result<Response<pb::ClaimAgentProbesResponse>, Status> {
@@ -193,7 +193,7 @@ impl FakeAgentHost {
             answer: Arc::new(Mutex::new(Answer::Routes(Vec::new()))),
             calls: Arc::default(),
             numbers: Arc::default(),
-            changes_answer: Arc::default(),
+            changes_answer: Arc::new(Mutex::new(Err(Status::unimplemented("no change numbers")))),
             changes_calls: Arc::default(),
             reseal_lists: Arc::default(),
             reseals: Arc::default(),
@@ -254,7 +254,12 @@ impl FakeAgentHost {
 
     /// Serve `ListAgentRouteChanges` with `answer`. Before this call, the fake does not have the RPC.
     pub fn serve_changes(&self, answer: pb::ListAgentRouteChangesResponse) {
-        *self.fake.changes_answer.lock().unwrap() = Some(answer);
+        *self.fake.changes_answer.lock().unwrap() = Ok(answer);
+    }
+
+    /// Fail each `ListAgentRouteChanges` call with `status`.
+    pub fn fail_changes_with(&self, status: Status) {
+        *self.fake.changes_answer.lock().unwrap() = Err(status);
     }
 
     /// The `ListAgentRouteChanges` calls so far, oldest first.

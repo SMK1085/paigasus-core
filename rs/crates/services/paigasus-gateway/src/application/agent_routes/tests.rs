@@ -1223,10 +1223,15 @@ async fn a_refused_reload_pauses_the_whole_queue() {
     }
 }
 
-/// A timeout and a decode error can be about one org, so the queue goes on with the other ones.
+/// A timeout, a decode error and a failed call can be about one org, so the queue goes on with the other ones.
 #[tokio::test(start_paused = true)]
 async fn a_failure_of_one_org_does_not_pause_the_queue() {
-    for mode in [Mode::Hang, Mode::Fail(AgentSourceError::Timeout), Mode::Fail(AgentSourceError::Decode("x"))] {
+    for mode in [
+        Mode::Hang,
+        Mode::Fail(AgentSourceError::Timeout),
+        Mode::Fail(AgentSourceError::Decode("x")),
+        Mode::Fail(AgentSourceError::Rejected("Internal error")),
+    ] {
         let rig = rig().await;
         for org in [ORG, OTHER] {
             rig.cache.org(org).await.expect("available");

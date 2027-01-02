@@ -203,7 +203,7 @@ impl Inner {
                     tracing::warn!("the agent host does not serve ListAgentRouteChanges: it is older than this gateway");
                 }
             }
-            Err(Failure { kind, cause }) => tracing::warn!(kind, cause, "the changes of the agent routes could not be read"),
+            Err(Failure { kind, cause, .. }) => tracing::warn!(kind, cause, "the changes of the agent routes could not be read"),
         }
     }
 
@@ -285,7 +285,7 @@ impl Inner {
                     self.store(&mut state, org, &Arc::new(load.routes), load.epoch, load.as_of_seq, started);
                 }
             }
-            Err(failure) if matches!(failure.kind, "unavailable" | "unresolved") => self.pause_queue(&failure),
+            Err(failure) if failure.link => self.pause_queue(&failure),
             Err(failure) => self.log_failed_load(org, &failure),
         }
     }

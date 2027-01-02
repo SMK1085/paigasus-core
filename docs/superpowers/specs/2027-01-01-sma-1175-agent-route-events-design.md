@@ -360,9 +360,11 @@ No task is started for an org that waits. The queue reads the state when a place
    the entry stays in its class, and the queue does not start it again sooner than `failure_pause`
    after this answer.
 
-After a failed reload, the entry has the same pause. When the reload failed because of the link (the
-agent host is unavailable, or its name does not resolve; not a timeout and not a decode error), the
-whole reload queue starts no load for `failure_pause`.
+After a failed reload, the entry has the same pause. When the link failed, the whole reload queue
+starts no load for `failure_pause`. The failures of the link are exactly: no connection, a name that
+does not resolve, a credential file that gives no credential, and the gRPC codes `UNAVAILABLE`,
+`UNAUTHENTICATED` and `PERMISSION_DENIED`. A timeout, a decode error and each other gRPC code are
+failures of one call: only the entry has a pause.
 
 As today, a load that changed the routes of an entry wakes the open streams.
 
