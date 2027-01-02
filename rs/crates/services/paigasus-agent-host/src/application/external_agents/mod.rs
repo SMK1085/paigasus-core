@@ -19,16 +19,19 @@
 pub mod credential;
 pub mod probes;
 pub mod reseal;
+#[cfg(test)]
+mod route_events_tests;
 pub mod rules;
 pub mod sealer;
 
 use std::sync::Arc;
 
 use paigasus_agent_host_core::external_agent::{
-    ChangeAuthor, ChangeCredential, ChangeRecord, CredentialChange, ExternalAgentFields, ExternalAgentPatch, ExternalAgentRecord, NewCredential, ProbeTiming, UrlMark,
+    ChangeAuthor, ChangeCredential, ChangeRecord, CredentialChange, ExternalAgentFields, ExternalAgentPatch, ExternalAgentRecord, NewCredential, ProbeTiming, ROUTE_CHANGES_PAGE, RouteChanges,
+    RouteCursor, RouteSnapshot, UrlMark, WrittenAgent,
 };
 use paigasus_agent_host_core::ids::AgentId;
-use paigasus_agent_host_core::ports::{ExternalAgentRegistry, IdSource};
+use paigasus_agent_host_core::ports::{ExternalAgentRegistry, IdSource, RouteEventSink};
 use paigasus_agent_host_core::registry::PageRequest;
 use uuid::Uuid;
 use zeroize::Zeroizing;
@@ -38,7 +41,7 @@ use self::sealer::AgentCredentialSealer;
 use crate::adapters::iam::Iam;
 use crate::application::agents::{AdminError, ResourceKey, in_org, page_size_of, page_token};
 use crate::application::auth::{
-    Caller, CallerKind, MANAGE_EXTERNAL_AGENTS_ACTION, READ_AGENT_ROUTES_ACTION, READ_AGENTS_ACTION, authorize_org, authorize_org_any, deny_unknown, deny_unknown_any, self_query,
+    Caller, CallerKind, MANAGE_EXTERNAL_AGENTS_ACTION, READ_AGENT_ROUTES_ACTION, READ_AGENTS_ACTION, authorize_org, authorize_org_any, authorize_root, deny_unknown, deny_unknown_any, self_query,
 };
 
 /// Where a read comes from. The transport reads it from the agent marker of the request. Each read
@@ -140,17 +143,20 @@ pub struct ExternalAgentAdmin {
     sealer: Arc<dyn AgentCredentialSealer>,
     /// The most active external agents of one org.
     max_per_org: u32,
+    /// It gets each write that changed the routes, after the commit.
+    events: Arc<dyn RouteEventSink>,
 }
 
 impl ExternalAgentAdmin {
     #[must_use]
-    pub fn new(registry: Arc<dyn ExternalAgentRegistry>, iam: Arc<dyn Iam>, ids: Arc<dyn IdSource>, sealer: Arc<dyn AgentCredentialSealer>, max_per_org: u32) -> Self {
+    pub fn new(registry: Arc<dyn ExternalAgentRegistry>, iam: Arc<dyn Iam>, ids: Arc<dyn IdSource>, sealer: Arc<dyn AgentCredentialSealer>, max_per_org: u32, events: Arc<dyn RouteEventSink>) -> Self {
         Self {
             registry,
             iam,
             ids,
             sealer,
             max_per_org,
+            events,
         }
     }
 
@@ -173,8 +179,8 @@ impl ExternalAgentAdmin {
             Some(secret) => Some(self.seal_for(&id, &fields.url, 0, secret).await?.blob),
             None => None,
         };
-        let record = self.registry.register(&id, label, &fields, sealed.as_ref(), self.max_per_org, &author(caller)).await?;
-        Ok(written("RegisterExternalAgent", caller, record))
+        let written = self.registry.register(&id, label, &fields, sealed.as_ref(), self.max_per_org, &author(caller)).await?;
+        Ok(self.written("RegisterExternalAgent", caller, written))
     }
 
     /// Read an agent.
@@ -204,7 +210,7 @@ impl ExternalAgentAdmin {
             return Err(AdminError::InvalidField("credential"));
         }
         let (registry, id, patch, author) = (&self.registry, &row.id.clone(), &patch, &author(caller));
-        let record = match credential {
+        let written = match credential {
             CredentialIntent::Nothing => registry.update(id, Some(version), patch, &CredentialChange::Keep, author).await?,
             CredentialIntent::Remove => registry.update(id, Some(version), patch, &CredentialChange::Remove, author).await?,
             CredentialIntent::Set(raw) => {
@@ -213,7 +219,7 @@ impl ExternalAgentAdmin {
                 self.write_sealed(row, version, patch.url.as_deref(), &secret, write).await?
             }
         };
-        Ok(written("UpdateExternalAgent", caller, record))
+        Ok(self.written("UpdateExternalAgent", caller, written))
     }
 
     /// Enable or disable an agent. With no `version` there is no version check, so a caller can
@@ -224,15 +230,15 @@ impl ExternalAgentAdmin {
             enabled: Some(enabled),
             ..Default::default()
         };
-        let record = self.registry.update(&id, version, &patch, &CredentialChange::Keep, &author(caller)).await?;
-        Ok(written("SetExternalAgentEnabled", caller, record))
+        let written = self.registry.update(&id, version, &patch, &CredentialChange::Keep, &author(caller)).await?;
+        Ok(self.written("SetExternalAgentEnabled", caller, written))
     }
 
     /// Archive an agent. It frees the label.
     pub async fn archive(&self, caller: &Caller, agent: ResourceKey) -> Result<ExternalAgentView, AdminError> {
         let id = self.writable(caller, agent).await?.id;
-        let record = self.registry.archive(&id, &author(caller)).await?;
-        Ok(written("ArchiveExternalAgent", caller, record))
+        let written = self.registry.archive(&id, &author(caller)).await?;
+        Ok(self.written("ArchiveExternalAgent", caller, written))
     }
 
     /// List the change record of an agent, newest first, with the next page token.
@@ -272,22 +278,45 @@ impl ExternalAgentAdmin {
     }
 }
 
+impl ExternalAgentAdmin {
+    /// The end of each write: the event of its change, the info log and the answer. The log never
+    /// holds the address or the credential. A write that changed nothing has no stamp and no event.
+    fn written(&self, action: &'static str, caller: &Caller, WrittenAgent { record, stamp }: WrittenAgent) -> ExternalAgentView {
+        if let Some(stamp) = &stamp {
+            self.events.route_changed(stamp);
+        }
+        tracing::info!(
+            action,
+            principal = %caller.principal.as_prn().canonical(),
+            agent = %record.id.as_prn().canonical(),
+            version = record.version,
+            route_generation = record.route_generation,
+            credential_generation = record.credential_generation,
+            "the registry of external agents answered a write"
+        );
+        ExternalAgentView::new(record, Access::Full)
+    }
+}
+
 /// The calls of the gateway: the routes of the external agents, and the probe work ([`probes`]).
 ///
 /// The two probe calls do not use the scope of the API key. They work over all organizations, and no
 /// API key has the Root scope. So the grant of `ReportAgentObservations` at Root is the control, and
-/// the host asks IAM only about Root.
+/// the host asks IAM only about Root. The list of the route changes is over all organizations too,
+/// with the grant of `ReadAgentRoutes` at Root.
 pub struct AgentRoutes {
     registry: Arc<dyn ExternalAgentRegistry>,
     iam: Arc<dyn Iam>,
     /// The times of the health probe.
     timing: ProbeTiming,
+    /// A credential report that changes the stored result is a change for the gateways (SMA-1175).
+    events: Arc<dyn RouteEventSink>,
 }
 
 impl AgentRoutes {
     #[must_use]
-    pub fn new(registry: Arc<dyn ExternalAgentRegistry>, iam: Arc<dyn Iam>, timing: ProbeTiming) -> Self {
-        Self { registry, iam, timing }
+    pub fn new(registry: Arc<dyn ExternalAgentRegistry>, iam: Arc<dyn Iam>, timing: ProbeTiming, events: Arc<dyn RouteEventSink>) -> Self {
+        Self { registry, iam, timing, events }
     }
 
     /// The IAM link. The transport authenticates the caller through it.
@@ -301,17 +330,19 @@ impl AgentRoutes {
     /// With `accepts_sealed` false, the answer leaves out each agent that has a credential, and counts
     /// it (SMA-1045 spec 5.2). So a gateway that cannot send a credential gets no new route of such an
     /// agent. After a write, the gateway can use its old route, with no credential, until it loads the
-    /// routes again. This takes at most 30 s, or 300 s when it cannot load them.
+    /// routes again. See the limits of SMA-1175: this takes about 1 s when the gateway gets the event
+    /// of the change, at most 30 s and the time of the calls when the event is lost, and at most 300 s
+    /// when the gateway cannot load the routes.
     ///
     /// The scope of an API key is not a rule here (spec 6.2): only the IAM decision counts. An API
     /// key cannot have the Root scope, so with the scope rule one gateway could read one org only.
     /// The grant of `ReadAgentRoutes` at Root is the control. So this calls [`self_query`] and not
     /// [`authorize_org`].
-    pub async fn list(&self, caller: &Caller, org: Uuid, accepts_sealed: bool) -> Result<Vec<ExternalAgentRecord>, AdminError> {
+    pub async fn list(&self, caller: &Caller, org: Uuid, accepts_sealed: bool) -> Result<RouteSnapshot, AdminError> {
         self_query(self.iam.as_ref(), caller, org, READ_AGENT_ROUTES_ACTION).await?;
-        let mut routes = self.registry.routes(org).await?;
+        let mut snapshot = self.registry.routes(org).await?;
         if !accepts_sealed {
-            routes.retain(|record| {
+            snapshot.routes.retain(|record| {
                 let sealed = record.credential_blob.is_some();
                 if sealed {
                     let agent = record.id.uuid();
@@ -321,7 +352,15 @@ impl AgentRoutes {
                 !sealed
             });
         }
-        Ok(routes)
+        Ok(snapshot)
+    }
+
+    /// The organizations whose routes changed after `cursor`, at most [`ROUTE_CHANGES_PAGE`] of them
+    /// (SMA-1175 spec 6). The answer is over all organizations, so the grant of `ReadAgentRoutes` at
+    /// Root is the control.
+    pub async fn changes(&self, caller: &Caller, cursor: Option<RouteCursor>) -> Result<RouteChanges, AdminError> {
+        authorize_root(self.iam.as_ref(), caller, READ_AGENT_ROUTES_ACTION).await?;
+        Ok(self.registry.route_changes(cursor, ROUTE_CHANGES_PAGE).await?)
     }
 }
 
@@ -334,21 +373,6 @@ fn author(caller: &Caller) -> ChangeAuthor {
             CallerKind::Oidc { .. } => ChangeCredential::Oidc,
         },
     }
-}
-
-/// The info log and the answer of a write. The log never holds the address or the
-/// credential.
-fn written(action: &'static str, caller: &Caller, record: ExternalAgentRecord) -> ExternalAgentView {
-    tracing::info!(
-        action,
-        principal = %caller.principal.as_prn().canonical(),
-        agent = %record.id.as_prn().canonical(),
-        version = record.version,
-        route_generation = record.route_generation,
-        credential_generation = record.credential_generation,
-        "the registry of external agents answered a write"
-    );
-    ExternalAgentView::new(record, Access::Full)
 }
 
 #[cfg(test)]

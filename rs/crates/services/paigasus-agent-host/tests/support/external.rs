@@ -49,6 +49,7 @@ pub async fn register(db: &DatabaseConnection, id: &AgentId, label: &str) -> Ext
         .register(id, label, &external_fields(), None, 500, &key_author())
         .await
         .expect("register an external agent")
+        .record
 }
 
 /// The observation of an agent as one text: reachability, credential result, a check time is set, due
@@ -63,4 +64,18 @@ pub async fn observation_state(db: &DatabaseConnection, agent: &AgentId) -> Stri
         .expect("the observation")
         .try_get("", "v")
         .expect("a text column named v")
+}
+
+/// Wait until `n` sessions of this database wait for a lock. It panics after 10 s.
+#[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]
+pub async fn wait_for_lock_waits(db: &DatabaseConnection, n: i64) {
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let waiting = super::scalar_i64(db, "SELECT count(*)::bigint AS n FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND datname = current_database()").await;
+        if waiting == n {
+            return;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "{waiting} sessions wait for a lock, not {n}");
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
 }

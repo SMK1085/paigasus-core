@@ -1222,17 +1222,18 @@ async fn a_caller_or_an_org_with_too_many_open_streams_gets_429() {
     }
 }
 
-/// Spec section 7.3: a disabled agent, over HTTP. The refresh runs each 30 s.
+/// Spec section 7.3: a disabled agent, over HTTP. The gateway reads the change feed each 30 s.
 #[tokio::test]
 async fn a_disabled_agent_ends_its_open_stream() {
     let (logs, _guard) = paigasus_logging::test_support::capture_logs();
     let (agent, dropped) = holding(text_event("first")).await;
     let gateway = TestGateway::with_agent(Setup::default(), &agent).await;
+    gateway.host.number_routes("epoch-1", 0);
     let answer = gateway.app.clone().oneshot(request("POST", RUN, "key-a", &[], input("t").to_string())).await.unwrap();
     let mut body = answer.into_body().into_data_stream();
     let first = body.next().await.unwrap().unwrap();
     assert_eq!(events(std::str::from_utf8(&first).unwrap())[0]["delta"], "first");
-    gateway.host.serve(vec![]);
+    gateway.host.commit(ORG, vec![], true);
     tokio::time::pause();
     tokio::time::advance(Duration::from_secs(31)).await;
     tokio::time::resume();
@@ -1253,16 +1254,18 @@ async fn a_reseal_keeps_the_open_stream_and_the_next_call_uses_the_new_blob() {
     let (agent, dropped) = holding(text_event("first")).await;
     let url = agent.url();
     let gateway = gateway_with(Setup::default(), vec![sealed_route("bot", 1, &url)]).await;
+    gateway.host.number_routes("epoch-1", 0);
     let answer = gateway.app.clone().oneshot(call("bot", &input("t"))).await.unwrap();
     let mut body = answer.into_body().into_data_stream();
     let first = body.next().await.unwrap().unwrap();
     assert_eq!(events(std::str::from_utf8(&first).unwrap())[0]["delta"], "first");
 
     let resealed = sealed_for(ORG, 1, &url, 8, "canary-resealed-credential");
-    gateway.host.serve(vec![pb::AgentRoute {
+    let route = pb::AgentRoute {
         sealed_credential: Some(resealed),
         ..route_to(ORG, "bot", 1, &url)
-    }]);
+    };
+    gateway.host.commit(ORG, vec![route], false);
     tokio::time::pause();
     tokio::time::advance(Duration::from_secs(31)).await;
     tokio::time::resume();

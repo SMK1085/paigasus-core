@@ -120,8 +120,8 @@ text, and the `https://` address then gives no connection.
           "messages":[{"id":"m1","role":"user","content":"Hello"}]}'
    ```
 
-   The stream must end with `RUN_FINISHED`. A new agent or a change of an agent can take 30 s to reach the
-   gateway.
+   The stream must end with `RUN_FINISHED`. A new agent or a change of an agent can take a little more than 30 s to
+   reach the gateway ([How a change reaches the gateway](#how-a-change-reaches-the-gateway)).
 
 **Do not register an agent that waits for an approval in a run** before SMA-1083 and SMA-1072 are done. The
 gateway passes the interrupt to the client, but it refuses each body with `resume`, for each caller, until
@@ -143,7 +143,7 @@ ids must be values that nobody can guess.
 |---|---|
 | 404 with no body | `[agents]` is off. |
 | 404 `agent-not-found` | The label does not exist, the agent is disabled, it has no path `interactive`, or the caller has no `InvokeAgent` on it. The client cannot see which. The log line `agent call refused` has the `reason`. An older gateway, which cannot send a credential, also gives this answer for each agent with a credential. The metric `agent_host_agent_routes_skipped_total` of the agent host counts these agents (section 8). |
-| 503 `agent-registry-unavailable` | The agent host does not answer and the routes in memory are older than 300 s. Or a name in the list of refused addresses did not resolve since the start. Look for `does not resolve` in the log: it names the config key. |
+| 503 `agent-registry-unavailable` | For 300 s, the gateway did not know that the routes in memory are current. Or the routes of the organization are not in memory, and the gateway could not load them in 3 s. Section 7 has the causes. Or a name in the list of refused addresses did not resolve since the start. Look for `does not resolve` in the log: it names the config key. |
 | 400 `agent-input-refused` | The run input breaks a rule, it is too large, or its `protocolVersion` has a major number that is not 1. The text names the rule. |
 | 502 `agent-credential-unavailable` | The gateway could not open the stored credential of the agent. It did not call the agent. See the alert [`GatewayAgentCredentialOpenFailure`](RUNBOOK-observability.md#gatewayagentcredentialopenfailure--the-gateway-cannot-open-the-credential-of-an-external-agent-warning). |
 | 502 `agent-credential-refused` | The agent answered 401 or 403: the credential is missing or wrong. Compare `credential_set` of the agent with the settings of the agent. Then set the credential again (section 8). |
@@ -160,7 +160,7 @@ reason, and the field `outcome` of the log line `agent run ended` is more exact:
 | `agent-event-refused` | `event_refused` | An event is too large, is not valid, or uses a name of the platform. |
 | `agent-unavailable` | `broken` | The connection broke, or the agent closed the stream before the end of the run. |
 | `agent-route-changed` | `route_changed` | The agent was disabled, archived or changed. |
-| `agent-registry-unavailable` | `registry_unavailable` | The agent host does not answer, the routes in memory are 300 s old, and one more load failed. Or that load waited more than 3 s for its place (section 7). |
+| `agent-registry-unavailable` | `registry_unavailable` | For 300 s, the gateway did not know that the route is current, and one more wait of at most 3 s did not help (section 7). |
 
 A client gets one final event: `RUN_FINISHED` or `RUN_ERROR` of the agent, or one of these. After the final event of
 the agent, the gateway sends nothing more. It waits 5 s at most for the agent to close the stream, and then it ends the
@@ -272,8 +272,16 @@ The gateway also reports what an agent did with its credential at a real call. A
 401 or a 403 gives "refused". Each other result gives no report. A replica compares each value with
 the last value that it sent for the agent in the last 60 s. It sends an equal value at most one time in 60 s,
 and it sends a different value at once. When it sent no value in that time, it compares with the stored
-credential result of the agent, which can be up to 30 s old in the gateway. So accepted, refused, accepted in 60 s
-gives three reports when the stored result is "not known", and two when it is "accepted". A call never waits for a report.
+credential result of the agent. The gateway has this value from its last load of the routes of the organization. A
+report that changes the stored result gets a change number, as a write of the agent does, so each replica loads the
+organization again in the times of [How a change reaches the gateway](#how-a-change-reaches-the-gateway): about 1 s
+with the event, and a little more than 30 s without it. This load ends no stream, and no call waits for it. Such a report
+waits in the agent host for the writes of other agents, each for a short time. When it waits longer than the time
+limit of the report call (`agents.host.call_timeout_ms`, 3 s by default), the gateway counts the complete group of
+that call as `failed` in `gateway_agent_observation_reports_total` and drops it, with the health results in it. It
+sends a dropped credential result again only after the 60 s, and only when another call gives it. So
+accepted, refused, accepted in 60 s gives three reports when the stored result is "not known", and two when it is
+"accepted". A call never waits for a report.
 
 ### Metrics, faults and the rollout
 
@@ -302,19 +310,19 @@ Deploy the agent host before the gateway. With an older agent host, the gateway 
 - At the log level `debug`, the HTTP and TLS crates write the address of an agent. The gateway keeps them at
   `info` for each value of `log_level` that does not name them. `RUST_LOG` replaces this rule: with it, add
   `hyper_util=info,reqwest=info,rustls=info`.
-- After you disable or change an agent, new calls stop in 30 s at most, and in 300 s when the agent host is down. The
-  same times are true for an open stream: the gateway ends it with `agent-route-changed` or
-  `agent-registry-unavailable`. A change of only the description or the health path ends no stream.
+- After you disable or change an agent, new calls normally stop in about 1 s with the event and in a little more than
+  30 s without it. The limit is 300 s, for example when the agent host is down. An open stream ends in the same times,
+  with `agent-route-changed` or `agent-registry-unavailable`. See
+  [How a change reaches the gateway](#how-a-change-reaches-the-gateway). A change of only the description or the
+  health path ends no stream.
 - **Each change of `entry_paths` ends the open runs of that agent**, also when `interactive` stays in the list. Make
   such a change when no important run is open. A new credential, a removed credential and a new URL also end them
   (section 8).
 - **An outage of the agent host of about 5 minutes ends each open run.** The gateway cannot see then if an agent was
   disabled.
-- **`agent-registry-unavailable` does not always mean that the agent host is down.** It can also come when a load of
-  the routes waited more than 3 s for its place. A replica does 8 loads at the same time.
-- **Known limit (SMA-1106).** With about 1000 or more organizations with open runs in one replica and a slow agent host,
-  the loads for the open runs can use all 8 places. Then a call for an organization whose routes are not in memory
-  gets the 503 `agent-registry-unavailable` for a time.
+- **`agent-registry-unavailable` does not always mean that the agent host is down.** It can also come when the gateway
+  cannot load the routes of one organization, or when a load waited too long for its place. See
+  [The limits of the route cache](#the-limits-of-the-route-cache).
 - A revoke of `agent_user` stops the next call when IAM has one replica, or when its replicas share the Redis
   of `[authz.cache]`. Several replicas with the cache in memory, or a Redis that is down, can need
   `authz.policy_cache_ttl_secs` + `authz.refresh_interval_secs`: 31 s with the defaults. An open stream does
@@ -337,6 +345,150 @@ Deploy the agent host before the gateway. With an older agent host, the gateway 
 
 - The gateway makes one record for each call. With `[agents]` on, an update writes new log lines with the
   default setting. See [section 9](#9-the-call-record).
+
+### How a change reaches the gateway
+
+The gateway keeps the routes of each organization in memory after the first call for it (SMA-1175). The agent host
+gives each change a number. The gateway learns of a change in two ways:
+
+- **The change feed.** Each 30 s, a gateway replica asks the agent host which organizations changed. This is one call,
+  for any number of organizations. Then it loads only the changed organizations again.
+- **The event.** After each write, the agent host sends a message on the NATS subject `agents.route.changed`. It is a
+  hint that makes the change fast. The change feed finds each change whose event was lost.
+
+| Case | Time until a change applies |
+|---|---|
+| The event arrives | About 1 s when few organizations change. |
+| The event is lost, or the deployment has no event | At most 30 s, and the time of two calls to the agent host (at most 3 s each). |
+| Many organizations change at the same time | Add the wait for one of 4 places: (changed organizations in front) / 4 × (answer time of the agent host). |
+| The gateway cannot load the routes, the wait is long, or the agent host is down | A new call: at most 300 s after the gateway last knew that the routes were current. An open stream: 300 s to 303 s. When a read of the change feed starts during the first load of the organization, each of these times can be up to 3 s longer. Then the gateway fails closed with `agent-registry-unavailable`. |
+| A change with no number, for example SQL by hand | (organizations in memory) × 2 s: 2.8 hours at 5000 organizations. One case has no time limit: "No repair read for some organizations" in [the limits of the route cache](#the-limits-of-the-route-cache). |
+
+- While the gateway cannot load a changed organization, it uses the old routes for new calls. So in the worst case, a
+  disabled agent stays callable for 300 s. In this time, each new call for that organization waits up to 3 s for the new
+  routes before it gets the old ones. After a reset
+  ([After a restore or a failover of the agent host database](#after-a-restore-or-a-failover-of-the-agent-host-database)),
+  this holds for each organization that still waits for its load.
+- The last row is the **repair read**: each 2 s, the gateway loads the organization with the oldest routes again. With
+  few organizations in memory, this read can find a change before the change feed does. So a fast change is no proof
+  that the event works.
+- When the agent host is back after an outage, one good read of the change feed makes the routes of all unchanged
+  organizations usable again. The gateway does not load them again.
+
+### What the event needs
+
+- The agent host has a `[nats]` section, and the gateway has an `[iam_events.nats]` table. Without one of them, there is
+  no event, and the change feed alone gives the times above. This is a correct setup.
+- The NATS grants for `agents.route.changed`. The commands are in
+  [`RUNBOOK-nats.md` section 12](RUNBOOK-nats.md#12-the-route-change-event-of-the-external-agents-sma-1175).
+
+A lost event, a NATS outage or a missing grant changes only the speed. No write and no call fails because of it.
+
+### The rollout order of the change feed
+
+1. The NATS grants and the new credentials files, if the deployment uses the event.
+2. The agent host, with the egress sidecar. See
+   [`RUNBOOK-agent-host.md`, "Upgrade order for migration m0019"](RUNBOOK-agent-host.md#upgrade-order-for-migration-m0019-the-change-feed-of-the-agent-routes).
+3. The gateway.
+
+Before you upgrade the gateway, check that its identity has the action `ReadAgentRoutes` at Root. The read of the
+change feed asks IAM at Root. The load of one organization asks at that organization. With a binding at an
+organization only, each read of the change feed fails, and only the repair read, one organization each 2 s, keeps an
+entry usable.
+
+**A gateway with an agent host that has no change feed** (a wrong order, or a rollback of the agent host) uses the
+**polled mode**. It loads each organization in memory again each 30 s, as before SMA-1175. The log has one line:
+`the agent host does not serve ListAgentRouteChanges`. The polled mode has a ceiling: one replica keeps about 1200 /
+(answer time in seconds) organizations current. Above it, open streams end with `agent-registry-unavailable`. A
+rollback of the agent host brings all organizations into this mode at the same time. Upgrade the agent host: the
+gateway then leaves the polled mode with its next read of the change feed, and no restart is necessary.
+
+### After a restore or a failover of the agent host database
+
+Do this step after each restore of the database, and after each failover to a replica that can have lost commits:
+
+```sql
+UPDATE agent_route_head SET epoch = gen_random_uuid();
+```
+
+Run it in the database of the agent host, on the primary. After a restore, run it before you start the agent host. If the
+table does not exist, the backup is older than migration m0019. Then start the agent host: the migration makes a new
+epoch.
+
+**Why.** The restored database gives numbers again that a gateway already knows. Without this step, a gateway finds
+the restore in two ways: its next read of the change feed has a number above the new head, or one of its loads gives a
+head number below the number that the gateway already had. But when the new numbers pass the old ones before that read
+and that load, the gateway does not see that changes are missing. Then only the repair read finds them: 2.8 hours at
+5000 organizations. A new epoch makes each gateway see the difference at its next read.
+
+**What you see.** The gateway calls this a reset. When a read of the change feed finds it, as after this step,
+`gateway_agent_route_pulls_total{result="reset"}` increases by 1, and the log has the line `the cursor of the gateway
+does not fit the change numbers of the agent host: each agent route is loaded again`. When a load finds it, the counter
+does not increase. The log then has the line `a load of agent routes gave a head number below the cursor of the
+gateway: each agent route is loaded again`. That line means that the head went back and nobody set a new epoch: do the
+step now.
+
+**The cost.** Each gateway replica loads each organization in memory again, 4 at the same time. With more than about 1200 / (answer time in seconds)
+organizations, the open streams of the others end with `agent-registry-unavailable`, and their new calls get the 503
+until the load is done. A restart of the gateway is no better: it ends each stream.
+
+### The limits of the route cache
+
+Each limit is for one gateway replica.
+
+- **Many changes.** When more than about 1200 / (answer time in seconds) organizations in memory change in 300 s, the
+  gateway cannot load all of them in time. The others fail closed until their load is done. A restore of the database
+  has the same effect. A reseal run does not cause this: it has no deadline and ends no stream.
+- **Many first calls.** The first load for an organization uses one of 4 places. When more than 4 / (answer time in
+  seconds) organizations make their first call in each second, a first call can get the 503
+  `agent-registry-unavailable`. This can occur after a restart of a gateway with thousands of active organizations. A
+  later call works.
+- **A failure of the link.** When the agent host refuses the connection or the credential, or its name does not
+  resolve, all reloads pause for 5 s. Then the gateway tries again. The agent host gives the same codes when IAM
+  refuses one organization, or when it cannot read a row of one organization. When a different call was good after the
+  last such failure of the organization, only the reloads of this organization pause.
+- **Organizations whose loads hang.** When the last two loads of an organization failed, and the link works, its loads
+  can hold a place for a long time. All such organizations together get at most one of the 4 places for reloads. The
+  cost shows near the ceiling of the polled mode. Measured in a test with a simulated clock, in the polled
+  mode, with 12 such organizations and an answer time of 1 s: in 1000 s, 35 of 800 and 235 of 1000 open streams of
+  other organizations ended. A known limit: a call that times out is not a failure of the link. So when each call to
+  the agent host times out, each organization that the gateway tried two times in that outage counts here. After the
+  agent host answers again, these organizations share the one place until each had a good load. So they are current
+  later than the organizations that the gateway did not try. In the polled mode this can be all organizations.
+- **An event with a number above the head.** Such an event is false, or from before a restore of the database. The
+  gateway loads the organization again each 5 s until the next complete read of the change feed. That read, normally
+  at most about 30 s later, drops the number, and the next good load makes the routes current. Until then, a load
+  that gives a higher head than the one before it, because a different change was written, starts the next load at
+  once. A load that already ran when the event came does the same.
+- **No repair read for some organizations.** While 3 or more changed organizations hang for good, an organization
+  whose last two loads failed gets no repair read. A change with no number then stays hidden for it, with no time
+  limit, until fewer than 3 changed organizations hang. Its numbered changes still apply.
+- **Loads that fail at once, but not because of the link.** The gateway tries each such organization again each 5 s.
+  5000 such organizations would give up to 1000 calls each second. This number is calculated, not measured.
+
+### The metrics of the route cache
+
+The catalog rows, with each label value, are in `RUNBOOK-observability.md` (the `gateway_agent_route*` rows) and in
+[`RUNBOOK-agent-host.md` section 2.15](RUNBOOK-agent-host.md#215-the-external-agents). No alert rule uses these metrics.
+
+| What you see | What it means | What to do |
+|---|---|---|
+| `gateway_agent_routes_verified_age_seconds` is above 90 | The gateway cannot read the change feed. The calls of an organization fail closed when neither the feed nor a good load of its routes kept its entry current for 300 s. Exception: in the polled mode the value also grows, but the calls work. | Look at the `result` of `gateway_agent_route_pulls_total`. |
+| `gateway_agent_route_pulls_total` does not increase for `ok` | Another `result` increases. `unsupported`: the agent host has no change feed. `unavailable`, `unresolved`, `timeout` or `decode`: the read failed. | For `unsupported`, upgrade the agent host. Else check the agent host, the network and the role `agent_gateway`. The log line `the changes of the agent routes could not be read` has the cause. For `unresolved`, look for `the name in agents.host.grpc_addr does not resolve`. |
+| `gateway_agent_route_pulls_total{result="reset"}` increases | The change numbers of the agent host do not fit. The gateway loads each organization again. | This is normal after a restore, or after a new epoch. If nobody did one, look for a failover of the database, and do the SQL step above. A reset that a load found does not count here. It has the log line `a load of agent routes gave a head number below the cursor of the gateway`: the head went back and the epoch is the old one, so do the SQL step above. |
+| `gateway_agent_route_pulls_total{result="stale"}` increases | The gateway dropped one answer and asked again at once. | Nothing. |
+| `gateway_agent_routes_behind{kind="route"}` stays above 0 | Changed organizations wait for a load. Each one fails closed 300 s after its routes were last known to be current. | Find the organization and the cause in the log line `the agent routes could not be loaded`. When the link to the agent host fails, there is one line with the cause and no organization: `the agent host refused a reload of agent routes: the reloads pause and try again`. When only one organization gets such a failure, the first line with its id comes after its second failure or later. If there are many organizations, wait. |
+| `gateway_agent_routes_behind{kind="reseal"}` is above 0 | The gateway still has old sealed credentials in memory. They work while it has the old private key. An organization whose agent got a new credential result of a call counts here too, for a short time: this load has no time limit and ends no stream. | Do not remove the old private key yet. This value at 0 is not sufficient: an organization that also has a route change counts in `route`. All conditions are in the list ([step 8 of the key rotation](RUNBOOK-model-credentials.md#step-8-remove-the-old-private-key-from-the-gateways)). |
+| `gateway_agent_routes_behind{kind="polled"}` is above 0 | The gateway is in the polled mode, or it leaves it now. | Upgrade the agent host. After the upgrade, the value goes to 0. |
+| `gateway_agent_route_events_total{result="invalid"}` increases | A message on the subject is not a route change event. The gateway reads the change feed, so no change is lost. | Find out who publishes on the subject. Compare the versions of the agent host and the gateway. |
+| `agent_host_agent_route_events_total{result="published"}` increases, and no series of `gateway_agent_route_events_total` does | The events do not arrive. | Check the grants ([`RUNBOOK-nats.md` section 12](RUNBOOK-nats.md#12-the-route-change-event-of-the-external-agents-sma-1175)) and the two NATS sections. |
+| `agent_host_agent_route_events_total{result="dropped"}` increases | The agent host could not hand the event to its NATS client. The change feed finds the change. | Check NATS and the connection of the agent host. |
+| `agent_host_agent_route_events_total{result="off"}` increases | The agent host has no `[nats]` section. | Nothing, if the deployment has no event on purpose. |
+
+- **`published` does not mean that the NATS server accepted the event.** It means that the agent host handed the event to
+  its NATS client. A refusal shows only in the log of the agent host: `the NATS server reported an error`.
+- **`applied` does not count changes.** It also counts a repeated event while the gateway still has the old routes.
+  `ignored` is normal: each replica gets each event, also for an organization that it does not have in memory.
 
 ## 8. The credential of an agent
 
@@ -389,8 +541,10 @@ removes it. Without a decision, the answer is 400 `agent-credential-decision-req
 
 ### The time until a change works
 
-After a write, a gateway can call the agent with the **old state** for at most 30 s. When the gateway cannot load the
-routes, this time is at most 300 s. So wait 300 s before you rely on the new state. The old state means:
+After a write, a gateway can call the agent with the **old state** for about 1 s with the event, and for a little more
+than 30 s without it. When the gateway cannot load the routes, this time is at most 300 s
+([How a change reaches the gateway](#how-a-change-reaches-the-gateway)). So wait 300 s before you rely on the new state.
+The old state means:
 
 | Write | Calls in this time |
 |---|---|

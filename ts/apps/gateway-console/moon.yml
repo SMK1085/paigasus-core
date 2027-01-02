@@ -477,11 +477,15 @@ tasks:
       # because `paigasus-gateway-rs:e2e-bin` is never cached (built fresh every run).
       # One exception: `paigasus-test-docker` is in the gateway's `fileGroups.upstreams` but absent
       # here on purpose. It is a dev-dependency only, and the gateway binary does not link it.
+      # SMA-1175: the same is true for the crates of the gateway's `fileGroups.devUpstreams`. One of them,
+      # `paigasus-egress-core`, is below, because the IAM lines copy the `upstreams` of the IAM crate.
       # SMA-986: the gateway binary links `paigasus-iam-core` and `paigasus-model-seal` now.
       - '/rs/crates/services/paigasus-gateway/src/**/*'
       - '/rs/crates/services/paigasus-gateway/Cargo.toml'
       - '/rs/Cargo.toml'
       - '/rs/Cargo.lock'
+      - '/rs/crates/libs/paigasus-cloudevents/src/**/*'
+      - '/rs/crates/libs/paigasus-cloudevents/Cargo.toml'
       - '/rs/crates/libs/paigasus-gateway-core/src/**/*'
       - '/rs/crates/libs/paigasus-gateway-core/Cargo.toml'
       - '/rs/crates/libs/paigasus-iam-core/src/**/*'

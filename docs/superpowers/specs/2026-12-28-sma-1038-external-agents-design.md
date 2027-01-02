@@ -108,7 +108,7 @@ The numbers are the numbers of SMA-1038. Other issues refer to them.
 | 11 | Shape of the record | A kind on `agent`, a side table for the external fields, and a service of its own in the API. | [Approved] | 5 |
 | 12 | Audit of a registry change | A change record in the database of the agent host, in the same transaction, for external agents. | [Call] | 5.6 |
 | 13 | Probe work | The agent host gives it. One RPC returns the due agents and claims them. | [Call] | 10.2 |
-| 14 | Speed of a change | No event in the first version. A new call sees a change in at most 30 s, or 300 s while the agent host is down. | [Approved] | 7.3 |
+| 14 | Speed of a change | No event in the first version. A new call sees a change in at most 30 s, or 300 s while the agent host is down. **Revised by SMA-1175, see `2027-01-01-sma-1175-agent-route-events-design.md`.** | [Approved] | 7.3 |
 | 15 | Permissions for each agent | The invoke action has the agent as its resource, for a person and for a key. A role at one agent permits that agent. In the first slice. | [Sven] | 6.4 |
 | 16 | Scope of the gateway key | An API key cannot have the Root scope. The gateway services of the agent host do not use the key scope rule. The gateway uses a credential of its own for the agent host. | [Approved] | 6.2 |
 | E1 | Entry paths | An agent has a set of permitted paths: `interactive`, `agent_call`, `inbox`. The default is deny. Each run records its path. The first slice has only `interactive`. | [Sven] | 5.2, 8.2, part 2 |
@@ -738,6 +738,8 @@ the MCP route does.
   So the chart gets no values for this link in SMA-1037.
 
 ### 7.3 The cache
+
+> Revised by SMA-1175, see `2027-01-01-sma-1175-agent-route-events-design.md`.
 
 - One entry for each org. The gateway loads it on the first call for that org.
 - The values follow the model route cache **[Read]** (`application/model_routes/cache.rs:58-70`):

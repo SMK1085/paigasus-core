@@ -26,23 +26,24 @@ of truth. If the two ever disagree, `subjects.env` is correct and this file is s
 | identity | deployed as | publish (allow) | subscribe (allow) |
 |---|---|---|---|
 | `iam-publisher` | `paigasus-iam`'s outbox relay (`PublisherConfig`, SMA-471) | `iam.>`, `$JS.API.STREAM.INFO.IAM_EVENTS`, `$JS.API.STREAM.CREATE.IAM_EVENTS` | `_INBOX_IAM_PUB.>` |
-| `gateway-consumer` | the AI Gateway's cache-invalidation client (SMA-492) | `$JS.API.CONSUMER.MSG.NEXT.IAM_EVENTS.gateway-cache-invalidator`, `$JS.API.CONSUMER.INFO.IAM_EVENTS.gateway-cache-invalidator`, `$JS.ACK.IAM_EVENTS.gateway-cache-invalidator.>` | `_INBOX_GW.>`, `iam.policy.>` |
-| `agent-host-consumer` | the agent host's event inbox (SMA-787) | `$JS.API.CONSUMER.MSG.NEXT.IAM_EVENTS.agent-host-inbox`, `$JS.API.CONSUMER.INFO.IAM_EVENTS.agent-host-inbox`, `$JS.ACK.IAM_EVENTS.agent-host-inbox.>` | `_INBOX_AGH.>`, `iam.agent_policy.>` |
+| `gateway-consumer` | the AI Gateway's cache-invalidation client (SMA-492) | `$JS.API.CONSUMER.MSG.NEXT.IAM_EVENTS.gateway-cache-invalidator`, `$JS.API.CONSUMER.INFO.IAM_EVENTS.gateway-cache-invalidator`, `$JS.ACK.IAM_EVENTS.gateway-cache-invalidator.>` | `_INBOX_GW.>`, `iam.policy.>`, `agents.route.changed` |
+| `agent-host-consumer` | the agent host's event inbox (SMA-787) | `$JS.API.CONSUMER.MSG.NEXT.IAM_EVENTS.agent-host-inbox`, `$JS.API.CONSUMER.INFO.IAM_EVENTS.agent-host-inbox`, `$JS.ACK.IAM_EVENTS.agent-host-inbox.>`, `agents.route.changed` | `_INBOX_AGH.>`, `iam.agent_policy.>` |
 | `iam-provisioner` | nobody — operator tooling only, see §9 | `$JS.API.INFO`, `$JS.API.STREAM.>`, `$JS.API.CONSUMER.>` | `_INBOX_PROV.>` |
 
 `iam-publisher` never subscribes to `iam.>` (it must not be able to read the graph it writes) and
 never gets `STREAM.UPDATE`/`DELETE`/`PURGE` (SMA-471 D7 makes stream non-reconciliation
 deliberate — an existing stream is adopted as-is or boot fails, never silently reshaped). The
 durable's subject filter that narrows what `gateway-consumer` actually receives is not a
-permission at all — see §3. The one subject-level grant `gateway-consumer` holds is the core
-subscription on `iam.policy.>` (SMA-752) — see §3.1.
+permission at all — see §3. The subject-level grants of `gateway-consumer` are two core
+subscriptions: `iam.policy.>` (SMA-752, §3.1) and `agents.route.changed` (SMA-1175, §3.2).
 
 `agent-host-consumer` (SMA-787 §9.2, §9.5) follows `gateway-consumer`. It is a pull consumer on
 the pre-provisioned durable `agent-host-inbox`, whose filter is `iam.organization.>`. It has its
 own inbox prefix `_INBOX_AGH`, so it cannot read the deliveries of `gateway-consumer`, and
 `gateway-consumer` cannot read its deliveries. It holds `CONSUMER.INFO` for its boot check. It
 holds no `STREAM.INFO`, no `CONSUMER.CREATE` or `UPDATE` in any form, no subscribe on `iam.>` and
-no publish on `iam.>`. Its one subject-level subscribe grant is the core subscription on
+no publish on `iam.>`. It publishes `agents.route.changed`
+(SMA-1175, §3.2). Its one subject-level subscribe grant is the core subscription on
 `iam.agent_policy.>` (SMA-793 §5.13). It receives the agent policy events there. It adds no publish right
 and no JetStream API right. The agent host never creates a stream or a consumer. The durable is
 created by `provision.sh` with `--pull`, `--ack explicit`, `--deliver new`, `--max-deliver=-1`
@@ -126,7 +127,7 @@ measured against the pinned `nats:2.10.14` (SMA-752 D24,
 
 The grant is a subscribe right only:
 
-- It is the only subscribe grant outside the inbox. The other IAM subjects stay closed
+- It is the only subscribe grant on an `iam.` subject. The other IAM subjects stay closed
   (`iam.api_key.>`, `iam.role.granted`, `iam.>`).
 - It adds no publish right, so the gateway cannot forge a policy event.
 - It adds no JetStream API right. `CONSUMER.CREATE` and `CONSUMER.UPDATE` stay ungranted in every
@@ -136,6 +137,31 @@ Delivery is at most once. The gateway clears its cache again on every reconnect,
 periodic refresh is the backstop for a lost message. `nats_permissions.rs` holds the negative
 tests (`the_consumer_cannot_subscribe_to_other_iam_subjects`,
 `the_policy_grant_adds_no_jetstream_right`).
+
+### 3.2 The route change event of the external agents (SMA-1175)
+
+The agent host publishes a core NATS message on `agents.route.changed` after each committed write
+of an external agent. Each gateway replica subscribes to it, and then reads the change feed of the
+agent host at once (ADR-0040). The message is a hint. It holds no route data.
+
+| identity | right on `agents.route.changed` |
+|---|---|
+| `agent-host-consumer` | publish |
+| `gateway-consumer` | subscribe |
+
+- It is one subject for all orgs. There is no org filter on the broker: each replica needs the
+  events of each org that it holds, and that set changes all the time.
+- It is in the account `PAIGASUS_IAM`, because both services already have a connection there.
+- No stream stores the subject: `IAM_EVENTS` takes `iam.>` only. So a lost message is not sent
+  again. The gateway reads the feed each 30 s in any case.
+- The agent host cannot publish another `agents.` subject, and the gateway cannot publish this one.
+- A denied subscribe gives no error to the client. So the test
+  `the_gateway_consumer_receives_a_route_changed_event_of_the_agent_host` proves a delivery. The
+  negative tests are `the_agent_host_consumer_cannot_publish_another_agents_subject` and
+  `the_gateway_consumer_cannot_publish_a_route_changed_event`.
+
+A deployment that exists needs these grants before the new services run. See
+`docs/ops/RUNBOOK-nats.md` §12.
 
 ## 4. The four routes to the firehose the allow-list closes
 
@@ -207,8 +233,8 @@ unset keeps the pre-SMA-493 behavior of trusting the system store.
 Every user above is granted `subscribe` on exactly one inbox prefix — `_INBOX_IAM_PUB.>` for
 `iam-publisher`, `_INBOX_GW.>` for `gateway-consumer`, `_INBOX_AGH.>` for `agent-host-consumer`,
 `_INBOX_PROV.>` for `iam-provisioner` — and
-no other inbox (`gateway-consumer`'s only other subscribe grant is the event subject
-`iam.policy.>`, §3.1, and the only other subscribe grant of `agent-host-consumer` is the event subject
+no other inbox (`gateway-consumer`'s other subscribe grants are the event subjects
+`iam.policy.>`, §3.1, and `agents.route.changed`, §3.2, and the only other subscribe grant of `agent-host-consumer` is the event subject
 `iam.agent_policy.>`, SMA-793). That prefix is not decorative: it is what stops one client in the account from
 reading another client's JetStream acks or pull deliveries, both of which land on the requesting
 client's own inbox rather than on any event subject (§2, §3). The account-side grant only helps if

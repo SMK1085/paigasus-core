@@ -5,7 +5,15 @@ layer: 'application'
 language: 'rust'
 
 dependsOn:
+  # SMA-1175: `tests/gateway_route_feed_pg.rs` runs the real agent host services (a dev-dependency). The scope is
+  # `build` for the reason in `paigasus-egress-proxy/moon.yml`: the layer rule refuses an application that
+  # depends on an application in the `development` scope.
+  - id: 'paigasus-agent-host-rs'
+    scope: 'build'
+  - 'paigasus-agent-host-core-rs'
   - 'paigasus-proto-rs'
+  # SMA-1175: `{ workspace = true }` in Cargo.toml (`adapters::nats::route_events`), so this edge is hand-written.
+  - 'paigasus-cloudevents-rs'
   # SMA-677: { workspace = true } in Cargo.toml, so this edge is hand-written.
   - 'paigasus-redis-rs'
   # A `{ workspace = true }` Cargo dependency since SMA-635 (`domain::resolve_org` uses the kernel
@@ -35,6 +43,8 @@ dependsOn:
 # strict equality by repo:affected-smoke's A6.
 fileGroups:
   upstreams:
+    - '/rs/crates/libs/paigasus-cloudevents/src/**/*'
+    - '/rs/crates/libs/paigasus-cloudevents/Cargo.toml'
     - '/rs/crates/libs/paigasus-gateway-core/src/**/*'
     - '/rs/crates/libs/paigasus-gateway-core/Cargo.toml'
     # SMA-753: iam-core came in through gateway-core's `dependsOn` (a gateway-core dev-dependency, the
@@ -67,6 +77,21 @@ fileGroups:
     - '/rs/crates/libs/paigasus-test-docker/Cargo.toml'
     - '/rs/crates/libs/paigasus-tls/src/**/*'
     - '/rs/crates/libs/paigasus-tls/Cargo.toml'
+  # SMA-1175: the rest of the closure. These four crates come in only through the dev-dependencies of one
+  # integration test (`tests/gateway_route_feed_pg.rs`), and the gateway binary does not link them. `build`,
+  # `lint` and `test` read both groups: A6 compares the inputs of these tasks with the full closure. `e2e-bin`
+  # reads `upstreams` only. Else an edit of the agent host selects it, and through it
+  # `gateway-console-ts:test-e2e`. If the binary links one of these crates later, move its rows to
+  # `upstreams` and add them to the inputs of that console task.
+  devUpstreams:
+    - '/rs/crates/services/paigasus-agent-host/src/**/*'
+    - '/rs/crates/services/paigasus-agent-host/Cargo.toml'
+    - '/rs/crates/libs/paigasus-agent-host-core/src/**/*'
+    - '/rs/crates/libs/paigasus-agent-host-core/Cargo.toml'
+    - '/rs/crates/libs/paigasus-egress-core/src/**/*'
+    - '/rs/crates/libs/paigasus-egress-core/Cargo.toml'
+    - '/rs/crates/libs/paigasus-telemetry/src/**/*'
+    - '/rs/crates/libs/paigasus-telemetry/Cargo.toml'
 
 tasks:
   # SMA-752 F12: a test reads `tool-policies/floor.cedar` with `include_str!`, so an edit of it must
@@ -74,9 +99,11 @@ tasks:
   build:
     deps: ['^:build']
     inputs:
+      - '@group(devUpstreams)'
       - 'tool-policies/**/*'
   lint:
     inputs:
+      - '@group(devUpstreams)'
       - 'tool-policies/**/*'
       # SMA-762: tests embed GC captures with `include_bytes!`.
       - '/rs/crates/libs/paigasus-gateway-core/tests/fixtures/openai/**/*'
@@ -85,11 +112,14 @@ tasks:
       # SMA-793: Clippy compiles the screen contract test, which embeds these fixtures with
       # `include_str!`.
       - '/rs/crates/services/paigasus-agent-host/tests/fixtures/agent_screen/**/*'
+      # SMA-1175: `tests/gateway_route_feed_pg.rs` includes this file with `#[path]`.
+      - '/rs/crates/services/paigasus-agent-host/tests/support/stub_iam.rs'
       # SMA-1173: the erase test embeds the runbook with `include_str!`.
       - '/docs/ops/RUNBOOK-gateway-usage.md'
   test:
     deps: ['^:build']
     inputs:
+      - '@group(devUpstreams)'
       - 'tool-policies/**/*'
       # SMA-762: tests embed GC captures with `include_bytes!`.
       - '/rs/crates/libs/paigasus-gateway-core/tests/fixtures/openai/**/*'
@@ -105,6 +135,8 @@ tasks:
       - '/docs/spikes/sma-1065/fixtures/**/*'
       # SMA-793: the screen contract test reads the agent host's request and response fixtures.
       - '/rs/crates/services/paigasus-agent-host/tests/fixtures/agent_screen/**/*'
+      # SMA-1175: `tests/gateway_route_feed_pg.rs` includes this file with `#[path]`.
+      - '/rs/crates/services/paigasus-agent-host/tests/support/stub_iam.rs'
       # SMA-1173: a test runs the erase SQL of this runbook against the schema.
       - '/docs/ops/RUNBOOK-gateway-usage.md'
     # SMA-677 D22. This task now starts Redis containers. It shares one CI runner with the two

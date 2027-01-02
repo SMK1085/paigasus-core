@@ -57,7 +57,7 @@ single most likely misconfiguration in the whole design, and it presents as late
    sync — `check-subjects.sh` fails CI the instant the two disagree — then re-mint the widened
    grant and redeliver it (`nsc edit user`, `nsc generate creds`; see [`ops/nats/README.md`
    §"Widening an existing user's grant"](../../ops/nats/README.md#widening-an-existing-users-grant)
-   for the exact commands and why re-running `provision.sh` here is a silent no-op). A live
+   for the exact commands and for which users a re-run of `provision.sh` is a silent no-op). A live
    connection carries the permission set from its original `CONNECT`, so the affected service needs
    to reconnect (restart it, or wait for its own reconnect) before the wider grant takes effect.
 
@@ -256,9 +256,9 @@ policy early (SMA-752). The `gateway-consumer` identity needs a subscribe grant 
 `ServerError` (permissions violation) from the server. The gateway still works. It only loses the
 early invalidation.
 
-**Remediation.** Do not run `ops/nats/provision.sh` again for this. For a user that exists, its
-`nsc add user` step fails, the script ignores the failure, and it issues credentials with the old
-permissions. Edit the existing user instead, so that it gets only the new grant:
+**Remediation.** You do not need a run of `ops/nats/provision.sh` for this. Edit the existing user,
+so that it gets only the new grant. (Since SMA-1175 a run of the script also adds the grants of
+`gateway-consumer`.)
 
 The file holds the user's private NKEY seed. Set `umask 077` before you write it, as
 `ops/nats/provision.sh` does. Set `OUT_DIR` to the directory for the new file. The default of the
@@ -453,3 +453,49 @@ rules apply also to a Redis that only this lane uses:
   use its value.
 - Plan memory for a full backlog of `stream_max_len` records (100000 by default): about 80 MB of typical
   records, and about 360 MB of records at the field limits. Redis needs more for its own structures.
+
+## 12. The route change event of the external agents (SMA-1175)
+
+The agent host publishes `agents.route.changed` with the identity `agent-host-consumer`. The gateway
+subscribes to it with the identity `gateway-consumer`. Both are in the account `PAIGASUS_IAM`
+([`permissions.md`](../../ops/nats/permissions.md) §3.2).
+
+**The order of an upgrade.**
+
+1. The new grants and credentials.
+2. The agent host (with the egress sidecar).
+3. The gateway.
+
+**The grants of users that exist.** A run of `ops/nats/provision.sh` adds them: it runs
+`nsc edit user` for `gateway-consumer` and for `agent-host-consumer`. To add them by hand, run these
+commands from the repository root. `OUT_DIR` and `umask 077` are as in §9. Nobody has run
+these commands against `nsc` yet, and nobody has run the script with these grants.
+
+```bash
+OUT_DIR="${OUT_DIR:-ops/nats/out}"
+umask 077
+mkdir -p "$OUT_DIR"
+nsc edit user --account PAIGASUS_IAM --name agent-host-consumer --allow-pub 'agents.route.changed'
+nsc edit user --account PAIGASUS_IAM --name gateway-consumer --allow-sub 'agents.route.changed'
+for name in agent-host-consumer gateway-consumer; do
+  nsc generate creds --account PAIGASUS_IAM --name "$name" > "$OUT_DIR/$name.creds"
+  chmod 600 "$OUT_DIR/$name.creds"
+done
+```
+
+Deploy the new `agent-host-consumer.creds` with the agent host and the new `gateway-consumer.creds`
+with the gateway. A connection holds the permissions of its user JWT from the time of the connect, so
+restart each service after its new file is in place.
+
+**A grant is missing.** No write fails and no request fails. The gateway finds each change at its
+next pull, at most 30 s later. The signs are:
+
+- The agent host has no publish grant: its log has `the NATS server reported an error`. The counter
+  `agent_host_agent_route_events_total` still counts `published`, because that result means that the
+  host handed the event to the NATS client.
+- The gateway has no subscribe grant: the server refuses the subscription and reports the error on
+  the connection. No event arrives.
+
+A deployment where the agent host has no `[nats]` section, or the gateway has no `[iam_events.nats]`
+section, has no event. It does not need these grants. The times with and without the event are in
+[`RUNBOOK-external-agents.md` section 7](RUNBOOK-external-agents.md#how-a-change-reaches-the-gateway).

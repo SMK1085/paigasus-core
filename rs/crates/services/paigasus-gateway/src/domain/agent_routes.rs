@@ -173,9 +173,17 @@ impl OrgAgentRoutes {
 /// Why the routes of an organization could not be read. No text holds a credential or an address.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum AgentSourceError {
-    /// The agent host could not be reached, or it refused or failed the call.
+    /// The link to the agent host does not work, so each call fails: no connection, the agent host is not ready, or
+    /// it refuses the credential. The agent host can also give these codes for one organization only.
     #[error("the agent host is unavailable: {0}")]
     Unavailable(String),
+    /// The agent host failed this call, or the gateway could not take the answer. A call for a different
+    /// organization can work. The text is the name of the gRPC code.
+    #[error("the agent host failed the call: {0}")]
+    Rejected(&'static str),
+    /// The agent host gave no answer in the time limit of the link. It can be slow for one organization only.
+    #[error("the agent host gave no answer in time")]
+    Timeout,
     /// The name of the agent host did not resolve yet, so the gateway made no call.
     #[error("the name of the agent host did not resolve yet")]
     Unresolved,
@@ -187,10 +195,54 @@ pub enum AgentSourceError {
     Unsupported,
 }
 
-/// Supplies the routes of the external agents of one organization.
+/// The routes of one organization, with the place of the answer in the change numbers of the agent host
+/// (SMA-1175).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OrgRouteLoad {
+    pub routes: OrgAgentRoutes,
+    /// An empty `epoch`: the agent host has no change numbers.
+    pub epoch: String,
+    /// The head number of the snapshot of this answer.
+    pub as_of_seq: i64,
+}
+
+/// A place in the change feed: the numbers of two epochs do not compare.
+#[derive(Clone, PartialEq, Eq)]
+pub struct RouteCursor {
+    pub epoch: String,
+    pub seq: i64,
+}
+
+/// One organization whose routes changed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OrgRouteChange {
+    pub org: Uuid,
+    pub seq: i64,
+    /// The number of the last change of a route. 0: the routes of the org have no change with a number.
+    pub route_seq: i64,
+}
+
+/// One page of the change feed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RouteChanges {
+    pub epoch: String,
+    /// The number of the cursor for the next call.
+    pub next_seq: i64,
+    /// In the order of `seq`.
+    pub changes: Vec<OrgRouteChange>,
+    /// `false`: more changes exist, so call again now.
+    pub complete: bool,
+    /// The cursor did not fit the numbers of the agent host. The page has no changes.
+    pub reset: bool,
+}
+
+/// Supplies the routes of the external agents and the changes of those routes.
 #[async_trait]
 pub trait AgentRouteSource: Send + Sync {
-    async fn routes(&self, org: Uuid) -> Result<OrgAgentRoutes, AgentSourceError>;
+    /// The routes of `org`.
+    async fn routes(&self, org: Uuid) -> Result<OrgRouteLoad, AgentSourceError>;
+    /// The organizations whose routes changed after `cursor`. `None`: the caller has no cursor yet.
+    async fn changes(&self, cursor: Option<&RouteCursor>) -> Result<RouteChanges, AgentSourceError>;
 }
 
 #[cfg(test)]

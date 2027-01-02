@@ -447,8 +447,10 @@
 
 # SMA-1063: the external agents (ADR-0034). Off by default; with enabled = false the gateway opens no
 # connection to the agent host. The gateway reads the agents of an org from the agent host and keeps
-# them for 30 s. When the agent host is down, it uses them for 300 s at most. The agent host can be down
-# when the gateway starts, and /readyz does not depend on it. A misspelt key fails at start.
+# them in memory. Each 30 s it asks which orgs changed. With [iam_events.nats], an event of the agent host
+# makes a change faster (SMA-1175). When the agent host is down, the gateway uses the agents in memory for
+# 300 s at most. The agent host can be down when the gateway starts, and /readyz does not depend on it. A
+# misspelt key fails at start.
 # [agents]
 # enabled              = false     # env GATEWAY_AGENTS__ENABLED
 # The key of the thread id binding: a file with exactly 32 raw bytes. Required with enabled = true.

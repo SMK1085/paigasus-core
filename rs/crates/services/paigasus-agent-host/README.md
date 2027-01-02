@@ -950,6 +950,15 @@ For each agent that it leaves out, the host logs a warning and adds 1 to
 `agent_host_agent_routes_skipped_total`. A route with a credential holds the sealed blob and its
 generation. The host cannot open the blob.
 
+**Route changes for the gateway.** The gRPC call `ListAgentRouteChanges` of the same service returns the
+organizations whose routes changed after a cursor, over all organizations (SMA-1175). It has no REST route and
+needs the same IAM action at Root. One answer has at most 5000 organizations. A gateway calls it each 30 s and
+then loads only these organizations. With a `[nats]` section, the host also publishes the event
+`agents.route.changed` after each write. A credential report of a gateway that changes the stored credential
+result counts as such a write: it gets a change number, it is in the answer of this call, and it has its event. It
+ends no stream of a gateway. The event is a hint: a lost one costs only time. The times and the limits
+are in `docs/ops/RUNBOOK-external-agents.md`, section 7.
+
 **Probe work for the gateway.** The same service has two more gRPC calls (SMA-1047). They have no REST
 route. Each one needs the IAM action `ReportAgentObservations` at Root, which the role `agent_gateway`
 holds. The calls work over all organizations, and the scope of the API key is not a rule for them.
@@ -1008,8 +1017,9 @@ one, and no field says nothing. In gRPC, the fields are `new_credential` and `re
 | yes or no | no, but the request holds a `url` | new credential or remove | The host sets or removes the credential. |
 | yes or no | the request holds no `url` | new credential or remove | Refused with `invalid-agent-field` for the field `credential`. Use `PUT` or `DELETE` on the credential route. |
 
-**A write reaches the gateway with a delay.** The gateway uses the new state at the latest after 30 s.
-When it cannot load the routes, it uses the old state for at most 300 s. Then it answers 503
+**A write reaches the gateway with a delay.** The gateway uses the new state in about 1 s when the
+route change event arrives, and in a little more than 30 s without it. When it cannot load the routes, it
+uses the old state for at most 300 s. Then it answers 503
 (`agent-registry-unavailable`) until a load is successful. While it uses the old state, it can call the
 agent with the state before the write. So keep an old credential valid at the agent for 300 s after the
 write.
@@ -1041,6 +1051,35 @@ boot runs the migrations first. The migrator reads `agent_host_migrations` befor
 anything, and it stops with an error for each row that has no migration in the binary. So a
 rollback past a migration always needs a manual step.
 
+#### m0019: the change numbers of the external agent routes
+
+Migration `m0019_create_agent_route_feed` adds two tables. `agent_route_head` has one row with the last
+change number and the epoch of the numbers. `agent_route_org` has one row for each organization whose
+external agents changed after the migration. Each write that adds a row to `agent_change` takes the next
+number. The host and the egress-proxy sidecar of this release need the migration. An old binary that
+RESTARTS after m0019 does not start, because it does not know the migration.
+
+**Upgrade order.** Deploy the new agent host first. Its boot applies the migration. Deploy the new
+egress-proxy sidecar after the host, or together with it: the sidecar waits for m0019, because it is the
+last migration. Replace all replicas. An old replica that still runs gives its writes no number.
+
+**Rollback.** The old binary does not run `down`. Do these steps in this order:
+
+1. Stop every pod of the new version and the egress-proxy sidecar first.
+2. Run the block below. The block loses the change numbers. It loses no value that an admin set. A
+   later upgrade makes a new epoch, so no reader uses an old number with the new tables.
+
+The sidecar of the m0018 release waits for `m0018_add_agent_probe_work`, and it starts after step 2.
+
+```sql
+BEGIN;
+DROP TABLE agent_route_org, agent_route_head;
+DELETE FROM agent_host_migrations WHERE version = 'm0019_create_agent_route_feed';
+COMMIT;
+```
+
+The test `the_manual_rollback_of_m0019_in_the_readme_works` in `tests/schema_pg.rs` runs this block.
+
 #### m0018: the probe work of the external agents
 
 Migration `m0018_add_agent_probe_work` adds five columns to `agent_observation`: `credential_result`,
@@ -1049,6 +1088,8 @@ the credential result and the schedule of the health probes of each external age
 active external agent is due at once. An archived one is never due. The host and the egress-proxy
 sidecar of this release need the migration. An old binary that RESTARTS after m0018 does not start,
 because it does not know the migration.
+
+If m0019 is applied, first run its block (`#### m0019`, above).
 
 **Rollback.** The old binary does not run `down`. Do these steps in this order:
 
@@ -1075,7 +1116,8 @@ credential. Each existing external agent has no credential and the generation 0.
 egress-proxy sidecar of this release need the migration. An old binary that RESTARTS after m0017
 does not start, because it does not know the migration.
 
-If m0018 is applied, first run its block (`#### m0018`, above).
+If m0019 is applied, first run its block (`#### m0019`, above). Then, if m0018 is applied, run its
+block (`#### m0018`, above).
 
 **Rollback.** The old binary does not run `down`. Do these steps in this order:
 
@@ -1116,8 +1158,8 @@ An old binary that still runs does not know the kind. It shows an external agent
 no model. So replace all replicas before you register the first external agent. An old binary that
 RESTARTS after m0016 does not start, because it does not know the migration.
 
-If m0018 is applied, first run its block (`#### m0018`, above). Then, if m0017 is applied, run its
-block (`#### m0017`, above).
+If m0019 is applied, first run its block (`#### m0019`, above). Then, if m0018 is applied, run its
+block (`#### m0018`, above). Then, if m0017 is applied, run its block (`#### m0017`, above).
 
 **Rollback.** The old binary does not run `down`. Do these steps in this order:
 
@@ -1156,9 +1198,10 @@ and the runbook: run m0015 before an agent definition lists a timer tool. Replac
 before an operator pauses a timer. The runbook `docs/ops/RUNBOOK-agent-host.md`, section "Upgrade
 order for migration m0015", gives the steps.
 
-If m0018 is applied, first run its block (`#### m0018`, above). Then, if m0017 is applied, run its
-block (`#### m0017`, above). Then, if m0016 is applied, run its block (`#### m0016`, above). Do not
-run the block of a migration that is not applied: it fails.
+If m0019 is applied, first run its block (`#### m0019`, above). Then, if m0018 is applied, run its
+block (`#### m0018`, above). Then, if m0017 is applied, run its block (`#### m0017`, above). Then, if
+m0016 is applied, run its block (`#### m0016`, above). Do not run the block of a migration that is not
+applied: it fails.
 
 **Rollback.** The old binary does not run `down`. Do these steps in this order:
 
@@ -2481,9 +2524,9 @@ each replica reports the same value. A dashboard must use `max()`, not `sum()`. 
 1. Deploy IAM, and the gateway that maps the `APPROVAL` basis of a decision record. This IAM
    must return `authorized_party` (SMA-954). An older IAM returns none, and every approval is 403.
 2. Deploy the agent host with no `[approvals]` section. The boot runs all migrations.
-   The egress sidecar waits for the last one, `m0018_add_agent_probe_work`. Deploy the host first,
+   The egress sidecar waits for the last one, `m0019_create_agent_route_feed`. Deploy the host first,
    and the sidecar after it or together with it (see the runbook, "Upgrade order for migration
-   m0014" and the four sections after it).
+   m0014" and the five sections after it).
 3. Deploy the gateway-console confirmation page of the second release (PR 2). Set `grpc_addr` and
    point `PAIGASUS_AGENTS_GRPC_URL` of gateway-console at it. The host serves
    `ApprovalService` only when `[approvals]` is on. First check the console env. It must hold

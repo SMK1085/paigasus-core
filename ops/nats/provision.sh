@@ -76,8 +76,9 @@ add_user() {
   # so a user that already exists is not a failure.
   nsc add user --account PAIGASUS_IAM --name "$name" "${args[@]}" 2>/dev/null || echo "user $name already exists"
   # `nsc add user` fails for a user that exists, so that user keeps its old grants. With `edit`, add the
-  # grants now. SMA-793 gave `agent-host-consumer` the subscribe grant `iam.agent_policy.>`. `nsc edit
-  # user` only adds grants and is idempotent.
+  # grants now. SMA-793 gave `agent-host-consumer` the subscribe grant `iam.agent_policy.>`. SMA-1175
+  # gave it the publish grant `agents.route.changed`, and gave `gateway-consumer` the subscribe grant
+  # for the same subject. `nsc edit user` only adds grants and is idempotent.
   if [ "$edit" = "edit" ]; then
     nsc edit user --account PAIGASUS_IAM --name "$name" "${args[@]}"
   fi
@@ -86,7 +87,7 @@ add_user() {
 }
 
 add_user iam-publisher    PUBLISHER_PUB   PUBLISHER_SUB
-add_user gateway-consumer CONSUMER_PUB    CONSUMER_SUB
+add_user gateway-consumer CONSUMER_PUB    CONSUMER_SUB edit
 add_user agent-host-consumer AGENT_HOST_CONSUMER_PUB AGENT_HOST_CONSUMER_SUB edit
 add_user iam-provisioner  PROVISIONER_PUB PROVISIONER_SUB
 

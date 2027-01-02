@@ -641,8 +641,11 @@ ALLOW_OVER_APPROXIMATION = {
     ),
     # SMA-793 Task 13: the gateway half of the screen contract test reads the request and response
     # fixtures of the agent host (`tests/fixtures/agent_screen/`, not `src/`) with `include_str!`.
+    # SMA-1175: the gateway_route_feed_pg test includes `tests/support/stub_iam.rs` of the agent host
+    # as a module, with `#[path]`.
     ("paigasus-gateway-rs", "rs/crates/services/paigasus-agent-host"): (
-        "the agent_screen_contract test reads the agent host agent_screen fixtures with include_str!"
+        "the agent_screen_contract test reads the agent host agent_screen fixtures with include_str!, "
+        "and the gateway_route_feed_pg test includes the agent host tests/support/stub_iam.rs with #[path]"
     ),
 }
 

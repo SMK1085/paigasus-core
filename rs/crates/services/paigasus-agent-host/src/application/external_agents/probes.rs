@@ -80,7 +80,8 @@ impl AgentRoutes {
     }
 
     /// Store the entries in their order. Each entry is its own transaction. So after a store error,
-    /// the entries before it stay stored.
+    /// the entries before it stay stored. A credential report that changed the stored result gives the
+    /// route event of its change number (SMA-1175).
     pub async fn report_observations(&self, caller: &Caller, reports: Vec<ObservationReport>) -> Result<ReportCounts, AdminError> {
         authorize_root(self.iam.as_ref(), caller, REPORT_AGENT_OBSERVATIONS_ACTION).await?;
         if reports.len() > MAX_REPORTS {
@@ -90,7 +91,13 @@ impl AgentRoutes {
         for report in &reports {
             let (kind, applied) = match report {
                 ObservationReport::Health(Some(report)) => (Some(HEALTH), self.registry.report_health(report).await?),
-                ObservationReport::Credential(Some(report)) => (Some(CREDENTIAL), self.registry.report_credential(report).await?),
+                ObservationReport::Credential(Some(report)) => {
+                    let stored = self.registry.report_credential(report).await?;
+                    if let Some(stamp) = &stored.stamp {
+                        self.events.route_changed(stamp);
+                    }
+                    (Some(CREDENTIAL), stored.applied)
+                }
                 ObservationReport::Health(None) => (Some(HEALTH), false),
                 ObservationReport::Credential(None) => (Some(CREDENTIAL), false),
                 ObservationReport::Unknown => (None, false),

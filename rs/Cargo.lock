@@ -3894,8 +3894,12 @@ dependencies = [
  "figment",
  "futures",
  "hmac",
+ "jiff 1.1.1",
  "metrics",
  "metrics-util",
+ "paigasus-agent-host",
+ "paigasus-agent-host-core",
+ "paigasus-cloudevents",
  "paigasus-gateway-core",
  "paigasus-helikon-core",
  "paigasus-helikon-runtime-agentcore",
@@ -4331,7 +4335,7 @@ dependencies = [
 
 [[package]]
 name = "paigasus-proto"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "paigasus-proto-derive",
  "prost",
@@ -4343,7 +4347,7 @@ dependencies = [
 
 [[package]]
 name = "paigasus-proto-derive"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "proc-macro2",
  "quote",

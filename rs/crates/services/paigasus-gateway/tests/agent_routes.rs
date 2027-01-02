@@ -17,10 +17,10 @@ use axum::http::StatusCode;
 use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD_NO_PAD, URL_SAFE_NO_PAD};
 use futures::future::BoxFuture;
-use paigasus_gateway::adapters::agent_host::AGENT_ROUTES_DECODE_LIMIT;
+use paigasus_gateway::adapters::agent_host::{AGENT_ROUTES_DECODE_LIMIT, AgentHostAddress, GrpcAgentRouteSource, LinkCredential, LookupRules};
 use paigasus_gateway::application::agent_routes::AgentRegistryUnavailable;
 use paigasus_gateway::config::GatewayConfig;
-use paigasus_gateway::domain::agent_routes::EntryPath;
+use paigasus_gateway::domain::agent_routes::{AgentRouteSource, AgentSourceError, EntryPath, OrgRouteChange, RouteChanges, RouteCursor};
 use paigasus_gateway::runtime::{AgentRuntime, build_agents};
 use paigasus_net_guard::{Lookup, SystemLookup};
 use paigasus_proto::paigasus::agents::v1 as pb;
@@ -31,6 +31,7 @@ use support::gateway_process::{Gateway, ORG, closed_addr, fake_iam, upstream};
 use support::model_iam::{FakeModelIam, TEST_PRIVATE_KEY, org_prn};
 use tempfile::TempDir;
 use tokio::sync::watch;
+use tonic::transport::Channel;
 use uuid::Uuid;
 
 const IAM_KEY: &str = "canary-iam-credential-51f0";
@@ -148,6 +149,85 @@ async fn the_first_lookup_loads_the_routes_with_the_credential_of_the_link_and_t
     assert_eq!(calls[0].authorization.as_deref(), Some(format!("Bearer {AGENT_KEY}").as_str()));
 }
 
+/// The source alone, over a real connection to `host`, with its name resolved.
+async fn source_of(dir: &Path, host: &FakeAgentHost) -> GrpcAgentRouteSource {
+    let file = dir.join("agent-key");
+    std::fs::write(&file, format!("{AGENT_KEY}\n")).expect("write");
+    let channel = Channel::from_shared(format!("http://{}", host.addr)).expect("an address").connect_lazy();
+    let address = Arc::new(AgentHostAddress::new(host.addr.ip().to_string(), host.addr.port(), Arc::new(SystemLookup)));
+    address.resolve(LookupRules::default()).await;
+    GrpcAgentRouteSource::new(channel, LinkCredential { file, iam_file: None }, Duration::from_secs(3), address)
+}
+
+#[tokio::test]
+async fn the_changes_call_sends_the_cursor_and_the_credential_of_the_link() {
+    let host = FakeAgentHost::start().await;
+    host.serve_changes(pb::ListAgentRouteChangesResponse {
+        epoch: "e1".to_owned(),
+        next_seq: 9,
+        changes: vec![pb::AgentRouteOrgChange {
+            org_prn: org_prn(ORG),
+            seq: 9,
+            route_seq: 0,
+        }],
+        complete: true,
+        reset: false,
+    });
+    let dir = TempDir::new().expect("a directory");
+    let source = source_of(dir.path(), &host).await;
+    let cursor = RouteCursor { epoch: "e1".to_owned(), seq: 7 };
+    let found = source.changes(Some(&cursor)).await.expect("changes");
+    assert_eq!(
+        found,
+        RouteChanges {
+            epoch: "e1".to_owned(),
+            next_seq: 9,
+            changes: vec![OrgRouteChange { org: ORG, seq: 9, route_seq: 0 }],
+            complete: true,
+            reset: false,
+        }
+    );
+    // With no cursor, the request has an empty epoch and the number 0.
+    host.serve_changes(pb::ListAgentRouteChangesResponse {
+        epoch: "e1".to_owned(),
+        next_seq: 9,
+        changes: Vec::new(),
+        complete: true,
+        reset: true,
+    });
+    assert!(source.changes(None).await.expect("a reset").reset);
+    let calls = host.changes_calls();
+    assert_eq!(calls.len(), 2, "{calls:?}");
+    assert_eq!((calls[0].epoch.as_str(), calls[0].after_seq), ("e1", 7));
+    assert_eq!((calls[1].epoch.as_str(), calls[1].after_seq), ("", 0));
+    assert_eq!(calls[0].authorization.as_deref(), Some(format!("Bearer {AGENT_KEY}").as_str()));
+    assert!(host.calls().is_empty(), "no routes call");
+}
+
+#[tokio::test]
+async fn an_agent_host_without_the_changes_call_gives_unsupported() {
+    let host = FakeAgentHost::start().await;
+    let dir = TempDir::new().expect("a directory");
+    let source = source_of(dir.path(), &host).await;
+    assert_eq!(source.changes(None).await, Err(AgentSourceError::Unsupported));
+    assert_eq!(host.changes_calls().len(), 1);
+}
+
+#[tokio::test]
+async fn the_routes_answer_carries_the_epoch_and_the_number() {
+    let host = FakeAgentHost::start().await;
+    host.serve(vec![route(ORG, "bot")]);
+    let dir = TempDir::new().expect("a directory");
+    let source = source_of(dir.path(), &host).await;
+    // An old agent host sends no epoch. That answer is valid.
+    let old = source.routes(ORG).await.expect("routes");
+    assert_eq!((old.epoch.as_str(), old.as_of_seq), ("", 0));
+    host.number_routes("e1", 42);
+    let new = source.routes(ORG).await.expect("routes");
+    assert_eq!((new.epoch.as_str(), new.as_of_seq), ("e1", 42));
+    assert!(new.routes.get("bot").is_some());
+}
+
 /// The agent host has no pages. So 500 routes with the longest values and blobs are one answer, and it
 /// is larger than the tonic default of 4 MiB (SMA-1045). The source decodes up to
 /// `AGENT_ROUTES_DECODE_LIMIT`.
@@ -172,7 +252,7 @@ async fn an_answer_with_500_routes_of_the_maximum_size_decodes() {
         .collect();
     let last = routes[499].label.clone();
     assert_eq!((routes[499].agent_prn.len(), last.len(), routes[499].url.len()), (95, 64, 2048));
-    let answer = pb::ListAgentRoutesResponse { routes };
+    let answer = pb::ListAgentRoutesResponse { routes, ..Default::default() };
     // The number in the comment of `AGENT_ROUTES_DECODE_LIMIT`.
     assert_eq!(answer.encoded_len(), 4_228_000);
     assert!(answer.encoded_len() > 4 * 1024 * 1024, "{}", answer.encoded_len());
@@ -240,6 +320,43 @@ async fn no_log_line_holds_the_credential_or_the_text_of_the_agent_host() {
     let ours: Vec<&str> = text.lines().filter(|l| l.contains("paigasus_gateway")).collect();
     assert!(!ours.is_empty() && ours.iter().all(|l| !l.contains(AGENT_KEY)), "{ours:?}");
     assert!(!format!("{:?}", running.agents.routes.org(ORG).await).contains(AGENT_KEY));
+}
+
+/// The link has a time limit of its own. Its end is a timeout, not a link that is down: the two have different
+/// effects on the reload queue of the cache.
+#[tokio::test]
+async fn a_routes_call_that_hangs_gives_a_timeout() {
+    let host = FakeAgentHost::start().await;
+    host.hang();
+    let dir = TempDir::new().expect("a directory");
+    assert_eq!(source_of(dir.path(), &host).await.routes(ORG).await, Err(AgentSourceError::Timeout));
+}
+
+/// A failure of the link stops all reloads of the cache for a time. A failure of one call must not do that.
+#[tokio::test]
+async fn a_failed_call_is_not_a_failure_of_the_link() {
+    use tonic::Code;
+    let host = FakeAgentHost::start().await;
+    let dir = TempDir::new().expect("a directory");
+    let source = source_of(dir.path(), &host).await;
+    let link = |code: Code| AgentSourceError::Unavailable(format!("agent host {code:?}"));
+    for (code, want) in [
+        (Code::Internal, AgentSourceError::Rejected("Internal error")),
+        (Code::ResourceExhausted, AgentSourceError::Rejected(Code::ResourceExhausted.description())),
+        (Code::Unavailable, link(Code::Unavailable)),
+        (Code::Unauthenticated, link(Code::Unauthenticated)),
+        (Code::PermissionDenied, link(Code::PermissionDenied)),
+    ] {
+        let status = tonic::Status::new(code, "a text of the peer");
+        host.fail_with(status.clone());
+        host.fail_changes_with(status);
+        let (routes, changes) = (source.routes(ORG).await.unwrap_err(), source.changes(None).await.unwrap_err());
+        assert!(!format!("{routes} {routes:?}").contains("peer"), "{routes:?}");
+        assert_eq!((&routes, &changes), (&want, &want), "{code:?}");
+    }
+    // No connection.
+    host.stop().await;
+    assert!(matches!(source.routes(ORG).await, Err(AgentSourceError::Unavailable(_))));
 }
 
 #[tokio::test]

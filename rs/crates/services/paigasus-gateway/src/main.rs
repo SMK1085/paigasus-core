@@ -20,6 +20,7 @@ use paigasus_gateway::adapters::iam::{IamClient, TenancyNodes};
 use paigasus_gateway::adapters::limits::build_limits;
 use paigasus_gateway::adapters::usage_store::StoreTaskTimes;
 use paigasus_gateway::application::agent_credential::SealedAgentOpener;
+use paigasus_gateway::application::agent_routes::RouteEventTarget;
 use paigasus_gateway::application::model_routes::{FanOut, ModelRouteObserver, SealedResolver, SecretResolver};
 use paigasus_gateway::application::tool_policy::Invalidate;
 use paigasus_gateway::application::usage_fanout::UsageQueueSettings;
@@ -419,11 +420,18 @@ async fn serve() -> anyhow::Result<()> {
     // `[iam_events.nats]` table (or the deprecated `[tool_policy.nats]`), also the NATS invalidation
     // subscription. SMA-986: it flushes the model route cache too, and it starts with the tool policy
     // off. A broker that is down does not stop the boot; the client connects in the background.
+    // SMA-1175: with `[agents] enabled = true`, the same client also subscribes to the route change
+    // events for the agent route cache.
     let mut targets: Vec<Arc<dyn Invalidate>> = vec![Arc::clone(&model_routes) as Arc<dyn Invalidate>];
     if let Some((cache, _)) = &tool_policy {
         targets.push(Arc::clone(cache) as Arc<dyn Invalidate>);
     }
-    if let Some(events) = runtime::build_policy_events(&config, Arc::new(FanOut(targets))).await? {
+    let route_target = agents.as_ref().map(|a| Arc::clone(&a.routes) as Arc<dyn RouteEventTarget>);
+    let (policy_events, route_events) = runtime::build_iam_events(&config, Arc::new(FanOut(targets)), route_target).await?;
+    if let Some(events) = policy_events {
+        servers.spawn(events.run(rx.clone()));
+    }
+    if let Some(events) = route_events {
         servers.spawn(events.run(rx.clone()));
     }
     if let Some((cache, _)) = tool_policy {
@@ -480,9 +488,9 @@ async fn serve() -> anyhow::Result<()> {
     runtime::supervise(servers, shutdown_signal(), tx, limits.charge_tasks, history.tasks, lanes, usage_tasks).await
 }
 
-/// Registers `# HELP`/`# TYPE` exposition text for the 83 metric families listed below (SMA-755 counted
-/// them; the number is a plain count, not a gate). `paigasus-gateway` emits them (spec §4.1 and later), via the `names::` consts so this can't drift from `names::ALL`. Mirrors
-/// the meanings documented in `docs/ops/RUNBOOK-observability.md` §2.3.
+/// Registers `# HELP`/`# TYPE` exposition text for the metric families that `paigasus-gateway` emits
+/// (spec §4.1 and later), via the `names::` consts so this can't drift from `names::ALL`. Mirrors the
+/// meanings documented in `docs/ops/RUNBOOK-observability.md` §2.3.
 fn describe_gateway_metrics() {
     use metrics::{describe_counter, describe_gauge, describe_histogram};
 
@@ -612,7 +620,23 @@ fn describe_gateway_metrics() {
     );
     describe_gauge!(
         names::GATEWAY_AGENT_ROUTES_OLDEST_ENTRY_AGE_SECONDS,
-        "Age in seconds of the oldest agent route entry in the cache, set after each refresh pass; the gateway serves an entry below 300 s (SMA-1063)."
+        "Largest time in seconds since the gateway knew that an agent route entry was current, set after each read of the change feed; the gateway serves an entry below 300 s (SMA-1063, SMA-1175)."
+    );
+    describe_counter!(
+        names::GATEWAY_AGENT_ROUTE_PULLS_TOTAL,
+        "Reads of the change feed of the agent routes, labeled by result (ok, reset, stale, unavailable, unresolved, unsupported, decode, timeout) (SMA-1175)."
+    );
+    describe_gauge!(
+        names::GATEWAY_AGENT_ROUTES_VERIFIED_AGE_SECONDS,
+        "Age in seconds of the last complete read of the change feed of the agent routes (SMA-1175)."
+    );
+    describe_gauge!(
+        names::GATEWAY_AGENT_ROUTES_BEHIND,
+        "Organizations in the agent route cache that wait for a reload, labeled by kind (route, polled, reseal) (SMA-1175)."
+    );
+    describe_counter!(
+        names::GATEWAY_AGENT_ROUTE_EVENTS_TOTAL,
+        "Route change events of the agent host that the gateway read, labeled by result (applied, ignored, invalid) (SMA-1175)."
     );
     describe_counter!(
         names::GATEWAY_AGENT_RUNS_TOTAL,

@@ -12,12 +12,12 @@ use std::time::Duration;
 use paigasus_agent_host::adapters::persistence::external_agents::{PgExternalAgentRegistry, READ_CLAIMED_SQL};
 use paigasus_agent_host_core::external_agent::{
     ClaimedProbe, CredentialChange, CredentialReport, CredentialResult, ExternalAgentPatch, ExternalAgentProtocol, HealthReport, HealthResult, NewCredential, Observation, ProbeClaim, ProbeFailure,
-    ProbeTiming, Reachability,
+    ProbeTiming, Reachability, StoredCredentialReport,
 };
 use paigasus_agent_host_core::ids::AgentId;
 use paigasus_agent_host_core::ports::ExternalAgentRegistry;
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, Statement, TransactionTrait};
-use support::external::{URL, blob, external_fields, key_author, observation_state, register};
+use support::external::{URL, blob, external_fields, key_author, observation_state, register, wait_for_lock_waits};
 use support::inbox::{migrated_postgres, own_migrated_postgres};
 use support::scalar_i64;
 use uuid::Uuid;
@@ -71,7 +71,7 @@ async fn report_credential(db: &DatabaseConnection, agent: &AgentId, route_gener
         route_generation,
         accepted,
     };
-    PgExternalAgentRegistry::new(db.clone()).report_credential(&report).await.expect("report")
+    PgExternalAgentRegistry::new(db.clone()).report_credential(&report).await.expect("report").applied
 }
 
 /// The stored observation.
@@ -103,19 +103,6 @@ async fn due_us(db: &DatabaseConnection, agent: &AgentId) -> i64 {
 /// The clock of the database in epoch microseconds.
 async fn clock_us(db: &DatabaseConnection) -> i64 {
     scalar_i64(db, "SELECT (EXTRACT(EPOCH FROM clock_timestamp()) * 1000000)::bigint AS n").await
-}
-
-/// Wait until `n` sessions of this database wait for a lock. It panics after 10 s.
-async fn wait_for_lock_waits(db: &DatabaseConnection, n: i64) {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-    loop {
-        let waiting = scalar_i64(db, "SELECT count(*)::bigint AS n FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND datname = current_database()").await;
-        if waiting == n {
-            return;
-        }
-        assert!(tokio::time::Instant::now() < deadline, "{waiting} sessions wait for a lock, not {n}");
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
 }
 
 #[tokio::test]
@@ -508,7 +495,7 @@ async fn a_health_report_that_waits_for_a_new_credential_is_not_stored() {
     wait_for_lock_waits(&db, 2).await;
 
     holder.commit().await.expect("release");
-    assert_eq!(write.await.expect("the task").expect("the write").route_generation, 2);
+    assert_eq!(write.await.expect("the task").expect("the write").record.route_generation, 2);
     assert_eq!(late.await.expect("the task"), Ok(false));
     // Not checked, due now, and no open claim.
     assert_eq!(observation_state(&db, &id).await, "not_checked not_known false true false false 1");
@@ -564,7 +551,7 @@ async fn a_credential_report_with_an_old_generation_changes_nothing() {
         assert_eq!(observation(&db, &id).await, before, "{generation}");
     }
 
-    let archived = PgExternalAgentRegistry::new(db.clone()).archive(&id, &key_author()).await.expect("archive");
+    let archived = PgExternalAgentRegistry::new(db.clone()).archive(&id, &key_author()).await.expect("archive").record;
     assert_eq!(archived.route_generation, 1, "only the archive refuses the next report");
     assert!(!report_credential(&db, &id, 1, false).await);
     assert_eq!(observation(&db, &id).await, archived.observation);
@@ -578,7 +565,8 @@ async fn a_refused_report_that_waits_for_a_new_credential_is_ignored() {
     let made = PgExternalAgentRegistry::new(db.clone())
         .register(&id, "a", &external_fields(), Some(&blob(1)), 50, &key_author())
         .await
-        .expect("register");
+        .expect("register")
+        .record;
     assert_eq!((made.version, made.route_generation), (1, 1));
 
     let holder = db.begin().await.expect("begin");
@@ -606,8 +594,8 @@ async fn a_refused_report_that_waits_for_a_new_credential_is_ignored() {
     wait_for_lock_waits(&db, 2).await;
 
     holder.commit().await.expect("release");
-    assert_eq!(write.await.expect("the task").expect("the write").route_generation, 2);
-    assert_eq!(late.await.expect("the task"), Ok(false));
+    assert_eq!(write.await.expect("the task").expect("the write").record.route_generation, 2);
+    assert_eq!(late.await.expect("the task"), Ok(StoredCredentialReport { applied: false, stamp: None }));
     let after = observation(&db, &id).await;
     assert_eq!((after.credential_result, after.credential_checked_at), (CredentialResult::NotKnown, None));
 }

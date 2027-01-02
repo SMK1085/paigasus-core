@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! The route source over `AgentRouteService.ListAgentRoutes` of the agent host.
+//! The route source over `AgentRouteService` of the agent host: `ListAgentRoutes` and
+//! `ListAgentRouteChanges` (SMA-1175).
 //!
 //! The credential of this link is a key of its own (`agents.host.service_credential_file`), not the IAM
 //! credential of the gateway. The file is read for each call, so a rotation needs no restart. The key is
@@ -23,7 +24,9 @@ use uuid::Uuid;
 use super::AgentHostAddress;
 use super::link::AgentLink;
 use crate::adapters::policy_source::iam::read_service_bearer;
-use crate::domain::agent_routes::{AgentProtocol, AgentRoute, AgentRouteSource, AgentSourceError, CredentialResult, EntryPath, OrgAgentRoutes, SealedAgentCredential};
+use crate::domain::agent_routes::{
+    AgentProtocol, AgentRoute, AgentRouteSource, AgentSourceError, CredentialResult, EntryPath, OrgAgentRoutes, OrgRouteChange, OrgRouteLoad, RouteChanges, RouteCursor, SealedAgentCredential,
+};
 use crate::domain::model_routes::SealedSecret;
 
 /// The largest `ListAgentRoutes` answer that the gateway decodes: 8 MiB. The answer has no pages, and
@@ -82,7 +85,7 @@ impl GrpcAgentRouteSource {
 
 #[async_trait]
 impl AgentRouteSource for GrpcAgentRouteSource {
-    async fn routes(&self, org: Uuid) -> Result<OrgAgentRoutes, AgentSourceError> {
+    async fn routes(&self, org: Uuid) -> Result<OrgRouteLoad, AgentSourceError> {
         let request = self
             .link
             .request(pb::ListAgentRoutesRequest {
@@ -95,12 +98,61 @@ impl AgentRouteSource for GrpcAgentRouteSource {
         let answer = self.link.answer(client.list_agent_routes(request)).await?;
         routes_from_response(org, answer)
     }
+
+    async fn changes(&self, cursor: Option<&RouteCursor>) -> Result<RouteChanges, AgentSourceError> {
+        // An empty epoch and the number 0: no cursor.
+        let request = self
+            .link
+            .request(pb::ListAgentRouteChangesRequest {
+                epoch: cursor.map(|c| c.epoch.clone()).unwrap_or_default(),
+                after_seq: cursor.map_or(0, |c| c.seq),
+            })
+            .await?;
+        let mut client = self.client.clone();
+        let answer = self.link.answer(client.list_agent_route_changes(request)).await?;
+        changes_from_response(answer)
+    }
+}
+
+/// One page of changes. As for the routes, one wrong value makes the complete answer wrong: a caller
+/// that skips a change would miss it for ever. This reads the message only. The route cache checks the
+/// answer against its cursor, for each source.
+fn changes_from_response(answer: pb::ListAgentRouteChangesResponse) -> Result<RouteChanges, AgentSourceError> {
+    if answer.epoch.is_empty() {
+        return Err(AgentSourceError::Decode("the changes have no epoch"));
+    }
+    if answer.reset && !answer.changes.is_empty() {
+        return Err(AgentSourceError::Decode("a reset has changes"));
+    }
+    let changes = answer.changes.into_iter().map(org_change_of).collect::<Result<_, _>>()?;
+    Ok(RouteChanges {
+        epoch: answer.epoch,
+        next_seq: answer.next_seq,
+        changes,
+        complete: answer.complete,
+        reset: answer.reset,
+    })
+}
+
+fn org_change_of(change: pb::AgentRouteOrgChange) -> Result<OrgRouteChange, AgentSourceError> {
+    let prn = Prn::parse(&change.org_prn).map_err(|_| AgentSourceError::Decode("org_prn is not a PRN"))?;
+    if prn.service() != "iam" || prn.resource_type() != "organization" {
+        return Err(AgentSourceError::Decode("org_prn is not the PRN of an organization"));
+    }
+    if change.seq < 1 {
+        return Err(AgentSourceError::Decode("a change has no number"));
+    }
+    Ok(OrgRouteChange {
+        org: prn.resource_id(),
+        seq: change.seq,
+        route_seq: change.route_seq,
+    })
 }
 
 /// The routes of `org`. One wrong row makes the complete answer wrong, so that the old entry stays in
 /// use for its remaining time: the gateway does not guess which rows it can trust. An unknown protocol
 /// or entry path is not a wrong row, because a newer agent host can send one. It permits no call.
-fn routes_from_response(org: Uuid, answer: pb::ListAgentRoutesResponse) -> Result<OrgAgentRoutes, AgentSourceError> {
+fn routes_from_response(org: Uuid, answer: pb::ListAgentRoutesResponse) -> Result<OrgRouteLoad, AgentSourceError> {
     let mut routes = OrgAgentRoutes::default();
     for r in answer.routes {
         let entry_paths = r.entry_paths().filter_map(entry_path_of).collect::<BTreeSet<_>>();
@@ -137,7 +189,11 @@ fn routes_from_response(org: Uuid, answer: pb::ListAgentRoutesResponse) -> Resul
             return Err(AgentSourceError::Decode("a label occurs twice"));
         }
     }
-    Ok(routes)
+    Ok(OrgRouteLoad {
+        routes,
+        epoch: answer.epoch,
+        as_of_seq: answer.as_of_seq,
+    })
 }
 
 fn entry_path_of(path: pb::AgentEntryPath) -> Option<EntryPath> {
@@ -194,7 +250,70 @@ mod tests {
     }
 
     fn read(rows: Vec<pb::AgentRoute>) -> Result<OrgAgentRoutes, AgentSourceError> {
-        routes_from_response(ORG, pb::ListAgentRoutesResponse { routes: rows })
+        routes_from_response(ORG, pb::ListAgentRoutesResponse { routes: rows, ..Default::default() }).map(|load| load.routes)
+    }
+
+    fn change() -> pb::AgentRouteOrgChange {
+        pb::AgentRouteOrgChange {
+            org_prn: format!("prn:pgs:iam:::organization/{ORG}"),
+            seq: 8,
+            route_seq: 8,
+        }
+    }
+
+    fn answer() -> pb::ListAgentRouteChangesResponse {
+        pb::ListAgentRouteChangesResponse {
+            epoch: "e1".to_owned(),
+            next_seq: 8,
+            changes: vec![change()],
+            complete: true,
+            reset: false,
+        }
+    }
+
+    #[test]
+    fn a_change_with_a_bad_org_prn_makes_the_answer_a_decode_error() {
+        let bad = [
+            "canary".to_owned(),
+            String::new(),
+            format!("prn:pgs:agents:::organization/{ORG}"),
+            format!("prn:pgs:iam:::root/{ORG}"),
+            format!("prn:pgs:iam::{ORG}:team/{AGENT}"),
+        ];
+        for org_prn in bad {
+            let mut a = answer();
+            a.changes.push(pb::AgentRouteOrgChange { org_prn: org_prn.clone(), ..change() });
+            let err = changes_from_response(a).expect_err(&org_prn);
+            assert!(matches!(err, AgentSourceError::Decode(_)), "{org_prn}");
+            assert!(!err.to_string().contains("canary"), "{err}");
+        }
+    }
+
+    #[test]
+    fn a_change_with_a_number_below_one_is_a_decode_error() {
+        for seq in [0, -1] {
+            let mut a = answer();
+            a.changes[0].seq = seq;
+            assert!(matches!(changes_from_response(a), Err(AgentSourceError::Decode(_))), "{seq}");
+        }
+        // `route_seq` 0 is an org whose first change is a reseal.
+        let mut a = answer();
+        a.changes[0].route_seq = 0;
+        assert_eq!(changes_from_response(a).expect("valid").changes[0].route_seq, 0);
+    }
+
+    #[test]
+    fn an_answer_with_an_empty_epoch_is_a_decode_error() {
+        let mut a = answer();
+        a.epoch = String::new();
+        assert!(matches!(changes_from_response(a), Err(AgentSourceError::Decode(_))));
+    }
+
+    #[test]
+    fn a_reset_answer_with_changes_is_a_decode_error() {
+        let mut a = answer();
+        a.reset = true;
+        assert!(matches!(changes_from_response(a), Err(AgentSourceError::Decode(_))));
     }
 
     fn sealed(blob: Vec<u8>, generation: i64) -> Option<pb::SealedAgentCredential> {
