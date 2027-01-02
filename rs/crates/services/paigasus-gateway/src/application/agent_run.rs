@@ -884,7 +884,13 @@ mod tests {
         async fn start_with(registry: Registry, steps: impl IntoIterator<Item = (u64, &'static str), IntoIter: Send + 'static>) -> Self {
             let (logs, guard) = paigasus_logging::test_support::capture_logs();
             let source = Arc::new(Source(Mutex::new((registry, 0))));
-            let routes = AgentRouteCache::new(Arc::clone(&source) as Arc<dyn AgentRouteSource>, AgentRouteSettings::default());
+            // The times of these tests are the times of the change feed. With one org in memory, the repair read would find
+            // each change in 2 s.
+            let settings = AgentRouteSettings {
+                repair_period: Duration::from_secs(1_000_000),
+                ..AgentRouteSettings::default()
+            };
+            let routes = AgentRouteCache::new(Arc::clone(&source) as Arc<dyn AgentRouteSource>, settings);
             let route = routes.route(ORG, "bot").await.expect("available").expect("a route");
             let (stop, stopped) = watch::channel(());
             let refresh = Arc::clone(&routes);

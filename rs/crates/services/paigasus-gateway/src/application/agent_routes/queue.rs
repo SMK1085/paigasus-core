@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! The two background tasks of the route cache (SMA-1175): the pull task reads the change feed, and the reload
-//! queue loads the changed orgs again. The pull task never waits for a load, so a long queue does not stop the
-//! proof that the other entries are current.
+//! queue loads the orgs again that changed, or that the feed does not cover. The pull task never waits for a load,
+//! so a long queue does not stop the proof that the other entries are current.
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::time::Duration;
 
 use metrics::{counter, gauge};
 use paigasus_observability::names;
@@ -28,39 +29,45 @@ pub(super) const MAX_PAGES: usize = 20;
 enum Class {
     /// The routes can be different from the registry, so the entry is frozen.
     Route,
+    /// The feed does not cover the entry, and it is older than `refresh`.
+    Polled,
     /// Only the sealed form of a credential changed. The entry has no deadline.
     Reseal,
 }
 
 impl Class {
-    fn of(feed: &Feed, entry: &Entry) -> Option<Self> {
+    /// `None`: the entry does not wait. A covered one can then get a repair read.
+    fn of(feed: &Feed, entry: &Entry, refresh: Duration) -> Option<Self> {
         if entry.frozen_at.is_some() {
             Some(Self::Route)
-        } else if feed.covers(entry) && entry.as_of < entry.named.seq {
-            Some(Self::Reseal)
+        } else if !feed.covers(entry) {
+            (entry.loaded_at.elapsed() >= refresh).then_some(Self::Polled)
         } else {
-            None
+            (entry.as_of < entry.named.seq).then_some(Self::Reseal)
         }
     }
 }
 
 /// What the reload queue does with a free place.
 enum Next {
-    Load(Uuid),
-    /// Nothing is ready. The time is the end of the first pause.
-    Wait(Option<Instant>),
+    /// Start the reload with this number.
+    Load(Uuid, u64),
+    /// Nothing is ready before this time.
+    Wait(Instant),
 }
 
-/// Ends the reload of `org` with a pause when it stored no answer: after a failure, and after a panic of the source.
+/// Ends the reload `number` of `org` with a pause when it stored no answer: after a failure, and after a panic of the
+/// source.
 struct Reloading<'a> {
     inner: &'a Inner,
     org: Uuid,
+    number: u64,
 }
 
 impl Drop for Reloading<'_> {
     fn drop(&mut self) {
-        if let Some(entry) = lock(&self.inner.state).entries.get_mut(&self.org).filter(|e| e.reloading) {
-            entry.reloading = false;
+        if let Some(entry) = lock(&self.inner.state).entries.get_mut(&self.org).filter(|e| e.reloading == Some(self.number)) {
+            entry.reloading = None;
             entry.paused_until = Some(Instant::now() + self.inner.settings.failure_pause);
         }
     }
@@ -76,8 +83,7 @@ fn check(cursor: Option<&RouteCursor>, answer: &RouteChanges) -> Result<(), Fail
         };
     };
     if answer.reset {
-        // Task 7 of SMA-1175 applies the reset.
-        return Err(Failure::new("reset", "the cursor does not fit the change numbers of the agent host"));
+        return Ok(());
     }
     if answer.epoch != cursor.epoch {
         return Err(Failure::new("decode", "the changes have a different epoch and no reset"));
@@ -128,6 +134,7 @@ impl Inner {
         // A dropped answer counts as a page, and a new pass does not start the count again. So each pull ends, also
         // when the agent host always has more changes. The applied pages stay applied, and the next pull goes on.
         let mut pages = 0;
+        let resets = lock(&self.state).feed.resets;
         let result = loop {
             if pages == MAX_PAGES {
                 break Err(Failure::new("decode", "the changes have too many pages"));
@@ -143,8 +150,18 @@ impl Inner {
                 Err(failure) => break Err(failure),
             }
         };
-        count_pull(result.as_ref().map_or_else(|f| f.kind, |()| "ok"));
-        self.log_pull(&result);
+        let reset = lock(&self.state).feed.resets != resets;
+        count_pull(match &result {
+            Err(failure) => failure.kind,
+            Ok(()) if reset => "reset",
+            Ok(()) => "ok",
+        });
+        if reset {
+            tracing::warn!("the cursor of the gateway does not fit the change numbers of the agent host: each agent route is loaded again");
+        }
+        if let Err(failure) = &result {
+            self.pull_failed(failure);
+        }
 
         let mut state = lock(&self.state);
         state.pulls.running = false;
@@ -174,7 +191,14 @@ impl Inner {
             return Ok(Page::Stale);
         }
         check(cursor.as_ref(), &answer)?;
-        let mut work = false;
+        // The agent host has the feed. This comes before the notices: they are only for entries that the feed covers,
+        // and the cursor moves over them now.
+        state.feed.polled = false;
+        // The first answer, to a request with no cursor, is also a reset, but then no entry has a number.
+        let mut work = answer.reset && cursor.is_some();
+        if work {
+            state.reset();
+        }
         for change in &answer.changes {
             work |= state.name(change.org, change.seq, change.route_seq);
         }
@@ -192,25 +216,27 @@ impl Inner {
         Ok(Page::Last)
     }
 
-    fn log_pull(&self, result: &Result<(), Failure>) {
-        match result {
-            Ok(()) => self.changes_unsupported.store(false, Ordering::SeqCst),
+    fn pull_failed(&self, Failure { kind, cause, .. }: &Failure) {
+        match *kind {
             // The name lookup writes the log line.
-            Err(Failure { kind: "unresolved", .. }) => {}
-            // One line for the state, not one for each pull.
-            Err(Failure { kind: "unsupported", .. }) => {
-                if !self.changes_unsupported.swap(true, Ordering::SeqCst) {
-                    tracing::warn!("the agent host does not serve ListAgentRouteChanges: it is older than this gateway");
+            "unresolved" => {}
+            "unsupported" => {
+                let was_polled = std::mem::replace(&mut lock(&self.state).feed.polled, true);
+                // One line for the state, not one for each pull.
+                if !was_polled {
+                    tracing::warn!("the agent host does not serve ListAgentRouteChanges: it is older than this gateway. The gateway loads the agent routes of each org again every 30 s");
+                    self.work.notify_one();
                 }
             }
-            Err(Failure { kind, cause, .. }) => tracing::warn!(kind, cause, "the changes of the agent routes could not be read"),
+            kind => tracing::warn!(kind, cause, "the changes of the agent routes could not be read"),
         }
     }
 
     fn set_gauges(&self) {
         let state = lock(&self.state);
-        let count = |class| state.entries.values().filter(|e| Class::of(&state.feed, e) == Some(class)).count() as f64;
+        let count = |class| state.entries.values().filter(|e| Class::of(&state.feed, e, self.settings.refresh) == Some(class)).count() as f64;
         gauge!(names::GATEWAY_AGENT_ROUTES_BEHIND, "kind" => "route").set(count(Class::Route));
+        gauge!(names::GATEWAY_AGENT_ROUTES_BEHIND, "kind" => "polled").set(count(Class::Polled));
         gauge!(names::GATEWAY_AGENT_ROUTES_BEHIND, "kind" => "reseal").set(count(Class::Reseal));
         // Before the first good pull, the age counts from the start. So an agent host that never answered shows too.
         gauge!(names::GATEWAY_AGENT_ROUTES_VERIFIED_AGE_SECONDS).set(state.feed.verified_at.unwrap_or(self.created_at).elapsed().as_secs_f64());
@@ -219,19 +245,19 @@ impl Inner {
         gauge!(names::GATEWAY_AGENT_ROUTES_OLDEST_ENTRY_AGE_SECONDS).set(oldest.unwrap_or_default().as_secs_f64());
     }
 
-    /// Load the changed entries again, at most [`REFRESH_CONCURRENCY`] at the same time. An org that waits costs
-    /// no task: the queue reads the state when a place is free.
+    /// Load the entries of the four classes of spec SMA-1175 section 8.4 again, at most [`REFRESH_CONCURRENCY`] at
+    /// the same time. An org that waits costs no task: the queue reads the state when a place is free.
     pub(super) async fn reload_queue(self: &Arc<Self>) {
         let mut running = JoinSet::new();
         loop {
-            let mut pause_ends = None;
+            let mut ready_at = None;
             while running.len() < REFRESH_CONCURRENCY {
                 match self.next_reload() {
-                    Next::Load(org) => {
-                        running.spawn(Arc::clone(self).reload(org));
+                    Next::Load(org, number) => {
+                        running.spawn(Arc::clone(self).reload(org, number));
                     }
                     Next::Wait(until) => {
-                        pause_ends = until;
+                        ready_at = Some(until);
                         break;
                     }
                 }
@@ -239,50 +265,73 @@ impl Inner {
             tokio::select! {
                 () = self.work.notified() => {}
                 Some(_) = running.join_next() => {}
-                () = tokio::time::sleep_until(pause_ends.unwrap_or_else(Instant::now)), if pause_ends.is_some() => {}
+                () = tokio::time::sleep_until(ready_at.unwrap_or_else(Instant::now)), if ready_at.is_some() => {}
             }
         }
     }
 
-    /// Take the next entry of the queue: the first class, and the oldest entry of it.
+    /// Take the next entry of the queue: the first class, and the oldest entry of it. When no entry waits, take the
+    /// entry of the repair read, if that is due.
     fn next_reload(&self) -> Next {
         let now = Instant::now();
         let state = &mut *lock(&self.state);
         if let Some(until) = state.queue_paused_until.filter(|until| now < *until) {
-            return Next::Wait(Some(until));
+            return Next::Wait(until);
         }
         let mut next = None;
-        let mut pause_ends: Option<Instant> = None;
-        for (org, entry) in state.entries.iter().filter(|(_, e)| !e.reloading) {
-            let Some(class) = Class::of(&state.feed, entry) else { continue };
-            if let Some(until) = entry.paused_until.filter(|until| now < *until) {
-                pause_ends = Some(pause_ends.map_or(until, |p| p.min(until)));
-                continue;
-            }
-            let key = (class, entry.frozen_at.unwrap_or(entry.loaded_at));
-            if next.is_none_or(|(first, _)| key < first) {
-                next = Some((key, *org));
+        let mut repair = None;
+        let mut ready_at: Option<Instant> = None;
+        for (org, entry) in state.entries.iter().filter(|(_, e)| e.reloading.is_none()) {
+            let class = Class::of(&state.feed, entry, self.settings.refresh);
+            let waits_until = match class {
+                None if !state.feed.covers(entry) => Some(entry.loaded_at + self.settings.refresh),
+                _ => entry.paused_until.filter(|until| now < *until),
+            };
+            if let Some(until) = waits_until {
+                ready_at = Some(ready_at.map_or(until, |r| r.min(until)));
+            } else if let Some(class) = class {
+                // Above the ceiling of the polled mode, the places go to the orgs with a waiting lookup or stream. Else
+                // orgs that nobody uses now take them, and more streams end than with the poll before SMA-1175.
+                let nobody_waits = class == Class::Polled && entry.reloaded.receiver_count() == 0;
+                let key = (class, nobody_waits, entry.frozen_at.unwrap_or(entry.loaded_at));
+                if next.is_none_or(|(first, _)| key < first) {
+                    next = Some((key, *org));
+                }
+            } else {
+                // After a failure, the time of the pause counts. So some orgs that cannot be loaded do not take each
+                // repair read.
+                let key = entry.paused_until.map_or(entry.loaded_at, |until| until.max(entry.loaded_at));
+                if repair.is_none_or(|(first, _)| key < first) {
+                    repair = Some((key, *org));
+                }
             }
         }
-        match next.and_then(|(_, org)| Some((org, state.entries.get_mut(&org)?))) {
+        let mut org = next.map(|(_, org)| org);
+        if org.is_none() && state.repair_at <= now {
+            // Also with no entry to read. So the queue looks again after one period and sees the new entries.
+            state.repair_at = now + self.settings.repair_period;
+            org = repair.map(|(_, org)| org);
+        }
+        match org.and_then(|org| Some((org, state.entries.get_mut(&org)?))) {
             Some((org, entry)) => {
-                entry.reloading = true;
-                Next::Load(org)
+                state.last_reload += 1;
+                entry.reloading = Some(state.last_reload);
+                Next::Load(org, state.last_reload)
             }
-            None => Next::Wait(pause_ends),
+            None => Next::Wait(ready_at.map_or(state.repair_at, |r| r.min(state.repair_at))),
         }
     }
 
-    async fn reload(self: Arc<Self>, org: Uuid) {
-        let _reloading = Reloading { inner: &self, org };
-        let started = Instant::now();
+    async fn reload(self: Arc<Self>, org: Uuid, number: u64) {
+        let _reloading = Reloading { inner: &self, org, number };
+        let start = lock(&self.state).start_load();
         match self.fetch(org).await {
             Ok(load) => {
                 self.reloads_refused.store(false, Ordering::SeqCst);
                 let mut state = lock(&self.state);
-                // The cache was full and dropped the entry during the call. A new lookup loads the org itself.
-                if state.entries.get(&org).is_some_and(|e| e.reloading) {
-                    self.store(&mut state, org, &Arc::new(load.routes), load.epoch, load.as_of_seq, started);
+                // Else the cache was full and dropped the entry during the call. A new lookup loads the org itself.
+                if state.entries.get(&org).is_some_and(|e| e.reloading == Some(number)) {
+                    self.store(&mut state, org, &Arc::new(load.routes), load.epoch, load.as_of_seq, start);
                 }
             }
             Err(failure) if failure.link => self.pause_queue(&failure),

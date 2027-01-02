@@ -10,6 +10,11 @@
 //!   whole cache (`verified_at`), not one for each entry.
 //! - A changed org is loaded again through the reload queue (`queue.rs`). Until then its entry is frozen: it
 //!   serves for the rest of its `max_stale`, and a good read of the feed does not make that time longer.
+//! - After a reset of the change numbers, for example a restore of the database of the agent host, nobody knows
+//!   what changed. So each entry is frozen and loaded again.
+//! - An agent host with no change feed is polled: each entry is loaded again when it is older than `refresh`.
+//! - Each `repair_period`, the queue loads the oldest entry again. So a change with no number, for example with SQL
+//!   by hand, does not stay hidden.
 //! - An entry is usable for `max_stale` after the last time at which the gateway knew that it was current.
 //!   After that time, and for an org with no entry, the lookup gives [`AgentRegistryUnavailable`]. There is no
 //!   open mode.
@@ -26,10 +31,6 @@
 //!
 //! A log line holds the org id and the cause as a gRPC code or a fixed text. It never holds a URL, an address,
 //! a credential or a text of the agent host.
-//!
-//! Task 7 of SMA-1175 removes this paragraph. Three parts are not here yet. A reset answer to a request with a
-//! cursor is a failed pull, and so is the answer of an agent host with no changes call. An entry with an empty
-//! epoch is not read again: it lives `max_stale` from its load, and the next lookup is then a first load.
 
 mod queue;
 #[cfg(test)]
@@ -83,7 +84,8 @@ pub enum RouteEnd {
 /// The cache timings. They are constants in the first version.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AgentRouteSettings {
-    /// How often the pull task reads the change feed.
+    /// How often the pull task reads the change feed, and the age at which an entry that the feed does not cover is
+    /// loaded again.
     pub refresh: Duration,
     /// How long an entry stays usable after the last time at which the gateway knew that it was current.
     pub max_stale: Duration,
@@ -147,8 +149,9 @@ struct Entry {
     /// Set while the routes can be different from the registry: the time at which the gateway last knew that
     /// the entry was current.
     frozen_at: Option<Instant>,
-    /// A reload of this entry runs.
-    reloading: bool,
+    /// The number of the reload that runs for this entry. An older reload, from before the cache dropped the org and
+    /// got it again, has a different number.
+    reloading: Option<u64>,
     /// The reload queue does not start this entry before this time.
     paused_until: Option<Instant>,
     /// It tells the waiting lookups that a reload stored an answer. It closes when the cache drops the entry.
@@ -165,7 +168,7 @@ impl Entry {
             last_read: started,
             named: Named::default(),
             frozen_at: None,
-            reloading: false,
+            reloading: None,
             paused_until: None,
             reloaded: watch::Sender::new(()),
         }
@@ -178,12 +181,17 @@ struct Feed {
     cursor: Option<RouteCursor>,
     /// The start of the last complete read of the feed. It is the one liveness fact of the cache.
     verified_at: Option<Instant>,
+    /// The agent host answered `UNIMPLEMENTED` to the last changes call, so the feed covers no entry. The log says so
+    /// one time.
+    polled: bool,
+    /// How many resets the cache applied.
+    resets: u64,
 }
 
 impl Feed {
     /// Does the feed name each change of `entry`?
     fn covers(&self, entry: &Entry) -> bool {
-        !entry.epoch.is_empty() && self.cursor.as_ref().is_some_and(|c| c.epoch == entry.epoch)
+        !self.polled && !entry.epoch.is_empty() && self.cursor.as_ref().is_some_and(|c| c.epoch == entry.epoch)
     }
 
     /// The last time at which the gateway knew that `entry` was current.
@@ -205,6 +213,14 @@ struct Pulls {
     not_before: Instant,
 }
 
+/// What a load must know of its start.
+#[derive(Clone, Copy)]
+struct LoadStart {
+    at: Instant,
+    /// The number of resets at that time.
+    resets: u64,
+}
+
 /// The result of one first load: the routes, or `None` after a failure.
 type Load = Shared<BoxFuture<'static, Option<Arc<OrgAgentRoutes>>>>;
 
@@ -219,9 +235,30 @@ struct State {
     failed: HashMap<Uuid, Instant>,
     /// The reload queue starts no load before this time, because the link to the agent host failed.
     queue_paused_until: Option<Instant>,
+    /// The next repair read starts not sooner than this time.
+    repair_at: Instant,
+    /// The number of the last reload.
+    last_reload: u64,
 }
 
 impl State {
+    fn start_load(&self) -> LoadStart {
+        LoadStart {
+            at: Instant::now(),
+            resets: self.feed.resets,
+        }
+    }
+
+    /// The change numbers of the cache are not the numbers of the agent host. A reset names no org, so each entry can
+    /// be different from the registry. The caller sets the new cursor after this.
+    fn reset(&mut self) {
+        self.feed.resets += 1;
+        for entry in self.entries.values_mut() {
+            entry.frozen_at = Some(self.feed.current_at(entry));
+            entry.named = Named::default();
+        }
+    }
+
     /// A change notice for `org` with the epoch of the cursor: a row of the feed, or an event. `true` when the
     /// entry must be loaded again.
     fn name(&mut self, org: Uuid, seq: i64, route_seq: i64) -> bool {
@@ -262,8 +299,6 @@ struct Inner {
     pull_ended: watch::Sender<()>,
     /// The agent host answered `UNIMPLEMENTED` to a load, and the log says so. The next good answer clears it.
     unsupported: AtomicBool,
-    /// The same for the changes call.
-    changes_unsupported: AtomicBool,
     /// The link failed for a reload, and the log says so. The next good reload clears it.
     reloads_refused: AtomicBool,
 }
@@ -370,8 +405,7 @@ impl Inner {
             return LookUp::Answer(Ok(Arc::clone(&entry.routes)));
         }
         if !state.feed.covers(entry) {
-            // Only an entry with an empty epoch. Task 7 reads such an entry again in the reload queue.
-            return self.first_load(state, org, now);
+            return LookUp::Wait(entry.reloaded.subscribe());
         }
         // One good pull makes the entry usable again, so no load is necessary.
         if !state.pulls.running {
@@ -409,11 +443,11 @@ impl Inner {
     async fn run_first_load(self: Arc<Self>, org: Uuid) -> Option<Arc<OrgAgentRoutes>> {
         let _unlist = Unlist { inner: &self, org };
         let _place = self.first_load_places.acquire().await.ok()?;
-        let started = Instant::now();
+        let start = lock(&self.state).start_load();
         match self.fetch(org).await {
             Ok(load) => {
                 let routes = Arc::new(load.routes);
-                self.store(&mut lock(&self.state), org, &routes, load.epoch, load.as_of_seq, started);
+                self.store(&mut lock(&self.state), org, &routes, load.epoch, load.as_of_seq, start);
                 Some(routes)
             }
             // The gateway made no call, so a pause protects nothing.
@@ -449,11 +483,13 @@ impl Inner {
         }
     }
 
-    /// The end of a good load that started at `started` (spec SMA-1175 section 8.4).
+    /// The end of a good load (spec SMA-1175 section 8.4).
     ///
     /// The cursor must never be above the number of an entry that it covers, unless a notice named the change
     /// between them. So a load with a lower number moves the cursor back, and the next pull names the change.
-    fn store(&self, state: &mut State, org: Uuid, routes: &Arc<OrgAgentRoutes>, epoch: String, as_of: i64, started: Instant) {
+    ///
+    /// The number of a load that ran across a reset can be from before it, so that entry is frozen and loaded again.
+    fn store(&self, state: &mut State, org: Uuid, routes: &Arc<OrgAgentRoutes>, epoch: String, as_of: i64, start: LoadStart) {
         let mut ask_pull = false;
         let mut other_epoch = false;
         if !epoch.is_empty() {
@@ -464,36 +500,39 @@ impl Inner {
                 Some(_) => {}
             }
         }
+        let across_reset = !epoch.is_empty() && start.resets != state.feed.resets;
+        ask_pull |= across_reset;
 
         let mut wake_streams = false;
         if !state.entries.contains_key(&org) {
-            wake_streams = insert_bounded(&mut state.entries, org, Entry::new(Arc::clone(routes), started), |e| e.last_read);
+            wake_streams = insert_bounded(&mut state.entries, org, Entry::new(Arc::clone(routes), start.at), |e| e.last_read);
         }
         let Some(entry) = state.entries.get_mut(&org) else { return };
         if entry.routes != *routes {
             entry.routes = Arc::clone(routes);
             wake_streams = true;
         }
-        let covered = !epoch.is_empty() && !other_epoch;
+        let numbered = !epoch.is_empty() && !other_epoch;
         entry.epoch = epoch;
         entry.as_of = as_of;
-        entry.loaded_at = started;
-        entry.reloading = false;
-        if !covered {
+        entry.loaded_at = start.at;
+        entry.reloading = None;
+        if !numbered {
             // The numbers of two epochs do not compare.
             entry.named = Named::default();
         }
-        let routes_are_behind = other_epoch || as_of < entry.named.route_seq;
-        entry.frozen_at = routes_are_behind.then(|| entry.frozen_at.unwrap_or(started));
-        // An answer that is still behind must not make a loop.
+        let routes_are_behind = other_epoch || across_reset || as_of < entry.named.route_seq;
+        entry.frozen_at = routes_are_behind.then(|| entry.frozen_at.unwrap_or(start.at));
+        // An answer that is still behind must not make a loop. After a reset there is no loop: the next load starts
+        // after it.
         let behind = other_epoch || as_of < entry.named.seq;
-        entry.paused_until = behind.then(|| Instant::now() + self.settings.failure_pause);
+        entry.paused_until = (behind && !across_reset).then(|| Instant::now() + self.settings.failure_pause);
         entry.reloaded.send_replace(());
 
         if ask_pull {
             self.ask_pull(state);
         }
-        if behind {
+        if behind || across_reset {
             self.work.notify_one();
         }
         if wake_streams {
@@ -528,6 +567,8 @@ impl AgentRouteCache {
                     first_loads: HashMap::new(),
                     failed: HashMap::new(),
                     queue_paused_until: None,
+                    repair_at: now + settings.repair_period,
+                    last_reload: 0,
                 }),
                 first_load_places: Semaphore::new(FIRST_LOAD_PLACES),
                 changes: watch::Sender::new(()),
@@ -535,7 +576,6 @@ impl AgentRouteCache {
                 pull_asked: Notify::new(),
                 pull_ended: watch::Sender::new(()),
                 unsupported: AtomicBool::new(false),
-                changes_unsupported: AtomicBool::new(false),
                 reloads_refused: AtomicBool::new(false),
             }),
         })
@@ -544,7 +584,8 @@ impl AgentRouteCache {
     /// The routes of all external agents of `org`.
     ///
     /// For a changed org, the lookup waits for the reload, at most `load_timeout`. Then it gives the old entry
-    /// while that is usable.
+    /// while that is usable. It also waits for the reload of an entry that is too old and that the feed does not
+    /// cover.
     ///
     /// # Errors
     ///

@@ -106,6 +106,26 @@ impl FakeSource {
         self.write(org, None)
     }
 
+    /// Change the routes of `org` with no change number, for example with SQL by hand.
+    fn change_silently(&self, org: Uuid, labels: &[&'static str]) {
+        let labels = labels.to_vec();
+        self.registry().orgs.insert(org, OrgRow { labels, seq: 0, route_seq: 0 });
+    }
+
+    /// An agent host from before the change feed.
+    fn be_old(&self) {
+        let mut registry = self.registry();
+        registry.epoch.clear();
+        registry.changes = Mode::Fail(AgentSourceError::Unsupported);
+    }
+
+    fn upgrade(&self, head: i64) {
+        let mut registry = self.registry();
+        registry.epoch = EPOCH.to_owned();
+        registry.head = head;
+        registry.changes = Mode::Up;
+    }
+
     fn write(&self, org: Uuid, labels: Option<&[&'static str]>) -> RouteNotice {
         let registry = &mut *self.registry();
         registry.head += 1;
@@ -233,6 +253,10 @@ struct Rig {
 
 /// A cache with no background task.
 fn idle_cache() -> (Arc<AgentRouteCache>, Arc<FakeSource>) {
+    idle_cache_with(AgentRouteSettings::default())
+}
+
+fn idle_cache_with(settings: AgentRouteSettings) -> (Arc<AgentRouteCache>, Arc<FakeSource>) {
     let source = Arc::new(FakeSource {
         registry: Mutex::new(Registry {
             epoch: EPOCH.to_owned(),
@@ -248,7 +272,7 @@ fn idle_cache() -> (Arc<AgentRouteCache>, Arc<FakeSource>) {
         routes_calls: Mutex::default(),
         changes_calls: AtomicUsize::new(0),
     });
-    let cache = AgentRouteCache::new(Arc::clone(&source) as Arc<dyn AgentRouteSource>, AgentRouteSettings::default());
+    let cache = AgentRouteCache::new(Arc::clone(&source) as Arc<dyn AgentRouteSource>, settings);
     (cache, source)
 }
 
@@ -269,7 +293,30 @@ fn start(cache: Arc<AgentRouteCache>, source: Arc<FakeSource>) -> Rig {
 
 async fn rig() -> Rig {
     let (cache, source) = idle_cache();
-    let rig = start(cache, source);
+    first_pull(start(cache, source)).await
+}
+
+/// For a test that counts the `routes` calls of the other rules.
+fn without_repair() -> AgentRouteSettings {
+    AgentRouteSettings {
+        repair_period: secs(1e6),
+        ..AgentRouteSettings::default()
+    }
+}
+
+async fn rig_without_repair() -> Rig {
+    let (cache, source) = idle_cache_with(without_repair());
+    first_pull(start(cache, source)).await
+}
+
+/// The agent host has no change feed.
+async fn rig_with_an_old_host() -> Rig {
+    let (cache, source) = idle_cache();
+    source.be_old();
+    first_pull(start(cache, source)).await
+}
+
+async fn first_pull(rig: Rig) -> Rig {
     rig.until(0.01).await;
     rig
 }
@@ -309,7 +356,17 @@ impl Rig {
     }
 
     fn frozen(&self, org: Uuid) -> bool {
-        lock(&self.cache.inner.state).entries[&org].frozen_at.is_some()
+        self.frozen_at(org).is_some()
+    }
+
+    fn frozen_at(&self, org: Uuid) -> Option<Instant> {
+        lock(&self.cache.inner.state).entries[&org].frozen_at
+    }
+
+    /// How many entries does the feed cover?
+    fn covered(&self) -> usize {
+        let state = lock(&self.cache.inner.state);
+        state.entries.values().filter(|e| state.feed.covers(e)).count()
     }
 }
 
@@ -465,26 +522,11 @@ async fn after_a_failed_first_load_the_lookups_pause_the_loads_of_that_org() {
     assert!(cache.route(ORG, "bot").await.expect("available after the pause").is_some());
 }
 
-/// Until Task 7: an entry of an agent host with no change numbers lives 300 s, and is then a first load again.
-#[tokio::test(start_paused = true)]
-async fn an_entry_with_an_empty_epoch_lives_300_s_from_its_load() {
-    let rig = rig().await;
-    rig.source.registry().epoch.clear();
-    rig.cache.org(ORG).await.expect("available");
-    rig.source.commit(ORG, &[]);
-    rig.until(299.0).await;
-    assert!(rig.has_bot(ORG).await);
-    assert_eq!(rig.source.loads(), 1);
-    rig.until(301.0).await;
-    assert!(!rig.has_bot(ORG).await);
-    assert_eq!((rig.source.loads(), rig.cursor()), (2, Some(0)));
-}
-
 // ---- The pull -------------------------------------------------------------------------------------
 
 #[tokio::test(start_paused = true)]
 async fn a_quiet_cache_makes_one_changes_call_each_30_s_and_no_routes_call() {
-    let rig = rig().await;
+    let rig = rig_without_repair().await;
     for i in 0..50 {
         rig.cache.org(nth(i)).await.expect("available");
     }
@@ -674,17 +716,121 @@ async fn a_pull_has_a_maximum_of_pages() {
     assert_eq!(rig.source.pulls(), 1 + 3 * queue::MAX_PAGES);
 }
 
-/// Until Task 7, a reset answer to a request with a cursor is a failed pull.
 #[tokio::test(start_paused = true)]
-async fn a_reset_with_a_cursor_is_a_failed_pull() {
+async fn a_reset_freezes_each_entry_and_loads_it_again() {
     let (snapshotter, _guard) = record();
-    let rig = rig().await;
-    rig.cache.org(ORG).await.expect("available");
+    let (logs, _logs_guard) = paigasus_logging::test_support::capture_logs();
+    let rig = rig_without_repair().await;
+    let orgs = || (0..20).map(nth);
+    let streams = rig.streams(orgs()).await;
+    rig.until(25.0).await;
+    // This entry is frozen before the reset, and it keeps its time.
+    rig.source.hold(orgs());
+    rig.source.set_routes(nth(0), down());
+    rig.cache.notice(&rig.source.commit(nth(0), &["bot"]));
+    let _ = Seen::read(&snapshotter);
     rig.source.registry().epoch = "epoch-2".to_owned();
+    rig.until(30.5).await;
+    for org in orgs() {
+        let frozen_at = rig.frozen_at(org).expect("frozen") - rig.started;
+        assert!(between(frozen_at, 0.0, 0.01), "the time of the last proof: {frozen_at:?}");
+    }
+    let seen = Seen::read(&snapshotter);
+    assert_eq!((seen.pulls("reset"), seen.pulls("ok"), seen.behind("route")), (1.0, 0.0, 20.0));
+    assert_eq!(logs.text().matches("does not fit the change numbers").count(), 1, "{}", logs.text());
+
+    rig.source.set_routes(nth(0), Mode::Up);
+    rig.source.open();
+    rig.until(45.0).await;
+    assert!(orgs().all(|org| !rig.frozen(org)));
+    assert_eq!(rig.covered(), 20);
+    assert!(streams.iter().all(|s| !s.is_finished()), "no route changed");
+    // The feed works with the new numbers.
+    rig.source.commit(nth(7), &[]);
+    rig.until(61.0).await;
+    assert!(!rig.has_bot(nth(7)).await);
+    assert_eq!(Seen::read(&snapshotter).pulls("reset"), 0.0, "one reset");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_head_below_the_cursor_is_a_reset_and_a_lower_number_is_accepted() {
+    let (cache, source) = idle_cache_with(without_repair());
+    source.registry().head = 50;
+    let rig = first_pull(start(cache, source)).await;
+    for i in 0..20 {
+        rig.cache.org(nth(i)).await.expect("available");
+    }
+    // A number of the old history must not hold the entry behind.
+    rig.cache.notice(&rig.source.commit(nth(0), &["bot"]));
+    rig.until(20.0).await;
+    let before: Vec<usize> = (0..20).map(|i| rig.source.loads_of(nth(i))).collect();
+    rig.source.registry().head = 10;
+    rig.source.registry().orgs.clear();
     rig.until(31.0).await;
-    assert_eq!(Seen::read(&snapshotter).pulls("reset"), 1.0);
-    assert_eq!(rig.cursor(), Some(0));
-    assert!(!rig.frozen(ORG));
+    assert_eq!(rig.cursor(), Some(10));
+    assert!((0..20).all(|i| !rig.frozen(nth(i))));
+    rig.until(151.0).await;
+    for (i, before) in before.into_iter().enumerate() {
+        assert_eq!(rig.source.loads_of(nth(i)), before + 1, "org {i}");
+    }
+}
+
+/// The numbers of the answer look good, but they are from before the reset.
+#[tokio::test(start_paused = true)]
+async fn a_load_that_runs_across_a_reset_is_stored_frozen_and_loaded_again() {
+    for first_load in [true, false] {
+        let (cache, source) = idle_cache_with(without_repair());
+        source.registry().head = 50;
+        let rig = first_pull(start(cache, source)).await;
+        if !first_load {
+            rig.cache.org(ORG).await.expect("available");
+        }
+        rig.until(29.0).await;
+        rig.source.hold([ORG]);
+        let lookup = tokio::spawn({
+            let cache = Arc::clone(&rig.cache);
+            async move { cache.org(ORG).await }
+        });
+        if !first_load {
+            rig.cache.notice(&rig.source.reseal(ORG));
+        }
+        rig.until(29.5).await;
+        let loads = rig.source.loads_of(ORG);
+        // The restored database has the disable, and a lower number.
+        rig.source.change_silently(ORG, &[]);
+        rig.source.registry().head = 10;
+        rig.source.set_answer_time(1.0);
+        rig.until(31.4).await;
+        assert_eq!(rig.cursor(), Some(10));
+        rig.source.open();
+        rig.until(31.6).await;
+        assert!(rig.frozen(ORG), "first load: {first_load}");
+        assert!(lookup.await.unwrap().is_ok());
+        rig.until(33.0).await;
+        assert!(!rig.frozen(ORG));
+        assert!(!rig.has_bot(ORG).await);
+        rig.until(60.0).await;
+        assert_eq!(rig.source.loads_of(ORG), loads + 1, "one more load, with no pause before it");
+        assert!(rig.source.pulls() >= 3, "the load asked for a pull");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_load_with_another_epoch_than_the_cursor_is_stored_frozen_and_asks_for_a_pull() {
+    let rig = rig_without_repair().await;
+    rig.until(10.0).await;
+    rig.source.registry().epoch = "epoch-2".to_owned();
+    rig.source.registry().changes = down();
+    rig.cache.org(ORG).await.expect("the answer of the first load");
+    assert!(rig.frozen(ORG));
+    rig.until(20.5).await;
+    assert_eq!(rig.source.pulls(), 1 + 3, "at 10 s, 15 s and 20 s");
+    assert!(rig.frozen(ORG));
+    assert_eq!(rig.source.loads_of(ORG), 1 + 2, "no loop: one load each 5 s");
+    rig.source.registry().changes = Mode::Up;
+    rig.until(31.0).await;
+    assert!(!rig.frozen(ORG), "the pull set the new epoch");
+    assert_eq!(rig.covered(), 1);
 }
 
 #[tokio::test(start_paused = true)]
@@ -749,7 +895,7 @@ async fn the_shutdown_does_not_wait_for_a_pull_or_a_load() {
 
 #[tokio::test(start_paused = true)]
 async fn a_notice_ends_the_stream_after_one_load() {
-    let rig = rig().await;
+    let rig = rig_without_repair().await;
     let stream = rig.stream(ORG).await;
     rig.source.set_answer_time(1.0);
     rig.until(10.0).await;
@@ -774,7 +920,7 @@ async fn a_notice_for_an_org_with_no_entry_does_nothing() {
 
 #[tokio::test(start_paused = true)]
 async fn a_notice_with_another_epoch_asks_for_a_pull_and_changes_nothing() {
-    let rig = rig().await;
+    let rig = rig_without_repair().await;
     rig.cache.org(ORG).await.expect("available");
     rig.cache.notice(&RouteNotice {
         org: ORG,
@@ -838,7 +984,7 @@ async fn a_changes_answer_for_a_cursor_that_a_load_lowered_is_dropped() {
 #[tokio::test(start_paused = true)]
 async fn a_reseal_notice_freezes_nothing() {
     let (snapshotter, _guard) = record();
-    let rig = rig().await;
+    let rig = rig_without_repair().await;
     let stream = rig.stream(ORG).await;
     // The reload hangs until the next pull, so the gauge shows the entry.
     rig.source.hold([ORG]);
@@ -864,7 +1010,7 @@ async fn a_reseal_notice_freezes_nothing() {
 /// queue waits 5 s, so it does not load the org in a loop.
 #[tokio::test(start_paused = true)]
 async fn an_answer_that_is_still_behind_is_loaded_again_after_5_s() {
-    let rig = rig().await;
+    let rig = rig_without_repair().await;
     rig.cache.org(ORG).await.expect("available");
     rig.source.set_answer_time(0.5);
     rig.until(10.0).await;
@@ -877,19 +1023,6 @@ async fn an_answer_that_is_still_behind_is_loaded_again_after_5_s() {
     rig.until(16.1).await;
     assert!(!rig.has_bot(ORG).await);
     assert_eq!(rig.source.loads_of(ORG), 3);
-}
-
-/// An entry with a different epoch stays frozen, and the queue does not load it in a loop.
-#[tokio::test(start_paused = true)]
-async fn a_load_with_another_epoch_is_stored_frozen_and_asks_for_a_pull() {
-    let rig = rig().await;
-    rig.until(10.0).await;
-    rig.source.registry().epoch = "epoch-2".to_owned();
-    rig.cache.org(ORG).await.expect("the answer of the first load");
-    assert!(rig.frozen(ORG));
-    rig.until(20.5).await;
-    assert!((3..=4).contains(&rig.source.loads_of(ORG)), "one load each 5 s: {}", rig.source.loads_of(ORG));
-    assert!(rig.source.pulls() >= 2);
 }
 
 #[tokio::test(start_paused = true)]
@@ -1032,12 +1165,230 @@ async fn a_route_change_goes_before_the_waiting_reseals() {
     assert!(!rig.has_bot(ORG).await);
 }
 
+/// The cache dropped an org and got it again during a reload. The old reload does not end the new one.
+#[tokio::test(start_paused = true)]
+async fn an_old_reload_does_not_touch_the_reload_of_a_new_entry() {
+    for old_reload in [Mode::Up, Mode::Fail(AgentSourceError::Timeout)] {
+        let rig = rig_without_repair().await;
+        rig.cache.org(ORG).await.expect("available");
+        rig.source.set_answer_time(2.5);
+        rig.source.set_routes(ORG, old_reload);
+        rig.cache.notice(&rig.source.commit(ORG, &["bot", "second"]));
+        rig.until(0.5).await;
+        lock(&rig.cache.inner.state).entries.remove(&ORG);
+        rig.source.set_answer_time(0.0);
+        rig.source.set_routes(ORG, Mode::Up);
+        rig.cache.org(ORG).await.expect("a new entry");
+        rig.until(1.0).await;
+        rig.source.set_answer_time(2.0);
+        rig.cache.notice(&rig.source.commit(ORG, &["second"]));
+        // The old reload ends at 2.5 s and the new one at 3 s.
+        rig.until(2.8).await;
+        assert!(rig.frozen(ORG));
+        assert_eq!(rig.source.loads_of(ORG), 4, "no third reload");
+        rig.until(3.2).await;
+        assert!(!rig.frozen(ORG), "the answer of the new reload is stored");
+        assert!(!rig.has_bot(ORG).await);
+        assert_eq!(rig.source.loads_of(ORG), 4);
+    }
+}
+
+// ---- The polled mode: an agent host with no change feed --------------------------------------------
+
+#[tokio::test(start_paused = true)]
+async fn an_agent_host_without_the_feed_is_polled_as_before() {
+    let (logs, _guard) = paigasus_logging::test_support::capture_logs();
+    let rig = rig_with_an_old_host().await;
+    let mut streams = rig.streams((0..100).map(nth)).await;
+    for (time, loads) in [(29.0, 1), (31.0, 2), (59.0, 2), (62.0, 3), (93.0, 4)] {
+        rig.until(time).await;
+        for i in 0..100 {
+            assert_eq!(rig.source.loads_of(nth(i)), loads, "org {i} at {time} s");
+        }
+    }
+    rig.source.commit(nth(7), &[]);
+    let (_, end, at) = streams.remove(7).await.unwrap();
+    assert_eq!(end, RouteEnd::Changed);
+    assert!(between(at, 93.0, 93.0 + 31.0), "{at:?}");
+    rig.until(1000.0).await;
+    assert!(streams.iter().all(|s| !s.is_finished()));
+    assert!((0..100).all(|i| !rig.frozen(nth(i))));
+    assert_eq!(logs.text().lines().count(), 1, "one line for the state: {}", logs.text());
+    assert!(logs.text().contains("does not serve ListAgentRouteChanges"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_gauges_show_the_polled_entries_that_wait() {
+    let (snapshotter, _guard) = record();
+    let rig = rig_with_an_old_host().await;
+    for i in 0..200 {
+        rig.cache.org(nth(i)).await.expect("available");
+    }
+    rig.source.set_answer_time(1.0);
+    // The queue starts at 30 s with 4 orgs each second, so at 61 s about 120 of 200 are loaded.
+    rig.until(61.5).await;
+    let seen = Seen::read(&snapshotter);
+    assert!((75.0..=90.0).contains(&seen.behind("polled")), "{}", seen.behind("polled"));
+    assert_eq!((seen.behind("route"), seen.behind("reseal")), (0.0, 0.0));
+    assert!((59.0..=61.0).contains(&seen.oldest_age()), "{}", seen.oldest_age());
+}
+
+/// The agent host was upgraded before this lookup, or its link works again: the lookup of a too old entry waits for the
+/// reload, and it starts no load.
+#[tokio::test(start_paused = true)]
+async fn a_lookup_of_a_too_old_polled_entry_waits_for_its_reload() {
+    let rig = rig_with_an_old_host().await;
+    let stream = rig.stream(ORG).await;
+    rig.source.registry().routes = Mode::Fail(AgentSourceError::Timeout);
+    let (_, end, at) = stream.await.unwrap();
+    assert_eq!(end, RouteEnd::Unavailable);
+    assert!(between(at, 300.0, 303.0), "{at:?}");
+    rig.until(330.0).await;
+    let loads = rig.source.loads();
+    let lookups = futures::future::join_all((0..100).map(|_| rig.cache.org(ORG))).await;
+    assert!(lookups.iter().all(Result::is_err));
+    assert!(rig.source.loads() - loads <= 1, "the queue only");
+    rig.source.registry().routes = Mode::Up;
+    rig.until(340.0).await;
+    assert!(rig.has_bot(ORG).await);
+}
+
+#[tokio::test(start_paused = true)]
+async fn when_the_feed_appears_the_polled_entries_get_numbers_one_by_one_and_nothing_is_frozen() {
+    let rig = rig_with_an_old_host().await;
+    let streams = rig.streams((0..100).map(nth)).await;
+    rig.source.set_answer_time(0.5);
+    rig.until(95.0).await;
+    assert_eq!((rig.covered(), rig.cursor()), (0, None));
+    rig.source.upgrade(5);
+    let mut counts = Vec::new();
+    for time in 96..180 {
+        rig.until(f64::from(time)).await;
+        assert!((0..100).all(|i| !rig.frozen(nth(i))), "at {time} s");
+        counts.push(rig.covered());
+    }
+    assert!(counts.is_sorted() && counts.iter().any(|n| (1..100).contains(n)), "{counts:?}");
+    assert_eq!((counts.last(), rig.cursor()), (Some(&100), Some(5)));
+    assert!(streams.iter().all(|s| !s.is_finished()));
+    // Now the entries follow the feed: only the repair read loads an org with no change.
+    let loads = rig.source.loads();
+    rig.until(240.0).await;
+    assert!(rig.source.loads() - loads <= 31, "{}", rig.source.loads() - loads);
+}
+
+#[tokio::test(start_paused = true)]
+async fn when_the_feed_goes_away_each_entry_is_polled() {
+    let rig = rig_without_repair().await;
+    let mut streams = rig.streams((0..50).map(nth)).await;
+    let each_org = |loads: usize| (0..50).all(|i| rig.source.loads_of(nth(i)) == loads);
+    rig.until(40.0).await;
+    rig.source.registry().changes = Mode::Fail(AgentSourceError::Unsupported);
+    rig.until(59.0).await;
+    assert!(each_org(1));
+    for (time, loads) in [(61.0, 2), (89.0, 2), (91.5, 3), (122.5, 4)] {
+        rig.until(time).await;
+        assert!(each_org(loads), "at {time} s");
+    }
+    rig.source.commit(nth(7), &[]);
+    let (_, end, at) = streams.remove(7).await.unwrap();
+    assert_eq!(end, RouteEnd::Changed);
+    assert!(between(at, 122.5, 122.5 + 31.0), "{at:?}");
+
+    // The feed is back. Its first answer names a change that no entry has.
+    rig.until(155.0).await;
+    rig.source.registry().changes = Mode::Up;
+    rig.source.commit(nth(8), &[]);
+    rig.cache.request_pull();
+    let (_, end, at) = streams.remove(7).await.unwrap();
+    assert_eq!(end, RouteEnd::Changed);
+    assert!(between(at, 155.0, 156.5), "{at:?}");
+    let loads = rig.source.loads();
+    rig.until(300.0).await;
+    assert_eq!(rig.source.loads(), loads, "the feed covers each entry again");
+    assert!(streams.iter().all(|s| !s.is_finished()));
+}
+
+// ---- The repair read ------------------------------------------------------------------------------
+
+#[tokio::test(start_paused = true)]
+async fn the_repair_read_loads_the_oldest_entry_each_2_s_and_finds_a_silent_change() {
+    for orgs in [10, 100] {
+        let rig = rig().await;
+        let mut streams = rig.streams((0..orgs).map(nth)).await;
+        rig.until(9.0).await;
+        let loads = rig.source.loads();
+        rig.until(69.0).await;
+        assert_eq!(rig.source.loads() - loads, 30, "{orgs} orgs");
+        rig.source.change_silently(nth(7), &[]);
+        let (_, end, at) = streams.remove(7).await.unwrap();
+        assert_eq!(end, RouteEnd::Changed);
+        assert!(between(at, 69.0, 69.0 + 2.0 * orgs as f64 + 1.0), "{orgs} orgs: {at:?}");
+        assert!(streams.iter().all(|s| !s.is_finished()));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_repair_read_waits_while_an_entry_of_class_1_to_3_waits() {
+    for reseal in [false, true] {
+        let rig = rig().await;
+        for i in 0..50 {
+            rig.cache.org(nth(i)).await.expect("available");
+        }
+        rig.until(9.0).await;
+        rig.source.set_answer_time(1.0);
+        let quiet = || (40..50).map(|i| rig.source.loads_of(nth(i))).sum::<usize>();
+        // The repair reads find the other orgs first from now on.
+        for i in 0..40 {
+            lock(&rig.cache.inner.state).entries.get_mut(&nth(i)).expect("an entry").loaded_at = Instant::now();
+        }
+        let before = quiet();
+        for i in 0..40 {
+            rig.cache.notice(&if reseal { rig.source.reseal(nth(i)) } else { rig.source.commit(nth(i), &["bot"]) });
+        }
+        // 40 orgs and 4 places: the last start is at 18 s.
+        rig.until(17.9).await;
+        assert_eq!(quiet(), before, "reseal: {reseal}");
+        rig.until(24.0).await;
+        assert!((2..=4).contains(&(quiet() - before)), "{}", quiet() - before);
+    }
+}
+
+/// Some orgs can never be loaded. They do not take each repair read.
+#[tokio::test(start_paused = true)]
+async fn a_failed_repair_read_goes_behind_the_other_entries() {
+    let rig = rig().await;
+    for i in 0..5 {
+        rig.cache.org(nth(i)).await.expect("available");
+        rig.source.set_routes(nth(i), Mode::Fail(AgentSourceError::Decode("x")));
+    }
+    // These 5 are younger, so the queue tries the other ones first.
+    rig.until(0.1).await;
+    let mut streams = rig.streams((5..10).map(nth)).await;
+    rig.source.change_silently(nth(7), &[]);
+    let (_, end, at) = streams.remove(2).await.unwrap();
+    assert_eq!(end, RouteEnd::Changed);
+    assert!(between(at, 0.0, 21.0), "{at:?}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_refused_repair_read_pauses_the_queue() {
+    let rig = rig().await;
+    for i in 0..100 {
+        rig.cache.org(nth(i)).await.expect("available");
+    }
+    rig.until(9.0).await;
+    rig.source.set(down());
+    let loads = rig.source.loads();
+    rig.until(69.0).await;
+    assert!((10..=13).contains(&(rig.source.loads() - loads)), "one call each 5 s: {}", rig.source.loads() - loads);
+}
+
 // ---- The open streams -----------------------------------------------------------------------------
 
 /// An open stream is a read: its org stays in the cache, and the feed shows a later change. The wait costs no load.
 #[tokio::test(start_paused = true)]
 async fn an_open_stream_keeps_its_org_in_the_cache() {
-    let rig = rig().await;
+    let rig = rig_without_repair().await;
     let stream = rig.stream(ORG).await;
     rig.until(9010.0).await;
     assert!(!stream.is_finished(), "nothing changed");
@@ -1075,8 +1426,8 @@ async fn a_dropped_entry_does_not_hide_a_change_from_an_open_stream() {
 
 #[tokio::test(start_paused = true)]
 async fn in_an_outage_the_entries_serve_for_300_s_and_no_org_is_loaded() {
-    for outage in [down(), Mode::Hang, Mode::Fail(AgentSourceError::Unsupported), Mode::Fail(AgentSourceError::Decode("x"))] {
-        let rig = rig().await;
+    for outage in [down(), Mode::Hang, Mode::Fail(AgentSourceError::Decode("x"))] {
+        let rig = rig_without_repair().await;
         let streams = rig.streams((0..200).map(nth)).await;
         let loads = rig.source.loads();
         rig.until(31.0).await;
@@ -1120,7 +1471,7 @@ async fn all_streams_share_one_changes_call_at_the_deadline() {
 /// The agent host answers again in the last wait of the streams: one pull saves all of them.
 #[tokio::test(start_paused = true)]
 async fn a_good_pull_at_the_deadline_keeps_the_streams() {
-    let rig = rig().await;
+    let rig = rig_without_repair().await;
     let streams = rig.streams((0..200).map(nth)).await;
     rig.source.set(down());
     rig.until(290.0).await;
@@ -1135,7 +1486,7 @@ async fn a_good_pull_at_the_deadline_keeps_the_streams() {
 /// In the pause after a failed pull, a lookup at the deadline gets the result of that pull at once.
 #[tokio::test(start_paused = true)]
 async fn in_the_pause_after_a_failed_pull_a_lookup_makes_no_call() {
-    let rig = rig().await;
+    let rig = rig_without_repair().await;
     let stream = rig.stream(ORG).await;
     rig.source.set(down());
     rig.until(298.0).await;
@@ -1158,7 +1509,7 @@ async fn in_the_pause_after_a_failed_pull_a_lookup_makes_no_call() {
 
 #[tokio::test(start_paused = true)]
 async fn after_an_outage_one_pull_makes_each_entry_usable_again() {
-    let rig = rig().await;
+    let rig = rig_without_repair().await;
     for i in 0..200 {
         rig.cache.org(nth(i)).await.expect("available");
     }
@@ -1178,7 +1529,7 @@ async fn after_an_outage_one_pull_makes_each_entry_usable_again() {
 
 #[tokio::test(start_paused = true)]
 async fn a_lookup_never_starts_a_load_for_an_org_with_an_entry() {
-    let rig = rig().await;
+    let rig = rig_without_repair().await;
     rig.cache.org(ORG).await.expect("available");
     rig.until(100.0).await;
     rig.cache.org(ORG).await.expect("usable");
@@ -1318,7 +1669,7 @@ async fn an_old_agent_host_gives_one_log_line_for_each_call() {
 async fn the_metrics_count_each_call_and_show_the_ages() {
     let (snapshotter, _guard) = record();
     let near = |value: f64, want: f64| assert!((want - 0.05..want + 0.05).contains(&value), "{value}, not {want}");
-    let (cache, source) = idle_cache();
+    let (cache, source) = idle_cache_with(without_repair());
     let seen = Seen::read(&snapshotter);
     for result in LOAD_RESULTS {
         assert_eq!(seen.loads(result), 0.0, "primed");
@@ -1365,8 +1716,8 @@ async fn the_metrics_count_each_call_and_show_the_ages() {
 
 // ---- Many orgs (spec SMA-1175 section 12) ---------------------------------------------------------
 
-/// A new org each second from `from` to `to`. None is refused.
-async fn a_new_org_each_second(rig: &Rig, from: usize, to: usize) {
+/// A new org each second from `from` to `to`. Give the seconds of the refused ones.
+async fn new_orgs_refused(rig: &Rig, from: usize, to: usize) -> Vec<usize> {
     let mut lookups = Vec::new();
     for second in from..to {
         rig.until(second as f64 + 0.5).await;
@@ -1374,9 +1725,18 @@ async fn a_new_org_each_second(rig: &Rig, from: usize, to: usize) {
         lookups.push(tokio::spawn(async move { cache.org(org).await }));
     }
     rig.until(to as f64 + 4.0).await;
+    let mut refused = Vec::new();
     for (second, lookup) in (from..to).zip(lookups) {
-        assert!(lookup.await.unwrap().is_ok(), "the new org of second {second} is refused");
+        if lookup.await.unwrap().is_err() {
+            refused.push(second);
+        }
     }
+    refused
+}
+
+/// A new org each second from `from` to `to`. None is refused.
+async fn a_new_org_each_second(rig: &Rig, from: usize, to: usize) {
+    assert_eq!(new_orgs_refused(rig, from, to).await, Vec::<usize>::new());
     for second in from..to {
         assert_eq!(rig.source.loads_of(nth(1_000_000 + second)), 1);
         assert!(lock(&rig.cache.inner.state).entries.contains_key(&nth(1_000_000 + second)), "the org of second {second}");
@@ -1394,8 +1754,10 @@ async fn five_thousand_orgs_with_streams_and_no_change() {
         assert!(streams.iter().all(|s| !s.is_finished()), "{orgs} orgs: no stream ends");
         for i in 0..orgs {
             assert!(rig.has_bot(nth(i)).await);
-            assert_eq!(rig.source.loads_of(nth(i)), 1, "no load of an org in memory");
         }
+        // Each load after the first one of an org is a repair read.
+        let repairs = rig.source.loads() - orgs - (301..1000).len();
+        assert!((450..=rig.started.elapsed().as_secs() as usize / 2).contains(&repairs), "{orgs} orgs: {repairs}");
         assert!(rig.source.pulls() <= 35, "{}", rig.source.pulls());
         counts.push(rig.source.pulls());
     }
@@ -1417,6 +1779,11 @@ async fn a_route_notice_for_5000_orgs_keeps_the_pull_and_the_new_orgs_alive() {
     assert!((1100..=1300).contains(&reloaded()), "{}", reloaded());
     rig.until(304.0).await;
     assert_eq!(rig.source.pulls(), 11, "one pull each 30 s");
+    about_1200_streams_stay(streams).await;
+}
+
+/// The reload queue has 300 s for the 5000 frozen orgs. The streams of the other ones fail closed.
+async fn about_1200_streams_stay(streams: Vec<Streams>) {
     let (mut ended, mut open) = (0, 0);
     for stream in streams {
         if !stream.is_finished() {
@@ -1445,6 +1812,43 @@ async fn a_reseal_notice_for_5000_orgs_ends_no_stream() {
     assert!(streams.iter().all(|s| !s.is_finished()));
     assert_eq!(rig.source.pulls(), 51, "one pull each 30 s");
     for i in 0..5000 {
-        assert_eq!(rig.source.loads_of(nth(i)), 2, "one reload");
+        assert!(rig.source.loads_of(nth(i)) >= 2, "a reload");
     }
+    // The reseals need 1250 s. Then the repair reads start again.
+    let more = rig.source.loads() - 2 * 5000 - (1..1200).len();
+    assert!((100..=130).contains(&more), "{more}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_reset_with_5000_orgs_keeps_the_pull_and_the_new_orgs_alive() {
+    let rig = rig().await;
+    let streams = rig.streams((0..5000).map(nth)).await;
+    rig.source.set_answer_time(1.0);
+    rig.source.registry().epoch = "epoch-2".to_owned();
+    rig.cache.request_pull();
+    // The pull starts at 1 s and resets the cache at 2 s.
+    a_new_org_each_second(&rig, 3, 296).await;
+    rig.until(304.0).await;
+    assert_eq!(rig.source.pulls(), 12, "one pull each 30 s, and the one on request");
+    about_1200_streams_stay(streams).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_polled_mode_holds_the_orgs_that_the_poll_of_today_holds() {
+    let rig = rig_with_an_old_host().await;
+    let streams = rig.streams((0..1000).map(nth)).await;
+    rig.source.set_answer_time(1.0);
+    let refused = new_orgs_refused(&rig, 301, 1000).await;
+    let ended = streams.iter().filter(|s| s.is_finished()).count();
+    assert_eq!((refused.len(), ended), (0, 0), "(new orgs refused, streams ended)");
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_polled_mode_above_the_ceiling_is_not_worse_than_today() {
+    let rig = rig_with_an_old_host().await;
+    let streams = rig.streams((0..1500).map(nth)).await;
+    rig.source.set_answer_time(1.0);
+    let refused = new_orgs_refused(&rig, 301, 1001).await;
+    let ended = streams.iter().filter(|s| s.is_finished()).count();
+    assert!(refused.len() <= 102 && ended <= 700, "{} new orgs refused, {ended} streams ended", refused.len());
 }
