@@ -90,6 +90,7 @@ fn the_target_has_no_blob_field() {
 #[test]
 fn the_field_numbers_are_pinned() {
     assert_eq!(numbers("UsageExportSettings"), pinned(&[("endpoint", 1), ("langfuse", 2)]));
+    assert_eq!(numbers("LangfuseExportSettings"), pinned(&[("public_key", 1)]));
     assert_eq!(
         numbers("UsageExportTarget"),
         pinned(&[

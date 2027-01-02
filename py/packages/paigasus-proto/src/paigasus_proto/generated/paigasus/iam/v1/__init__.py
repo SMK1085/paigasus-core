@@ -3905,9 +3905,11 @@ default_message_pool.register_message(
 
 @dataclass(eq=False, repr=False)
 class LangfuseExportSettings(betterproto2.Message):
-    project_id: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
+    public_key: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
     """
-    1 to 200 bytes of visible ASCII with no space. The gateway puts it into a header.
+    The public key of a Langfuse project API key. It is not a secret. 1 to 200 bytes of visible
+    ASCII with no space. The gateway sends `Authorization: Basic base64(public_key:secret)`. The
+    key selects the Langfuse project. A key for several projects is not supported.
     """
 
 
@@ -5696,7 +5698,7 @@ class PutUsageExportTargetRequest(betterproto2.Message):
     )
     """
     Absent keeps the stored secret. IAM needs it for a new target and for another kind, endpoint or
-    project.
+    public key.
     """
 
 

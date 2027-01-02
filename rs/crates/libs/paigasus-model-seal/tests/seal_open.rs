@@ -485,7 +485,7 @@ fn export_aad() -> UsageExportAad<'static> {
         generation: 3,
         kind: "langfuse",
         endpoint: "https://lf.example.com/",
-        project_ref: Some("proj-1"),
+        public_ref: Some("pk-lf-1"),
     }
 }
 
@@ -508,13 +508,13 @@ fn a_usage_export_blob_opens_only_with_its_exact_context() {
             },
         ),
         (
-            "project",
+            "public reference",
             UsageExportAad {
-                project_ref: Some("proj-2"),
+                public_ref: Some("pk-lf-2"),
                 ..export_aad()
             },
         ),
-        ("no project", UsageExportAad { project_ref: None, ..export_aad() }),
+        ("no public reference", UsageExportAad { public_ref: None, ..export_aad() }),
     ] {
         assert!(matches!(open_usage_export(&ring, &changed, &blob), Err(OpenError::AadMismatch)), "{what}");
     }
@@ -554,12 +554,12 @@ fn the_usage_export_context_is_pinned() {
             "6c616e6766757365",
             "00000017",
             "68747470733a2f2f6c662e6578616d706c652e636f6d2f",
-            "00000006",
-            "70726f6a2d31",
+            "00000007",
+            "706b2d6c662d31",
         )
     );
-    // An absent project reference is an empty field.
-    let none = UsageExportAad { project_ref: None, ..export_aad() };
+    // An absent public reference is an empty field.
+    let none = UsageExportAad { public_ref: None, ..export_aad() };
     assert!(hex(&none.encode()).ends_with("636f6d2f00000000"));
 }
 

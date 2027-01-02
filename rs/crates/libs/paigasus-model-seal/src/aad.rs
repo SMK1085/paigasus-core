@@ -5,7 +5,7 @@
 //! The AAD of a model credential binds a blob to one credential row: its org, owner scope, id,
 //! generation, provider and base URL. The AAD of an agent credential binds a blob to its org,
 //! agent, generation and URL. The AAD of a usage export secret binds a blob to its org, target,
-//! generation, kind, endpoint and project. A blob copied to another row, or kept across a secret
+//! generation, kind, endpoint and public reference. A blob copied to another row, or kept across a secret
 //! replace, does not open.
 
 use uuid::Uuid;
@@ -130,8 +130,9 @@ pub struct UsageExportAad<'a> {
     pub kind: &'a str,
     /// The stored text, byte for byte.
     pub endpoint: &'a str,
-    /// `None` encodes as an empty field, the same as `Some("")`.
-    pub project_ref: Option<&'a str>,
+    /// The public part of the key, for a kind that has one: the Langfuse public key. `None`
+    /// encodes as an empty field, the same as `Some("")`.
+    pub public_ref: Option<&'a str>,
 }
 
 impl sealed::Sealed for UsageExportAad<'_> {}
@@ -140,20 +141,20 @@ impl SealContext for UsageExportAad<'_> {
     const INFO: &'static [u8] = b"paigasus/usage-export/v1";
 
     /// For each field in the order tag (`usage-export`), org, target id, generation, kind,
-    /// endpoint, project reference: a `u32` big-endian length, then the bytes. A UUID is its 16
+    /// endpoint, public reference: a `u32` big-endian length, then the bytes. A UUID is its 16
     /// bytes. The generation is 8 bytes big-endian.
     fn encode(&self) -> Vec<u8> {
         let kind = self.kind.as_bytes();
         let endpoint = self.endpoint.as_bytes();
-        let project_ref = self.project_ref.unwrap_or("").as_bytes();
-        let mut out = Vec::with_capacity(7 * 4 + USAGE_EXPORT_TAG.len() + 16 + 16 + 8 + kind.len() + endpoint.len() + project_ref.len());
+        let public_ref = self.public_ref.unwrap_or("").as_bytes();
+        let mut out = Vec::with_capacity(7 * 4 + USAGE_EXPORT_TAG.len() + 16 + 16 + 8 + kind.len() + endpoint.len() + public_ref.len());
         push_field(&mut out, USAGE_EXPORT_TAG);
         push_field(&mut out, self.org.as_bytes());
         push_field(&mut out, self.target_id.as_bytes());
         push_field(&mut out, &self.generation.to_be_bytes());
         push_field(&mut out, kind);
         push_field(&mut out, endpoint);
-        push_field(&mut out, project_ref);
+        push_field(&mut out, public_ref);
         out
     }
 }
