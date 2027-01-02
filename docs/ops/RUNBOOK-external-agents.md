@@ -294,6 +294,11 @@ A lost event, a NATS outage or a missing grant changes only the speed. No write 
    [`RUNBOOK-agent-host.md`, "Upgrade order for migration m0019"](RUNBOOK-agent-host.md#upgrade-order-for-migration-m0019-the-change-feed-of-the-agent-routes).
 3. The gateway.
 
+Before you upgrade the gateway, check that its identity has the action `ReadAgentRoutes` at Root. The read of the
+change feed asks IAM at Root. The load of one organization asks at that organization. With a binding at an
+organization only, each read of the change feed fails, and only the repair read, one organization each 2 s, keeps an
+entry usable.
+
 **A gateway with an agent host that has no change feed** (a wrong order, or a rollback of the agent host) uses the
 **polled mode**. It loads each organization in memory again each 30 s, as before SMA-1175. The log has one line:
 `the agent host does not serve ListAgentRouteChanges`. The polled mode has a ceiling: one replica keeps about 1200 /
@@ -347,7 +352,10 @@ Each limit is for one gateway replica.
   can hold a place for a long time. All such organizations together get at most one of the 4 places for reloads. The
   cost shows near the ceiling of the polled mode. Measured in a test with a simulated clock, in the polled
   mode, with 12 such organizations and an answer time of 1 s: in 1000 s, 35 of 800 and 235 of 1000 open streams of
-  other organizations ended.
+  other organizations ended. A known limit: a call that times out is not a failure of the link. So when each call to
+  the agent host times out, each organization that the gateway tried two times in that outage counts here. After the
+  agent host answers again, these organizations share the one place until each had a good load. So they are current
+  later than the organizations that the gateway did not try. In the polled mode this can be all organizations.
 - **No repair read for some organizations.** While 3 or more changed organizations hang for good, an organization
   whose last two loads failed gets no repair read. A change with no number then stays hidden for it. Its numbered
   changes still apply.

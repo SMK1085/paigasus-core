@@ -361,10 +361,17 @@ healthy entry takes no turn: above the ceiling of the polled mode, a hanging org
 else hold the turn for as long as it stays in memory. A failure does not change the order of the table
 for the classes 1 to 3. Without the limit, 12 orgs whose loads time out hold all 4 places.
 
+Known limit: a timeout is not a failure of the link. So when each call to the agent host times out,
+each entry that the queue tried two times in that outage is hanging. After the agent host answers
+again, these entries share the one place until each had a good load. So they are current later than
+the entries that the queue did not try. In the polled mode the queue tries each entry, so this can be
+all of them.
+
 Measured on the paused clock, in the polled mode, with an answer time of 1 s **[Measured]**:
 
 - 3000 orgs, each with a client that tries again after 1 s, and one timeout of one org: in the next
-  4000 s that org gets 6 loads, and each other org gets 5 or 6.
+  4000 s that org gets 6 loads, and each other org gets 5 or 6. This is measured with a test that is
+  not committed: the committed test runs 1500 s.
 - 12 hanging orgs with clients, and healthy orgs with one stream each, 1000 s: 35 of 800 and 235 of 1000
   streams end. This is the cost of the rule near the ceiling: the hanging orgs take one of four places.
   Without the limit, all streams end.
@@ -375,7 +382,8 @@ Measured on the paused clock, in the polled mode, with an answer time of 1 s **[
 No task is started for an org that waits. The queue reads the state when a place is free.
 
 The order of class 2 **[Measured]** on the paused clock: answer time 1 s, a new org each second from
-301 s to 1000 s. Each cell is (new orgs refused of 700) / (streams ended):
+301 s to 1000 s. Each cell is (new orgs refused of 700) / (streams ended). The two columns of the
+other orders and the row of 5000 orgs are measured with a test that is not committed:
 
 | Orgs with streams | The poll before this issue | Only the oldest `loaded_at` first | The order of the table |
 |---|---|---|---|
@@ -731,3 +739,8 @@ Implementation (final review): a load that gives a number below the cursor of it
 8.4 rule 3, 9); found by the final review: the repair read lowered the cursor to the restored head before
 the next pull, so the pull got no reset, and each entry from before the restore ignored the notices with a
 number at or below its old one.
+
+Implementation (final review): two known limits are written down, with no change of the rules. An org
+whose last two loads failed gets no repair read while 3 or more changed orgs hang for good (8.7). After
+an outage in which each call times out, the entries that the queue tried two times share one reload place
+(8.4).
