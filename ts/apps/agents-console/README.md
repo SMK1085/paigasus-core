@@ -70,13 +70,13 @@ holds its registration (`ExternalAgentService`). The Agents page has the section
 hosted agents. A host with no `agents.external` shows no section, no link and no error, and the console makes
 no call to that service.
 
-| Page                                              | What it does                                                                                                      |
-| ------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
-| `/agents/orgs/<org>/agents`                       | The section with the table, and **Register external agent**                                                       |
-| `/agents/orgs/<org>/agents/external/new`          | The register form, with an optional credential                                                                    |
-| `/agents/orgs/<org>/agents/external/<agent>`      | One agent, with Enable or Disable, Archive, **Edit** and the cards **Credential** and **Who can call this agent** |
-| `/agents/orgs/<org>/agents/external/<agent>/edit` | The edit form. The label cannot change. A new URL asks about the stored credential                                |
-| `/agents/orgs/<org>/agents/external/<agent>/call` | A conversation with the agent through the gateway                                                                 |
+| Page                                              | What it does                                                                                                                     |
+| ------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| `/agents/orgs/<org>/agents`                       | The section with the table, and **Register external agent**                                                                      |
+| `/agents/orgs/<org>/agents/external/new`          | The register form, with an optional credential                                                                                   |
+| `/agents/orgs/<org>/agents/external/<agent>`      | One agent, with Enable or Disable, Archive, **Edit** and the cards **Credential**, **Who can call this agent** and **Framework** |
+| `/agents/orgs/<org>/agents/external/<agent>/edit` | The edit form. The label cannot change. A new URL asks about the stored credential                                               |
+| `/agents/orgs/<org>/agents/external/<agent>/call` | A conversation with the agent through the gateway                                                                                |
 
 - The section has its own page token, `externalPageToken`. A link of one list keeps the token of the other
   list. `?archived=1` applies to both lists, and it drops both tokens.
@@ -93,7 +93,7 @@ no call to that service.
   for a confirmation. No call restores an archived agent.
 - A disable and an archive stop new calls. They do not stop a tool that runs in the agent.
 - The label, the description and the address are plain text. The console makes no link from an address.
-- The column "Framework" shows `unknown`, because the contract has no framework value yet.
+- The column "Framework" and the card **Framework** are in "The framework of an external agent" below.
 - The column "Status" comes from the probe of the gateway and from the last call (SMA-1047). The first line that
   applies gives the status:
   1. The last probe got no HTTP answer: "Not reachable".
@@ -187,6 +187,26 @@ The card **Who can call this agent** (SMA-1073) is on the page of the agent. The
 - When an answer is lost, the dialog says that the change may be complete. The page loads again when the dialog closes.
 - A change takes effect after at most about 30 seconds. A call that runs does not stop.
 - The list reads at most 1,000 people and 1,000 service accounts for each scope, and says when it is cut.
+
+### The framework of an external agent
+
+The agent host holds the framework that the gateway detected and the value that an admin declared (SMA-1050).
+The value is for display only. The console shows it (SMA-1054).
+
+- The column "Framework" shows the effective value with its source: "detected" with the confidence, or "set by
+  an admin". An unknown value shows `unknown`.
+- The card **Framework** on the agent page shows the effective value, the detected value with its version and
+  confidence, the evidence and the earlier detected values. For an unknown value it says why.
+- The note "The detected value is a hint from signals of the agent. It is not verified." is on the card and
+  below the table.
+- A user with `ManageExternalAgents` gets **Set framework** (or **Change framework**) and **Clear declared
+  value**. The admin selects a known framework, or enters a custom name of at most 64 characters. The change
+  sends the version of the agent, so a change of another admin gives a conflict. An archived agent has no button.
+- A framework name, a version, a rule and an evidence value can come from the agent side. Each one is plain
+  text in `<bdi>`.
+- An older agent host sends no `effective_framework`. The console then shows `unknown`, with no card, no note
+  and no control. No capability shows this setting.
+- The card does not promise a detection. The detection from model calls does not exist (SMA-1053).
 
 ### Call an external agent
 

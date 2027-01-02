@@ -6,8 +6,9 @@
 
 import { DateTime, Link } from '@paigasus/ui';
 import { defineDataTable } from '@paigasus/ui/data-table';
+import type { ShownFramework } from '../../lib/external-framework';
 import type { ExternalStatus } from '../../lib/external-status';
-import { ExternalAgentState, ExternalAgentStatus, UNKNOWN_FRAMEWORK } from './external-agent-state';
+import { ExternalAgentFramework, ExternalAgentState, ExternalAgentStatus } from './external-agent-state';
 import { Untrusted } from './untrusted';
 
 export type ExternalAgentTableRow = {
@@ -17,6 +18,8 @@ export type ExternalAgentTableRow = {
   readonly origin: string | null;
   readonly protocol: string;
   readonly enabled: boolean;
+  /** `null` for an older agent host. */
+  readonly framework: ShownFramework | null;
   readonly archived: boolean;
   readonly status: ExternalStatus;
   readonly checked: string | null;
@@ -43,7 +46,7 @@ export const externalAgentsTable = defineDataTable<ExternalAgentTableRow>({
     }),
     col.accessor('protocol', { header: 'Protocol' }),
     col.display({ id: 'state', header: 'State', cell: ({ row }) => <ExternalAgentState agent={row.original} /> }),
-    col.display({ id: 'framework', header: 'Framework', cell: () => UNKNOWN_FRAMEWORK }),
+    col.display({ id: 'framework', header: 'Framework', cellProps: () => ({ className: 'min-w-32 wrap-anywhere' }), cell: ({ row }) => <ExternalAgentFramework framework={row.original.framework} /> }),
     col.display({ id: 'status', header: 'Status', cell: ({ row }) => <ExternalAgentStatus status={row.original.status} /> }),
     col.accessor('checked', { header: 'Last check', cell: ({ row }) => <DateTime value={row.original.checked} /> }),
   ],

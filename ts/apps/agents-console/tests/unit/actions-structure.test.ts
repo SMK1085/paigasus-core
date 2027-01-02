@@ -29,6 +29,7 @@ const EXPECTED: Readonly<Record<string, readonly string[]>> = {
     'registerExternalAgentAction',
     'setExternalAgentCredentialAction',
     'setExternalAgentEnabledAction',
+    'setExternalAgentFrameworkAction',
     'updateExternalAgentAction',
   ],
   '(console)/orgs/[org]/inboxes/[inbox]/actions.ts': [

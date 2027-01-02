@@ -83,6 +83,8 @@ import {
   type SetExternalAgentCredentialResponseSchema,
   type ClearExternalAgentCredentialRequest,
   type ClearExternalAgentCredentialResponseSchema,
+  type SetDeclaredFrameworkRequest,
+  type SetDeclaredFrameworkResponseSchema,
 } from '@paigasus/proto/agents';
 import type { TlsMaterial } from './tls';
 
@@ -112,7 +114,8 @@ export type FakeAgentsExternalCall = {
     | 'SetExternalAgentEnabled'
     | 'ArchiveExternalAgent'
     | 'SetExternalAgentCredential'
-    | 'ClearExternalAgentCredential';
+    | 'ClearExternalAgentCredential'
+    | 'SetDeclaredFramework';
   readonly authorization: string | null;
   /** The decoded request message. A test asserts on its fields. */
   readonly request: unknown;
@@ -185,6 +188,7 @@ export type FakeAgentsHandlers = {
   archiveExternalAgent?: (req: ArchiveExternalAgentRequest) => Answer<MessageInitShape<typeof ArchiveExternalAgentResponseSchema>>;
   setExternalAgentCredential?: (req: SetExternalAgentCredentialRequest) => Answer<MessageInitShape<typeof SetExternalAgentCredentialResponseSchema>>;
   clearExternalAgentCredential?: (req: ClearExternalAgentCredentialRequest) => Answer<MessageInitShape<typeof ClearExternalAgentCredentialResponseSchema>>;
+  setDeclaredFramework?: (req: SetDeclaredFrameworkRequest) => Answer<MessageInitShape<typeof SetDeclaredFrameworkResponseSchema>>;
 };
 
 export type FakeAgents = {
@@ -369,6 +373,11 @@ export async function startFakeAgents(opts: { handlers?: FakeAgentsHandlers; tls
           externalCalls.push({ method: 'ClearExternalAgentCredential', authorization: ctx.requestHeader.get('authorization'), request: req });
           if (handlers.clearExternalAgentCredential === undefined) throw registryForbidden();
           return handlers.clearExternalAgentCredential(req);
+        },
+        setDeclaredFramework(req: SetDeclaredFrameworkRequest, ctx: HandlerContext) {
+          externalCalls.push({ method: 'SetDeclaredFramework', authorization: ctx.requestHeader.get('authorization'), request: req });
+          if (handlers.setDeclaredFramework === undefined) throw registryForbidden();
+          return handlers.setDeclaredFramework(req);
         },
       });
       router.service(ApprovalService, {

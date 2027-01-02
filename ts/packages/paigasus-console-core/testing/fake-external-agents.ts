@@ -6,7 +6,9 @@
 //
 // WHAT IT KNOWS. The field rules, the label that is unique among the active agents, the limit of active
 // agents, the version check, the archive, the pages of a list, the two rights of a caller, and the
-// rules of the credential (SMA-1045 spec 5.3).
+// rules of the credential (SMA-1045 spec 5.3) and of the declared framework (SMA-1050). A test seeds the
+// detected framework: nothing here detects one. With `frameworks: false` it is an older host, with no
+// framework field and no SetDeclaredFramework.
 // OF A CREDENTIAL it keeps only if one is set. It does not store the value, and it does not know the
 // seal.
 // WHAT IT DOES NOT KNOW. The change record. An error names the field and never holds the value, as the
@@ -16,7 +18,16 @@
 import { randomUUID } from 'node:crypto';
 import type { MessageInitShape } from '@bufbuild/protobuf';
 import { Code } from '@connectrpc/connect';
-import { AgentCredentialResult, AgentEntryPath, AgentReachability, type ExternalAgentSchema, ExternalAgentProtocol } from '@paigasus/proto/agents';
+import {
+  AgentCredentialResult,
+  AgentEntryPath,
+  type AgentFrameworkConfidence,
+  type AgentFrameworkSignal,
+  AgentFrameworkSource,
+  AgentReachability,
+  type ExternalAgentSchema,
+  ExternalAgentProtocol,
+} from '@paigasus/proto/agents';
 import { agentsError, type FakeAgentsHandlers } from './fake-agents';
 
 const RESERVED_LABELS: readonly string[] = ['mcp', 'inbox-run', 'approvals'];
@@ -28,6 +39,8 @@ const PAGE_SIZE_DEFAULT = 50;
 const PAGE_SIZE_MAX = 100;
 // 1 to 4096 bytes, each one from 0x21 to 0x7E. So a space, a line end and `Bearer ` are refused.
 const CREDENTIAL = /^[\x21-\x7e]{1,4096}$/;
+const FRAMEWORK_MAX_CHARS = 64;
+const UNKNOWN_FRAMEWORK = 'unknown';
 
 const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 
@@ -62,6 +75,43 @@ const withNoCredential = ({ reachability, reachabilityReason, lastCheckTime, las
 
 const seconds = (value: bigint): Timestamp => ({ seconds: value, nanos: 0 });
 
+/** An earlier detected value. The times are in seconds. */
+export type FakePastFramework = {
+  readonly framework: string;
+  readonly version?: string;
+  /** Absent for `unknown`. */
+  readonly confidence?: AgentFrameworkConfidence;
+  readonly firstTime?: bigint;
+  readonly lastTime?: bigint;
+};
+
+/** The last detection result of a seed. */
+export type FakeDetectedFramework = FakePastFramework & {
+  readonly evidence?: readonly { readonly signal: AgentFrameworkSignal; readonly ruleId: string; readonly value: string; readonly observeTime?: bigint }[];
+};
+
+const optionalTime = <K extends string>(name: K, value: bigint | undefined): { readonly [P in K]?: Timestamp } => (value === undefined ? {} : ({ [name]: seconds(value) } as { [P in K]: Timestamp }));
+
+const pastMessage = (past: FakePastFramework) => ({
+  framework: past.framework,
+  version: past.version ?? '',
+  ...(past.confidence === undefined ? {} : { confidence: past.confidence }),
+  ...optionalTime('firstTime', past.firstTime),
+  ...optionalTime('lastTime', past.lastTime),
+});
+
+const detectionMessage = (detection: FakeDetectedFramework) => ({
+  ...pastMessage(detection),
+  evidence: (detection.evidence ?? []).map((item) => ({ signal: item.signal, ruleId: item.ruleId, value: item.value, ...optionalTime('observeTime', item.observeTime) })),
+});
+
+/** The declared value, else the detected value, else `unknown`, as the host. */
+function effectiveFramework(declared: string, detection: FakeDetectedFramework | undefined) {
+  if (declared !== '') return { framework: declared, source: AgentFrameworkSource.DECLARED, unknownReason: '' };
+  if (detection === undefined) return { framework: UNKNOWN_FRAMEWORK, source: AgentFrameworkSource.NONE, unknownReason: 'no-observation' };
+  return { framework: detection.framework, source: AgentFrameworkSource.DETECTED, unknownReason: detection.framework === UNKNOWN_FRAMEWORK ? 'not-identified' : '' };
+}
+
 function seededObservation(seed: FakeExternalAgentSeed): Observation {
   return {
     reachability: seed.reachability ?? AgentReachability.NOT_CHECKED,
@@ -83,6 +133,10 @@ type Stored = {
   allowSystemMessages: boolean;
   healthPath: string;
   observation: Observation;
+  detection: FakeDetectedFramework | undefined;
+  history: readonly FakePastFramework[];
+  /** Empty when no admin declared a value. */
+  declaredFramework: string;
   credentialSet: boolean;
   version: bigint;
   routeGeneration: bigint;
@@ -118,6 +172,12 @@ export type FakeExternalAgentSeed = {
   readonly credentialSet?: boolean;
   /** The default is 1. */
   readonly version?: bigint;
+  /** The last detection result. The default is none. */
+  readonly detection?: FakeDetectedFramework | undefined;
+  /** The earlier detected values, newest first. */
+  readonly history?: readonly FakePastFramework[];
+  /** The value that an admin declared. The default is none. */
+  readonly declaredFramework?: string;
 };
 
 export type FakeExternalAgentsOptions = {
@@ -129,6 +189,8 @@ export type FakeExternalAgentsOptions = {
   readonly mayRead?: boolean;
   /** The host has the public key setting, so it can seal a credential. The default is true. */
   readonly credentialsConfigured?: boolean;
+  /** The host has the framework fields and SetDeclaredFramework (SMA-1050). The default is true. */
+  readonly frameworks?: boolean;
   /** The names of the active hosted agents: a label cannot be one of them, in the same case. */
   readonly hostedNames?: () => readonly string[];
   readonly limit?: number;
@@ -144,7 +206,8 @@ type ExternalMethod =
   | 'setExternalAgentEnabled'
   | 'archiveExternalAgent'
   | 'setExternalAgentCredential'
-  | 'clearExternalAgentCredential';
+  | 'clearExternalAgentCredential'
+  | 'setDeclaredFramework';
 
 /** The handlers answer at once, so the dev world can use them. */
 export type FakeExternalAgentsHandlers = {
@@ -198,6 +261,7 @@ export function createFakeExternalAgents(options: FakeExternalAgentsOptions): Fa
   const mayManage = options.mayManage ?? true;
   const mayRead = mayManage || (options.mayRead ?? true);
   const credentialsConfigured = options.credentialsConfigured ?? true;
+  const frameworks = options.frameworks ?? true;
   const now = (): Timestamp => ({ seconds: options.now?.() ?? BigInt(Math.floor(Date.now() / 1000)), nanos: 0 });
   const start = now();
   const stored: Stored[] = (options.seeds ?? []).map((seed) => ({
@@ -210,6 +274,9 @@ export function createFakeExternalAgents(options: FakeExternalAgentsOptions): Fa
     allowSystemMessages: seed.allowSystemMessages ?? false,
     healthPath: seed.healthPath ?? '',
     observation: seededObservation(seed),
+    detection: seed.detection,
+    history: seed.history ?? [],
+    declaredFramework: seed.declaredFramework ?? '',
     // An archive removes the credential.
     credentialSet: seed.archived !== true && (seed.credentialSet ?? false),
     version: seed.version ?? 1n,
@@ -238,7 +305,12 @@ export function createFakeExternalAgents(options: FakeExternalAgentsOptions): Fa
     createTime: agent.createTime,
     updateTime: agent.updateTime,
     ...(agent.archiveTime === undefined ? {} : { archiveTime: agent.archiveTime }),
-    observation: agent.observation,
+    observation: {
+      ...agent.observation,
+      ...(frameworks && agent.detection !== undefined ? { framework: detectionMessage(agent.detection) } : {}),
+      ...(frameworks ? { frameworkHistory: agent.history.map(pastMessage) } : {}),
+    },
+    ...(frameworks ? { declaredFramework: agent.declaredFramework, effectiveFramework: effectiveFramework(agent.declaredFramework, agent.detection) } : {}),
   });
   const find = (agentPrn: string): Stored => {
     const agent = stored.find((candidate) => prnOf(candidate.id) === agentPrn);
@@ -278,6 +350,11 @@ export function createFakeExternalAgents(options: FakeExternalAgentsOptions): Fa
     if (changed.some(([name]) => name === 'url' || name === 'healthPath')) agent.observation = withNoProbe(agent.observation);
     // The last call says nothing about a new URL, a new credential or a removed credential.
     if (credential !== undefined || changed.some(([name]) => name === 'url')) agent.observation = withNoCredential(agent.observation);
+    // A new URL also removes what the gateway detected. The declared value stays.
+    if (changed.some(([name]) => name === 'url')) {
+      agent.detection = undefined;
+      agent.history = [];
+    }
     agent.updateTime = now();
   };
 
@@ -309,6 +386,9 @@ export function createFakeExternalAgents(options: FakeExternalAgentsOptions): Fa
         allowSystemMessages: req.allowSystemMessages,
         observation: { ...NO_PROBE, ...NO_CREDENTIAL },
         credentialSet: req.credential !== undefined,
+        detection: undefined,
+        history: [],
+        declaredFramework: '',
         version: 1n,
         routeGeneration: 1n,
         createTime: time,
@@ -386,6 +466,22 @@ export function createFakeExternalAgents(options: FakeExternalAgentsOptions): Fa
       checkVersion(agent, req.version);
       canSeal();
       apply(agent, {}, true);
+      return { agent: view(agent) };
+    },
+    // A value that changes nothing raises no version.
+    setDeclaredFramework: (req) => {
+      if (!frameworks) throw agentsError(Code.Unimplemented, 'unimplemented');
+      validVersion(req.version);
+      manage();
+      const agent = find(req.agentPrn);
+      const value = req.framework;
+      if ([...value].length > FRAMEWORK_MAX_CHARS || hasControl(value) || value.trim() !== value) throw invalid('framework');
+      checkVersion(agent, req.version);
+      if (agent.declaredFramework !== value) {
+        agent.declaredFramework = value;
+        agent.version += 1n;
+        agent.updateTime = now();
+      }
       return { agent: view(agent) };
     },
     // It needs no public key setting.

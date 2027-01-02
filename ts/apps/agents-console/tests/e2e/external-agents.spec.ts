@@ -6,7 +6,7 @@
 // These tests are the proof of the mounted wiring: the locks, the focus, the dialogs and the one refresh
 // after a change. agent-setup.spec.ts explains `clickTwice`.
 import { Code } from '@connectrpc/connect';
-import { AgentCredentialResult, AgentReachability, agentsError, createFakeExternalAgents } from '@paigasus/console-core/testing';
+import { AgentCredentialResult, AgentFrameworkConfidence, AgentFrameworkSignal, AgentReachability, agentsError, createFakeExternalAgents } from '@paigasus/console-core/testing';
 import { NodeStatus } from '@paigasus/sdk/iam/types';
 import type { Locator, Page } from '@playwright/test';
 import { disabledAtFirstText } from './support/first-show';
@@ -1100,4 +1100,108 @@ test('the list and the page show the status and the last check', async ({ page, 
   await expect(toasts(page)).toContainText('The credential is replaced.');
   await expect(result).toHaveText('Not known');
   await expect(status).toHaveText('Not reachable');
+});
+
+// SMA-1054. The framework of an external agent.
+const HOSTILE = '<img src=x onerror="window.__hostile=1"><script>window.__hostile=1</script>';
+const detection = (value: string) => ({
+  framework: 'strands',
+  version: '1.2.3',
+  confidence: AgentFrameworkConfidence.HIGH,
+  firstTime: 1_798_704_000n,
+  lastTime: 1_798_704_000n,
+  evidence: [{ signal: AgentFrameworkSignal.PROBE, ruleId: 'strands.ping-body', value, observeTime: 1_798_704_000n }],
+});
+const shown = (page: Page): Locator => page.getByTestId('external-framework-shown');
+const frameworkDialog = (page: Page): Locator => page.getByTestId('external-framework-confirm');
+
+test('an admin sets the framework by hand, and clears it', async ({ page, harness }) => {
+  harness.useWorld({ externalFramework: { detection: detection('Strands/1.2') } });
+  await signIn(page, harness, AGENTS_PATH);
+  const row = table(page).getByRole('row').filter({ hasText: EXTERNAL_AGENT_LABEL });
+  await expect(row).toContainText('Strands');
+  await expect(row).toContainText('detected, high confidence');
+
+  await page.goto(harness.url(AGENT_PATH));
+  await expect(shown(page)).toContainText('detected, high confidence');
+  await expect(page.getByTestId('external-framework-note')).toHaveText('The detected value is a hint from signals of the agent. It is not verified.');
+  await expect(page.getByTestId('external-framework-clear')).toHaveCount(0);
+
+  // With no selection, the console makes no call.
+  await page.getByTestId('external-framework-set').click();
+  await frameworkDialog(page).getByRole('button', { name: 'Set framework' }).click();
+  await expect(frameworkDialog(page)).toContainText('Select a framework or enter a name.');
+  await expect(frameworkDialog(page).getByLabel('Framework')).toBeFocused();
+  expect(requests(harness, 'SetDeclaredFramework')).toHaveLength(0);
+
+  await frameworkDialog(page).getByLabel('Framework').selectOption('langgraph');
+  await frameworkDialog(page).getByRole('button', { name: 'Set framework' }).click();
+  await expect(toasts(page)).toContainText('The framework is set.');
+  await expect(frameworkDialog(page)).toHaveCount(0);
+  await expect(shown(page)).toContainText('LangGraph');
+  await expect(shown(page)).toContainText('set by an admin');
+  // The page still shows the detected value.
+  await expect(page.getByTestId('external-framework-detected')).toContainText('Strands');
+  await expect(page.getByTestId('external-framework-set')).toHaveText('Change framework');
+  await expect(page.getByTestId('external-framework-set')).toBeFocused();
+  expect(requests(harness, 'SetDeclaredFramework')[0]).toMatchObject({ version: 1n, framework: 'langgraph' });
+
+  await page.goto(harness.url(AGENTS_PATH));
+  await expect(row).toContainText('LangGraph');
+  await expect(row).toContainText('set by an admin');
+
+  await page.goto(harness.url(AGENT_PATH));
+  await page.getByTestId('external-framework-clear').click();
+  await frameworkDialog(page).getByRole('button', { name: 'Clear declared value' }).click();
+  await expect(toasts(page)).toContainText('The declared value is cleared.');
+  await expect(shown(page)).toContainText('Strands');
+  await expect(shown(page)).toContainText('detected, high confidence');
+  await expect(page.getByTestId('external-framework-clear')).toHaveCount(0);
+  await expect(page.getByTestId('external-framework-set')).toBeFocused();
+  expect(requests(harness, 'SetDeclaredFramework')[1]).toMatchObject({ version: 2n, framework: '' });
+
+  await page.goto(harness.url(AGENTS_PATH));
+  await expect(row).toContainText('detected, high confidence');
+});
+
+test('a custom framework name, after a change of another admin', async ({ page, harness }) => {
+  harness.useWorld({ externalFramework: { detection: detection('Strands/1.2') } });
+  await signIn(page, harness, AGENT_PATH);
+  await page.getByTestId('external-framework-set').click();
+  await frameworkDialog(page).getByLabel('Framework').selectOption({ label: 'Custom name' });
+  await frameworkDialog(page).getByLabel('Custom name').fill('in-house kit');
+
+  // Another admin changes the record while the dialog is open.
+  harness.useWorld({ externalFramework: { detection: detection('Strands/1.2') }, externalVersion: 2n });
+  await frameworkDialog(page).getByRole('button', { name: 'Set framework' }).click();
+  await expect(frameworkDialog(page)).toContainText('The agent changed after this page loaded.');
+  await frameworkDialog(page).getByRole('button', { name: 'Cancel' }).click();
+  await expect(page.getByTestId('external-framework-message')).toContainText('This page now shows its current state.');
+  await expect(shown(page)).toContainText('Strands');
+
+  // The refresh read the new version, so a second try works. Enter in the field confirms.
+  await page.getByTestId('external-framework-set').click();
+  await frameworkDialog(page).getByLabel('Framework').selectOption({ label: 'Custom name' });
+  await frameworkDialog(page).getByLabel('Custom name').fill('in-house kit');
+  await frameworkDialog(page).getByLabel('Custom name').press('Enter');
+  await expect(toasts(page)).toContainText('The framework is set.');
+  await expect(shown(page)).toContainText('in-house kit');
+});
+
+test('evidence with HTML and a script shows as text', async ({ page, harness }) => {
+  harness.useWorld({ externalFramework: { detection: detection(HOSTILE) } });
+  await signIn(page, harness, AGENT_PATH);
+  const evidence = page.getByTestId('external-framework-evidence');
+  await expect(evidence).toContainText(HOSTILE);
+  await expect(evidence.locator('img, script, a')).toHaveCount(0);
+  expect(await page.evaluate(() => (window as unknown as { __hostile?: number }).__hostile)).toBeUndefined();
+});
+
+test('an older agent host shows unknown, with no framework card and no control', async ({ page, harness }) => {
+  harness.useWorld({ externalFrameworks: false, externalFramework: { detection: detection('Strands/1.2') } });
+  await signIn(page, harness, AGENT_PATH);
+  await expect(page.getByTestId('external-agent-observed')).toContainText('unknown');
+  await expect(page.getByTestId('external-agent-framework')).toHaveCount(0);
+  await expect(page.getByTestId('external-framework-set')).toHaveCount(0);
+  expect(requests(harness, 'SetDeclaredFramework')).toHaveLength(0);
 });

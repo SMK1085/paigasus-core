@@ -6,7 +6,7 @@
 // access. There is no revalidatePath and no navigation: the client goes to the next page, or refreshes
 // this one, itself.
 import { agentClientsForAction } from '../../../../../../lib/agents';
-import { archiveExternal, clearExternalCredential, registerExternal, setExternalCredential, setExternalEnabled, updateExternal } from './commands';
+import { archiveExternal, clearExternalCredential, registerExternal, setExternalCredential, setExternalEnabled, setExternalFramework, updateExternal } from './commands';
 import type {
   ChangeExternalResult,
   ClearExternalCredentialInput,
@@ -14,6 +14,7 @@ import type {
   RegisterExternalResult,
   SetExternalCredentialInput,
   SetExternalEnabledInput,
+  SetExternalFrameworkInput,
   UpdateExternalInput,
 } from './external-state';
 
@@ -51,4 +52,10 @@ export async function clearExternalAgentCredentialAction(input: ClearExternalCre
   const access = await agentClientsForAction();
   if (access.kind === 'relogin') return { kind: 'relogin' };
   return clearExternalCredential({ external: access.external }, input);
+}
+
+export async function setExternalAgentFrameworkAction(input: SetExternalFrameworkInput): Promise<ChangeExternalResult> {
+  const access = await agentClientsForAction();
+  if (access.kind === 'relogin') return { kind: 'relogin' };
+  return setExternalFramework({ external: access.external }, input);
 }

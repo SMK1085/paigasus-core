@@ -83,6 +83,10 @@ export type WorldOptions = {
   readonly instructions?: string;
   /** Give the first agent a name and a model id of 120 characters with no space (LONG_NAME, LONG_MODEL). */
   readonly longText?: boolean;
+  /** What the gateway detected, and what an admin declared, for the external agent (SMA-1054). */
+  readonly externalFramework?: Pick<FakeExternalAgentSeed, 'detection' | 'history' | 'declaredFramework'>;
+  /** `false`: an older agent host, with no framework field and no SetDeclaredFramework. */
+  readonly externalFrameworks?: boolean;
   /** The caller has only ReadAgents for external agents: no path of an address and no change. */
   readonly externalReadOnly?: boolean;
   /**
@@ -163,6 +167,7 @@ export function agentsHandlers(options: WorldOptions = {}, ops: Ops = createOps(
     newId: () => NEW_EXTERNAL_AGENT_ID,
     now: () => CREATED.seconds,
     credentialsConfigured: options.externalCredentialsConfigured ?? true,
+    frameworks: options.externalFrameworks ?? true,
     seeds: [
       {
         id: EXTERNAL_AGENT_ID,
@@ -174,6 +179,7 @@ export function agentsHandlers(options: WorldOptions = {}, ops: Ops = createOps(
         credentialSet: options.externalCredentialSet === true,
         version: options.externalVersion ?? 1n,
         ...options.externalObservation,
+        ...options.externalFramework,
       },
     ],
   });
