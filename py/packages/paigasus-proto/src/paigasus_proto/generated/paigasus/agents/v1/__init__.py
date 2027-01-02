@@ -11,10 +11,18 @@ __all__ = (
     "AgentCredentialObservation",
     "AgentCredentialResult",
     "AgentCredentialSecret",
+    "AgentEffectiveFramework",
     "AgentEntryPath",
     "AgentEntryPaths",
+    "AgentFrameworkConfidence",
+    "AgentFrameworkDetection",
+    "AgentFrameworkEvidence",
+    "AgentFrameworkObservation",
+    "AgentFrameworkSignal",
+    "AgentFrameworkSource",
     "AgentHealthObservation",
     "AgentObservationReport",
+    "AgentPastFramework",
     "AgentProbe",
     "AgentProbeFailure",
     "AgentProbeKind",
@@ -173,6 +181,8 @@ __all__ = (
     "RotateWebhookSecretRequest",
     "RotateWebhookSecretResponse",
     "SealedAgentCredential",
+    "SetDeclaredFrameworkRequest",
+    "SetDeclaredFrameworkResponse",
     "SetExternalAgentCredentialRequest",
     "SetExternalAgentCredentialResponse",
     "SetExternalAgentEnabledRequest",
@@ -227,6 +237,10 @@ class AgentChangeAction(betterproto2.Enum):
 
     RESEAL_CREDENTIAL = 8
 
+    SET_DECLARED_FRAMEWORK = 9
+
+    CLEAR_DECLARED_FRAMEWORK = 10
+
     @classmethod
     def betterproto_value_to_renamed_proto_names(cls) -> dict[int, str]:
         return {
@@ -239,6 +253,8 @@ class AgentChangeAction(betterproto2.Enum):
             6: "AGENT_CHANGE_ACTION_SET_CREDENTIAL",
             7: "AGENT_CHANGE_ACTION_CLEAR_CREDENTIAL",
             8: "AGENT_CHANGE_ACTION_RESEAL_CREDENTIAL",
+            9: "AGENT_CHANGE_ACTION_SET_DECLARED_FRAMEWORK",
+            10: "AGENT_CHANGE_ACTION_CLEAR_DECLARED_FRAMEWORK",
         }
 
     @classmethod
@@ -253,6 +269,8 @@ class AgentChangeAction(betterproto2.Enum):
             "AGENT_CHANGE_ACTION_SET_CREDENTIAL": 6,
             "AGENT_CHANGE_ACTION_CLEAR_CREDENTIAL": 7,
             "AGENT_CHANGE_ACTION_RESEAL_CREDENTIAL": 8,
+            "AGENT_CHANGE_ACTION_SET_DECLARED_FRAMEWORK": 9,
+            "AGENT_CHANGE_ACTION_CLEAR_DECLARED_FRAMEWORK": 10,
         }
 
 
@@ -364,6 +382,127 @@ class AgentEntryPath(betterproto2.Enum):
             "AGENT_ENTRY_PATH_INTERACTIVE": 1,
             "AGENT_ENTRY_PATH_AGENT_CALL": 2,
             "AGENT_ENTRY_PATH_INBOX": 3,
+        }
+
+
+class AgentFrameworkConfidence(betterproto2.Enum):
+    """
+    How sure a detection is. An agent can forge each signal, so also HIGH is only a hint.
+    """
+
+    UNSPECIFIED = 0
+    """
+    No value. The framework is `unknown`, or a newer host sent a value that the reader does not know.
+    """
+
+    LOW = 1
+
+    MEDIUM = 2
+
+    HIGH = 3
+
+    @classmethod
+    def betterproto_value_to_renamed_proto_names(cls) -> dict[int, str]:
+        return {
+            0: "AGENT_FRAMEWORK_CONFIDENCE_UNSPECIFIED",
+            1: "AGENT_FRAMEWORK_CONFIDENCE_LOW",
+            2: "AGENT_FRAMEWORK_CONFIDENCE_MEDIUM",
+            3: "AGENT_FRAMEWORK_CONFIDENCE_HIGH",
+        }
+
+    @classmethod
+    def betterproto_renamed_proto_names_to_value(cls) -> dict[str, int]:
+        return {
+            "AGENT_FRAMEWORK_CONFIDENCE_UNSPECIFIED": 0,
+            "AGENT_FRAMEWORK_CONFIDENCE_LOW": 1,
+            "AGENT_FRAMEWORK_CONFIDENCE_MEDIUM": 2,
+            "AGENT_FRAMEWORK_CONFIDENCE_HIGH": 3,
+        }
+
+
+class AgentFrameworkSignal(betterproto2.Enum):
+    """
+    Where a detection rule read.
+    """
+
+    UNSPECIFIED = 0
+
+    PROBE = 1
+    """
+    The answer of a fixed path of the agent.
+    """
+
+    CARD = 2
+    """
+    An A2A agent card.
+    """
+
+    AG_UI_STREAM = 3
+    """
+    The events of an AG-UI stream.
+    """
+
+    USER_AGENT = 4
+    """
+    The `User-Agent` of a model call of the agent.
+    """
+
+    @classmethod
+    def betterproto_value_to_renamed_proto_names(cls) -> dict[int, str]:
+        return {
+            0: "AGENT_FRAMEWORK_SIGNAL_UNSPECIFIED",
+            1: "AGENT_FRAMEWORK_SIGNAL_PROBE",
+            2: "AGENT_FRAMEWORK_SIGNAL_CARD",
+            3: "AGENT_FRAMEWORK_SIGNAL_AG_UI_STREAM",
+            4: "AGENT_FRAMEWORK_SIGNAL_USER_AGENT",
+        }
+
+    @classmethod
+    def betterproto_renamed_proto_names_to_value(cls) -> dict[str, int]:
+        return {
+            "AGENT_FRAMEWORK_SIGNAL_UNSPECIFIED": 0,
+            "AGENT_FRAMEWORK_SIGNAL_PROBE": 1,
+            "AGENT_FRAMEWORK_SIGNAL_CARD": 2,
+            "AGENT_FRAMEWORK_SIGNAL_AG_UI_STREAM": 3,
+            "AGENT_FRAMEWORK_SIGNAL_USER_AGENT": 4,
+        }
+
+
+class AgentFrameworkSource(betterproto2.Enum):
+    """
+    Where the effective framework comes from.
+    """
+
+    UNSPECIFIED = 0
+    """
+    An answer of an older agent host.
+    """
+
+    NONE = 1
+    """
+    No admin set a value, and no report came. The framework is `unknown`.
+    """
+
+    DETECTED = 2
+
+    DECLARED = 3
+
+    @classmethod
+    def betterproto_value_to_renamed_proto_names(cls) -> dict[int, str]:
+        return {
+            0: "AGENT_FRAMEWORK_SOURCE_UNSPECIFIED",
+            1: "AGENT_FRAMEWORK_SOURCE_NONE",
+            2: "AGENT_FRAMEWORK_SOURCE_DETECTED",
+            3: "AGENT_FRAMEWORK_SOURCE_DECLARED",
+        }
+
+    @classmethod
+    def betterproto_renamed_proto_names_to_value(cls) -> dict[str, int]:
+        return {
+            "AGENT_FRAMEWORK_SOURCE_UNSPECIFIED": 0,
+            "AGENT_FRAMEWORK_SOURCE_NONE": 1,
+            "AGENT_FRAMEWORK_SOURCE_DETECTED": 2,
+            "AGENT_FRAMEWORK_SOURCE_DECLARED": 3,
         }
 
 
@@ -1144,7 +1283,7 @@ class AgentChange(betterproto2.Message):
     """
     The names of the changed fields of `ExternalAgent`, sorted. The one name that is not a field of
     `ExternalAgent` is `credential`. Empty for an archive, for the three credential actions, and for
-    a registration with no credential.
+    a registration with no credential. The two actions of a declared framework have `declared_framework`.
     """
 
     url_change: "AgentUrlChange | None" = betterproto2.field(
@@ -1192,6 +1331,30 @@ default_message_pool.register_message(
 
 
 @dataclass(eq=False, repr=False)
+class AgentEffectiveFramework(betterproto2.Message):
+    """
+    The framework to show: the declared value if an admin set one, else the detected value.
+    """
+
+    framework: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
+
+    source: "AgentFrameworkSource" = betterproto2.field(
+        2, betterproto2.TYPE_ENUM, default_factory=lambda: AgentFrameworkSource(0)
+    )
+
+    unknown_reason: "str" = betterproto2.field(3, betterproto2.TYPE_STRING)
+    """
+    Why no value is known: `no-observation` with the source NONE, and `not-identified` when the last
+    report says `unknown`. Else empty.
+    """
+
+
+default_message_pool.register_message(
+    "paigasus.agents.v1", "AgentEffectiveFramework", AgentEffectiveFramework
+)
+
+
+@dataclass(eq=False, repr=False)
 class AgentEntryPaths(betterproto2.Message):
     """
     A set of entry paths. A message (not a repeated field) lets a request tell an absent value from
@@ -1205,6 +1368,140 @@ class AgentEntryPaths(betterproto2.Message):
 
 default_message_pool.register_message(
     "paigasus.agents.v1", "AgentEntryPaths", AgentEntryPaths
+)
+
+
+@dataclass(eq=False, repr=False)
+class AgentFrameworkDetection(betterproto2.Message):
+    """
+    The last detection result of an external agent (SMA-1050). It is a hint, and nothing verified it.
+    """
+
+    framework: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
+    """
+    `helikon`, `strands`, `langgraph`, `langchain` or `unknown`. A later version can add a value.
+    """
+
+    version: "str" = betterproto2.field(2, betterproto2.TYPE_STRING)
+    """
+    Empty when it is not known.
+    """
+
+    confidence: "AgentFrameworkConfidence" = betterproto2.field(
+        3, betterproto2.TYPE_ENUM, default_factory=lambda: AgentFrameworkConfidence(0)
+    )
+    """
+    UNSPECIFIED when the framework is `unknown`.
+    """
+
+    evidence: "list[AgentFrameworkEvidence]" = betterproto2.field(
+        4, betterproto2.TYPE_MESSAGE, repeated=True
+    )
+    """
+    At most 32.
+    """
+
+    first_time: "datetime.datetime | None" = betterproto2.field(
+        5,
+        betterproto2.TYPE_MESSAGE,
+        unwrap=lambda: ___google__protobuf__.Timestamp,
+        optional=True,
+    )
+    """
+    The first report with this framework and this version, with no other value after it.
+    """
+
+    last_time: "datetime.datetime | None" = betterproto2.field(
+        6,
+        betterproto2.TYPE_MESSAGE,
+        unwrap=lambda: ___google__protobuf__.Timestamp,
+        optional=True,
+    )
+    """
+    The last report.
+    """
+
+
+default_message_pool.register_message(
+    "paigasus.agents.v1", "AgentFrameworkDetection", AgentFrameworkDetection
+)
+
+
+@dataclass(eq=False, repr=False)
+class AgentFrameworkEvidence(betterproto2.Message):
+    """
+    One signal that matched a detection rule. The agent side controls the signal, so show `value` as
+    plain text only.
+    """
+
+    signal: "AgentFrameworkSignal" = betterproto2.field(
+        1, betterproto2.TYPE_ENUM, default_factory=lambda: AgentFrameworkSignal(0)
+    )
+
+    rule_id: "str" = betterproto2.field(2, betterproto2.TYPE_STRING)
+    """
+    The id of the rule: 1 to 64 characters of `[a-z0-9._-]`.
+    """
+
+    value: "str" = betterproto2.field(3, betterproto2.TYPE_STRING)
+    """
+    At most 128 printable ASCII characters. It can be empty.
+    """
+
+    observe_time: "datetime.datetime | None" = betterproto2.field(
+        4,
+        betterproto2.TYPE_MESSAGE,
+        unwrap=lambda: ___google__protobuf__.Timestamp,
+        optional=True,
+    )
+    """
+    When the host stored the report with this item. The host ignores it in a report.
+    """
+
+
+default_message_pool.register_message(
+    "paigasus.agents.v1", "AgentFrameworkEvidence", AgentFrameworkEvidence
+)
+
+
+@dataclass(eq=False, repr=False)
+class AgentFrameworkObservation(betterproto2.Message):
+    """
+    The result of the framework detection (SMA-1050). The host refuses the whole entry when one value
+    breaks its rule. Such an entry counts as ignored, and the stored result does not change. The other
+    entries of the call, for example the health entries, are not affected.
+
+    Each report replaces the stored result. The host does not combine reports. So a gateway must send the
+    result of all the signals that it has for the agent, and not the result of one signal.
+    """
+
+    framework: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
+    """
+    A value of `AgentFrameworkDetection.framework`.
+    """
+
+    version: "str" = betterproto2.field(2, betterproto2.TYPE_STRING)
+    """
+    At most 64 characters of `[A-Za-z0-9.+_-]`. It must be empty for `unknown`.
+    """
+
+    confidence: "AgentFrameworkConfidence" = betterproto2.field(
+        3, betterproto2.TYPE_ENUM, default_factory=lambda: AgentFrameworkConfidence(0)
+    )
+    """
+    Necessary. It must be UNSPECIFIED for `unknown`.
+    """
+
+    evidence: "list[AgentFrameworkEvidence]" = betterproto2.field(
+        4, betterproto2.TYPE_MESSAGE, repeated=True
+    )
+    """
+    At most 32. It replaces the stored list.
+    """
+
+
+default_message_pool.register_message(
+    "paigasus.agents.v1", "AgentFrameworkObservation", AgentFrameworkObservation
 )
 
 
@@ -1256,9 +1553,50 @@ class AgentObservationReport(betterproto2.Message):
         4, betterproto2.TYPE_MESSAGE, optional=True, group="observation"
     )
 
+    framework: "AgentFrameworkObservation | None" = betterproto2.field(
+        5, betterproto2.TYPE_MESSAGE, optional=True, group="observation"
+    )
+
 
 default_message_pool.register_message(
     "paigasus.agents.v1", "AgentObservationReport", AgentObservationReport
+)
+
+
+@dataclass(eq=False, repr=False)
+class AgentPastFramework(betterproto2.Message):
+    """
+    An earlier detected value.
+    """
+
+    framework: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
+
+    version: "str" = betterproto2.field(2, betterproto2.TYPE_STRING)
+
+    confidence: "AgentFrameworkConfidence" = betterproto2.field(
+        3, betterproto2.TYPE_ENUM, default_factory=lambda: AgentFrameworkConfidence(0)
+    )
+    """
+    The confidence of the last report with this value.
+    """
+
+    first_time: "datetime.datetime | None" = betterproto2.field(
+        4,
+        betterproto2.TYPE_MESSAGE,
+        unwrap=lambda: ___google__protobuf__.Timestamp,
+        optional=True,
+    )
+
+    last_time: "datetime.datetime | None" = betterproto2.field(
+        5,
+        betterproto2.TYPE_MESSAGE,
+        unwrap=lambda: ___google__protobuf__.Timestamp,
+        optional=True,
+    )
+
+
+default_message_pool.register_message(
+    "paigasus.agents.v1", "AgentPastFramework", AgentPastFramework
 )
 
 
@@ -2374,6 +2712,19 @@ class ExternalAgent(betterproto2.Message):
     credential.
     """
 
+    declared_framework: "str" = betterproto2.field(20, betterproto2.TYPE_STRING)
+    """
+    The framework that an admin declared: a value of `AgentFrameworkDetection.framework`, or a custom
+    name. Empty when there is none. It is for display only.
+    """
+
+    effective_framework: "AgentEffectiveFramework | None" = betterproto2.field(
+        21, betterproto2.TYPE_MESSAGE, optional=True
+    )
+    """
+    It is for display only.
+    """
+
 
 default_message_pool.register_message(
     "paigasus.agents.v1", "ExternalAgent", ExternalAgent
@@ -2449,6 +2800,21 @@ class ExternalAgentObservation(betterproto2.Message):
     )
     """
     Not set before the first report of a call.
+    """
+
+    framework: "AgentFrameworkDetection | None" = betterproto2.field(
+        7, betterproto2.TYPE_MESSAGE, optional=True
+    )
+    """
+    Not set before the first detection report, and after a change of the URL.
+    """
+
+    framework_history: "list[AgentPastFramework]" = betterproto2.field(
+        8, betterproto2.TYPE_MESSAGE, repeated=True
+    )
+    """
+    The detected values before `framework`, newest first, at most 10. A new entry means that the
+    framework or its version changed. A change of the URL clears the list.
     """
 
 
@@ -4463,6 +4829,39 @@ default_message_pool.register_message(
 
 
 @dataclass(eq=False, repr=False)
+class SetDeclaredFrameworkRequest(betterproto2.Message):
+    agent_prn: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
+
+    version: "int" = betterproto2.field(2, betterproto2.TYPE_INT64)
+    """
+    The version that the caller read. It is necessary.
+    """
+
+    framework: "str" = betterproto2.field(3, betterproto2.TYPE_STRING)
+    """
+    A value of `AgentFrameworkDetection.framework`, or a custom name of at most 64 characters with no
+    control character and no space at its start or its end. An empty text clears the value.
+    """
+
+
+default_message_pool.register_message(
+    "paigasus.agents.v1", "SetDeclaredFrameworkRequest", SetDeclaredFrameworkRequest
+)
+
+
+@dataclass(eq=False, repr=False)
+class SetDeclaredFrameworkResponse(betterproto2.Message):
+    agent: "ExternalAgent | None" = betterproto2.field(
+        1, betterproto2.TYPE_MESSAGE, optional=True
+    )
+
+
+default_message_pool.register_message(
+    "paigasus.agents.v1", "SetDeclaredFrameworkResponse", SetDeclaredFrameworkResponse
+)
+
+
+@dataclass(eq=False, repr=False)
 class SetExternalAgentCredentialRequest(betterproto2.Message):
     agent_prn: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
 
@@ -5591,6 +5990,30 @@ class ExternalAgentServiceStub(betterproto2_grpclib.ServiceStub):
             "/paigasus.agents.v1.ExternalAgentService/ClearExternalAgentCredential",
             message,
             ClearExternalAgentCredentialResponse,
+            timeout=timeout,
+            deadline=deadline,
+            metadata=metadata,
+        )
+
+    async def set_declared_framework(
+        self,
+        message: "SetDeclaredFrameworkRequest",
+        *,
+        timeout: "float | None" = None,
+        deadline: "Deadline | None" = None,
+        metadata: "MetadataLike | None" = None,
+    ) -> "SetDeclaredFrameworkResponse":
+        """
+        Sets or clears the framework that an admin declares (SMA-1050). The value is for display only. A
+        request that changes no value is accepted, does not increase `version` and writes no change
+        record. Errors: `invalid-agent-field` (the field `framework`), `agent-version-mismatch` and
+        `agent-archived`.
+        """
+
+        return await self._unary_unary(
+            "/paigasus.agents.v1.ExternalAgentService/SetDeclaredFramework",
+            message,
+            SetDeclaredFrameworkResponse,
             timeout=timeout,
             deadline=deadline,
             metadata=metadata,

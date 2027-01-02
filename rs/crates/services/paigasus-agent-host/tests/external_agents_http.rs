@@ -388,3 +388,58 @@ async fn the_register_body_takes_a_credential() {
         assert!(!made.to_string().contains("CANARY"), "{made}");
     }
 }
+
+/// SMA-1050: the REST form of the declared and the detected framework.
+#[tokio::test]
+async fn put_of_the_declared_framework_and_the_view_of_a_detection() {
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    let app = router(&db, &["ManageExternalAgents"], true);
+    let (agent, made) = registered(&app).await;
+    let none = json!({ "framework": "unknown", "source": "none", "unknown_reason": "no-observation" });
+    assert_eq!((&made["declared_framework"], &made["effective_framework"]), (&Value::Null, &none));
+    assert_eq!((&made["observation"]["framework"], &made["observation"]["framework_history"]), (&Value::Null, &json!([])));
+
+    let path = format!("{agent}/declared-framework");
+    let (status, set) = send(&app, Method::PUT, &path, Some(json!({ "version": 1, "framework": "My own" })), &[]).await;
+    assert_eq!((status, &set["declared_framework"], &set["version"]), (StatusCode::OK, &json!("My own"), &json!(2)), "{set}");
+    assert_eq!(set["effective_framework"], json!({ "framework": "My own", "source": "declared", "unknown_reason": "" }));
+    for (body, status, code) in [
+        (json!({ "version": 1, "framework": "x" }), StatusCode::CONFLICT, "agent-version-mismatch"),
+        (json!({ "version": 2, "framework": " x" }), StatusCode::BAD_REQUEST, "invalid-agent-field"),
+    ] {
+        let (got, answer) = send(&app, Method::PUT, &path, Some(body), &[]).await;
+        assert_eq!((got, &answer["error"]["code"]), (status, &json!(code)), "{answer}");
+    }
+    for body in [json!({ "framework": "x" }), json!({ "version": 2 })] {
+        let (status, answer) = send(&app, Method::PUT, &path, Some(body), &[]).await;
+        assert!(status.is_client_error(), "the two fields are necessary: {answer}");
+    }
+    let marked = [("paigasus-agent-egress", "1")];
+    let (status, _) = send(&app, Method::PUT, &path, Some(json!({ "version": 2, "framework": "" })), &marked).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _) = send(&router(&db, &["ReadAgents"], true), Method::PUT, &path, Some(json!({ "version": 2, "framework": "" })), &[]).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    db.execute_unprepared(
+        "UPDATE agent_observation SET detected_framework = 'strands', detected_version = '1.2', detected_confidence = 'high', \
+         detected_first_at = 'epoch'::timestamptz + interval '1000 seconds', detected_last_at = 'epoch'::timestamptz + interval '2000 seconds', \
+         detected_evidence = '[{\"signal\":\"ag_ui_stream\",\"rule\":\"r\",\"value\":\"v\"}]', \
+         detected_history = '[{\"framework\":\"unknown\",\"version\":null,\"confidence\":null,\"first_us\":0,\"last_us\":1000000}]'",
+    )
+    .await
+    .expect("store a detection");
+    let (status, clear) = send(&app, Method::PUT, &path, Some(json!({ "version": 2, "framework": "" })), &[]).await;
+    assert_eq!((status, &clear["declared_framework"]), (StatusCode::OK, &Value::Null), "{clear}");
+    assert_eq!(clear["effective_framework"], json!({ "framework": "strands", "source": "detected", "unknown_reason": "" }));
+    assert_eq!(
+        clear["observation"]["framework"],
+        json!({
+            "framework": "strands", "version": "1.2", "confidence": "high", "first_at": "1970-01-01T00:16:40Z", "last_at": "1970-01-01T00:33:20Z",
+            "evidence": [{ "signal": "ag_ui_stream", "rule": "r", "value": "v", "observed_at": "1970-01-01T00:33:20Z" }],
+        })
+    );
+    assert_eq!(
+        clear["observation"]["framework_history"],
+        json!([{ "framework": "unknown", "version": null, "confidence": null, "first_at": "1970-01-01T00:00:00Z", "last_at": "1970-01-01T00:00:01Z" }])
+    );
+}

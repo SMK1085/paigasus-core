@@ -5,6 +5,7 @@
 use std::fmt;
 
 use paigasus_agent_host_core::external_agent::{ChangeCredential, ChangeRecord, EntryPath, ExternalAgentFields, ExternalAgentPatch, ExternalAgentProtocol};
+use paigasus_agent_host_core::framework::{DetectedFramework, FrameworkDetection, FrameworkPeriod, effective};
 use serde::{Deserialize, Deserializer};
 use serde_json::{Value, json};
 use zeroize::Zeroizing;
@@ -160,6 +161,14 @@ impl fmt::Debug for CredentialBody {
     }
 }
 
+/// The body of `PUT /v1/external-agents/{agent}/declared-framework`. An empty text clears the value.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeclaredFrameworkBody {
+    pub version: u64,
+    pub framework: String,
+}
+
 /// The query of `DELETE /v1/external-agents/{agent}/credential`. The version is necessary.
 #[derive(Debug, Deserialize)]
 pub struct VersionQuery {
@@ -178,10 +187,42 @@ fn health_path_of(raw: &str) -> Option<String> {
     (!raw.is_empty()).then(|| raw.to_owned())
 }
 
+/// A detected value with its times.
+fn period_json(period: &FrameworkPeriod) -> Value {
+    let FrameworkPeriod {
+        detected: DetectedFramework { framework, version, confidence },
+        first_at,
+        last_at,
+    } = period;
+    json!({
+        "framework": framework,
+        "version": version,
+        "confidence": confidence.map(|c| c.as_str()),
+        "first_at": first_at.to_string(),
+        "last_at": last_at.to_string(),
+    })
+}
+
+/// The last detection result, or `null` before the first report.
+fn detection_json(detection: &FrameworkDetection) -> Value {
+    let Some(current) = &detection.current else {
+        return Value::Null;
+    };
+    let mut answer = period_json(current);
+    answer["evidence"] = detection
+        .evidence
+        .iter()
+        .map(|e| json!({ "signal": e.signal.as_str(), "rule": e.rule_id, "value": e.value, "observed_at": current.last_at.to_string() }))
+        .collect();
+    answer
+}
+
 /// The JSON answer of an external agent.
 pub fn agent_json(view: &ExternalAgentView) -> Value {
     let record = &view.record;
     let fields = &record.fields;
+    let detection = &record.observation.framework;
+    let shown = effective(record.declared_framework.as_deref(), detection);
     json!({
         "agent": record.id.as_prn().canonical(),
         "org": org_prn(record.id.org()),
@@ -198,6 +239,12 @@ pub fn agent_json(view: &ExternalAgentView) -> Value {
         "version": record.version,
         "route_generation": record.route_generation,
         "credential_set": view.credential_set,
+        "declared_framework": record.declared_framework,
+        "effective_framework": {
+            "framework": shown.framework,
+            "source": shown.source.as_str(),
+            "unknown_reason": shown.unknown_reason,
+        },
         "created_at": record.created_at.to_string(),
         "updated_at": record.updated_at.to_string(),
         "archived_at": record.archived_at.map(|t| t.to_string()),
@@ -208,6 +255,8 @@ pub fn agent_json(view: &ExternalAgentView) -> Value {
             "last_success_at": record.observation.last_success_at.map(|t| t.to_string()),
             "credential_result": record.observation.credential_result.as_str(),
             "credential_checked_at": record.observation.credential_checked_at.map(|t| t.to_string()),
+            "framework": detection_json(detection),
+            "framework_history": detection.history.iter().map(period_json).collect::<Vec<_>>(),
         },
     })
 }

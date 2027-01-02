@@ -21,6 +21,7 @@ use paigasus_agent_host_core::external_agent::{
     ChangeAction, ChangeAuthor, ChangeCredential, ChangeRecord, CredentialChange, CredentialReport, CredentialResult, ExternalAgentFields, ExternalAgentPatch, ExternalAgentRecord, HealthReport,
     NewCredential, ProbeClaim, ProbeTiming, ResealCandidate, ResealWrite, RouteChanges, RouteCursor, RouteSnapshot, RouteStamp, SealedBlob, StoredCredentialReport, WrittenAgent,
 };
+use paigasus_agent_host_core::framework::FrameworkReport;
 use paigasus_agent_host_core::ids::AgentId;
 use paigasus_agent_host_core::ports::{ExternalAgentRegistry, IdSource};
 use paigasus_agent_host_core::registry::{Page, PageRequest, RegistryError};
@@ -193,6 +194,11 @@ async fn call_all(c: &mut Clients, agent_prn: &str) -> Vec<(&'static str, bool, 
         ("SetEnabled", true, code(c.admin.set_external_agent_enabled(req(enabled)).await.map(drop))),
         ("SetCredential", true, code(c.admin.set_external_agent_credential(req(set)).await.map(drop))),
         ("ClearCredential", true, code(c.admin.clear_external_agent_credential(req(clear)).await.map(drop))),
+        (
+            "SetDeclaredFramework",
+            true,
+            code(c.admin.set_declared_framework(req(declare_request(agent_prn, 1, ""))).await.map(drop)),
+        ),
         // An operator call. No right on an organization permits it, so it counts as a write here.
         ("ListToReseal", true, code(to_reseal(c, "", 0).await.map(drop))),
         ("Reseal", true, code(c.admin.reseal_external_agent_credential(req(reseal)).await.map(drop))),
@@ -203,6 +209,14 @@ async fn call_all(c: &mut Clients, agent_prn: &str) -> Vec<(&'static str, bool, 
             code(c.admin.archive_external_agent(req(pb::ArchiveExternalAgentRequest { agent_prn: prn() })).await.map(drop)),
         ),
     ]
+}
+
+fn declare_request(agent_prn: &str, version: i64, framework: &str) -> pb::SetDeclaredFrameworkRequest {
+    pb::SetDeclaredFrameworkRequest {
+        agent_prn: agent_prn.to_owned(),
+        version,
+        framework: framework.to_owned(),
+    }
 }
 
 async fn registered(c: &mut Clients, label: &str) -> pb::ExternalAgent {
@@ -796,7 +810,8 @@ fn a_route_has_no_field_for_the_instructions_the_model_or_the_framework() {
         allow_system_messages: _,
         // SMA-1045: a blob that only the gateway can open.
         sealed_credential: _,
-        // SMA-1047: the last call result. It is no health state: the reachability is not here.
+        // SMA-1047: the last call result. It is no health state: the reachability is not here. SMA-1050:
+        // no detected, declared or effective framework is here.
         credential_result: _,
     } = pb::AgentRoute::default();
 }
@@ -982,6 +997,10 @@ impl ExternalAgentRegistry for SpyRegistry {
         self.inner.clear_credential(id, version, author).await
     }
 
+    async fn set_declared_framework(&self, id: &AgentId, version: u64, framework: Option<&str>, author: &ChangeAuthor) -> Result<ExternalAgentRecord, RegistryError> {
+        self.inner.set_declared_framework(id, version, framework, author).await
+    }
+
     async fn archive(&self, id: &AgentId, author: &ChangeAuthor) -> Result<WrittenAgent, RegistryError> {
         self.inner.archive(id, author).await
     }
@@ -1016,6 +1035,10 @@ impl ExternalAgentRegistry for SpyRegistry {
 
     async fn report_credential(&self, report: &CredentialReport) -> Result<StoredCredentialReport, RegistryError> {
         self.inner.report_credential(report).await
+    }
+
+    async fn report_framework(&self, report: &FrameworkReport) -> Result<bool, RegistryError> {
+        self.inner.report_framework(report).await
     }
 }
 
@@ -2131,6 +2154,8 @@ async fn a_gateway_key_cannot_change_an_agent() {
     let answers = [
         c.admin.update_external_agent(req(change)).await.map(drop),
         c.admin.set_external_agent_enabled(req(disable)).await.map(drop),
+        // Criterion 6 of SMA-1050.
+        c.admin.set_declared_framework(req(declare_request(&prn_of(&id), 1, "strands"))).await.map(drop),
     ];
     for answer in answers {
         assert_eq!(answer.expect_err("no right").code(), Code::PermissionDenied);
@@ -2367,4 +2392,225 @@ async fn the_reports_and_the_lag_have_metrics() {
     series.sort_unstable();
     let want = [("kind=credential result=applied", 1), ("kind=health result=applied", 1), ("kind=health result=ignored", 2)];
     assert_eq!(series, want.map(|(labels, n)| (labels.to_owned(), n)));
+}
+
+// SMA-1050: the framework of an external agent.
+
+fn evidence(rule_id: &str, value: &str) -> pb::AgentFrameworkEvidence {
+    pb::AgentFrameworkEvidence {
+        signal: pb::AgentFrameworkSignal::Probe.into(),
+        rule_id: rule_id.to_owned(),
+        value: value.to_owned(),
+        observe_time: None,
+    }
+}
+
+fn framework(name: &str, version: &str, confidence: pb::AgentFrameworkConfidence) -> pb::AgentFrameworkObservation {
+    pb::AgentFrameworkObservation {
+        framework: name.to_owned(),
+        version: version.to_owned(),
+        confidence: confidence.into(),
+        evidence: vec![evidence("strands.ping", "a fixed note")],
+    }
+}
+
+fn framework_entry(id: &AgentId, framework: pb::AgentFrameworkObservation) -> pb::AgentObservationReport {
+    entry(id, Some(Observed::Framework(framework)))
+}
+
+async fn get(c: &mut Clients, id: &AgentId) -> pb::ExternalAgent {
+    let request = pb::GetExternalAgentRequest { agent_prn: prn_of(id) };
+    c.admin.get_external_agent(req(request)).await.expect("get").into_inner().agent.expect("the agent")
+}
+
+/// The effective value as (framework, source, reason).
+fn shown(agent: &pb::ExternalAgent) -> (&str, pb::AgentFrameworkSource, &str) {
+    let e = agent.effective_framework.as_ref().expect("the effective framework");
+    (&e.framework, e.source(), &e.unknown_reason)
+}
+
+/// Criteria 1, 2 and 3: a new agent shows `unknown`, a report sets the detected value, and a declared
+/// value comes first until an admin clears it.
+#[tokio::test]
+async fn the_effective_framework_is_the_declared_or_the_detected_value() {
+    use pb::AgentFrameworkConfidence as Confidence;
+    use pb::AgentFrameworkSource as Source;
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    let id = AgentId::new(org(), u(1));
+    register_external(&db, &id, "support").await;
+    let mut admin = serve(&db, key(MANAGE)).await;
+    let mut gate = serve(&db, gateway()).await;
+    let new = get(&mut admin, &id).await;
+    assert_eq!(shown(&new), ("unknown", Source::None, "no-observation"));
+    assert_eq!((new.observation.expect("the observation").framework, new.declared_framework.as_str()), (None, ""));
+
+    let mut unknown = framework("unknown", "", Confidence::Unspecified);
+    unknown.evidence.clear();
+    assert_eq!(observe(&mut gate, vec![framework_entry(&id, unknown)]).await.expect("a report"), (1, 0));
+    assert_eq!(shown(&get(&mut admin, &id).await), ("unknown", Source::Detected, "not-identified"));
+
+    let strands = || framework_entry(&id, framework("strands", "1.2.0", Confidence::High));
+    assert_eq!(observe(&mut gate, vec![strands()]).await.expect("a report"), (1, 0));
+    // A reader sees the same values as an admin.
+    for actions in [MANAGE, READ] {
+        let agent = get(&mut serve(&db, key(actions)).await, &id).await;
+        assert_eq!(shown(&agent), ("strands", Source::Detected, ""));
+        let observation = agent.observation.expect("the observation");
+        let found = observation.framework.expect("the detection");
+        assert_eq!((found.framework.as_str(), found.version.as_str(), found.confidence()), ("strands", "1.2.0", Confidence::High));
+        assert_eq!(found.first_time, found.last_time);
+        let item = &found.evidence[0];
+        assert_eq!(
+            (item.signal(), item.rule_id.as_str(), item.value.as_str()),
+            (pb::AgentFrameworkSignal::Probe, "strands.ping", "a fixed note")
+        );
+        assert!(found.last_time.is_some() && item.observe_time == found.last_time, "the host sets the time");
+        let past: Vec<_> = observation.framework_history.iter().map(|p| (p.framework.as_str(), p.confidence())).collect();
+        assert_eq!(past, [("unknown", Confidence::Unspecified)]);
+    }
+
+    let set = admin
+        .admin
+        .set_declared_framework(req(declare_request(&prn_of(&id), 1, "My own")))
+        .await
+        .expect("declare")
+        .into_inner()
+        .agent
+        .expect("the agent");
+    assert_eq!((shown(&set), set.version), (("My own", Source::Declared, ""), 2));
+    assert_eq!(observe(&mut gate, vec![strands()]).await.expect("a report"), (1, 0));
+    let agent = get(&mut admin, &id).await;
+    assert_eq!((shown(&agent), agent.declared_framework.as_str()), (("My own", Source::Declared, ""), "My own"));
+    let status = admin.admin.set_declared_framework(req(declare_request(&prn_of(&id), 1, ""))).await.expect_err("an old version");
+    assert_eq!(info(&status, "").0, reason(ErrorReason::AgentVersionMismatch));
+    let cleared = admin
+        .admin
+        .set_declared_framework(req(declare_request(&prn_of(&id), 2, "")))
+        .await
+        .expect("clear")
+        .into_inner()
+        .agent
+        .expect("the agent");
+    assert_eq!((shown(&cleared), cleared.version, cleared.route_generation), (("strands", Source::Detected, ""), 3, 1));
+
+    let status = admin.admin.set_declared_framework(req(declare_request(&prn_of(&id), 3, "a\nb"))).await.expect_err("a line end");
+    assert_eq!(info(&status, "field"), (reason(ErrorReason::InvalidAgentField), Some("framework".to_owned())));
+    let request = pb::ListAgentChangesRequest {
+        agent_prn: prn_of(&id),
+        ..Default::default()
+    };
+    let changes = admin.admin.list_agent_changes(req(request)).await.expect("changes").into_inner().changes;
+    let actions: Vec<_> = changes.iter().map(|c| c.action()).collect();
+    use pb::AgentChangeAction as Action;
+    assert_eq!(actions, [Action::ClearDeclaredFramework, Action::SetDeclaredFramework, Action::Register]);
+    assert!(!format!("{changes:?}").contains("My own"), "the change record names the field and not the value");
+}
+
+/// Criterion 4: a report over a limit is refused as a whole. The health entry and the credential entry of
+/// the same call are stored. Nothing of the refused text is in the log.
+#[tokio::test]
+async fn a_framework_report_over_a_limit_does_not_stop_the_other_entries() {
+    use pb::AgentFrameworkConfidence as Confidence;
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    let id = AgentId::new(org(), u(1));
+    register_external(&db, &id, "support").await;
+    let mut c = serve(&db, gateway()).await;
+    assert_eq!(claim(&mut c, 50, &[]).await.expect("a claim").probes.len(), 1);
+    let with = |change: fn(&mut pb::AgentFrameworkObservation)| {
+        let mut framework = framework("strands", "1.2.0", Confidence::High);
+        change(&mut framework);
+        framework_entry(&id, framework)
+    };
+    let bad = [
+        with(|f| f.version = "CANARY".repeat(11)),
+        with(|f| f.version = "CANARY\n".to_owned()),
+        with(|f| f.framework = "CANARY".to_owned()),
+        with(|f| f.evidence[0].value = "\u{1b}CANARY".to_owned()),
+        with(|f| f.evidence[0].value = "CANARY".repeat(22)),
+        with(|f| f.evidence[0].signal = 0),
+        with(|f| f.evidence[0].signal = 99),
+        with(|f| f.confidence = 99),
+        with(|f| f.evidence = vec![evidence("r", ""); 33]),
+    ];
+    let count = u32::try_from(bad.len()).expect("a small number");
+    let mut reports = bad.to_vec();
+    reports.push(failure_entry(&id, pb::AgentProbeFailure::Timeout.into(), 0));
+    reports.push(credential_entry(&id, pb::AgentCredentialResult::Accepted));
+    let (logs, _guard) = paigasus_logging::test_support::capture_logs();
+    assert_eq!(observe(&mut c, reports).await.expect("no error of the call"), (2, count));
+    let text = logs.text();
+    assert!(text.contains("evidence.value") && !text.contains("CANARY"), "{text}");
+    let record = stored(&db, &prn_of(&id)).await;
+    assert_eq!(record.observation.framework, Default::default());
+    assert_eq!((record.observation.reason.as_str(), record.observation.credential_result), ("timeout", CredentialResult::Accepted));
+}
+
+/// Criterion 5: no framework value is in an answer for the gateway or in a request to IAM, and no value
+/// changes the routes.
+#[tokio::test]
+async fn no_framework_value_reaches_a_route_or_iam() {
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    let id = AgentId::new(org(), u(1));
+    register_external(&db, &id, "support").await;
+    let mut admin = serve(&db, key(MANAGE)).await;
+    // The grants of the gateway at the organization and at Root: this IAM permits each question.
+    let mut gate = serve(&db, StubIam::api_key(u(0x20))).await;
+    async fn answers(c: &mut Clients) -> (pb::ListAgentRoutesResponse, pb::ListAgentRouteChangesResponse) {
+        let request = pb::ListAgentRoutesRequest {
+            org_prn: org_prn(org()),
+            accepts_sealed_credentials: true,
+        };
+        let routes = c.routes.list_agent_routes(req(request)).await.expect("the routes").into_inner();
+        let changes = route_changes(c, &routes.epoch, 0).await.expect("the changes");
+        (routes, changes)
+    }
+    let before = answers(&mut gate).await;
+    assert_eq!((before.0.routes.len(), before.1.changes.len()), (1, 1));
+
+    let mut report = framework("helikon", "9.9-canary", pb::AgentFrameworkConfidence::High);
+    report.evidence = vec![evidence("canary.rule", "CANARY value")];
+    assert_eq!(observe(&mut gate, vec![framework_entry(&id, report)]).await.expect("a report"), (1, 0));
+    admin.admin.set_declared_framework(req(declare_request(&prn_of(&id), 1, "CANARY declared"))).await.expect("declare");
+    let agent = format!("{:?}", get(&mut admin, &id).await).to_lowercase();
+    assert!(agent.contains("canary declared") && agent.contains("canary value") && agent.contains("helikon"), "{agent}");
+
+    let after = answers(&mut gate).await;
+    assert_eq!(after, before, "the generation, the numbers and each value of the routes stay");
+    let mut work = claim(&mut gate, 50, &[]).await.expect("a claim");
+    assert_eq!(work.probes.len(), 1);
+    let sent = format!("{after:?} {:?}", work.probes.remove(0)).to_lowercase();
+    let asked = [&admin, &gate].map(|c| format!("{:?} {:?} {:?}", c.iam.calls(), c.iam.self_query_log(), c.iam.bind_queries()).to_lowercase());
+    for text in [&sent, &asked[0], &asked[1]] {
+        assert!(!text.is_empty() && !text.contains("canary") && !text.contains("helikon"), "{text}");
+    }
+}
+
+/// Criterion 7: a gateway that knows no framework entry, and a console that knows no framework field,
+/// work as before. Their calls keep the two values.
+#[tokio::test]
+async fn old_clients_keep_the_framework_values() {
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    let id = AgentId::new(org(), u(1));
+    register_external(&db, &id, "support").await;
+    let mut admin = serve(&db, key(MANAGE)).await;
+    let mut gate = serve(&db, gateway()).await;
+    let strands = framework("strands", "", pb::AgentFrameworkConfidence::Low);
+    assert_eq!(observe(&mut gate, vec![framework_entry(&id, strands)]).await.expect("a report"), (1, 0));
+    admin.admin.set_declared_framework(req(declare_request(&prn_of(&id), 1, "My own"))).await.expect("declare");
+    let detected = get(&mut admin, &id).await.observation.expect("the observation").framework;
+    assert!(detected.is_some());
+
+    assert_eq!(claim(&mut gate, 50, &[]).await.expect("a claim").probes.len(), 1);
+    let old = vec![failure_entry(&id, pb::AgentProbeFailure::Dns.into(), 0), credential_entry(&id, pb::AgentCredentialResult::Accepted)];
+    assert_eq!(observe(&mut gate, old).await.expect("a report"), (2, 0));
+    let update = pb::UpdateExternalAgentRequest {
+        agent_prn: prn_of(&id),
+        version: 2,
+        description: Some("new".to_owned()),
+        health_path: Some("/up".to_owned()),
+        ..Default::default()
+    };
+    let agent = admin.admin.update_external_agent(req(update)).await.expect("update").into_inner().agent.expect("the agent");
+    assert_eq!((agent.declared_framework.as_str(), agent.description.as_str()), ("My own", "new"));
+    assert_eq!(agent.observation.expect("the observation").framework, detected);
 }

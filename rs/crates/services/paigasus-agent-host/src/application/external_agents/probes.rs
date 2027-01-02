@@ -6,9 +6,10 @@
 //! **The right** is `ReportAgentObservations` at Root, for the two calls. See [`AgentRoutes`].
 
 use paigasus_agent_host_core::external_agent::{ClaimedProbe, CredentialReport, HealthReport};
+use paigasus_agent_host_core::framework::FrameworkReport;
 use paigasus_observability::names;
 
-use super::AgentRoutes;
+use super::{AgentRoutes, rules};
 use crate::application::agents::AdminError;
 use crate::application::auth::{Caller, REPORT_AGENT_OBSERVATIONS_ACTION, authorize_root};
 
@@ -22,6 +23,7 @@ pub const MAX_REPORTS: usize = 100;
 pub enum ObservationReport {
     Health(Option<HealthReport>),
     Credential(Option<CredentialReport>),
+    Framework(Option<FrameworkReport>),
     /// An entry with no observation, or with one that this binary does not know.
     Unknown,
 }
@@ -30,8 +32,10 @@ pub enum ObservationReport {
 const HEALTH: &str = "health";
 /// The value of the label `kind` for a credential report.
 const CREDENTIAL: &str = "credential";
+/// The value of the label `kind` for a framework report.
+const FRAMEWORK: &str = "framework";
 /// The values of the label `kind` of the report counter.
-const KINDS: [&str; 2] = [HEALTH, CREDENTIAL];
+const KINDS: [&str; 3] = [HEALTH, CREDENTIAL, FRAMEWORK];
 
 /// Make each series of the report counter at 0, so that `increase()` sees the first entry.
 pub fn prime_agent_observation_metrics() {
@@ -82,6 +86,9 @@ impl AgentRoutes {
     /// Store the entries in their order. Each entry is its own transaction. So after a store error,
     /// the entries before it stay stored. A credential report that changed the stored result gives the
     /// route event of its change number (SMA-1175).
+    ///
+    /// A framework report that breaks a limit is refused as a whole and counts as ignored. It is no
+    /// error of the call, so the other entries are stored (SMA-1050).
     pub async fn report_observations(&self, caller: &Caller, reports: Vec<ObservationReport>) -> Result<ReportCounts, AdminError> {
         authorize_root(self.iam.as_ref(), caller, REPORT_AGENT_OBSERVATIONS_ACTION).await?;
         if reports.len() > MAX_REPORTS {
@@ -98,6 +105,8 @@ impl AgentRoutes {
                     }
                     (Some(CREDENTIAL), stored.applied)
                 }
+                ObservationReport::Framework(Some(report)) => (Some(FRAMEWORK), self.store_framework(report).await?),
+                ObservationReport::Framework(None) => (Some(FRAMEWORK), false),
                 ObservationReport::Health(None) => (Some(HEALTH), false),
                 ObservationReport::Credential(None) => (Some(CREDENTIAL), false),
                 ObservationReport::Unknown => (None, false),
@@ -112,5 +121,15 @@ impl AgentRoutes {
             }
         }
         Ok(counts)
+    }
+
+    /// The log names the field and not the value, because the value is text of the agent side.
+    async fn store_framework(&self, report: &FrameworkReport) -> Result<bool, AdminError> {
+        if let Err(field) = rules::check_framework_report(report) {
+            let agent = report.agent.uuid();
+            tracing::warn!(%agent, field, "a framework report breaks a limit, so the host refuses it");
+            return Ok(false);
+        }
+        Ok(self.registry.report_framework(report).await?)
     }
 }
