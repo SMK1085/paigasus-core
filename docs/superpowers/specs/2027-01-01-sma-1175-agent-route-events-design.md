@@ -94,6 +94,12 @@ of the 4 reload places (8.4): (changed orgs in front of it) / 4 × (answer time)
 While the gateway waits for the load of a changed org, it serves the old entry to new calls. So in
 the worst case a disabled agent stays callable for 300 s, as today while the agent host is down.
 
+One case moves the upper limit: a complete pull starts while the first load of an org runs. The notice
+of that pull does nothing for the org, because it has no entry yet (8.3), but for the entry of that load
+the time of the pull counts (`current_at`, 8.1). So the limit can be later by the time of the load, at
+most `load_timeout` (3 s): a new call gets the old route for at most 303 s. An open stream ends later
+by the same time. The same applies to a reload of an entry that is not covered.
+
 Two limits stay or are new **[Call]**:
 
 - **Many route changes.** When more than about 1200 / (answer time in seconds) orgs **in memory**
@@ -776,3 +782,6 @@ Implementation (merge of SMA-1047 part 2, Ruling 24 of the controller, 2027-01-0
 that changes the stored `credential_result` gets a change number that moves `seq` and not `route_seq`, and
 its event (5.2, 8.3, 8.4). The gateway of SMA-1047 part 2 reads the field with the routes, so the **[Read]**
 fact of 5.2 was no longer true. The owner was not asked.
+
+Implementation (review of the pull request): a pull that overtakes the first load of an org moves the upper
+limit by at most `load_timeout` (4); found by the automated review, with no change of the rules.

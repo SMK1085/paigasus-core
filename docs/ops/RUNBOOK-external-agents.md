@@ -361,7 +361,7 @@ gives each change a number. The gateway learns of a change in two ways:
 | The event arrives | About 1 s when few organizations change. |
 | The event is lost, or the deployment has no event | At most 30 s, and the time of two calls to the agent host (at most 3 s each). |
 | Many organizations change at the same time | Add the wait for one of 4 places: (changed organizations in front) / 4 × (answer time of the agent host). |
-| The gateway cannot load the routes, the wait is long, or the agent host is down | A new call: at most 300 s after the gateway last knew that the routes were current. An open stream: 300 s to 303 s. Then the gateway fails closed with `agent-registry-unavailable`. |
+| The gateway cannot load the routes, the wait is long, or the agent host is down | A new call: at most 300 s after the gateway last knew that the routes were current. An open stream: 300 s to 303 s. When a read of the change feed starts during the first load of the organization, each of these times can be up to 3 s longer. Then the gateway fails closed with `agent-registry-unavailable`. |
 | A change with no number, for example SQL by hand | (organizations in memory) × 2 s: 2.8 hours at 5000 organizations. |
 
 - While the gateway cannot load a changed organization, it uses the old routes for new calls. So in the worst case, a
