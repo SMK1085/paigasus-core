@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.16.0](https://github.com/SMK1085/paigasus-core/compare/paigasus-proto-derive-v0.15.0...paigasus-proto-derive-v0.16.0) - 2027-01-02
+
+### Added
+
+- *(contracts)* add the usage export contracts, rights and seal type (SMA-1179) ([#860](https://github.com/SMK1085/paigasus-core/pull/860))
+- *(rs)* the gateway detects the framework of external agents (SMA-1052) ([#866](https://github.com/SMK1085/paigasus-core/pull/866))
+- *(rs)* the agent host stores the framework of an external agent (SMA-1050) ([#862](https://github.com/SMK1085/paigasus-core/pull/862))
+- *(rs)* the gateway follows a change feed of the external agent routes (SMA-1175) ([#857](https://github.com/SMK1085/paigasus-core/pull/857))
+
 ## [0.15.0](https://github.com/SMK1085/paigasus-core/compare/paigasus-proto-derive-v0.14.0...paigasus-proto-derive-v0.15.0) - 2027-01-02
 
 ### Added
