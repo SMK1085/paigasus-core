@@ -46,6 +46,24 @@ describe('RecordBody', () => {
     expect(screen.queryByRole('list', { name: 'Parts of the cost' })).toBeNull();
   });
 
+  it('shows the link to the judge calls of a user call, and the reason below a parent link, with no axe finding', async () => {
+    const of = (partial: Parameters<typeof usageRecord>[0]) => {
+      const view = recordView({ visibility: UsageVisibility.SCOPE, record: usageRecord(partial) } as unknown as GetUsageRecordResponse, { kind: 'organization', orgId: 'o' }, new Map());
+      if (view === null) throw new Error('no record');
+      return view;
+    };
+    const why = /the link shows no request/;
+    inZone(<RecordBody record={of({ requestId: '0190a1e8-0000-7000-8000-0000000000e8', parentId: '' })} />);
+    const link = within(screen.getByRole('region', { name: 'References' })).getByRole('link', { name: 'Show the judge calls of this request' });
+    expect(link.getAttribute('href')).toContain('calls=system&request=0190a1e8-0000-7000-8000-0000000000e8');
+    expect(screen.queryByText(why)).toBeNull();
+    cleanup();
+    inZone(<RecordBody record={of({ kind: UsageKind.JUDGE, parentId: '0190a1e6-0000-7000-8000-000000000008' })} />);
+    expect(within(screen.getByRole('region', { name: 'References' })).getByText(why)).toBeTruthy();
+    expect(screen.queryByRole('link', { name: 'Show the judge calls of this request' })).toBeNull();
+    await expectNoAxeViolations();
+  });
+
   it('shows a time in the shared format, and the exact ISO text after it in the small secondary style', () => {
     const view = recordView(answer, { kind: 'organization', orgId: 'o' }, new Map());
     if (view === null) throw new Error('no record');

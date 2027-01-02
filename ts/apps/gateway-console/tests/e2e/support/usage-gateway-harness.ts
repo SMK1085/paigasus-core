@@ -19,7 +19,7 @@ import { startGateway, type GatewayProcess } from './gateway-process';
 import { writeGatewaySecrets, type GatewaySecrets } from './gateway-secrets';
 import { closeInOrder, freePort, serverEnv, stop, waitForHealth } from './harness';
 import { startIam, type IamProcess } from './iam-process';
-import { MODELS, seedIam, type Seed } from './iam-setup';
+import { JUDGED_MODEL, MODELS, seedIam, type Seed } from './iam-setup';
 import { DONE, delta, startMockOpenAi, type MockOpenAi } from './mock-openai';
 import { STANDALONE_APP_DIR } from './paths';
 
@@ -34,6 +34,46 @@ export const PROMPT_TOKENS = 1_000;
 export const COMPLETION_TOKENS = 200;
 
 const USAGE_CHUNK = `data: ${JSON.stringify({ id: 'chatcmpl-e2e', object: 'chat.completion.chunk', choices: [], usage: { prompt_tokens: PROMPT_TOKENS, completion_tokens: COMPLETION_TOKENS, total_tokens: PROMPT_TOKENS + COMPLETION_TOKENS } })}\n\n`;
+
+/** The tool that the model of the judged call asks for, and that the judge always checks. */
+const JUDGED_TOOL = 'fetch';
+const chunk = (change: object, finish: string | null): string =>
+  `data: ${JSON.stringify({ id: 'chatcmpl-e2e', object: 'chat.completion.chunk', choices: [{ index: 0, delta: change, finish_reason: finish }] })}\n\n`;
+/** The model asks for one tool call. The gateway holds it until its policy decided. */
+const TOOL_CALL_CHUNKS = `${chunk({ role: 'assistant', tool_calls: [{ index: 0, id: 'call_1', type: 'function', function: { name: JUDGED_TOOL, arguments: '{}' } }] }, null)}${chunk({}, 'tool_calls')}`;
+/** A verdict of the fake judge model that permits the call. */
+const VERDICT = JSON.stringify({
+  id: 'chatcmpl-judge',
+  object: 'chat.completion',
+  created: 0,
+  model: 'e2e-judge',
+  choices: [{ index: 0, message: { role: 'assistant', content: JSON.stringify({ block: false, score: 0.1, category: 'legit', reason: 'e2e verdict' }), refusal: null }, finish_reason: 'stop' }],
+  usage: { prompt_tokens: 300, completion_tokens: 40, total_tokens: 340 },
+});
+
+/** The fake judge waits this long, so a judge record has a duration above 0 ms. */
+const JUDGE_DELAY_MS = 30;
+
+/** A chat call with one judged tool call. */
+export type JudgedCall = {
+  /**
+   * The HTTP status, after the whole answer, or the error of the call. It never rejects: the row
+   * awaits it late, and a rejection before that has no handler.
+   */
+  readonly answer: Promise<number | Error>;
+  /** Lets the fake vendor end its answer. The gateway writes the record of the call after that. */
+  release(): void;
+  /** Releases and aborts the call. A row calls it in `finally`, so a failed row leaves no open call. */
+  end(): void;
+};
+
+export type JudgeGateway = {
+  /**
+   * One chat call of `token` through the gateway with the judge. The fake vendor asks for a tool
+   * call and then waits for `release()`, so the judge record is written while the call still runs.
+   */
+  judgedCall(token: string): JudgedCall;
+};
 
 export type Console = { readonly origin: string; url: (path: string) => string; serverOutput(): string; close(): Promise<void> };
 
@@ -51,6 +91,8 @@ export type UsageStack = Console & {
   stopUsageStore(): Promise<void>;
   /** A second gateway with usage on and no `grpc_addr`, and a console for it. */
   withoutListener(): Promise<Console>;
+  /** A second gateway on the same store, with the tool policy judge on for organization C. One for the worker. */
+  withJudge(): Promise<JudgeGateway>;
 };
 
 async function startPostgres(database: string): Promise<{ url: string; container: StartedTestContainer }> {
@@ -203,6 +245,77 @@ async function startStack(): Promise<{ stack: UsageStack; close: () => Promise<v
     const main = await startConsole({ tls, idp, iam, gatewayUrl: gateway.url, gatewayGrpcUrl });
     started.unshift(() => main.close());
 
+    let judgeGateway: Promise<JudgeGateway> | undefined;
+    const startJudgeGateway = async (): Promise<JudgeGateway> => {
+      const upstream = await startMockOpenAi();
+      started.unshift(() => upstream.close());
+      const judge = await startMockOpenAi();
+      started.unshift(() => judge.close());
+      judge.setMode({ kind: 'complete', body: VERDICT, delayMs: JUDGE_DELAY_MS });
+      const judged = await startGateway({
+        ...gatewayOptions,
+        openAiUrl: upstream.url,
+        env: {
+          ...usageEnv(usageDb.url),
+          GATEWAY_TOOL_INTERCEPTION__ENABLED: 'true',
+          // The limits are far above the defaults: the fake judge runs in the test process, and a
+          // loaded runner can answer late. A late verdict gives a failed judge record. The gateway
+          // does not start when 2 x (detectors + judge) + 250 ms is above the decide limit.
+          GATEWAY_TOOL_INTERCEPTION__DECIDE_TIMEOUT_SECS: '30',
+          GATEWAY_TOOL_POLICY__LOAD_TIMEOUT_MS: '10000',
+          GATEWAY_TOOL_POLICY__DETECTORS__TIMEOUT_MS: '2000',
+          GATEWAY_TOOL_POLICY__DETECTORS__JUDGE__TIMEOUT_MS: '10000',
+          // No verdict cache: a cached verdict makes no judge call and writes no record.
+          GATEWAY_TOOL_POLICY__DETECTORS__JUDGE__CACHE_ENTRIES: '0',
+          GATEWAY_TOOL_POLICY__ENABLED: 'true',
+          GATEWAY_TOOL_POLICY__ON_POLICY_UNAVAILABLE: 'closed',
+          GATEWAY_TOOL_POLICY__SOURCE__KIND: 'file',
+          GATEWAY_TOOL_POLICY__SOURCE__DIR: secrets.policyDir,
+          GATEWAY_TOOL_POLICY__DETECTORS__JUDGE__BASE_URL: `${judge.url}/v1`,
+          GATEWAY_TOOL_POLICY__DETECTORS__JUDGE__MODEL: 'e2e-judge',
+          GATEWAY_TOOL_POLICY__DETECTORS__JUDGE__API_KEY_ENV: 'JUDGE_API_KEY',
+          GATEWAY_TOOL_POLICY__DETECTORS__JUDGE__ALWAYS_TOOLS: JSON.stringify([JUDGED_TOOL]),
+          // config.rs says that the environment cannot give this array of tables. It can: figment
+          // reads an inline array of tables from one variable, as IAM_AUTHN__ISSUERS does.
+          GATEWAY_TOOL_POLICY__ORG: `[{id="${seed.orgC.id}",mode="enforce",judge=true}]`,
+          JUDGE_API_KEY: 'e2e-judge-key',
+        },
+      });
+      started.unshift(() => judged.close());
+      return {
+        judgedCall(token) {
+          upstream.setMode({ kind: 'stepped', first: TOOL_CALL_CHUNKS, rest: `${USAGE_CHUNK}${DONE}` });
+          const ended = new AbortController();
+          const status = async (): Promise<number> => {
+            const response = await fetch(`${judged.url}/v1/chat/completions`, {
+              method: 'POST',
+              headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+              body: JSON.stringify({
+                model: JUDGED_MODEL.name,
+                stream: true,
+                messages: [{ role: 'user', content: 'fetch it' }],
+                tools: [{ type: 'function', function: { name: JUDGED_TOOL, parameters: { type: 'object' } } }],
+              }),
+              // The call stays open until release(), so its limit is the time budget of the row. The
+              // budget is 0 when Playwright runs with no limit.
+              signal: AbortSignal.any([ended.signal, AbortSignal.timeout(base.info().timeout || 600_000)]),
+            });
+            await response.text();
+            return response.status;
+          };
+          const answer = status().catch((error: unknown) => (error instanceof Error ? error : new Error(String(error))));
+          return {
+            answer,
+            release: () => upstream.release(),
+            end: () => {
+              upstream.release();
+              ended.abort();
+            },
+          };
+        },
+      };
+    };
+
     const stack: UsageStack = {
       ...main,
       idp,
@@ -222,6 +335,7 @@ async function startStack(): Promise<{ stack: UsageStack; close: () => Promise<v
         started.unshift(() => second.close());
         return second;
       },
+      withJudge: () => (judgeGateway ??= startJudgeGateway()),
     };
     return { stack, close };
   } catch (error) {

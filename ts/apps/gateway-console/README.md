@@ -151,6 +151,8 @@ A filter that the console refuses makes the `ListUsageFacets` call only. A team 
 - The gateway removes single requests after the record retention (default: the current month and the 3 months before it). The page shows no date. It shows one general line when the range starts more than 31 days ago.
 - The list shows the loss note of the gateway. The record page has no loss note.
 - "System calls" lists the calls of the tool policy judge. A member sees none of them. `docs/ops/RUNBOOK-gateway-usage.md` § "Judge calls" says what a record holds.
+- The record page of a user call has the link "Show the judge calls of this request" in the card "References". It opens the system calls with the request ID, on the UTC day of the record and the next day. The page makes no read to count them, so the list can be empty. The own view has no such link.
+- The parent record of a judge call can be absent. The link "Parent call" then gives "Request not found", and a line below the card says why.
 - `docs/ops/RUNBOOK-gateway-usage.md` § "The Logs pages" has the filters with no index and what to do when a query is too slow.
 
 ### Links from Usage and Spend

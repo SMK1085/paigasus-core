@@ -48,11 +48,12 @@ export async function probeUsageRecord(probe: UsageProbe & { readonly id: string
 }
 
 /**
- * One page of the user calls of `since` to `until`, newest first, with the filter that the console
- * sends for a list with no other filter. So the token fits a link of the console for the same range.
+ * One page of the calls of `since` to `until`, newest first, with the filter that the console sends
+ * for a list with no other filter. So the token fits a link of the console for the same range. The
+ * calls are the user calls, or the system calls with `system: true` (SMA-1174).
  */
 export async function probeRecordPage(
-  probe: UsageProbe & { readonly since: Date; readonly until: Date; readonly model?: string; readonly pageSize?: number },
+  probe: UsageProbe & { readonly since: Date; readonly until: Date; readonly model?: string; readonly pageSize?: number; readonly system?: boolean },
 ): Promise<{ readonly nextPageToken: string; readonly ids: readonly string[] }> {
   return withClient(probe, async (client, options) => {
     const answer = await client.listUsageRecords(
@@ -60,7 +61,7 @@ export async function probeRecordPage(
         scopePrn: probe.scopePrn,
         since: { seconds: seconds(probe.since) },
         until: { seconds: seconds(probe.until) },
-        filter: { calls: UsageCalls.USER, modelName: probe.model ?? '' },
+        filter: { calls: probe.system === true ? UsageCalls.SYSTEM : UsageCalls.USER, modelName: probe.model ?? '' },
         pageSize: probe.pageSize ?? 1,
       },
       options,
