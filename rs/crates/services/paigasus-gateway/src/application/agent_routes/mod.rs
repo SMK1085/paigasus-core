@@ -217,6 +217,8 @@ struct State {
     first_loads: HashMap<Uuid, Load>,
     /// The orgs whose first load failed, with the end of the pause.
     failed: HashMap<Uuid, Instant>,
+    /// The reload queue starts no load before this time, because the link to the agent host failed.
+    queue_paused_until: Option<Instant>,
 }
 
 impl State {
@@ -262,6 +264,8 @@ struct Inner {
     unsupported: AtomicBool,
     /// The same for the changes call.
     changes_unsupported: AtomicBool,
+    /// The link failed for a reload, and the log says so. The next good reload clears it.
+    reloads_refused: AtomicBool,
 }
 
 /// The routes of the external agents of each org.
@@ -313,7 +317,7 @@ impl Failure {
     }
 
     fn timeout() -> Self {
-        Self::new("timeout", "the agent host gave no answer in time")
+        AgentSourceError::Timeout.into()
     }
 }
 
@@ -321,6 +325,7 @@ impl From<AgentSourceError> for Failure {
     fn from(e: AgentSourceError) -> Self {
         let kind = match e {
             AgentSourceError::Unavailable(_) => "unavailable",
+            AgentSourceError::Timeout => "timeout",
             AgentSourceError::Unresolved => "unresolved",
             AgentSourceError::Decode(_) => "decode",
             AgentSourceError::Unsupported => "unsupported",
@@ -406,33 +411,35 @@ impl Inner {
             }
             // The gateway made no call, so a pause protects nothing.
             Err(Failure { kind: "unresolved", .. }) => None,
-            Err(_) => {
+            Err(failure) => {
+                self.log_failed_load(org, &failure);
                 insert_bounded(&mut lock(&self.state).failed, org, Instant::now() + self.settings.failure_pause, |until| *until);
                 None
             }
         }
     }
 
-    /// Call the agent host for the routes of `org`, count the result and log a failure.
+    /// Call the agent host for the routes of `org` and count the result. The caller writes the log line of a failure.
     async fn fetch(&self, org: Uuid) -> Result<OrgRouteLoad, Failure> {
         let result = match tokio::time::timeout(self.settings.load_timeout, self.source.routes(org)).await {
             Ok(answer) => answer.map_err(Failure::from),
             Err(_) => Err(Failure::timeout()),
         };
         counter!(names::GATEWAY_AGENT_ROUTE_LOADS_TOTAL, "result" => result.as_ref().map_or_else(|f| f.kind, |_| "ok")).increment(1);
-        match &result {
-            Ok(_) => self.unsupported.store(false, Ordering::SeqCst),
-            // The name lookup writes the log line.
-            Err(Failure { kind: "unresolved", .. }) => {}
-            // One line for the state, not one for each load.
-            Err(Failure { kind: "unsupported", .. }) => {
-                if !self.unsupported.swap(true, Ordering::SeqCst) {
-                    tracing::warn!("the agent host does not serve AgentRouteService: it is older than this gateway. The agent registry is unavailable until the agent host is upgraded");
-                }
-            }
-            Err(Failure { kind, cause }) => tracing::warn!(%org, kind, cause, "the agent routes could not be loaded"),
+        if result.is_ok() {
+            self.unsupported.store(false, Ordering::SeqCst);
         }
         result
+    }
+
+    fn log_failed_load(&self, org: Uuid, failure: &Failure) {
+        let Failure { kind, cause } = failure;
+        if *kind != "unsupported" {
+            tracing::warn!(%org, kind, cause, "the agent routes could not be loaded");
+        } else if !self.unsupported.swap(true, Ordering::SeqCst) {
+            // One line for the state, not one for each load.
+            tracing::warn!("the agent host does not serve AgentRouteService: it is older than this gateway. The agent registry is unavailable until the agent host is upgraded");
+        }
     }
 
     /// The end of a good load that started at `started` (spec SMA-1175 section 8.4).
@@ -513,6 +520,7 @@ impl AgentRouteCache {
                     entries: HashMap::new(),
                     first_loads: HashMap::new(),
                     failed: HashMap::new(),
+                    queue_paused_until: None,
                 }),
                 first_load_places: Semaphore::new(FIRST_LOAD_PLACES),
                 changes: watch::Sender::new(()),
@@ -521,6 +529,7 @@ impl AgentRouteCache {
                 pull_ended: watch::Sender::new(()),
                 unsupported: AtomicBool::new(false),
                 changes_unsupported: AtomicBool::new(false),
+                reloads_refused: AtomicBool::new(false),
             }),
         })
     }

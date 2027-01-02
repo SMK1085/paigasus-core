@@ -102,9 +102,7 @@ impl GrpcAgentRouteSource {
         let mut req = with_correlation(Request::new(message));
         req.metadata_mut().insert("authorization", bearer);
         // The timer covers the complete call: the connection, the headers, the message and the trailers.
-        let answer = tokio::time::timeout(self.call_timeout, rpc(self.client.clone(), req))
-            .await
-            .map_err(|_| AgentSourceError::Unavailable("the call timed out".to_owned()))?;
+        let answer = tokio::time::timeout(self.call_timeout, rpc(self.client.clone(), req)).await.map_err(|_| AgentSourceError::Timeout)?;
         match answer {
             Ok(resp) => Ok(resp.into_inner()),
             Err(status) if status.code() == Code::Unimplemented => Err(AgentSourceError::Unsupported),

@@ -322,6 +322,16 @@ async fn no_log_line_holds_the_credential_or_the_text_of_the_agent_host() {
     assert!(!format!("{:?}", running.agents.routes.org(ORG).await).contains(AGENT_KEY));
 }
 
+/// The link has a time limit of its own. Its end is a timeout, not a link that is down: the two have different
+/// effects on the reload queue of the cache.
+#[tokio::test]
+async fn a_routes_call_that_hangs_gives_a_timeout() {
+    let host = FakeAgentHost::start().await;
+    host.hang();
+    let dir = TempDir::new().expect("a directory");
+    assert_eq!(source_of(dir.path(), &host).await.routes(ORG).await, Err(AgentSourceError::Timeout));
+}
+
 #[tokio::test]
 async fn an_agent_host_that_hangs_gives_unavailable_in_time() {
     let host = FakeAgentHost::start().await;

@@ -19,6 +19,10 @@ use crate::domain::agent_routes::{RouteChanges, RouteCursor};
 /// How many reloads run at the same time.
 const REFRESH_CONCURRENCY: usize = 4;
 
+/// The most pages that one pull reads. A page has at most 5000 orgs, and the feed has one row for each org, so this
+/// is a backlog of 100 000 changed orgs.
+pub(super) const MAX_PAGES: usize = 20;
+
 /// Why an entry is in the reload queue. The queue starts the first class first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Class {
@@ -121,7 +125,14 @@ impl Inner {
             state.pulls.running = true;
         }
         let mut started = self.start_pass();
+        // A dropped answer counts as a page, and a new pass does not start the count again. So each pull ends, also
+        // when the agent host always has more changes. The applied pages stay applied, and the next pull goes on.
+        let mut pages = 0;
         let result = loop {
+            if pages == MAX_PAGES {
+                break Err(Failure::new("decode", "the changes have too many pages"));
+            }
+            pages += 1;
             match self.read_page(started).await {
                 Ok(Page::Last) => break Ok(()),
                 Ok(Page::More) => {}
@@ -237,6 +248,9 @@ impl Inner {
     fn next_reload(&self) -> Next {
         let now = Instant::now();
         let state = &mut *lock(&self.state);
+        if let Some(until) = state.queue_paused_until.filter(|until| now < *until) {
+            return Next::Wait(Some(until));
+        }
         let mut next = None;
         let mut pause_ends: Option<Instant> = None;
         for (org, entry) in state.entries.iter().filter(|(_, e)| !e.reloading) {
@@ -262,12 +276,32 @@ impl Inner {
     async fn reload(self: Arc<Self>, org: Uuid) {
         let _reloading = Reloading { inner: &self, org };
         let started = Instant::now();
-        if let Ok(load) = self.fetch(org).await {
-            let mut state = lock(&self.state);
-            // The cache was full and dropped the entry during the call. A new lookup loads the org itself.
-            if state.entries.get(&org).is_some_and(|e| e.reloading) {
-                self.store(&mut state, org, &Arc::new(load.routes), load.epoch, load.as_of_seq, started);
+        match self.fetch(org).await {
+            Ok(load) => {
+                self.reloads_refused.store(false, Ordering::SeqCst);
+                let mut state = lock(&self.state);
+                // The cache was full and dropped the entry during the call. A new lookup loads the org itself.
+                if state.entries.get(&org).is_some_and(|e| e.reloading) {
+                    self.store(&mut state, org, &Arc::new(load.routes), load.epoch, load.as_of_seq, started);
+                }
             }
+            Err(failure) if matches!(failure.kind, "unavailable" | "unresolved") => self.pause_queue(&failure),
+            Err(failure) => self.log_failed_load(org, &failure),
+        }
+    }
+
+    /// The link to the agent host failed, so the next org would fail too. Without this pause, an agent host that
+    /// refuses at once would get a call for each changed org every `failure_pause`. A timeout gives no pause: such a
+    /// load holds its place for its complete time.
+    fn pause_queue(&self, failure: &Failure) {
+        lock(&self.state).queue_paused_until = Some(Instant::now() + self.settings.failure_pause);
+        // One line for the state, not one for each org.
+        if !self.reloads_refused.swap(true, Ordering::SeqCst) {
+            tracing::warn!(
+                kind = failure.kind,
+                cause = failure.cause,
+                "the agent host refused a reload of agent routes: the reloads pause and try again"
+            );
         }
     }
 }

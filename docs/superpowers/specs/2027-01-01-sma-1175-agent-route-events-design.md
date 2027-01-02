@@ -360,6 +360,10 @@ No task is started for an org that waits. The queue reads the state when a place
    the entry stays in its class, and the queue does not start it again sooner than `failure_pause`
    after this answer.
 
+After a failed reload, the entry has the same pause. When the reload failed because of the link (the
+agent host is unavailable, or its name does not resolve; not a timeout and not a decode error), the
+whole reload queue starts no load for `failure_pause`.
+
 As today, a load that changed the routes of an entry wakes the open streams.
 
 **Why no change can be missed.** The invariant: for each covered entry, each change of its org with
@@ -625,3 +629,6 @@ Not changed, with the reason:
 The four questions of the challenge: the first is question 1 of section 15. The failover to a
 replica is in section 9. The deployments with the event are in section 7. The first pull runs at the
 start (8.2).
+
+Implementation (Task 6): a pause of the whole reload queue after a link failure; found by the
+calculation of a mass change followed by an outage.

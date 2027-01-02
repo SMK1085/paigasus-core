@@ -648,6 +648,32 @@ async fn a_decode_error_of_the_changes_call_does_not_move_the_cursor() {
     }
 }
 
+/// An agent host that always has more changes. The pull ends as a failed one, so the alert signal shows it.
+#[tokio::test(start_paused = true)]
+async fn a_pull_has_a_maximum_of_pages() {
+    let (snapshotter, _guard) = record();
+    let rig = rig().await;
+    let _ = Seen::read(&snapshotter);
+    rig.source.registry().scripted = (1..1000)
+        .map(|seq| RouteChanges {
+            epoch: EPOCH.to_owned(),
+            next_seq: seq,
+            changes: vec![],
+            complete: false,
+            reset: false,
+        })
+        .collect();
+    rig.until(31.0).await;
+    assert_eq!(rig.source.pulls(), 1 + queue::MAX_PAGES);
+    let seen = Seen::read(&snapshotter);
+    assert_eq!((seen.pulls("decode"), seen.pulls("ok")), (1.0, 0.0));
+    assert!(!lock(&rig.cache.inner.state).pulls.running);
+    rig.until(91.0).await;
+    let age = Seen::read(&snapshotter).verified_age();
+    assert!((90.0..90.1).contains(&age), "{age}");
+    assert_eq!(rig.source.pulls(), 1 + 3 * queue::MAX_PAGES);
+}
+
 /// Until Task 7, a reset answer to a request with a cursor is a failed pull.
 #[tokio::test(start_paused = true)]
 async fn a_reset_with_a_cursor_is_a_failed_pull() {
@@ -1171,6 +1197,49 @@ async fn a_lookup_never_starts_a_load_for_an_org_with_an_entry() {
     assert!(rig.source.loads() - loads <= 1, "the queue only");
 }
 
+/// Many changed orgs, and an agent host that refuses at once. The queue does not call it for each org.
+#[tokio::test(start_paused = true)]
+async fn a_refused_reload_pauses_the_whole_queue() {
+    let (logs, _guard) = paigasus_logging::test_support::capture_logs();
+    for (i, refusal) in [down(), Mode::Fail(AgentSourceError::Unresolved)].into_iter().enumerate() {
+        let rig = rig().await;
+        for i in 0..5000 {
+            rig.cache.org(nth(i)).await.expect("available");
+        }
+        rig.source.set(refusal);
+        for i in 0..5000 {
+            rig.cache.notice(&rig.source.commit(nth(i), &[]));
+        }
+        let (loads, from) = (rig.source.loads(), rig.started.elapsed().as_secs_f64());
+        rig.until(from + 60.0).await;
+        let calls = rig.source.loads() - loads;
+        assert!((4..=4 * (60 / 5 + 1)).contains(&calls), "{calls}");
+        assert_eq!(logs.text().matches("the reloads pause").count(), i + 1, "one line for the outage");
+        assert!(!logs.text().contains("the agent routes could not be loaded"), "no line for each org");
+
+        rig.source.set(Mode::Up);
+        rig.until(from + 75.0).await;
+        assert!((0..5000).all(|i| !rig.frozen(nth(i))), "each entry is loaded");
+    }
+}
+
+/// A timeout and a decode error can be about one org, so the queue goes on with the other ones.
+#[tokio::test(start_paused = true)]
+async fn a_failure_of_one_org_does_not_pause_the_queue() {
+    for mode in [Mode::Hang, Mode::Fail(AgentSourceError::Timeout), Mode::Fail(AgentSourceError::Decode("x"))] {
+        let rig = rig().await;
+        for org in [ORG, OTHER] {
+            rig.cache.org(org).await.expect("available");
+        }
+        rig.source.set_routes(ORG, mode);
+        rig.cache.notice(&rig.source.commit(ORG, &[]));
+        rig.until(3.5).await;
+        rig.cache.notice(&rig.source.commit(OTHER, &[]));
+        rig.until(3.6).await;
+        assert!(rig.frozen(ORG) && !rig.frozen(OTHER));
+    }
+}
+
 // ---- The clock, the log and the metrics -----------------------------------------------------------
 
 /// The cache holds instants of a monotonic clock, so a step of the wall clock cannot keep an entry in use. The type is
@@ -1293,13 +1362,16 @@ async fn the_metrics_count_each_call_and_show_the_ages() {
 
 /// A new org each second from `from` to `to`. None is refused.
 async fn a_new_org_each_second(rig: &Rig, from: usize, to: usize) {
+    let mut lookups = Vec::new();
     for second in from..to {
         rig.until(second as f64 + 0.5).await;
         let (cache, org) = (Arc::clone(&rig.cache), nth(1_000_000 + second));
-        tokio::spawn(async move { cache.org(org).await.expect("a new org is not refused") });
+        lookups.push(tokio::spawn(async move { cache.org(org).await }));
     }
-    // The last lookups end. A refused one fails here.
     rig.until(to as f64 + 4.0).await;
+    for (second, lookup) in (from..to).zip(lookups) {
+        assert!(lookup.await.unwrap().is_ok(), "the new org of second {second} is refused");
+    }
     for second in from..to {
         assert_eq!(rig.source.loads_of(nth(1_000_000 + second)), 1);
         assert!(lock(&rig.cache.inner.state).entries.contains_key(&nth(1_000_000 + second)), "the org of second {second}");

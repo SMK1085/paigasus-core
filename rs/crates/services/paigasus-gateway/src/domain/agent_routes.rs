@@ -129,6 +129,9 @@ pub enum AgentSourceError {
     /// The agent host could not be reached, or it refused or failed the call.
     #[error("the agent host is unavailable: {0}")]
     Unavailable(String),
+    /// The agent host gave no answer in the time limit of the link. It can be slow for one organization only.
+    #[error("the agent host gave no answer in time")]
+    Timeout,
     /// The name of the agent host did not resolve yet, so the gateway made no call.
     #[error("the name of the agent host did not resolve yet")]
     Unresolved,
