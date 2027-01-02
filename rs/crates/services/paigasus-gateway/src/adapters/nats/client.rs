@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! The connection of the gateway event subscriptions, and its event callback.
+//! The connection of the gateway event subscriptions, its event callback, and the loop that each
+//! subscription runs.
 //!
 //! The client has one callback for both subscriptions. A connection event concerns both of them. A
 //! slow-consumer event names one subscription, so the callback reads its id: a burst of route events
@@ -12,9 +13,11 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
+use futures::StreamExt;
 use metrics::{counter, gauge};
 use paigasus_observability::names;
 use secrecy::ExposeSecret;
+use tokio::sync::watch;
 
 use super::policy_events::POLICY_SUBJECT;
 use super::route_events::ROUTE_SUBJECT;
@@ -28,7 +31,7 @@ pub const INBOX_PREFIX: &str = "_INBOX_GW";
 /// The client name the broker shows for this connection.
 const CLIENT_NAME: &str = "paigasus-gateway-tool-policy";
 /// How long a subscription loop waits before it subscribes again after its subscription ended.
-pub(super) const RESUBSCRIBE_DELAY: Duration = Duration::from_secs(5);
+const RESUBSCRIBE_DELAY: Duration = Duration::from_secs(5);
 
 /// Why a subscription could not start. The `Display` texts never hold the URL.
 #[derive(Debug, thiserror::Error)]
@@ -163,6 +166,95 @@ fn handle_event(event: &async_nats::Event, policy: &dyn Invalidate, routes: Opti
         async_nats::Event::ServerError(e) => tracing::error!("tool-policy NATS server error: {e}"),
         async_nats::Event::ClientError(e) => tracing::error!("tool-policy NATS client error: {e}"),
         _ => tracing::info!(event = %event, "tool-policy NATS connection event"),
+    }
+}
+
+/// What one subscription of the client does at each step of [`Subscription::run`]. Each handler writes
+/// its own log lines and counts its own metrics. No line may hold a payload.
+pub(super) trait SubscriptionHandler: Send + Sync {
+    /// The subject of the subscription: a valid constant.
+    const SUBJECT: &'static str;
+
+    /// A message arrived.
+    fn on_message(&self, message: &async_nats::Message);
+
+    /// The subscription ended. The loop subscribes again after [`RESUBSCRIBE_DELAY`].
+    fn on_end(&self);
+
+    /// `subscriber` is the new subscription. Messages may have been missed in the gap.
+    fn on_resubscribed(&self, subscriber: &async_nats::Subscriber);
+
+    /// The client is closed, so there is no subscription until the shutdown.
+    fn on_closed(&self, error: &async_nats::SubscribeError);
+}
+
+/// One subscription of the client, with its handler.
+pub(super) struct Subscription<H> {
+    client: async_nats::Client,
+    subscriber: async_nats::Subscriber,
+    handler: H,
+}
+
+impl<H: SubscriptionHandler> Subscription<H> {
+    /// Subscribe on the subject of `handler`.
+    pub(super) async fn start(client: async_nats::Client, handler: H) -> Result<Self, async_nats::SubscribeError> {
+        let subscriber = client.subscribe(H::SUBJECT).await?;
+        Ok(Self { client, subscriber, handler })
+    }
+
+    pub(super) fn client(&self) -> &async_nats::Client {
+        &self.client
+    }
+
+    pub(super) fn subscriber(&self) -> &async_nats::Subscriber {
+        &self.subscriber
+    }
+
+    /// Unsubscribe while the client stays open, for tests.
+    pub(super) async fn end(&mut self) -> Result<(), async_nats::UnsubscribeError> {
+        self.subscriber.unsubscribe().await
+    }
+
+    /// Hand each message to the handler until `shutdown` changes (or its sender is dropped).
+    ///
+    /// The subscription ends only when the client removes it: an unsubscribe, or a client that
+    /// closed. A permission violation from the server does not end it; it arrives as a
+    /// [`async_nats::Event::ServerError`]. A broker outage does not end it either: the client
+    /// subscribes again on each reconnect.
+    ///
+    /// When the subscription ends, the loop subscribes again after [`RESUBSCRIBE_DELAY`]. When the
+    /// subscribe fails, the client is closed: the subject is a valid constant, so no other error kind
+    /// is possible. A closed client never opens again, so the loop waits for `shutdown`. The loop never
+    /// ends the server task for this: a NATS problem must not stop the gateway (§ 6.3.5), and the
+    /// supervisor stops the gateway when any task ends.
+    pub(super) async fn run(self, mut shutdown: watch::Receiver<()>) {
+        let Self { client, mut subscriber, handler } = self;
+        loop {
+            tokio::select! {
+                _ = shutdown.changed() => return,
+                message = subscriber.next() => match message {
+                    Some(message) => handler.on_message(&message),
+                    None => {
+                        handler.on_end();
+                        tokio::select! {
+                            _ = shutdown.changed() => return,
+                            () = tokio::time::sleep(RESUBSCRIBE_DELAY) => {}
+                        }
+                        match client.subscribe(H::SUBJECT).await {
+                            Ok(new) => {
+                                subscriber = new;
+                                handler.on_resubscribed(&subscriber);
+                            }
+                            Err(e) => {
+                                handler.on_closed(&e);
+                                let _ = shutdown.changed().await;
+                                return;
+                            }
+                        }
+                    }
+                },
+            }
+        }
     }
 }
 

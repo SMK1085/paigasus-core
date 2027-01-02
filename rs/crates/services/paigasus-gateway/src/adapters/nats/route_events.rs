@@ -12,16 +12,13 @@
 //!
 //! Logs and metrics name the subject only. They never hold a payload, the URL or a credential.
 
-use std::sync::Arc;
-
-use futures::StreamExt;
 use metrics::counter;
 use paigasus_observability::names;
 use serde_json::Value;
 use tokio::sync::watch;
 use uuid::Uuid;
 
-use super::client::{NatsError, RESUBSCRIBE_DELAY, RouteSlot};
+use super::client::{NatsError, RouteSlot, Subscription, SubscriptionHandler};
 use crate::application::agent_routes::{RouteEventTarget, RouteNotice};
 
 /// The subject of the events, and also their CloudEvents `type`.
@@ -69,10 +66,32 @@ fn on_message(payload: &[u8], target: &dyn RouteEventTarget) {
 }
 
 /// The subscription on [`ROUTE_SUBJECT`].
-pub struct RouteEvents {
-    client: async_nats::Client,
-    subscriber: async_nats::Subscriber,
-    slot: RouteSlot,
+pub struct RouteEvents(Subscription<RouteSlot>);
+
+/// Hands each event to the route cache. A new subscription asks for a pull.
+impl SubscriptionHandler for RouteSlot {
+    const SUBJECT: &'static str = ROUTE_SUBJECT;
+
+    fn on_message(&self, message: &async_nats::Message) {
+        on_message(&message.payload, self.target.as_ref());
+    }
+
+    fn on_end(&self) {
+        tracing::error!(subject = ROUTE_SUBJECT, "the route change NATS subscription ended; subscribing again");
+    }
+
+    fn on_resubscribed(&self, subscriber: &async_nats::Subscriber) {
+        self.hold(subscriber);
+        self.target.request_pull();
+        tracing::info!(subject = ROUTE_SUBJECT, "the route change NATS subscription is set up again");
+    }
+
+    fn on_closed(&self, e: &async_nats::SubscribeError) {
+        tracing::error!(
+            subject = ROUTE_SUBJECT,
+            "the route change NATS subscribe failed ({e}); the client is closed, so only the pull finds changes until shutdown"
+        );
+    }
 }
 
 impl RouteEvents {
@@ -81,15 +100,15 @@ impl RouteEvents {
         for result in [APPLIED, IGNORED, INVALID] {
             counter!(names::GATEWAY_AGENT_ROUTE_EVENTS_TOTAL, "result" => result).increment(0);
         }
-        let subscriber = client.subscribe(ROUTE_SUBJECT).await.map_err(NatsError::SubscribeRoutes)?;
-        slot.hold(&subscriber);
+        let subscription = Subscription::start(client, slot.clone()).await.map_err(NatsError::SubscribeRoutes)?;
+        slot.hold(subscription.subscriber());
         tracing::info!(subject = ROUTE_SUBJECT, "the route change NATS subscription is set up");
-        Ok(Self { client, subscriber, slot })
+        Ok(Self(subscription))
     }
 
     /// The client, for tests (`flush`).
     pub fn client(&self) -> &async_nats::Client {
-        &self.client
+        self.0.client()
     }
 
     /// Unsubscribe while the client stays open, for tests.
@@ -99,52 +118,21 @@ impl RouteEvents {
     /// [`async_nats::UnsubscribeError`] when the client is closed.
     #[doc(hidden)]
     pub async fn end_subscription(&mut self) -> Result<(), async_nats::UnsubscribeError> {
-        self.subscriber.unsubscribe().await
+        self.0.end().await
     }
 
     /// Hand each event to the route cache until `shutdown` changes (or its sender is dropped).
     ///
-    /// When the subscription ends, the loop subscribes again after `RESUBSCRIBE_DELAY`, as
-    /// [`super::PolicyEvents::run`] does, and asks for a pull. When the client is closed, the pull
-    /// each 30 s is the only way to learn of a change, and the loop waits for `shutdown`.
+    /// When the subscription ends, the loop subscribes again after 5 s and asks for a pull. When the
+    /// client is closed, the pull each 30 s is the only way to learn of a change, and the loop waits for
+    /// `shutdown`.
     ///
     /// # Errors
     ///
     /// None today; the `Result` is the shape of a server task in the composition root.
-    pub async fn run(self, mut shutdown: watch::Receiver<()>) -> anyhow::Result<()> {
-        let RouteEvents { client, mut subscriber, slot } = self;
-        let target: &Arc<dyn RouteEventTarget> = &slot.target;
-        loop {
-            tokio::select! {
-                _ = shutdown.changed() => return Ok(()),
-                msg = subscriber.next() => match msg {
-                    Some(msg) => on_message(&msg.payload, target.as_ref()),
-                    None => {
-                        tracing::error!(subject = ROUTE_SUBJECT, "the route change NATS subscription ended; subscribing again");
-                        tokio::select! {
-                            _ = shutdown.changed() => return Ok(()),
-                            () = tokio::time::sleep(RESUBSCRIBE_DELAY) => {}
-                        }
-                        match client.subscribe(ROUTE_SUBJECT).await {
-                            Ok(s) => {
-                                subscriber = s;
-                                slot.hold(&subscriber);
-                                target.request_pull();
-                                tracing::info!(subject = ROUTE_SUBJECT, "the route change NATS subscription is set up again");
-                            }
-                            Err(e) => {
-                                tracing::error!(
-                                    subject = ROUTE_SUBJECT,
-                                    "the route change NATS subscribe failed ({e}); the client is closed, so only the pull finds changes until shutdown"
-                                );
-                                let _ = shutdown.changed().await;
-                                return Ok(());
-                            }
-                        }
-                    }
-                },
-            }
-        }
+    pub async fn run(self, shutdown: watch::Receiver<()>) -> anyhow::Result<()> {
+        self.0.run(shutdown).await;
+        Ok(())
     }
 }
 

@@ -21,12 +21,11 @@
 
 use std::sync::Arc;
 
-use futures::StreamExt;
 use metrics::counter;
 use paigasus_observability::names;
 use tokio::sync::watch;
 
-use super::client::{NatsError, RESUBSCRIBE_DELAY, RouteSlot, connect_client};
+use super::client::{NatsError, RouteSlot, Subscription, SubscriptionHandler, connect_client};
 use super::route_events::RouteEvents;
 use crate::application::agent_routes::RouteEventTarget;
 use crate::application::tool_policy::Invalidate;
@@ -37,10 +36,36 @@ use crate::config::ToolPolicyNatsConfig;
 pub const POLICY_SUBJECT: &str = "iam.policy.>";
 
 /// A connected (or connecting) client with its subscription on [`POLICY_SUBJECT`].
-pub struct PolicyEvents {
-    client: async_nats::Client,
-    subscriber: async_nats::Subscriber,
-    target: Arc<dyn Invalidate>,
+pub struct PolicyEvents(Subscription<PolicyHandler>);
+
+/// Invalidates the target on each message and after each new subscription.
+struct PolicyHandler(Arc<dyn Invalidate>);
+
+impl SubscriptionHandler for PolicyHandler {
+    const SUBJECT: &'static str = POLICY_SUBJECT;
+
+    fn on_message(&self, message: &async_nats::Message) {
+        self.0.invalidate_all();
+        counter!(names::GATEWAY_TOOL_POLICY_NATS_INVALIDATIONS_TOTAL, "cause" => "message").increment(1);
+        tracing::debug!(subject = %message.subject, "tool-policy event; the policy cache is invalidated");
+    }
+
+    fn on_end(&self) {
+        tracing::error!(subject = POLICY_SUBJECT, "the tool-policy NATS subscription ended; subscribing again");
+    }
+
+    fn on_resubscribed(&self, _subscriber: &async_nats::Subscriber) {
+        self.0.invalidate_all();
+        counter!(names::GATEWAY_TOOL_POLICY_NATS_INVALIDATIONS_TOTAL, "cause" => "resubscribe").increment(1);
+        tracing::info!(subject = POLICY_SUBJECT, "tool-policy NATS subscribed again; the policy cache is invalidated");
+    }
+
+    fn on_closed(&self, e: &async_nats::SubscribeError) {
+        tracing::error!(
+            subject = POLICY_SUBJECT,
+            "tool-policy NATS subscribe failed ({e}); the client is closed, so only the cache refresh invalidates until shutdown"
+        );
+    }
 }
 
 /// Build one client and subscribe on [`POLICY_SUBJECT`] and, with `routes`, also on
@@ -53,19 +78,19 @@ pub struct PolicyEvents {
 pub async fn connect_iam_events(cfg: &ToolPolicyNatsConfig, target: Arc<dyn Invalidate>, routes: Option<Arc<dyn RouteEventTarget>>) -> Result<(PolicyEvents, Option<RouteEvents>), NatsError> {
     let slot = routes.map(RouteSlot::new);
     let client = connect_client(cfg, Arc::clone(&target), slot.clone()).await?;
-    let subscriber = client.subscribe(POLICY_SUBJECT).await.map_err(NatsError::Subscribe)?;
+    let policy_events = Subscription::start(client.clone(), PolicyHandler(target)).await.map_err(NatsError::Subscribe)?;
     tracing::info!(subject = POLICY_SUBJECT, "the tool-policy NATS subscription is set up; the client connects in the background");
     let route_events = match slot {
-        Some(slot) => Some(RouteEvents::subscribe(client.clone(), slot).await?),
+        Some(slot) => Some(RouteEvents::subscribe(client, slot).await?),
         None => None,
     };
-    Ok((PolicyEvents { client, subscriber, target }, route_events))
+    Ok((PolicyEvents(policy_events), route_events))
 }
 
 impl PolicyEvents {
     /// The client, for tests (`force_reconnect`, `flush`).
     pub fn client(&self) -> &async_nats::Client {
-        &self.client
+        self.0.client()
     }
 
     /// Unsubscribe while the client stays open, for tests: [`Self::run`] then sees the
@@ -76,63 +101,20 @@ impl PolicyEvents {
     /// [`async_nats::UnsubscribeError`] when the client is closed.
     #[doc(hidden)]
     pub async fn end_subscription(&mut self) -> Result<(), async_nats::UnsubscribeError> {
-        self.subscriber.unsubscribe().await
+        self.0.end().await
     }
 
     /// Invalidate on each message until `shutdown` changes (or its sender is dropped).
     ///
-    /// The subscription ends only when the client removes it: an unsubscribe, or a client that
-    /// closed. A permission violation from the server does not end it; it arrives as a
-    /// [`async_nats::Event::ServerError`]. A broker outage does not end it either: the client
-    /// subscribes again on each reconnect.
-    ///
-    /// When the subscription ends, the loop logs an error and subscribes again after
-    /// [`RESUBSCRIBE_DELAY`]. Events may have been missed in the gap, so a new subscription
-    /// invalidates (`cause="resubscribe"`). When the subscribe fails, the client is closed: the
-    /// subject is a valid constant, so no other error kind is possible. A closed client never
-    /// opens again, so the loop logs one error and waits for `shutdown`. The cache refresh is then
-    /// the only backstop. The loop never ends the server task for this: a NATS problem must not
-    /// stop the gateway (§ 6.3.5), and the supervisor stops the gateway when any task ends.
+    /// When the subscription ends, the loop subscribes again after 5 s. Events may have been missed in
+    /// the gap, so a new subscription invalidates (`cause="resubscribe"`). When the client is closed,
+    /// the cache refresh is the only backstop, and the loop waits for `shutdown`.
     ///
     /// # Errors
     ///
     /// None today; the `Result` is the shape of a server task in the composition root.
-    pub async fn run(self, mut shutdown: watch::Receiver<()>) -> anyhow::Result<()> {
-        let PolicyEvents { client, mut subscriber, target } = self;
-        loop {
-            tokio::select! {
-                _ = shutdown.changed() => return Ok(()),
-                msg = subscriber.next() => match msg {
-                    Some(msg) => {
-                        target.invalidate_all();
-                        counter!(names::GATEWAY_TOOL_POLICY_NATS_INVALIDATIONS_TOTAL, "cause" => "message").increment(1);
-                        tracing::debug!(subject = %msg.subject, "tool-policy event; the policy cache is invalidated");
-                    }
-                    None => {
-                        tracing::error!(subject = POLICY_SUBJECT, "the tool-policy NATS subscription ended; subscribing again");
-                        tokio::select! {
-                            _ = shutdown.changed() => return Ok(()),
-                            () = tokio::time::sleep(RESUBSCRIBE_DELAY) => {}
-                        }
-                        match client.subscribe(POLICY_SUBJECT).await {
-                            Ok(s) => {
-                                subscriber = s;
-                                target.invalidate_all();
-                                counter!(names::GATEWAY_TOOL_POLICY_NATS_INVALIDATIONS_TOTAL, "cause" => "resubscribe").increment(1);
-                                tracing::info!(subject = POLICY_SUBJECT, "tool-policy NATS subscribed again; the policy cache is invalidated");
-                            }
-                            Err(e) => {
-                                tracing::error!(
-                                    subject = POLICY_SUBJECT,
-                                    "tool-policy NATS subscribe failed ({e}); the client is closed, so only the cache refresh invalidates until shutdown"
-                                );
-                                let _ = shutdown.changed().await;
-                                return Ok(());
-                            }
-                        }
-                    }
-                },
-            }
-        }
+    pub async fn run(self, shutdown: watch::Receiver<()>) -> anyhow::Result<()> {
+        self.0.run(shutdown).await;
+        Ok(())
     }
 }
