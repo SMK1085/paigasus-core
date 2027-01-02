@@ -15,7 +15,7 @@ use tokio::sync::{mpsc, watch};
 use tokio::time::Instant;
 use uuid::Uuid;
 
-use crate::domain::agent_probe::{AgentObservations, Observation, ObservationReport};
+use crate::domain::agent_probe::{AgentObservations, Observation, ObservationReport, ProbeKind};
 use crate::domain::agent_routes::{AgentRoute, AgentSourceError, CredentialResult};
 
 /// The entries that the queue holds at most.
@@ -80,6 +80,7 @@ fn kind(report: &ObservationReport) -> &'static str {
     match report.observation {
         Observation::Health { .. } => "health",
         Observation::Credential(_) => "credential",
+        Observation::Framework { .. } => "framework",
     }
 }
 
@@ -210,16 +211,21 @@ impl CallReports {
 
 /// Start each series of the probe and of the reports at 0.
 pub fn prime_agent_observation_metrics() {
-    for result in ["reachable", "not_reachable", "skipped"] {
-        metrics::counter!(names::GATEWAY_AGENT_PROBES_TOTAL, "result" => result).increment(0);
+    for (kind, results) in [
+        (ProbeKind::Health, &["reachable", "not_reachable", "skipped"][..]),
+        (ProbeKind::Detection, &["identified", "unknown", "incomplete", "skipped"][..]),
+    ] {
+        for result in results {
+            metrics::counter!(names::GATEWAY_AGENT_PROBES_TOTAL, "kind" => kind.as_str(), "result" => *result).increment(0);
+        }
+        for result in ["ok", "full", "failed"] {
+            metrics::counter!(names::GATEWAY_AGENT_PROBE_CLAIMS_TOTAL, "kind" => kind.as_str(), "result" => result).increment(0);
+        }
     }
     for reason in ["not_ready", "host_unimplemented", "task_ended"] {
         metrics::counter!(names::GATEWAY_AGENT_PROBE_WORKER_PAUSES_TOTAL, "reason" => reason).increment(0);
     }
-    for result in ["ok", "full", "failed"] {
-        metrics::counter!(names::GATEWAY_AGENT_PROBE_CLAIMS_TOTAL, "result" => result).increment(0);
-    }
-    for kind in ["health", "credential"] {
+    for kind in ["health", "credential", "framework"] {
         for result in ["sent", "failed", "held_back", "dropped"] {
             metrics::counter!(names::GATEWAY_AGENT_OBSERVATION_REPORTS_TOTAL, "kind" => kind, "result" => result).increment(0);
         }
@@ -566,16 +572,26 @@ mod tests {
             let labels = labels.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect();
             want.insert((name.to_owned(), labels), 0);
         };
-        for result in ["reachable", "not_reachable", "skipped"] {
-            series(names::GATEWAY_AGENT_PROBES_TOTAL, &[("result", result)]);
+        for (kind, result) in [
+            ("health", "reachable"),
+            ("health", "not_reachable"),
+            ("health", "skipped"),
+            ("detection", "identified"),
+            ("detection", "unknown"),
+            ("detection", "incomplete"),
+            ("detection", "skipped"),
+        ] {
+            series(names::GATEWAY_AGENT_PROBES_TOTAL, &[("kind", kind), ("result", result)]);
         }
         for reason in ["not_ready", "host_unimplemented", "task_ended"] {
             series(names::GATEWAY_AGENT_PROBE_WORKER_PAUSES_TOTAL, &[("reason", reason)]);
         }
-        for result in ["ok", "full", "failed"] {
-            series(names::GATEWAY_AGENT_PROBE_CLAIMS_TOTAL, &[("result", result)]);
+        for kind in ["health", "detection"] {
+            for result in ["ok", "full", "failed"] {
+                series(names::GATEWAY_AGENT_PROBE_CLAIMS_TOTAL, &[("kind", kind), ("result", result)]);
+            }
         }
-        for kind in ["health", "credential"] {
+        for kind in ["health", "credential", "framework"] {
             for result in ["sent", "failed", "held_back", "dropped"] {
                 series(names::GATEWAY_AGENT_OBSERVATION_REPORTS_TOTAL, &[("kind", kind), ("result", result)]);
             }

@@ -40,7 +40,8 @@ prefix is `AGENT_HOST_`. A double underscore sets a nested key, for example
 | `external_agents.max_per_org` | `AGENT_HOST_EXTERNAL_AGENTS__MAX_PER_ORG` | `50` | The most active external agents of one organization. Range 1 to 500. A smaller value archives no agent: it only refuses the next registration. See "External agents". |
 | `external_agents.recipient_public_key_file` | `AGENT_HOST_EXTERNAL_AGENTS__RECIPIENT_PUBLIC_KEY_FILE` | none | Absolute path of the file with the public key of the gateway (32 bytes). The host seals the credential of an external agent to this key, and it cannot open the result. The host reads the file again on each seal. A missing file does not stop the start: a write of a credential then fails. With no setting, the host refuses a new or a resealed credential. It can still clear a credential. |
 | `external_agents.health_period_secs` | `AGENT_HOST_EXTERNAL_AGENTS__HEALTH_PERIOD_SECS` | `60` | Seconds from the claim of a health probe to the next due time, before the jitter. Range 10 to 3600. |
-| `external_agents.claim_secs` | `AGENT_HOST_EXTERNAL_AGENTS__CLAIM_SECS` | `60` | Length of a claim of a health probe in seconds. Range 10 to 3600. |
+| `external_agents.claim_secs` | `AGENT_HOST_EXTERNAL_AGENTS__CLAIM_SECS` | `60` | Length of a claim of a probe in seconds. Range 10 to 3600. A value below 53 can end the claim of a detection probe of a slow agent too early. |
+| `external_agents.detection_period_secs` | `AGENT_HOST_EXTERNAL_AGENTS__DETECTION_PERIOD_SECS` | `86400` | Seconds from a stored framework detection to the next detection probe, before the jitter. Range 3600 to 604800. |
 | `ingress.max_body_bytes` | `AGENT_HOST_INGRESS__MAX_BODY_BYTES` | `262144` | Largest request body of the ingress. Range 1024 to 4194304. |
 | `iam.grpc_addr` | `AGENT_HOST_IAM__GRPC_ADDR` | none | Address of the IAM gRPC endpoint. Required when you set `[iam]`. |
 | `iam.tls` | `AGENT_HOST_IAM__TLS` | none (required in `[iam]`) | `{ mode = "tls" }` with the optional `ca_cert_path`, `client_cert_path` and `client_key_path`. Or `{ mode = "loopback_insecure" }` for a loopback `iam.grpc_addr` only. A `ca_cert_path` replaces the trust store. Set `client_cert_path` and `client_key_path` together. |
@@ -968,20 +969,26 @@ are in `docs/ops/RUNBOOK-external-agents.md`, section 7.
 route. Each one needs the IAM action `ReportAgentObservations` at Root, which the role `agent_gateway`
 holds. The calls work over all organizations, and the scope of the API key is not a rule for them.
 
-- `ClaimAgentProbes` returns the active agents whose health probe is due, also the disabled ones. One
-  call returns at most 50 agents. The answer holds no credential. `claim_secs` is the length of the
-  claim. A caller that names only probe kinds that the host does not know gets no agent. When no
+- `ClaimAgentProbes` returns the active agents whose probe is due, also the disabled ones. The caller
+  names the probe kinds that it can run: health and detection. An empty list means health only. A
+  caller that names only probe kinds that the host does not know gets no agent. One call returns at
+  most 50 probes. The answer holds no credential. `claim_secs` is the length of the claim. When no
   report of a claim arrives, the agent is due again at the later of its due time and the end of the
   claim. So a `claim_secs` that is larger than the period then makes the real period longer.
+- **The detection probe** (SMA-1052) has its own due time and its own claim. An agent is due at once
+  after its registration and after a change of its URL. After a stored report, it is due again after
+  `detection_period_secs`. With no stored report, it is due again after one hour. The two times have a
+  jitter of 10 %. An archived agent is never due.
 - `ReportAgentObservations` stores the results of the health probes, what an agent did with its
   credential at a real call, and the detected framework. One call has at most 100 entries. A longer list is refused with
   `invalid-agent-field` for the field `reports`, and the host stores none of them. The host stores the
   entries in their order.
 
 A fence protects each stored value. The host ignores a result when the route generation changed. It
-also ignores a health result when a later claim or a new address ended the claim. When the route
-generation of an active agent changed and the claim of the health result is the right one, the host
-makes the agent due at once. An entry that is late or not valid adds 1 to `ignored` in the answer. It
+also ignores a result with a claim when a later claim or a new address ended the claim. When the route
+generation of an active agent changed and the claim of the result is the right one, the host
+makes the agent due at once. A framework result can have no claim. Then only the generation is its
+fence, and the schedule does not change. An entry that is late or not valid adds 1 to `ignored` in the answer. It
 is not an error.
 
 Nothing calls the two calls before a gateway that probes. Until then, `reachability` of each external
@@ -1014,7 +1021,8 @@ also has the effective value: the declared value if there is one, else the detec
   field and not the value. The stored detection stays. The health entries and the credential entries of the
   same call are stored.
 
-No gateway sends a framework report yet. Until then, the effective value is the declared value or `unknown`.
+The gateway sends a framework report after a detection probe (SMA-1052). An older gateway sends none. Then
+the effective value is the declared value or `unknown`.
 
 IAM must know the actions of this section first. An older IAM gives `InvalidAction`, and the API answers 503.
 
@@ -1085,6 +1093,43 @@ boot runs the migrations first. The migrator reads `agent_host_migrations` befor
 anything, and it stops with an error for each row that has no migration in the binary. So a
 rollback past a migration always needs a manual step.
 
+#### m0021: the detection work of the external agents
+
+Migration `m0021_add_agent_detection_work` adds three columns to `agent_observation`: `detection_due_at`,
+`detection_claim_expires_at` and `detection_claim_seq`. They hold the schedule of the detection probes of
+each external agent (SMA-1052). Each existing active external agent is due at once. An archived one is
+never due. The host and the egress-proxy sidecar of this release need the migration. An old binary that
+RESTARTS after m0021 does not start, because it does not know the migration.
+
+**Upgrade order.** Deploy the new agent host first. Its boot applies the migration. Deploy the new
+egress-proxy sidecar after the host, or together with it: the sidecar waits for m0021, because it is the
+last migration. Deploy a gateway that runs detection probes after the host. An old replica that still
+runs works with the new columns. But a change of the URL there does not make the agent due for a new
+detection. The agent then shows the framework of the old URL until the next detection that completes. That
+detection is normally due within `external_agents.detection_period_secs` plus 10 %. So replace all replicas
+before an admin changes a URL.
+
+**Rollback.** The old binary does not run `down`. Do these steps in this order:
+
+1. Stop every pod of the new version and the egress-proxy sidecar first.
+2. Run the block below. The block loses only the schedule of the detection probes. It keeps each
+   detection result and each value that an admin set. After a new upgrade, each active agent is due at
+   once.
+3. Remove `external_agents.detection_period_secs` and `AGENT_HOST_EXTERNAL_AGENTS__DETECTION_PERIOD_SECS`
+   when they are set. The old binary does not start with a key that it does not know.
+
+The sidecar of the m0020 release waits for `m0020_add_agent_framework`, and it starts after step 2. A
+gateway that runs detection probes works with the old host: it gets no detection work.
+
+```sql
+BEGIN;
+ALTER TABLE agent_observation DROP COLUMN detection_due_at, DROP COLUMN detection_claim_expires_at, DROP COLUMN detection_claim_seq;
+DELETE FROM agent_host_migrations WHERE version = 'm0021_add_agent_detection_work';
+COMMIT;
+```
+
+The test `the_manual_rollback_of_m0021_in_the_readme_works` in `tests/schema_pg.rs` runs this block.
+
 #### m0020: the framework of the external agents
 
 Migration `m0020_add_agent_framework` adds the column `declared_framework` to `agent_external` and seven
@@ -1093,9 +1138,11 @@ detection result with its evidence and its history. Each existing external agent
 the egress-proxy sidecar of this release need the migration. An old binary that RESTARTS after m0020 does
 not start, because it does not know the migration.
 
+If m0021 is applied, first run its block (`#### m0021`, above).
+
 **Upgrade order.** Deploy the new agent host first. Its boot applies the migration. Deploy the new
-egress-proxy sidecar after the host, or together with it: the sidecar waits for m0020, because it is the
-last migration. From a version before 0.13.0, stop all old pods first: the same boot then also applies m0018,
+egress-proxy sidecar after the host, or together with it: the sidecar waits for the last migration
+(`#### m0021`, above). From a version before 0.13.0, stop all old pods first: the same boot then also applies m0018,
 and an old pod can block the two together. Replace all replicas before an admin declares a framework. An old replica that still runs
 cannot list the changes of an agent with a declared value, and a change of the URL there does not clear the
 detection.
@@ -1129,11 +1176,12 @@ external agents changed after the migration. Each write that adds a row to `agen
 number, except a write of the declared framework. The host and the egress-proxy sidecar of this release need the migration. An old binary that
 RESTARTS after m0019 does not start, because it does not know the migration.
 
-If m0020 is applied, first run its block (`#### m0020`, above).
+If m0021 is applied, first run its block (`#### m0021`, above). Then, if m0020 is applied, run its
+block (`#### m0020`, above).
 
 **Upgrade order.** Deploy the new agent host first. Its boot applies the migration. Deploy the new
 egress-proxy sidecar after the host, or together with it: the sidecar waits for the last migration
-(`#### m0020`, above). Replace all replicas. An old replica that still runs gives its writes no number.
+(`#### m0021`, above). Replace all replicas. An old replica that still runs gives its writes no number.
 
 **Rollback.** The old binary does not run `down`. Do these steps in this order:
 
@@ -1161,7 +1209,8 @@ active external agent is due at once. An archived one is never due. The host and
 sidecar of this release need the migration. An old binary that RESTARTS after m0018 does not start,
 because it does not know the migration.
 
-If m0020 is applied, first run its block (`#### m0020`, above). Then, if m0019 is applied, run its
+If m0021 is applied, first run its block (`#### m0021`, above). Then, if m0020 is applied, run its
+block (`#### m0020`, above). Then, if m0019 is applied, run its
 block (`#### m0019`, above).
 
 **Rollback.** The old binary does not run `down`. Do these steps in this order:
@@ -1189,7 +1238,8 @@ credential. Each existing external agent has no credential and the generation 0.
 egress-proxy sidecar of this release need the migration. An old binary that RESTARTS after m0017
 does not start, because it does not know the migration.
 
-If m0020 is applied, first run its block (`#### m0020`, above). Then, if m0019 is applied, run its
+If m0021 is applied, first run its block (`#### m0021`, above). Then, if m0020 is applied, run its
+block (`#### m0020`, above). Then, if m0019 is applied, run its
 block (`#### m0019`, above). Then, if m0018 is applied, run its
 block (`#### m0018`, above).
 
@@ -1232,7 +1282,8 @@ An old binary that still runs does not know the kind. It shows an external agent
 no model. So replace all replicas before you register the first external agent. An old binary that
 RESTARTS after m0016 does not start, because it does not know the migration.
 
-If m0020 is applied, first run its block (`#### m0020`, above). Then, if m0019 is applied, run its
+If m0021 is applied, first run its block (`#### m0021`, above). Then, if m0020 is applied, run its
+block (`#### m0020`, above). Then, if m0019 is applied, run its
 block (`#### m0019`, above). Then, if m0018 is applied, run its
 block (`#### m0018`, above). Then, if m0017 is applied, run its block (`#### m0017`, above).
 
@@ -1273,7 +1324,8 @@ and the runbook: run m0015 before an agent definition lists a timer tool. Replac
 before an operator pauses a timer. The runbook `docs/ops/RUNBOOK-agent-host.md`, section "Upgrade
 order for migration m0015", gives the steps.
 
-If m0020 is applied, first run its block (`#### m0020`, above). Then, if m0019 is applied, run its
+If m0021 is applied, first run its block (`#### m0021`, above). Then, if m0020 is applied, run its
+block (`#### m0020`, above). Then, if m0019 is applied, run its
 block (`#### m0019`, above). Then, if m0018 is applied, run its
 block (`#### m0018`, above). Then, if m0017 is applied, run its block (`#### m0017`, above). Then, if
 m0016 is applied, run its block (`#### m0016`, above). Do not run the block of a migration that is not
@@ -2600,9 +2652,9 @@ each replica reports the same value. A dashboard must use `max()`, not `sum()`. 
 1. Deploy IAM, and the gateway that maps the `APPROVAL` basis of a decision record. This IAM
    must return `authorized_party` (SMA-954). An older IAM returns none, and every approval is 403.
 2. Deploy the agent host with no `[approvals]` section. The boot runs all migrations.
-   The egress sidecar waits for the last one, `m0020_add_agent_framework`. Deploy the host first,
+   The egress sidecar waits for the last one, `m0021_add_agent_detection_work`. Deploy the host first,
    and the sidecar after it or together with it (see the runbook, "Upgrade order for migration
-   m0014" and the five sections after it).
+   m0014" and the seven sections after it).
 3. Deploy the gateway-console confirmation page of the second release (PR 2). Set `grpc_addr` and
    point `PAIGASUS_AGENTS_GRPC_URL` of gateway-console at it. The host serves
    `ApprovalService` only when `[approvals]` is on. First check the console env. It must hold

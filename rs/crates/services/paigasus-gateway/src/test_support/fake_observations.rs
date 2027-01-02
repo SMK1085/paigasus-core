@@ -10,7 +10,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use tokio::time::Instant;
 
-use crate::domain::agent_probe::{AgentObservations, ClaimedWork, ObservationReport, ProbeWork};
+use crate::domain::agent_probe::{AgentObservations, ClaimedWork, ObservationReport, ProbeKind, ProbeWork};
 use crate::domain::agent_routes::AgentSourceError;
 
 /// What one report call does.
@@ -22,6 +22,7 @@ pub(crate) enum ReportAnswer {
 /// One claim call that the fake got.
 #[derive(Clone)]
 pub(crate) struct Claim {
+    pub(crate) kind: ProbeKind,
     pub(crate) max: u32,
     pub(crate) at: Instant,
     /// The agents of the rows that the fake gave.
@@ -90,11 +91,16 @@ impl FakeObservations {
 
 #[async_trait]
 impl AgentObservations for FakeObservations {
-    async fn claim(&self, max: u32) -> Result<ClaimedWork, AgentSourceError> {
+    async fn claim(&self, kind: ProbeKind, max: u32) -> Result<ClaimedWork, AgentSourceError> {
         let now = Instant::now();
         let mut registry = lock(&self.registry);
         if let Some(answer) = registry.script.pop_front() {
-            registry.claims.push(Claim { max, at: now, agents: Vec::new() });
+            registry.claims.push(Claim {
+                kind,
+                max,
+                at: now,
+                agents: Vec::new(),
+            });
             return answer;
         }
         // The agent host gives the rows in the order of their due time.
@@ -105,6 +111,7 @@ impl AgentObservations for FakeObservations {
             registry.rows.extend(work.iter().map(|row| (now + after, row.clone())));
         }
         registry.claims.push(Claim {
+            kind,
             max,
             at: now,
             agents: work.iter().map(|row| row.agent_id).collect(),

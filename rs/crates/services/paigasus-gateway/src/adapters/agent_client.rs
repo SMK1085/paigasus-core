@@ -22,6 +22,7 @@ use async_trait::async_trait;
 use bytes::Bytes;
 use futures::stream::BoxStream;
 use futures::{StreamExt, TryStreamExt};
+use paigasus_gateway_core::framework::MAX_BODY_BYTES;
 use paigasus_net_guard::{Lookup, literal_ip};
 use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, USER_AGENT};
 use reqwest::{StatusCode, Url};
@@ -33,7 +34,7 @@ use crate::adapters::upstream::{ExtraCaError, build_extra_ca_client};
 use crate::application::agent_credential::AgentBearer;
 use crate::config::AgentsConfig;
 use crate::domain::agent_call::CallReason;
-use crate::domain::agent_probe::{AgentProber, ProbeFailure, ProbeResult, ProbeWork};
+use crate::domain::agent_probe::{AgentFetcher, AgentProber, Fetched, ProbeEnd, ProbeFailure, ProbeKind, ProbeResult, ProbeWork};
 
 /// The config key of the CA bundle, for the error text of a failed build.
 const CA_KEY: &str = "agents.extra_ca_bundle_path";
@@ -109,6 +110,13 @@ enum Checked<'a> {
     NotReady,
 }
 
+/// Why a `GET` of a probe has no answer.
+enum NoAnswer {
+    Failed(ProbeFailure),
+    /// A fault of the gateway.
+    NotReady,
+}
+
 /// The clients of the external agents. Build one time at the start.
 pub struct AgentClients {
     clients: GuardedClients,
@@ -167,28 +175,36 @@ impl AgentClients {
         self.denied.ready()
     }
 
-    /// The health probe of one agent (SMA-1047): one `GET` with no credential, no cookie and no header
-    /// of a caller. It follows no redirect and reads no body. With a health path, only a 2xx answer is
-    /// "reachable". With no health path, the path is `/` and each answer is "reachable".
-    pub async fn probe(&self, org: Uuid, url: &str, health_path: Option<&str>, limit: Duration) -> ProbeResult {
-        let Ok(mut url) = Url::parse(url) else {
-            return ProbeResult::NotReachable(ProbeFailure::AddressRefused);
-        };
+    /// One `GET` of `path` at the origin of `url`, with no credential, no cookie and no header of a caller.
+    /// It follows no redirect. The limit counts to the headers of the answer.
+    async fn get(&self, org: Uuid, url: &str, path: &str, limit: Duration) -> Result<reqwest::Response, NoAnswer> {
+        let mut url = Url::parse(url).map_err(|_| NoAnswer::Failed(ProbeFailure::AddressRefused))?;
         let guarded = match self.check(org, &url) {
             Checked::Permitted(guarded) => guarded,
-            Checked::Refused => return ProbeResult::NotReachable(ProbeFailure::AddressRefused),
-            Checked::NotReady => return ProbeResult::GatewayNotReady,
+            Checked::Refused => return Err(NoAnswer::Failed(ProbeFailure::AddressRefused)),
+            Checked::NotReady => return Err(NoAnswer::NotReady),
         };
         // `set_path` cannot change the host, and it encodes `?` and `#`.
-        url.set_path(health_path.unwrap_or("/"));
+        url.set_path(path);
         url.set_query(None);
         url.set_fragment(None);
         let request = guarded.client.get(url).header(ACCEPT, "*/*").header(USER_AGENT, PROBE_USER_AGENT);
+        match tokio::time::timeout(limit, request.send()).await {
+            Err(_) => Err(NoAnswer::Failed(ProbeFailure::Timeout)),
+            Ok(Err(e)) => Err(NoAnswer::Failed(transport_failure(&e))),
+            Ok(Ok(answer)) => Ok(answer),
+        }
+    }
+
+    /// The health probe of one agent (SMA-1047): one [`Self::get`] that reads no body. With a health path,
+    /// only a 2xx answer is "reachable". With no health path, the path is `/` and each answer is
+    /// "reachable".
+    pub async fn probe(&self, org: Uuid, url: &str, health_path: Option<&str>, limit: Duration) -> ProbeResult {
         // The answer is dropped with no read of its body.
-        let status = match tokio::time::timeout(limit, request.send()).await {
-            Err(_) => return ProbeResult::NotReachable(ProbeFailure::Timeout),
-            Ok(Err(e)) => return ProbeResult::NotReachable(transport_failure(&e)),
-            Ok(Ok(answer)) => answer.status(),
+        let status = match self.get(org, url, health_path.unwrap_or("/"), limit).await {
+            Ok(answer) => answer.status(),
+            Err(NoAnswer::Failed(failure)) => return ProbeResult::NotReachable(failure),
+            Err(NoAnswer::NotReady) => return ProbeResult::GatewayNotReady,
         };
         if health_path.is_none() || status.is_success() {
             ProbeResult::Reachable
@@ -196,6 +212,29 @@ impl AgentClients {
             ProbeResult::NotReachable(ProbeFailure::Redirect)
         } else {
             ProbeResult::NotReachable(ProbeFailure::HttpStatus(status.as_u16()))
+        }
+    }
+
+    /// One request of the detection probe (SMA-1052): one [`Self::get`]. The limit is for the headers and the
+    /// body together. It reads the body only of a 2xx answer, and it stops at [`MAX_BODY_BYTES`].
+    pub async fn fetch(&self, org: Uuid, url: &str, path: &str, read_body: bool, limit: Duration) -> Fetched {
+        let deadline = tokio::time::Instant::now() + limit;
+        let answer = match self.get(org, url, path, limit).await {
+            Ok(answer) => answer,
+            Err(NoAnswer::Failed(failure)) => return Fetched::Failed(failure),
+            Err(NoAnswer::NotReady) => return Fetched::GatewayNotReady,
+        };
+        let status = answer.status();
+        if !read_body || !status.is_success() {
+            return Fetched::Answer {
+                status: status.as_u16(),
+                body: Vec::new(),
+            };
+        }
+        match tokio::time::timeout_at(deadline, limited_body(answer)).await {
+            Err(_) => Fetched::Failed(ProbeFailure::Timeout),
+            Ok(Err(e)) => Fetched::Failed(transport_failure(&e)),
+            Ok(Ok(body)) => Fetched::Answer { status: status.as_u16(), body },
         }
     }
 
@@ -245,7 +284,7 @@ impl AgentClients {
     }
 }
 
-/// The probe of the worker: the clients of the calls, with the time limit of a probe.
+/// The health probe of the worker: the clients of the calls, with the time limit of a probe.
 pub struct GuardedProber {
     pub clients: Arc<AgentClients>,
     pub limit: Duration,
@@ -253,13 +292,48 @@ pub struct GuardedProber {
 
 #[async_trait]
 impl AgentProber for GuardedProber {
+    fn kind(&self) -> ProbeKind {
+        ProbeKind::Health
+    }
+
     fn ready(&self) -> bool {
         self.clients.ready()
     }
 
-    async fn probe(&self, work: &ProbeWork) -> ProbeResult {
-        self.clients.probe(work.org, &work.url, work.health_path.as_deref(), self.limit).await
+    async fn probe(&self, work: &ProbeWork) -> ProbeEnd {
+        let result = self.clients.probe(work.org, &work.url, work.health_path.as_deref(), self.limit).await;
+        ProbeEnd::health(work, result)
     }
+}
+
+/// The requests of the detection probe, with the clients of the calls.
+pub struct GuardedFetcher {
+    pub clients: Arc<AgentClients>,
+    /// The time limit of one request.
+    pub limit: Duration,
+}
+
+#[async_trait]
+impl AgentFetcher for GuardedFetcher {
+    fn ready(&self) -> bool {
+        self.clients.ready()
+    }
+
+    async fn fetch(&self, work: &ProbeWork, path: &'static str, read_body: bool) -> Fetched {
+        self.clients.fetch(work.org, &work.url, path, read_body, self.limit).await
+    }
+}
+
+/// The body, or an empty one when it is over [`MAX_BODY_BYTES`]. It does not read the rest.
+async fn limited_body(mut answer: reqwest::Response) -> Result<Vec<u8>, reqwest::Error> {
+    let mut body = Vec::new();
+    while let Some(chunk) = answer.chunk().await? {
+        if body.len() + chunk.len() > MAX_BODY_BYTES {
+            return Ok(Vec::new());
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body)
 }
 
 /// The class of a probe request that got no answer. The order matters: `is_dns` is also true for a

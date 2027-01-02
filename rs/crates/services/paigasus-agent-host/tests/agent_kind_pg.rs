@@ -274,12 +274,14 @@ async fn the_claim_of_probes_does_not_take_a_hosted_agent() {
         let rows = db.query_all_raw(stmt(sql, values)).await.expect("the statement runs");
         rows.iter().map(|row| row.try_get::<Uuid>("", column).expect("an agent id")).collect::<Vec<_>>()
     };
-    assert_eq!(ids(external_agents::LOCK_DUE_SQL, "agent_id", vec![100_i64.into()]).await, [external().uuid()]);
-    let keys = vec![vec![org(), org()].into(), vec![hosted().uuid(), external().uuid()].into()];
-    assert_eq!(ids(external_agents::READ_CLAIMED_SQL, "id", keys).await, [external().uuid()]);
+    for sql in [external_agents::HEALTH_CLAIM, external_agents::DETECTION_CLAIM] {
+        assert_eq!(ids(sql.lock_due, "agent_id", vec![100_i64.into()]).await, [external().uuid()]);
+        let keys = vec![vec![org(), org()].into(), vec![hosted().uuid(), external().uuid()].into()];
+        assert_eq!(ids(sql.read_claimed, "id", keys).await, [external().uuid()]);
+    }
 }
 
-/// Each of the three statements of the two reports runs alone on the two agents.
+/// Each statement of the reports runs alone on the two agents.
 #[tokio::test]
 async fn a_report_does_not_change_a_hosted_agent() {
     let Some((_node, db)) = hosted_with_side_rows().await else { return };
@@ -294,6 +296,8 @@ async fn a_report_does_not_change_a_hosted_agent() {
     assert_eq!(changed(external_agents::APPLY_HEALTH_SQL, &external(), apply()).await, 1);
     assert_eq!(changed(external_agents::REQUEUE_SQL, &hosted(), requeue()).await, 0);
     assert_eq!(changed(external_agents::REQUEUE_SQL, &external(), requeue()).await, 1);
+    assert_eq!(changed(external_agents::REQUEUE_DETECTION_SQL, &hosted(), requeue()).await, 0);
+    assert_eq!(changed(external_agents::REQUEUE_DETECTION_SQL, &external(), requeue()).await, 1);
     let credential = || vec![1_i64.into(), "refused".into()];
     assert_eq!(changed(external_agents::APPLY_CREDENTIAL_SQL, &hosted(), credential()).await, 0);
     assert_eq!(changed(external_agents::APPLY_CREDENTIAL_SQL, &external(), credential()).await, 1);

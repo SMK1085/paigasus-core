@@ -1782,7 +1782,7 @@ pub struct AgentsConfig {
     pub max_streams_per_principal: u32,
     /// The audit record of each call (SMA-1044).
     pub call_log: AgentCallLogConfig,
-    /// The health probe of the agents (SMA-1047).
+    /// The health probe and the detection probe of the agents (SMA-1047, SMA-1052).
     pub probe: AgentProbeConfig,
 }
 
@@ -1810,15 +1810,19 @@ impl Default for AgentsConfig {
     }
 }
 
-/// `[agents.probe]` (SMA-1047): the health probe of the external agents. A misspelt key fails extraction.
+/// `[agents.probe]`: the health probe (SMA-1047) and the detection probe (SMA-1052) of the external agents. A
+/// misspelt key fails extraction.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct AgentProbeConfig {
+    /// `false` stops the two probes.
     pub enabled: bool,
-    /// The most probes that are open at the same time in one replica.
+    /// The most health probes that are open at the same time in one replica.
     pub max_parallel: u32,
-    /// The time limit of one probe.
+    /// The time limit of one health probe.
     pub timeout_ms: u64,
+    /// `false` stops only the detection probe.
+    pub detection: bool,
 }
 
 impl Default for AgentProbeConfig {
@@ -1827,6 +1831,7 @@ impl Default for AgentProbeConfig {
             enabled: true,
             max_parallel: 16,
             timeout_ms: 5_000,
+            detection: true,
         }
     }
 }
@@ -4089,7 +4094,7 @@ mod tests {
     #[test]
     fn the_probe_settings_have_the_defaults_and_the_limits_of_the_spec() {
         let probe = agents("").expect("a config with no table").probe;
-        assert_eq!((probe.enabled, probe.max_parallel, probe.timeout_ms), (true, 16, 5_000));
+        assert_eq!((probe.enabled, probe.max_parallel, probe.timeout_ms, probe.detection), (true, 16, 5_000, true));
         for good in ["max_parallel = 1", "max_parallel = 64", "timeout_ms = 500", "timeout_ms = 30000", "enabled = false"] {
             agents(&format!("[agents.probe]\n{good}\n")).expect(good);
         }
@@ -4115,7 +4120,7 @@ mod tests {
             .map(|l| l.strip_prefix("# ").or_else(|| l.strip_prefix('#')).unwrap_or(l).to_string())
             .collect();
         let probe = agents(&block.join("\n")).expect("the uncommented block parses").probe;
-        assert_eq!((probe.enabled, probe.max_parallel, probe.timeout_ms), (true, 16, 5_000));
+        assert_eq!((probe.enabled, probe.max_parallel, probe.timeout_ms, probe.detection), (true, 16, 5_000, true));
     }
 
     #[test]

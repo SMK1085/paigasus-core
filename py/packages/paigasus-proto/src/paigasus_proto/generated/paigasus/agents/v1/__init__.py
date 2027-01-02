@@ -562,11 +562,17 @@ class AgentProbeKind(betterproto2.Enum):
 
     HEALTH = 1
 
+    DETECTION = 2
+    """
+    The gateway asks a fixed list of paths of the agent, and reports the framework (SMA-1052).
+    """
+
     @classmethod
     def betterproto_value_to_renamed_proto_names(cls) -> dict[int, str]:
         return {
             0: "AGENT_PROBE_KIND_UNSPECIFIED",
             1: "AGENT_PROBE_KIND_HEALTH",
+            2: "AGENT_PROBE_KIND_DETECTION",
         }
 
     @classmethod
@@ -574,6 +580,7 @@ class AgentProbeKind(betterproto2.Enum):
         return {
             "AGENT_PROBE_KIND_UNSPECIFIED": 0,
             "AGENT_PROBE_KIND_HEALTH": 1,
+            "AGENT_PROBE_KIND_DETECTION": 2,
         }
 
 
@@ -1497,6 +1504,13 @@ class AgentFrameworkObservation(betterproto2.Message):
     )
     """
     At most 32. It replaces the stored list.
+    """
+
+    claim_id: "str" = betterproto2.field(5, betterproto2.TYPE_STRING)
+    """
+    The claim of the detection probe that gave the result (SMA-1052). The host then ignores a report
+    that does not name the last claim. A stored report with a claim ends the claim and sets the next due
+    time. Empty for a result with no claim. Such a report does not change the due time.
     """
 
 

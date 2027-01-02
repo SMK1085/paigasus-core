@@ -164,7 +164,7 @@ impl Host {
         );
         admin.install(Arc::new(service)).expect("an empty slot");
         let timing = ProbeTiming { period: HOUR, claim: HOUR };
-        routes.install(Arc::new(AgentRoutes::new(registry, iam, timing, events))).expect("an empty slot");
+        routes.install(Arc::new(AgentRoutes::new(registry, iam, timing, HOUR, events))).expect("an empty slot");
 
         let listener = bind(addr).await;
         let addr = listener.local_addr().expect("the address");

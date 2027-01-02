@@ -11,7 +11,8 @@ use std::time::Duration;
 use async_trait::async_trait;
 use jiff::Timestamp;
 use paigasus_agent_host_core::external_agent::{
-    CredentialReport, CredentialResult, ExternalAgentProtocol, HealthReport, Observation, ProbeClaim, Reachability, ResealCandidate, ResealWrite, RouteStamp, SealedBlob, StoredCredentialReport,
+    CredentialReport, CredentialResult, ExternalAgentProtocol, HealthReport, Observation, ProbeClaim, ProbeKind, Reachability, ResealCandidate, ResealWrite, RouteStamp, SealedBlob,
+    StoredCredentialReport,
 };
 use paigasus_agent_host_core::framework::{DetectedFramework, FrameworkDetection, FrameworkReport, UNKNOWN};
 use paigasus_agent_host_core::ids::PrincipalId;
@@ -157,7 +158,7 @@ impl ExternalAgentRegistry for FakeRegistry {
         // A reseal always writes a change row, so a registry that changes nothing refuses it.
         Ok((2, self.stamp()?.ok_or(RegistryError::AgentCredentialChanged)?))
     }
-    async fn claim_health_probes(&self, _: u32, _: ProbeTiming) -> Result<ProbeClaim, RegistryError> {
+    async fn claim_probes(&self, _: ProbeKind, _: u32, _: ProbeTiming) -> Result<ProbeClaim, RegistryError> {
         unimplemented!()
     }
     async fn report_health(&self, _: &HealthReport) -> Result<bool, RegistryError> {
@@ -166,7 +167,7 @@ impl ExternalAgentRegistry for FakeRegistry {
     async fn report_credential(&self, _: &CredentialReport) -> Result<StoredCredentialReport, RegistryError> {
         Ok(StoredCredentialReport { applied: true, stamp: self.stamp()? })
     }
-    async fn report_framework(&self, _: &FrameworkReport) -> Result<bool, RegistryError> {
+    async fn report_framework(&self, _: &FrameworkReport, _: Duration) -> Result<bool, RegistryError> {
         Ok(true)
     }
 }
@@ -327,6 +328,7 @@ async fn a_framework_value_hands_nothing_to_the_sink() {
     let report = FrameworkReport {
         agent: AgentId::new(ORG, AGENT),
         route_generation: 1,
+        claim_seq: None,
         detected: DetectedFramework {
             framework: UNKNOWN.to_owned(),
             version: None,
@@ -348,7 +350,7 @@ fn routes() -> (AgentRoutes, Arc<FakeRegistry>, Arc<RecordingSink>) {
         period: Duration::from_secs(60),
         claim: Duration::from_secs(60),
     };
-    let routes = AgentRoutes::new(registry.clone(), Arc::new(AllowIam), timing, sink.clone());
+    let routes = AgentRoutes::new(registry.clone(), Arc::new(AllowIam), timing, Duration::from_secs(86_400), sink.clone());
     (routes, registry, sink)
 }
 

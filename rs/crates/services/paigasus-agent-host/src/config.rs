@@ -197,8 +197,11 @@ pub struct ExternalAgentsConfig {
     /// The time from a claim of a health probe to the next due time, before the jitter (SMA-1047).
     /// Range 10 to 3600.
     pub health_period_secs: u64,
-    /// The length of a claim of a health probe. Range 10 to 3600.
+    /// The length of a claim of a probe. Range 10 to 3600.
     pub claim_secs: u64,
+    /// The time from a stored detection of the framework to the next detection probe, before the jitter
+    /// (SMA-1052). Range 3600 to 604800.
+    pub detection_period_secs: u64,
 }
 
 impl ExternalAgentsConfig {
@@ -219,6 +222,7 @@ impl Default for ExternalAgentsConfig {
             recipient_public_key_file: None,
             health_period_secs: 60,
             claim_secs: 60,
+            detection_period_secs: 86_400,
         }
     }
 }
@@ -2047,6 +2051,7 @@ impl Config {
             ("inbox_sampler.timeout_secs", self.inbox_sampler.timeout_secs, 1, 60),
             ("external_agents.health_period_secs", self.external_agents.health_period_secs, 10, 3600),
             ("external_agents.claim_secs", self.external_agents.claim_secs, 10, 3600),
+            ("external_agents.detection_period_secs", self.external_agents.detection_period_secs, 3600, 604_800),
         ] {
             if !(min..=max).contains(&value) {
                 return Err(ConfigError::ValueOutOfRange { key, value, min, max });
@@ -3027,6 +3032,18 @@ mod tests {
                 },
             },
             RangeRow {
+                key: "external_agents.detection_period_secs",
+                set: |c, v| c.external_agents.detection_period_secs = v,
+                min: 3600,
+                max: 604_800,
+                err: |v| ConfigError::ValueOutOfRange {
+                    key: "external_agents.detection_period_secs",
+                    value: v,
+                    min: 3600,
+                    max: 604_800,
+                },
+            },
+            RangeRow {
                 key: "iam.call_timeout_ms",
                 set: |c, v| c.iam = Some(IamClientConfig { call_timeout_ms: v, ..loopback_iam() }),
                 min: 100,
@@ -3993,13 +4010,16 @@ mod tests {
                 claim: Duration::from_secs(60),
             };
             assert_eq!(with_url().external_agents.probe_timing(), defaults);
+            assert_eq!(with_url().external_agents.detection_period_secs, 86_400);
             jail.set_env("AGENT_HOST_EXTERNAL_AGENTS__HEALTH_PERIOD_SECS", "30");
             jail.set_env("AGENT_HOST_EXTERNAL_AGENTS__CLAIM_SECS", "20");
+            jail.set_env("AGENT_HOST_EXTERNAL_AGENTS__DETECTION_PERIOD_SECS", "7200");
             let set = ProbeTiming {
                 period: Duration::from_secs(30),
                 claim: Duration::from_secs(20),
             };
             assert_eq!(with_url().external_agents.probe_timing(), set);
+            assert_eq!(with_url().external_agents.detection_period_secs, 7200);
             Ok(())
         });
     }
