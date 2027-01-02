@@ -663,7 +663,8 @@ pub const IAM_OUTBOX_PARKED_ROWS: &str = "iam_outbox_parked_rows";
 /// `duplicate_window_secs` default (not plumbed config — see `ASSUMED_DEDUP_WINDOW_SECS`'s doc
 /// in `dead_letters.rs`): `true` means the row parked longer ago than that window, so the
 /// replay may republish an event the stream already holds; `false` means it parked recently
-/// enough that JetStream's dedup almost certainly still covers it. `scope="bulk"` is always
+/// enough that JetStream's dedup almost certainly still covers it — when the stream's window is
+/// at least 3600s; IAM logs a WARN at startup for a narrower stream (SMA-488). `scope="bulk"` is always
 /// `unknown` — `replay_matching_in` returns only a row COUNT, never the rows, so no per-row
 /// `parked_at` exists to compare.
 pub const IAM_OUTBOX_DEAD_LETTERS_REPLAYED_TOTAL: &str = "iam_outbox_dead_letters_replayed_total";
