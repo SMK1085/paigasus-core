@@ -1313,7 +1313,10 @@ The egress sidecar waits for this migration, because it is the last one. Do the 
 
 1. Deploy the new agent host. Its boot applies the migration. Today's gateway and consoles work with it.
    The migration waits at most 30 s for its two tables. If it does not get them, the boot fails and no
-   change was made. The next start tries the migration again.
+   change was made. The next start tries the migration again. **From a version before 0.13.0, stop all old
+   pods first** (the chart does, with the `Recreate` strategy). The same boot then also applies m0018, which
+   locks `agent_observation` before. An old pod that reads the external agents at that time blocks m0020
+   until the 30 s end.
 2. Deploy the new egress sidecar after the host, or together with it. A new sidecar next to an old
    host waits with no time limit.
 3. Replace ALL replicas before an admin declares a framework, and before you deploy a gateway that reports

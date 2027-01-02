@@ -1095,7 +1095,8 @@ not start, because it does not know the migration.
 
 **Upgrade order.** Deploy the new agent host first. Its boot applies the migration. Deploy the new
 egress-proxy sidecar after the host, or together with it: the sidecar waits for m0020, because it is the
-last migration. Replace all replicas before an admin declares a framework. An old replica that still runs
+last migration. From a version before 0.13.0, stop all old pods first: the same boot then also applies m0018,
+and an old pod can block the two together. Replace all replicas before an admin declares a framework. An old replica that still runs
 cannot list the changes of an agent with a declared value, and a change of the URL there does not clear the
 detection.
 

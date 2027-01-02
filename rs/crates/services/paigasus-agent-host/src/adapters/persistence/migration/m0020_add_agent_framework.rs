@@ -21,7 +21,9 @@ pub struct Migration;
 const UP: [&str; 3] = [
     // An old replica can still run. Its reports lock `agent_observation` and then read `agent_external`. Its
     // reads lock the two in the other order. So no order of the two locks is safe. This block takes the two
-    // together, or none of them: it waits with no lock on the two tables. After 30 s, the boot fails.
+    // together, or none of them: it waits with no lock on the two tables. After 30 s, the boot fails. All
+    // pending migrations run in one transaction, so m0018 in the same boot already holds the first table. The
+    // README says to stop the old pods for that upgrade.
     "DO $$ BEGIN
         FOR attempt IN 1..600 LOOP
             BEGIN
